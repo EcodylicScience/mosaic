@@ -11,7 +11,7 @@ they are given and nothing else.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -166,7 +166,8 @@ class EntryMedia:
     Attributes:
         serial: The camera serial of a store, ``""`` for a store without one and for
             a plain video.
-        camera: The camera that the row keeps, or ``None`` to derive it.
+        camera: The camera that the row keeps, or ``None`` to derive it. A plain
+            video has the camera that its scope gives.
         indexed: The camera that the index has for the row in this entry, or
             ``None`` for a row that joins the entry.
         grouped: Whether a sync uuid or a declared set says that the store is one
@@ -174,6 +175,8 @@ class EntryMedia:
         holdable: Whether outputs of the indexed camera can stop a change of it.
         division: Whether the row is one division of a store. It keeps its camera
             and does not count as joining.
+        explicit: The camera that a scope gives a store, ``""`` for none, or ``None``
+            where no scope states one.
     """
 
     serial: str
@@ -182,15 +185,17 @@ class EntryMedia:
     grouped: bool = False
     holdable: bool = True
     division: bool = False
+    explicit: str | None = None
 
     @property
     def joins(self) -> bool:
-        """Whether the row is new under its entry, or a plain video under its camera."""
+        """Whether the row is new in its entry, or has no serial and a new camera."""
         if self.division:
             return False
         if self.indexed is None:
             return True
-        return not self.serial and self.camera not in (None, self.indexed)
+        camera = self.camera if self.explicit is None else self.explicit
+        return not self.serial and camera not in (None, self.indexed)
 
 
 @dataclass(frozen=True, slots=True)
@@ -301,11 +306,20 @@ class PlacedCameras:
             would take without them.
         left_out: Each row that cannot join, with the change of camera that outputs
             stopped: the store's camera and the one it would take.
+        stopped: The rows of ``held`` whose change is due to an explicit camera, one
+            of their own or one that is new to the index.
+        given: The rows of a serial that take an explicit camera, their own or that
+            of another part of the serial.
+        shared: Each store that takes its serial because other media has the camera
+            that it would have, with that camera.
     """
 
     cameras: tuple[str, ...]
     held: dict[int, str]
     left_out: dict[int, tuple[str, str]]
+    stopped: dict[int, str]
+    given: frozenset[int]
+    shared: dict[int, str]
 
 
 def place_cameras(media: Sequence[EntryMedia], outputs_of: OutputsOf) -> PlacedCameras:
@@ -316,14 +330,24 @@ def place_cameras(media: Sequence[EntryMedia], outputs_of: OutputsOf) -> PlacedC
     when a sync uuid, a declared set or other media of the entry sets it beside
     another camera, and ``""``. Stores of one serial are one camera.
 
+    An explicit camera replaces the one that a store has or would derive. The other
+    parts of its serial take it too, unless the write gives them one of their own. One
+    that the index has already reaches only the parts whose camera is derived or
+    changed in this write, so a part with a camera of its own keeps it. A store does
+    not share a camera with other media: where media of another serial or of none has
+    the camera, the store takes its serial. The other parts of its serial then take
+    the serial with it, and when the index has the serial already, that is nothing
+    new for them.
+
     When media joins a store at ``""``, the store takes its serial. Outputs of the
     camera ``""`` can hold it. A frame run, a frame prediction or a media variant
     always does. Tracks do only while no other media of a named camera is in the
     entry, because tracks that name no camera are not read beside a second camera in
     any case. A row that loses its camera in this write was such media in the index,
     so the tracks were not read before it either. Tracks that name a camera always
-    hold it. A row that would join a
-    store left at ``""`` as a clip of the same camera is left out.
+    hold it. The same outputs hold a store against an explicit camera, which does not
+    itself count as a second one. A row that would join a store left at ``""``, or
+    at a camera that it should give up, as a clip of the same camera is left out.
 
     Args:
         media: Every row of the entry as the write leaves it.
@@ -334,32 +358,140 @@ def place_cameras(media: Sequence[EntryMedia], outputs_of: OutputsOf) -> PlacedC
     """
     left_out: dict[int, tuple[str, str]] = {}
     while True:
-        cameras, held = _placed(media, left_out, outputs_of)
-        kept = [
-            (item.serial, held.get(index, item.serial))
-            for index, item in enumerate(media)
-            if item.serial and not item.division and not cameras[index]
-        ]
-        joining = [
-            index
+        # Which cameras would be shared is settled first without the outputs, so
+        # that they are asked for the changes that remain and no others.
+        shared: dict[int, str] = {}
+        for outputs in (_nothing_holds, outputs_of):
+            while True:
+                placed = _placed(media, left_out, shared, outputs)
+                found = _sharing(media, left_out, placed)
+                if found.keys() <= shared.keys():
+                    break
+                shared = found | shared
+        # Each camera that a store with a serial is kept at, and the one it would take.
+        kept: dict[str, str] = {}
+        for index, camera in placed.held.items():
+            if media[index].serial:
+                at = placed.cameras[index]
+                kept[at] = min(camera, kept.get(at, camera))
+        for index, item in enumerate(media):
+            if item.serial and not item.division and not placed.cameras[index]:
+                _ = kept.setdefault("", item.serial)
+        joining = {
+            index: (placed.cameras[index], kept[placed.cameras[index]])
             for index, item in enumerate(media)
             if index not in left_out
             and item.joins
             and not item.serial
-            and not cameras[index]
-        ]
-        if not kept or not joining:
-            return PlacedCameras(tuple(cameras), held, left_out)
-        left_out.update(dict.fromkeys(joining, ("", kept[0][1])))
+            and placed.cameras[index] in kept
+        }
+        if not joining:
+            return PlacedCameras(
+                tuple(placed.cameras),
+                placed.held,
+                left_out,
+                stopped={
+                    index: camera
+                    for index, camera in placed.held.items()
+                    if index in placed.stops
+                },
+                given=frozenset(placed.asked - shared.keys()),
+                shared=shared,
+            )
+        left_out.update(joining)
+
+
+def _nothing_holds(_old: str, _new: str) -> CameraHold:
+    """The outputs of an entry without any."""
+    return CameraHold(tracks=False, others=False)
+
+
+@dataclass(frozen=True, slots=True)
+class _Placed:
+    """The cameras of one pass over the rows of an entry.
+
+    Attributes:
+        cameras: The camera of each row.
+        held: Each row that outputs keep, with the camera that it would take.
+        asked: The rows whose camera an explicit one decides.
+        stops: The rows of ``asked`` that state the camera, or take one that is new
+            to the index. Outputs that hold one stop the write.
+    """
+
+    cameras: list[str]
+    held: dict[int, str]
+    asked: set[int]
+    stops: set[int]
+
+
+def _sharing(
+    media: Sequence[EntryMedia], left_out: Iterable[int], placed: _Placed
+) -> dict[int, str]:
+    """The stores that come to share a camera with other media, with that camera.
+
+    A camera that two rows have in the index already is left to them. Of two stores
+    the one that comes to the camera gives way, unless the camera is its serial. A
+    further store of a serial does not come to a camera that the index has for the
+    serial, unless the other media has it in the index too.
+
+    Where a store that gives way states the camera and has its serial already, the
+    other parts of the serial are left to the next pass, in which it states nothing
+    new and may leave them their camera.
+    """
+    out = set(left_out)
+    has = {
+        (item.serial, item.indexed)
+        for index, item in enumerate(media)
+        if index not in out
+    }
+    found: dict[int, str] = {}
+    for index, item in enumerate(media):
+        camera = placed.held.get(index, placed.cameras[index])
+        if not item.serial or item.division or index in out or camera == item.serial:
+            continue
+        new = (item.serial, camera) not in has
+        for other, beside in enumerate(media):
+            if (
+                other in out
+                or beside.serial == item.serial
+                or placed.cameras[other] != camera
+            ):
+                continue
+            gives_way = bool(beside.serial) and beside.serial != camera
+            shared = beside.indexed == camera
+            comes = new or (shared and item.indexed != camera)
+            if comes or (not shared and not gives_way):
+                found[index] = camera
+    settled = {
+        item.serial
+        for item in (media[index] for index in found)
+        if item.explicit is not None and item.indexed == item.serial
+    }
+    return {
+        index: camera
+        for index, camera in found.items()
+        if media[index].explicit is not None or media[index].serial not in settled
+    }
 
 
 def _placed(
-    media: Sequence[EntryMedia], left_out: Iterable[int], outputs_of: OutputsOf
-) -> tuple[list[str], dict[int, str]]:
-    """Choose the cameras of the rows of *media* that are not in *left_out*."""
+    media: Sequence[EntryMedia],
+    left_out: Iterable[int],
+    shared: Mapping[int, str],
+    outputs_of: OutputsOf,
+) -> _Placed:
+    """Choose the cameras of the rows of *media* that are not in *left_out*.
+
+    The rows of *shared* take their serial.
+    """
     out = set(left_out)
-    cameras = [item.camera or "" for item in media]
+    cameras = [
+        (item.camera if item.serial or item.explicit is None else item.explicit) or ""
+        for item in media
+    ]
     held: dict[int, str] = {}
+    asked: set[int] = set()
+    stops: set[int] = set()
     active = [index for index in range(len(media)) if index not in out]
 
     def change(index: int, camera: str, *, beside_named: bool) -> None:
@@ -375,7 +507,22 @@ def _placed(
             held[index] = camera
 
     for index in active:
-        if not media[index].serial and media[index].camera is None:
+        item = media[index]
+        if item.serial or item.division:
+            continue
+        if item.explicit is not None:
+            # A file that the write gives the same camera is a clip of it.
+            named = any(
+                media[other].serial
+                or media[other].indexed
+                or cameras[other] not in ("", item.explicit)
+                for other in active
+                if other != index
+            )
+            asked.add(index)
+            stops.add(index)
+            change(index, item.explicit, beside_named=named)
+        elif item.camera is None:
             change(index, "", beside_named=False)
     joined = any(media[index].joins for index in active)
     for serial in dict.fromkeys(media[index].serial for index in active):
@@ -387,11 +534,28 @@ def _placed(
             media[index].serial or cameras[index] or media[index].indexed
             for index in others
         )
-        derives = any(media[index].camera is None for index in members)
+        derives = any(
+            item.camera is None
+            and (item.explicit is None or item.explicit != item.indexed)
+            for item in (media[index] for index in members)
+        )
         # The rule acts on a write that adds media or derives the store again.
         renames = bool(others) and (joined or derives)
+        # A store that gives way to other media stands for its serial.
+        given = {
+            index: serial if index in shared else explicit
+            for index in members
+            if (explicit := media[index].explicit) is not None
+        }
+        restated = all(
+            media[index].indexed in (camera, media[index].explicit)
+            for index, camera in given.items()
+        )
+        spread = _spread(given.values())
         known = {
-            camera for index in members if (camera := media[index].camera) is not None
+            camera
+            for index in members
+            if (camera := given.get(index, media[index].camera)) is not None
         }
         settled = known - {""} if renames else known
         if len(settled) == 1:
@@ -404,7 +568,19 @@ def _placed(
             item = media[index]
             if item.division:
                 continue
-            if item.camera is None or (renames and not item.camera):
+            derived = item.camera is None or (renames and not item.camera)
+            explicit = item.explicit
+            if explicit is None and (derived or not restated):
+                explicit = spread
+            if explicit is not None:
+                asked.add(index)
+                if item.explicit is not None or not restated:
+                    stops.add(index)
+            if index in shared:
+                change(index, serial, beside_named=named)
+            elif explicit is not None:
+                change(index, explicit, beside_named=named)
+            elif derived:
                 change(index, wanted, beside_named=named)
         # A further part of the recording stays with the part that is held.
         kept = {cameras[index] for index in members if index in held}
@@ -412,6 +588,20 @@ def _placed(
             (camera,) = kept
             for index in members:
                 item = media[index]
-                if item.indexed is None and not item.camera and not item.division:
+                if (
+                    item.indexed is None
+                    and not item.camera
+                    and not item.division
+                    and index not in asked
+                ):
                     cameras[index] = camera
-    return cameras, held
+    return _Placed(cameras, held, asked, stops)
+
+
+def _spread(stated: Iterable[str | None]) -> str | None:
+    """The camera that the other parts of a serial take, or ``None``.
+
+    Two cameras in *stated* do not say which one the rest has.
+    """
+    cameras = set(stated)
+    return cameras.pop() if len(cameras) == 1 else None

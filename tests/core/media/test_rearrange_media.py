@@ -18,10 +18,13 @@ from mosaic.core.pipeline.media_index import MediaIndexScope
 
 from tests.helpers import (
     CropLike,
+    MakeStore,
     add_labels,
     add_media_sequence,
     copy_of,
     make_dataset,
+    motif_store,
+    old_rows,
     write_mpeg4_mp4,
 )
 
@@ -417,3 +420,51 @@ class TestTheSequencesOwnFiles:
             ("R", "2.mp4"): 0,
             ("R", "1.mp4"): 1,
         }
+
+
+@pytest.mark.usefixtures("requires_ffmpeg")
+@pytest.mark.parametrize(
+    "case", ["two-cameras", "old-rows", "one-unnamed", "beside-a-video"]
+)
+def test_a_reorder_of_stores_changes_no_camera(
+    tmp_path: Path, make_imgstore: MakeStore, case: str
+) -> None:
+    """Also of a store that has no camera beside a named one."""
+    ds = make_dataset(tmp_path)
+    folder = ds.get_root("media_raw") / "night"
+    names = {"early.A": "A", "late.A": "A"}
+    if case != "beside-a-video":
+        names |= {"early.B": "B", "late.B": "B"}
+    files = [
+        motif_store(make_imgstore, folder / name, serial)
+        for name, serial in names.items()
+    ]
+    if case == "beside-a-video":
+        files.extend(_clips(folder, "early.mp4", "late.mp4"))
+    _ = ds.write_media_index(
+        [MediaIndexScope(files=tuple(files), group="", sequence="night")]
+        if case == "beside-a-video"
+        else [
+            MediaIndexScope(
+                files=tuple(files[start : start + 2]), group="", sequence="night"
+            )
+            for start in (0, 2)
+        ]
+    )
+    if case == "old-rows":
+        old_rows(ds)
+    if case == "one-unnamed":
+        unnamed = MediaIndexScope(
+            files=tuple(files[:2]), group="", sequence="night", camera=""
+        )
+        _ = ds.write_media_index([unnamed])
+    before = {row["name"]: row["camera"] for row in ds.read_media_index()}
+    assert len(set(before.values())) == 2
+    assert ("" in before.values()) is (case in ("one-unnamed", "beside-a-video"))
+
+    order = {name: int(name.startswith("early")) for name in before}
+    _ = rearrange_media(ds, [Arrangement("", "night", order)], apply=True)
+
+    rows = ds.read_media_index()
+    assert {row["name"]: row["camera"] for row in rows} == before
+    assert {row["name"]: int(row["video_order"]) for row in rows} == order

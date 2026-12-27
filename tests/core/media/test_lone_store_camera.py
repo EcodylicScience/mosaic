@@ -20,20 +20,17 @@ from typer.testing import CliRunner
 
 import mosaic.core.dataset as dataset_module
 import mosaic.core.pipeline.inventory as inventory_module
-import mosaic.core.pipeline.inventory.scan as inventory_scan
 from mosaic.agent.mcp.local import LocalBackend
 from mosaic.agent.mcp.spec import DatasetChange, call_tool
 from mosaic.cli import app
 from mosaic.core.arenas import Arena, ArenaLayout, Rect
 from mosaic.core.dataset import Dataset
-from mosaic.core.pipeline.artifact_kinds import ArtifactKind
 from mosaic.core.pipeline.index_commit import write_index_file
 from mosaic.core.pipeline.index_lock import index_lock_held_by_this_thread
 from mosaic.core.media.camera_sets import CameraHold, EntryMedia, place_cameras
 from mosaic.core.pipeline.index_csv import index_records
 from mosaic.core.pipeline.media_index import MediaIndexScope, StoreGroupingError
 from mosaic.core.pipeline.tracks_identity import (
-    converter_op,
     tracks_run_id,
     write_tracks_variant,
 )
@@ -43,6 +40,14 @@ from mosaic.tracking import extract_frames, register_ops
 from mosaic.tracking.common.index import TrackerRunRowBase, tracker_index
 from mosaic.tracking.frame_extraction.dataset_runs import ExtractFramesParams
 from tests.helpers import (
+    FRAMES_RUN,
+    cameras_by_name,
+    edit_media_rows,
+    forget_tracking_kinds,
+    frame_run,
+    imported_table,
+    old_rows,
+    tracker_table,
     MOTIF_SYNC_UUID,
     MakeStore,
     RecordingStarter,
@@ -69,7 +74,6 @@ from tests.helpers import (
 register_ops()
 
 PAIR = (("A", "B"),)
-FRAMES_RUN = "uniform.0.1-0a0a0a0a0a"
 
 runner = CliRunner()
 
@@ -127,48 +131,6 @@ def message_of(findings: Sequence[ScanFinding], problem: ScanProblem) -> str:
     return finding.message
 
 
-def cameras_by_name(dataset: Dataset) -> dict[str, tuple[str, str]]:
-    """The sequence and camera of each media row, by its path in the sources."""
-    return {
-        "/".join(Path(row["abs_path"]).parts[-2:]).removeprefix("stores/"): (
-            row["sequence"],
-            row["camera"],
-        )
-        for row in dataset.read_media_index()
-    }
-
-
-def edit_media_rows(dataset: Dataset, **cells: str) -> None:
-    """Set *cells* in every row of the media index, as another release wrote them."""
-    path = dataset.get_root("media_raw") / "index.csv"
-    rows = pd.read_csv(path, dtype=str, keep_default_na=False)
-    for column, value in cells.items():
-        rows[column] = value
-    rows.to_csv(path, index=False)
-
-
-def old_rows(dataset: Dataset) -> None:
-    """Give every store its serial as its camera, as an earlier release did."""
-    path = dataset.get_root("media_raw") / "index.csv"
-    rows = pd.read_csv(path, dtype=str, keep_default_na=False)
-    stored = rows["media_type"] == "imgstore"
-    rows.loc[stored, "camera"] = rows.loc[stored, "camera_serial"]
-    rows.to_csv(path, index=False)
-
-
-def frame_run(dataset: Dataset, sequence: str, camera: str = "") -> str:
-    """Record a frame run of one camera of an entry."""
-    _ = extract_entry_camera(
-        dataset,
-        run_id=FRAMES_RUN,
-        group="",
-        sequence=sequence,
-        camera=camera,
-        sizes={0: (8, 8)},
-    )
-    return FRAMES_RUN
-
-
 def frame_prediction(dataset: Dataset, sequence: str, camera: str = "") -> str:
     """Record a predict-frames run of one camera of an entry."""
     run_id = "predict-frames.0.1-0b0b0b0b0b"
@@ -187,11 +149,6 @@ def media_variant(dataset: Dataset, sequence: str, camera: str = "") -> str:
     run_id = "preprocess.0.1-0c0c0c0c0c"
     _ = add_media_variant(dataset, run_id, sequence, camera=camera)
     return run_id
-
-
-def tracker_table(dataset: Dataset, sequence: str, camera: str = "") -> str:
-    """Record a tracks table that a tracker made."""
-    return add_recorded_variant(dataset, "trex", ("", sequence), camera=camera)
 
 
 def inference_table(dataset: Dataset, sequence: str, camera: str = "") -> str:
@@ -228,17 +185,6 @@ def orphaned_table(dataset: Dataset, sequence: str, camera: str = "") -> str:
     source = tracker_table(dataset, sequence, camera)
     run_id = table_made_from(dataset, sequence, source)
     drop_tracks_rows(dataset, source)
-    return run_id
-
-
-def imported_table(dataset: Dataset, sequence: str, camera: str = "") -> str:
-    """Record a tracks table that a conversion made, which names no camera."""
-    del camera
-    producer = converter_op("trex_npz")
-    run_id = tracks_run_id(producer, "0.1", {"params": {}})
-    root = dataset.get_root("tracks")
-    _ = write_tracks_variant(root, run_id, producer, "0.1", {"params": {}})
-    add_tracks_table(dataset, run_id, track_table("", sequence))
     return run_id
 
 
@@ -1029,15 +975,6 @@ def test_the_camera_of_a_frame_run_holds_without_the_tracking_kinds(
     ]
 
 
-def forget_tracking_kinds(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Make the inventory read as in a process without the tracking kinds."""
-
-    def unregistered(kind: ArtifactKind) -> None:
-        del kind
-
-    monkeypatch.setattr(inventory_scan, "inventory_contributor", unregistered)
-
-
 def test_a_tracked_store_that_is_alone_has_no_camera_to_take(
     dataset: Dataset, stores: Path, make_imgstore: MakeStore
 ) -> None:
@@ -1086,6 +1023,16 @@ def assign(dataset: Dataset, clip: Path, sequence: str, camera: str) -> None:
     _ = dataset.write_media_index([scope])
 
 
+def assign_beside_unnamed(dataset: Dataset, clip: Path) -> None:
+    """Index *clip* as camera ``top`` of ``rec``, whose store stays without a camera.
+
+    A frame run holds the store during the write and is removed afterwards.
+    """
+    _ = frame_run(dataset, "rec")
+    assign(dataset, clip, "rec", "top")
+    drop_frames(dataset)
+
+
 @pytest.mark.parametrize("output", [frame_run, tracker_table])
 def test_a_reassigned_video_settles_beside_an_unnamed_store_in_one_scan(
     dataset: Dataset,
@@ -1101,8 +1048,8 @@ def test_a_reassigned_video_settles_beside_an_unnamed_store_in_one_scan(
     del requires_ffmpeg
     _ = motif_store(make_imgstore, stores / "camA" / "rec", "A")
     _ = scan(dataset)
+    assign_beside_unnamed(dataset, video(stores / "clips" / "rec.mp4"))
     run_id = output(dataset, "rec", "")
-    assign(dataset, video(stores / "clips" / "rec.mp4"), "rec", "top")
 
     found = scan(dataset, reassign=True)
 
@@ -1134,9 +1081,9 @@ def test_a_file_joins_a_store_that_a_kept_row_releases(
     _ = motif_store(make_imgstore, stores / "camA" / "rec", "A")
     _ = motif_store(make_imgstore, stores / "camB" / "other", "B")
     _ = scan(dataset)
+    assign_beside_unnamed(dataset, video(stores / "clips" / "other.mp4"))
     _ = frame_run(dataset, "other")
     _ = tracker_table(dataset, "rec")
-    assign(dataset, video(stores / "clips" / "other.mp4"), "rec", "top")
     _ = video(stores / "clips" / "rec.mp4")
 
     found = scan(dataset, reassign=True)

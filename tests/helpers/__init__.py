@@ -186,6 +186,8 @@ What lives where:
 - ``media`` -- media files, media-index rows, transcode derivatives.
 - ``motif_stores`` -- a Motif store without a sync uuid, its folder declared a media
   source with or without a camera set, and the rows of the media index.
+- ``entry_outputs`` -- a frame run, a tracker's table and an imported table of one
+  camera of an entry, and an inventory without the tracking kinds.
 - ``variants`` contains media variant files, their index rows and recorded
   recipes, and a count of the index reads that a variant's consumers make.
 - ``identity`` -- the digest a feature run is named by, from its parameters.
@@ -727,10 +729,20 @@ from tests.helpers.media import (
     write_painted_entry,
     write_painted_recording,
 )
+from tests.helpers.entry_outputs import (
+    FRAMES_RUN,
+    forget_tracking_kinds,
+    frame_run,
+    imported_table,
+    tracker_table,
+)
 from tests.helpers.motif_stores import (
+    cameras_by_name,
     declare_media_source,
+    edit_media_rows,
     media_index_bytes,
     motif_store,
+    old_rows,
     placed_media,
     redeclare_media_source,
 )
@@ -1957,9 +1969,17 @@ __all__ = [
     "write_two_camera_entry",
     "MOTIF_SYNC_UUID",
     "MakeStore",
+    "FRAMES_RUN",
+    "forget_tracking_kinds",
+    "frame_run",
+    "imported_table",
+    "tracker_table",
+    "cameras_by_name",
     "declare_media_source",
+    "edit_media_rows",
     "media_index_bytes",
     "motif_store",
+    "old_rows",
     "placed_media",
     "redeclare_media_source",
     "MediaClip",

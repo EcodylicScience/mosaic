@@ -285,13 +285,35 @@ class MediaIndexScope:
     have distinct basenames. Two scopes of one sequence may hold files that
     share one.
 
-    ``camera`` is an explicit override for a plain video that the caller tags
-    with a camera axis. A probed imgstore supplies ``camera_serial`` and
-    ``sync_uuid`` from store metadata, and its serial names its camera. The
-    override applies only when the probe records no serial. Unsynchronized stores
-    under one scope must share one ``camera_serial`` or have serials of one
-    declared camera set (``MediaScanSource.camera_sets``), and stores of one
-    camera join the sequence as clips.
+    ``camera`` is the camera of the scope's media. ``None``, the default, states
+    none, and ``""`` states that the media has none.
+
+    - ``None`` gives a plain video camera ``""``, also one that had another. It
+      leaves an imgstore to the rule of a scan. A store without a sync uuid keeps
+      the camera that the index has. A new one has ``""`` while it is the only
+      camera of its entry, and its ``camera_serial`` beside other media or in a
+      declared camera set (``MediaScanSource.camera_sets``). A store with a sync
+      uuid has its ``camera_serial``.
+    - A value replaces the ``camera_serial`` or the indexed camera of a store, and
+      is the camera of a plain video. The other stores of the same serial in the
+      entry take it too, unless the write gives them a camera. A value that the
+      index has already leaves them a camera of their own. A store does not share a
+      camera with media of another serial or of none. It then has its
+      ``camera_serial``, and stderr says so.
+
+    The ``camera_serial`` cell records the serial of the store's metadata in either
+    case. Media that joins a store of camera ``""`` later gives the store its
+    ``camera_serial`` as its camera, also where a scope stated ``""``.
+
+    Outputs that name the camera of a store can keep it.
+    :meth:`~mosaic.core.dataset.Dataset.write_media_index` then refuses a value that
+    would change it. Under ``None`` the store keeps its camera, and stderr reports it.
+    A file that would become a clip of a store kept in this way is refused. A
+    division takes no camera from its scope.
+
+    Unsynchronized stores under one scope must share one ``camera_serial`` or have
+    serials of one declared camera set, and stores of one camera join the sequence
+    as clips.
 
     ``division`` divides the one imgstore that ``directory`` is into sequences
     of whole chunks. ``sequence`` is then ``""``, and ``group`` is the
@@ -309,7 +331,7 @@ class MediaIndexScope:
     sequence: str
     order_by_name: Mapping[str, int] = field(default_factory=_empty_order)
     facts_by_name: Mapping[str, MediaFacts] = field(default_factory=_empty_facts)
-    camera: str = ""
+    camera: str | None = None
     division: MediaDivision | None = None
 
     def __post_init__(self) -> None:

@@ -89,7 +89,9 @@ from .media.scan_arrangement import (
     ListedOutputs,
     MediaArrangement,
     MediaNote,
+    SharedCamera,
     arrange_media,
+    arrange_scopes,
 )
 from .media.store_division import (
     DIVISION_ASSIGNMENT_SOURCE,
@@ -2465,13 +2467,15 @@ class _MediaMerge:
         rows: The merged rows, in file order.
         frame: The rows as a frame.
         undivided: Each recording whose stores the write indexes whole, with why.
-        notes: The rows that a scan left as they were, left out or named.
+        notes: The rows that the write left as they were, left out or named.
+        shared: The stores that could not have the camera of other media.
     """
 
     rows: list[dict[str, object]]
     frame: pd.DataFrame
     undivided: list[tuple[str, str]]
     notes: tuple[MediaNote, ...] = ()
+    shared: tuple[SharedCamera, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -9472,6 +9476,43 @@ class Dataset:
                     raise ValueError(message)
         return list(listed)
 
+    def _refuse_unusable_cameras(
+        self,
+        scopes: Sequence[MediaIndexScope],
+        committed: Sequence[Mapping[str, object]],
+        *,
+        exts: set[str],
+        recursive: bool,
+    ) -> None:
+        """Refuse a scope whose camera no op could name, before anything is probed.
+
+        A camera that every file of the scope has in the index already is left, so a
+        reorder of an index that holds one goes through. A division takes no camera.
+
+        Raises:
+            ValueError: If the camera is not usable as one path component.
+        """
+        for scope in scopes:
+            if scope.camera is None or scope.division is not None:
+                continue
+            try:
+                _ = validate_entry_name(scope.camera, "camera")
+            except ValueError:
+                files = [user_path(given) for given in scope.files]
+                if scope.directory is not None:
+                    walk = self._walk_media(
+                        [user_path(scope.directory)], exts, recursive
+                    )
+                    files = [path for path, _ in walk.candidates]
+                    files.extend(walk.imgstore_dirs)
+                indexed = {
+                    self._media_file_path(read_link_cell(row, "abs_path"))
+                    for row in committed
+                    if read_link_cell(row, "camera") == scope.camera
+                }
+                if any(path.resolve() not in indexed for path in files):
+                    raise
+
     def _media_file_path(self, stored: str) -> Path:
         """The resolved file that a media row's stored ``abs_path`` names."""
         return self.resolve_path(stored).resolve()
@@ -9542,6 +9583,13 @@ class Dataset:
         :class:`MediaIndexDisagreement`s -- files whose stored uuid differed from
         the injected one, reported not raised.
 
+        A plain video has the camera of its scope, ``""`` where the scope states
+        none. The camera of an imgstore is chosen over every row of its entry, by
+        the rule of a scan and by the cameras that the scopes state
+        (:class:`MediaIndexScope`). The outputs that name a camera which the write
+        would change are listed once, before the index lock. What the write named or
+        left without a camera is printed.
+
         Unsynchronized imgstores under one scope join its sequence as clips when
         they share a ``camera_serial``. A scope holding unsynchronized stores of
         two or more distinct serials is refused before anything is written,
@@ -9569,14 +9617,27 @@ class Dataset:
         Raises:
             ValueError: If a listed file does not exist or is a directory other
                 than an imgstore, if two scopes take one listed file, if two
-                files of one scope's list share a basename, or if a scope's
-                ``directory`` is a file. Nothing is probed or written.
+                files of one scope's list share a basename, if a scope's
+                ``directory`` is a file, or if a scope's ``camera`` holds a ``/``,
+                a backslash or a NUL and a file of it does not have that camera
+                already. Nothing is probed or written.
             StoreGroupingError: If a scope holds unsynchronized imgstores of
                 distinct non-empty ``camera_serial`` values that no declared
-                camera set joins.
+                camera set joins. If a file would become a clip of a store that
+                outputs keep at the same camera, such as a file without a camera
+                beside a store of camera ``""`` with a frame run. If an explicit
+                camera would change a store that outputs keep, which the message
+                lists. If the index changed during the write so that outputs were
+                not listed. Nothing is written.
             DivisionRefused: If a division scope's store cannot be divided, each
                 refusal with its ``reason``. Nothing is written.
         """
+        from .media.camera_findings import (
+            media_findings,
+            refuse_scopes,
+            shared_camera_message,
+        )
+
         media_root = self.get_root(self.resolve_media_root())
         index_path = media_root / index_filename
         exts = {e.lower() if e.startswith(".") else f".{e.lower()}" for e in extensions}
@@ -9598,6 +9659,9 @@ class Dataset:
         # a healthy system. The authoritative read -- the rows to preserve and
         # the prior order they carry -- happens again inside the lock below.
         existing = _read_media_index(index_path)
+        self._refuse_unusable_cameras(
+            scope_list, existing, exts=exts, recursive=recursive
+        )
 
         # The prior row for each scoped file, and -- when its file has not moved
         # -- the measurement that row already holds. Built in one pass, on one
@@ -9649,6 +9713,8 @@ class Dataset:
         )
         fresh: list[dict[str, object]] = []
         session_positions: dict[tuple[str, str, str], int] = {}
+        # The camera that the scope of each row states.
+        scope_cameras: dict[MediaRowKey, str | None] = {}
         # Arranged names that no file of their own scope has.
         unmatched_positions: dict[tuple[str, str, str], int] = {}
         for scope in scope_list:
@@ -9667,10 +9733,6 @@ class Dataset:
             )
             self._refuse_unsynced_cameras(scope, entries)
             for entry in entries:
-                # A probed imgstore supplies its own camera_serial/sync_uuid from
-                # store metadata (read once in _probe_dir_rows); scope.camera is
-                # only an override for a plain video the caller tags with a camera.
-                #
                 # The same inequality means two different things, and only
                 # `entry.origin` tells them apart. Against an INJECTED
                 # measurement it is a caller describing a different file than the
@@ -9713,23 +9775,25 @@ class Dataset:
                                     ),
                                 )
                             )
-                fresh.append(
-                    build_media_index_row(
-                        path=entry.path,
-                        stat=entry.stat,
-                        to_store_path=self.relative_to_root,
-                        group=scope.group,
-                        sequence=scope.sequence,
-                        group_safe=group_safe,
-                        sequence_safe=sequence_safe,
-                        camera=entry.camera_serial or scope.camera,
-                        sync_uuid=entry.sync_uuid,
-                        camera_serial=entry.camera_serial,
-                        probe=entry.probe,
-                        media_type=entry.media_type,
-                        assignment_source="assigned",
-                    )
+                built = build_media_index_row(
+                    path=entry.path,
+                    stat=entry.stat,
+                    to_store_path=self.relative_to_root,
+                    group=scope.group,
+                    sequence=scope.sequence,
+                    group_safe=group_safe,
+                    sequence_safe=sequence_safe,
+                    # The merge chooses the camera of a store.
+                    camera=scope.camera or "",
+                    sync_uuid=entry.sync_uuid,
+                    camera_serial=entry.camera_serial,
+                    probe=entry.probe,
+                    media_type=entry.media_type,
+                    assignment_source="assigned",
                 )
+                fresh.append(built)
+                # The first of two scopes over one file is the one that is written.
+                _ = scope_cameras.setdefault(media_row_key(built), scope.camera)
                 # Through the stored form, so the key is the one the row's
                 # abs_path gives at densification.
                 path = self._media_file_path(self.relative_to_root(entry.path))
@@ -9782,19 +9846,37 @@ class Dataset:
             if scope.division is None
         } | entries_of_rows(divided.rows)
 
+        camera_sets = self._camera_sets()
+
+        def arrange(
+            committed: Sequence[Mapping[str, object]], listed: ListedOutputs
+        ) -> MediaArrangement:
+            return arrange_scopes(
+                [*scanned, *divided.rows],
+                [
+                    dict(row)
+                    for row in committed
+                    if not self._row_claimed(row, claim)
+                    and not self._row_on_paths(row, divided.paths)
+                ],
+                committed,
+                scope_cameras,
+                camera_sets=camera_sets,
+                listed=listed,
+                stored_key=self._stored_row_key,
+            )
+
+        listed_outputs = self._listed_outputs(
+            lambda listed: arrange(_read_media_index(index_path), listed)
+        )
+
         def merge(base: pd.DataFrame) -> IndexBuild[_MediaMerge]:
             committed = index_records(base)
             prior_order = build_prior_order(committed, resolve=self._media_file_path)
-            preserved = [
-                row
-                for row in committed
-                if not self._row_claimed(row, claim)
-                and not self._row_on_paths(row, divided.paths)
-            ]
-            # The steps below edit rows in place, so each call starts from copies.
-            fresh = [dict(row) for row in scanned]
-            divisions = [dict(row) for row in divided.rows]
-            fresh.extend(divisions)
+            arranged = arrange(committed, listed_outputs)
+            refuse_scopes(arranged, self.resolve_path)
+            # Both are copies, which the steps below edit in place.
+            fresh, preserved = arranged.fresh, arranged.preserved
             # A scale is user knowledge of a file's pixels, which no assignment
             # or division measures again.
             self._keep_calibration(fresh, committed)
@@ -9829,8 +9911,7 @@ class Dataset:
             # write. That cleanup was doing damage; offering it deliberately is a
             # repair command, not a byproduct of an upload.
             self._carry_forward_derivative_links(fresh, committed)
-            merged: list[dict[str, object]] = [dict(row) for row in preserved]
-            merged.extend(fresh)
+            merged: list[dict[str, object]] = [*preserved, *fresh]
             in_scope = [
                 row
                 for row in merged
@@ -9845,7 +9926,14 @@ class Dataset:
             )
             frame = frame_from_rows(merged)
             return IndexBuild(
-                media_index_frame(frame), _MediaMerge(merged, frame, undivided)
+                media_index_frame(frame),
+                _MediaMerge(
+                    merged,
+                    frame,
+                    undivided,
+                    tuple(arranged.notes),
+                    tuple(arranged.shared),
+                ),
             )
 
         written_media = self._write_media_rows(index_path, merge, divided)
@@ -9853,6 +9941,14 @@ class Dataset:
         self._label_divided_recordings(divided)
         _report_redivisions(written_media.undivided)
         self._write_media_compositions(merged)
+        for shared in written_media.shared:
+            path = str(self.resolve_path(shared.stored))
+            print(
+                f"[write_media_index] {shared_camera_message(shared, path)}",
+                file=sys.stderr,
+            )
+        for finding in media_findings(written_media.notes, {}, self.resolve_path):
+            print(f"[write_media_index] {finding.message}", file=sys.stderr)
         for moved in drift:
             print(
                 f"[write_media_index] drift: {moved.stored_path} "

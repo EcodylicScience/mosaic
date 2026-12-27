@@ -1,9 +1,12 @@
-"""What a scan says about the stores that it kept, left out or named.
+"""What a scan or a media scope says about the stores that it kept, left out or named.
 
 :func:`media_findings` turns the notes of an arrangement
 (:mod:`~mosaic.core.media.scan_arrangement`) into one finding per source and problem,
 with a count and a sample of the paths. A message describes the first of its rows.
 The advice of ``camera_named`` covers the tracks of every row that was named.
+:func:`refuse_scopes` raises for what stops the write of a scope, and
+:func:`shared_camera_message` names a store that could not have the camera of other
+media.
 """
 
 from __future__ import annotations
@@ -12,17 +15,18 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
+from mosaic.core.pipeline.media_index import StoreGroupingError
 from mosaic.core.pipeline.run_commands import MANIFEST_PLACEHOLDER, camera_run_clause
 from mosaic.core.pipeline.tracking_roots import reads_media
 from mosaic.core.scan_findings import MISSED_SAMPLE, ScanFinding
 
 from .camera_sets import CameraOutputs
-from .scan_arrangement import UNLISTED, MediaNote
+from .scan_arrangement import UNLISTED, MediaArrangement, MediaNote, SharedCamera
 
 if TYPE_CHECKING:
     from mosaic.core.entry import Entry
 
-__all__ = ["media_findings"]
+__all__ = ["media_findings", "refuse_scopes", "shared_camera_message"]
 
 _GUIDE: Final = (
     '"Tracks of several cameras that name none" in '
@@ -38,18 +42,20 @@ def media_findings(
 ) -> list[ScanFinding]:
     """Return one finding per source and problem of *notes*, in their order.
 
+    Stores that got their camera in different ways are told apart.
+
     Args:
-        notes: What the arrangement of a scan noted.
+        notes: What the arrangement of a scan or of media scopes noted.
         sources: The id of the source that found each file, by stored path. A file
             that is not in it belongs to a scan of no declared source.
         resolve: The path that a stored path names.
     """
-    grouped: dict[tuple[str, str], list[MediaNote]] = {}
+    grouped: dict[tuple[str, str, str], list[MediaNote]] = {}
     for note in notes:
         source = sources.get(note.reporter, "")
-        grouped.setdefault((source, note.problem), []).append(note)
+        grouped.setdefault((source, note.problem, note.named_by), []).append(note)
     found: list[ScanFinding] = []
-    for (source, _), group in grouped.items():
+    for (source, _, _), group in grouped.items():
         paths = [str(resolve(note.stored)) for note in group]
         found.append(
             ScanFinding(
@@ -62,6 +68,76 @@ def media_findings(
             )
         )
     return found
+
+
+def refuse_scopes(arranged: MediaArrangement, resolve: Callable[[str], Path]) -> None:
+    """Raise for the first row that stops the write of media scopes.
+
+    Args:
+        arranged: The arrangement of the write.
+        resolve: The path that a stored path names.
+
+    Raises:
+        StoreGroupingError: If a file would become a clip of a store that outputs
+            keep at its camera, if an explicit camera would change a store that
+            outputs keep, or if outputs were needed that were not listed.
+    """
+    if arranged.unlisted_cameras:
+        entries = sorted({(c.group, c.sequence) for c in arranged.unlisted_cameras})
+        message = (
+            f"the index changed while the media of {_listed(_entries(entries))} was "
+            "written, so the outputs that name its cameras were not listed. Nothing "
+            "was written. Write the scopes again"
+        )
+        raise StoreGroupingError(message)
+    for note in arranged.refused:
+        path = str(resolve(note.stored))
+        raise StoreGroupingError(f"{_refusal(note, path)}. Nothing was written")
+
+
+def shared_camera_message(shared: SharedCamera, path: str) -> str:
+    """Say that a store has its serial, because other media has the other camera.
+
+    Args:
+        shared: The store and the camera.
+        path: The store's path.
+    """
+    return (
+        f"{path} has its serial {shared.serial!r} as its camera in "
+        f"{_entry(shared.entry)}, because other media there has camera "
+        f"{shared.camera!r}, and a store does not share a camera with other media"
+    )
+
+
+def _refusal(note: MediaNote, path: str) -> str:
+    """Why *note* stops the write of a scope, and what lets it pass."""
+    entry = _entry(note.entry)
+    held = _held_by(note, "write the scopes again")
+    if note.problem == "file_left_out":
+        has, kept = (
+            (f"has camera {note.camera!r}", "at it")
+            if note.camera
+            else ("names no camera", "without a camera too")
+        )
+        return (
+            f"{path} {has}, and the store of {entry} is kept {kept}, so the two would "
+            "be clips of one camera. Give the file a camera of its own with a "
+            f"MediaIndexScope. {held}"
+        )
+    subject = f"{path} has camera {note.camera!r} in {entry}, and "
+    if note.shared is None:
+        change = f"would change it to {note.wanted!r}"
+    else:
+        change = (
+            f"asks for camera {note.shared!r}, which other media there has, so the "
+            f"store would take its serial {note.wanted!r}"
+        )
+    if note.named_by == "scope":
+        return f"{subject}its scope {change}. {held}"
+    return (
+        f"{subject}the scope of another part of its serial {change}. A scope without a "
+        f"camera adds the part as the next clip of camera {note.camera!r}. {held}"
+    )
 
 
 def _message(notes: Sequence[MediaNote], paths: Sequence[str]) -> str:
@@ -91,12 +167,15 @@ def _kept_with_outputs(note: MediaNote, count: int, path: str) -> str:
     entry = _entry(note.entry)
     subject = f"{count} store(s) were not derived again. {path} stays in {entry}"
     if note.target is None:
+        write, again = (
+            ("write", "index it again") if note.assigned else ("scan", "scan again")
+        )
         subject += (
-            f" at camera {note.camera!r}, where the scan would give {note.wanted!r}"
+            f" at camera {note.camera!r}, where the {write} would give {note.wanted!r}"
         )
         if note.outputs is None:
             return f"{subject}: {UNLISTED}. {_SCAN_AGAIN}"
-        return f"{subject}. {_held_by(note)}"
+        return f"{subject}. {_held_by(note, again)}"
     target = _entry(note.target)
     if note.unlisted:
         return (
@@ -177,9 +256,17 @@ def _camera_unnamed(note: MediaNote, count: int, path: str) -> str:
 
 def _camera_named(notes: Sequence[MediaNote], path: str) -> str:
     first = notes[0]
+    if first.named_by == "part":
+        why = "the camera that a scope gives another part of their serial"
+    elif first.named_by == "scope":
+        why = "the camera of their scope"
+    else:
+        why = (
+            "their serial, because their entry has other media or a camera set "
+            "declares their serial"
+        )
     subject = (
-        f"{len(notes)} store(s) that had no camera took their serial, because their "
-        f"entry has other media or a camera set declares their serial: {path} is "
+        f"{len(notes)} store(s) that had no camera took {why}: {path} is "
         f"camera {first.camera!r} of {_entry(first.entry)}"
     )
     steps = _track_steps([note.outputs for note in notes if note.outputs is not None])
@@ -238,8 +325,11 @@ def _track_steps(outputs: Sequence[CameraOutputs]) -> list[str]:
     return steps
 
 
-def _held_by(note: MediaNote) -> str:
-    """Which outputs keep the camera that a store has, and what releases it."""
+def _held_by(note: MediaNote, again: str) -> str:
+    """Which outputs keep the camera that a store has, and what releases it.
+
+    *again* is what the user does once it is released.
+    """
     outputs = note.outputs
     assert outputs is not None
     labels = _holding(outputs, note.camera)
@@ -253,13 +343,12 @@ def _held_by(note: MediaNote) -> str:
             else ", or index the other cameras of the recording,"
         )
         parts.append(
-            f"These outputs {which}: {_listed(labels)}. Remove them{other} and scan "
-            "again"
+            f"These outputs {which}: {_listed(labels)}. Remove them{other} and {again}"
         )
     if outputs.layout:
         parts.append(
             f"An arena layout is declared for camera {note.camera!r} and none is found "
-            f"for {note.wanted!r}. Declare it for camera {note.wanted!r} and scan again"
+            f"for {note.wanted!r}. Declare it for camera {note.wanted!r} and {again}"
         )
     return ". ".join(parts)
 
@@ -281,6 +370,10 @@ def _names(names: Iterable[str]) -> list[str]:
 
 def _listed(names: Sequence[str]) -> str:
     return ", ".join(names)
+
+
+def _entries(entries: Iterable[Entry]) -> list[str]:
+    return [_entry(entry) for entry in entries]
 
 
 def _entry(entry: Entry) -> str:

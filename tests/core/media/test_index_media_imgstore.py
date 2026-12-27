@@ -648,7 +648,7 @@ def test_write_media_index_joins_one_camera_stores_as_clips(
 
     rows = _store_rows(result.index_path).sort_values("name")
     assert set(rows["sequence"]) == {"rec"}
-    assert set(rows["camera"]) == {"C1"}
+    assert set(rows["camera"]) == {""}
     assert list(rows["video_order"]) == ["0", "1"]
 
 

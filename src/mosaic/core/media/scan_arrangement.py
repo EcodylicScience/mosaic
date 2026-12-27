@@ -1,22 +1,24 @@
-"""The entry and the camera of the media rows that a scan writes.
+"""The entry and the camera of the media rows that a scan or a media scope writes.
 
 A scan derives each row again from its file. :func:`arrange_media` then decides, over
 every row of the entries that the scan writes, which rows keep what the index has.
 An ordinary scan moves no image store to another entry because a camera set was
 declared or removed, and keeps its camera unless other media joins it. A scan with
 ``reassign=True`` applies the rule again, except where outputs would be left behind.
+:func:`arrange_scopes` decides the cameras of the rows that a caller assigned, by the
+same rule. It leaves out no file, and says which rows stop the write instead.
 
-The function changes none of the rows it is given, and it reads no output itself. It
-reports which outputs it needs, so that a caller can list them before it takes the
-index lock and call again.
+Neither changes the rows it is given or reads an output itself. Each reports which
+outputs it needs, so that a caller can list them before it takes the index lock and
+call again.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 from .camera_sets import (
     CameraChange,
@@ -26,6 +28,7 @@ from .camera_sets import (
     NamedEntry,
     PlacedCameras,
     StoreNames,
+    camera_set_of,
     place_cameras,
     store_entry,
 )
@@ -47,6 +50,10 @@ if TYPE_CHECKING:
 type MediaRow = dict[str, object]
 type StoredKey = Callable[[Mapping[str, object]], MediaRowKey | None]
 """The key of a row with its path resolved, ``None`` for a row without a path."""
+
+
+type NamedBy = Literal["rule", "scope", "part"]
+"""What gives a store its camera: the rule, its own scope or that of another part."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -77,7 +84,7 @@ class ListedOutputs:
 
 @dataclass(frozen=True, slots=True)
 class MediaNote:
-    """One row that a scan left as it was, left out, or named.
+    """One row that a write left as it was, left out, named or could not change.
 
     Attributes:
         problem: What happened.
@@ -94,6 +101,9 @@ class MediaNote:
         assigned: Whether a caller assigned the row.
         stays: The entry and the camera at which a left-out file is kept, ``None``
             for a file that the index does not have.
+        named_by: What gives the row the camera that it has or would have.
+        shared: The camera that the row was to have and other media has, so that
+            ``wanted`` is its serial, or ``None``.
     """
 
     problem: ScanProblem
@@ -108,17 +118,39 @@ class MediaNote:
     unlisted: bool = False
     assigned: bool = False
     stays: tuple[Entry, str] | None = None
+    named_by: NamedBy = "rule"
+    shared: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class SharedCamera:
+    """A store that has its serial because other media of its entry has a camera.
+
+    Attributes:
+        stored: The store's stored path.
+        entry: The entry.
+        camera: The camera that the other media has.
+        serial: The store's serial.
+    """
+
+    stored: str
+    entry: Entry
+    camera: str
+    serial: str
 
 
 @dataclass(slots=True)
 class MediaArrangement:
-    """The rows of a scan with their entries and cameras decided.
+    """The rows of a write with their entries and cameras decided.
 
     Attributes:
-        fresh: The scanned rows to write.
-        preserved: The rows of the index that the scan does not replace.
+        fresh: The scanned or assigned rows to write.
+        preserved: The rows of the index that the write does not replace.
         entries: Each entry in which a row was changed.
-        notes: What the scan reports.
+        notes: What the write reports.
+        refused: What stops the write of a scope: a file that would become a clip of
+            a store that outputs keep, or an explicit camera that outputs stop.
+        shared: The stores that could not have the camera of other media.
         unlisted_entries: The entries whose outputs were needed and not listed.
         unlisted_cameras: The changes whose outputs were needed and not listed.
     """
@@ -127,8 +159,23 @@ class MediaArrangement:
     preserved: list[MediaRow]
     entries: set[Entry] = field(default_factory=set)
     notes: list[MediaNote] = field(default_factory=list)
+    refused: list[MediaNote] = field(default_factory=list)
+    shared: list[SharedCamera] = field(default_factory=list)
     unlisted_entries: set[Entry] = field(default_factory=set)
     unlisted_cameras: set[CameraChange] = field(default_factory=set)
+
+
+@dataclass(frozen=True, slots=True)
+class _Scope:
+    """What the scope of an assigned row says of it.
+
+    Attributes:
+        camera: The scope's camera, or ``None`` where it states none.
+        in_set: Whether a declared set holds the store's serial.
+    """
+
+    camera: str | None
+    in_set: bool
 
 
 @dataclass(slots=True)
@@ -144,6 +191,7 @@ class _Row:
         hold: What keeps the row in its entry.
         target: The entry that the row would have without the hold.
         out: Whether the row is not written.
+        scope: What the scope that assigns the row says, ``None`` in a scan.
     """
 
     cells: MediaRow
@@ -154,6 +202,7 @@ class _Row:
     hold: EntryHold | None = None
     target: Entry | None = None
     out: bool = False
+    scope: _Scope | None = None
 
     @property
     def assigned(self) -> bool:
@@ -219,6 +268,56 @@ def arrange_media(
     return result
 
 
+def arrange_scopes(
+    fresh: Sequence[MediaRow],
+    preserved: Sequence[MediaRow],
+    committed: Sequence[Mapping[str, object]],
+    cameras: Mapping[MediaRowKey, str | None],
+    *,
+    camera_sets: Sequence[frozenset[str]],
+    listed: ListedOutputs,
+    stored_key: StoredKey,
+) -> MediaArrangement:
+    """Decide the camera of every row of the entries that media scopes write.
+
+    Args:
+        fresh: The assigned rows, a plain video with the camera that its scope gives.
+        preserved: The rows of the index that the write does not replace.
+        committed: Every row of the index.
+        cameras: The camera that the scope of each row states, by the row's key, and
+            ``None`` for a scope that states none. A division is not in it.
+        camera_sets: The declared camera sets of the dataset.
+        listed: The outputs listed so far.
+        stored_key: The key of a row with its path resolved.
+
+    Returns:
+        Copies of the rows to write, with what was changed, what to report and what
+        stops the write.
+    """
+    if not any(is_store_row(row) for row in (*fresh, *preserved)):
+        return MediaArrangement(
+            [dict(row) for row in fresh], [dict(row) for row in preserved]
+        )
+    index = _Committed(committed, stored_key)
+    placing = _Pass(fresh, preserved, index, {}, reassign=False, listed=listed)
+    for row in placing.rows:
+        key = media_row_key(row.cells)
+        if row.fresh and key in cameras:
+            sync_uuid = read_link_cell(row.cells, "sync_uuid")
+            in_set = bool(camera_set_of(row.serial, sync_uuid, camera_sets))
+            row.scope = _Scope(cameras[key], in_set)
+    done = placing.place()
+    return MediaArrangement(
+        fresh=[row.cells for row in done.rows if row.fresh],
+        preserved=[row.cells for row in done.rows if not row.fresh],
+        entries=done.changed,
+        notes=done.notes(),
+        refused=done.refused(),
+        shared=done.shared(),
+        unlisted_cameras=done.unlisted_cameras,
+    )
+
+
 class _Committed:
     """The committed rows, looked up as the row of a scanned file."""
 
@@ -275,7 +374,7 @@ class _LeftOut:
 
 
 class _Pass:
-    """One arrangement of the rows of a scan.
+    """One arrangement of the rows of a scan, or of the scopes of a write.
 
     ``listed`` is ``None`` for an arrangement that no output holds.
     """
@@ -310,21 +409,19 @@ class _Pass:
             if row.derives:
                 self._choose_entry(row)
         while True:
-            self._placed = [
-                (entry, rows, place_cameras(self._media(rows), self._outputs(entry)))
-                for entry, rows in self._by_entry().items()
-            ]
+            self._choose_cameras()
             # A left-out file that the index has goes back to its own entry, which
             # changes the media there. That can name the store of the entry, and
             # another file left out of it can then join.
             if not self._leave_out() and not self._let_back_in():
                 break
-        for entry, rows, placed in self._placed:
-            for row, camera in zip(rows, placed.cameras, strict=True):
-                if _camera(row.cells) == camera:
-                    continue
-                row.cells["camera"] = camera
-                self.changed.add(entry)
+        self._write_cameras()
+        return self
+
+    def place(self) -> _Pass:
+        """Choose the cameras alone, leaving out no file."""
+        self._choose_cameras()
+        self._write_cameras()
         return self
 
     # --- entries -----------------------------------------------------------------
@@ -372,8 +469,22 @@ class _Pass:
 
     # --- cameras -----------------------------------------------------------------
 
+    def _choose_cameras(self) -> None:
+        self._placed = [
+            (entry, rows, place_cameras(self._media(rows), self._outputs(entry)))
+            for entry, rows in self._by_entry().items()
+        ]
+
+    def _write_cameras(self) -> None:
+        for entry, rows, placed in self._placed:
+            for row, camera in zip(rows, placed.cameras, strict=True):
+                if _camera(row.cells) == camera:
+                    continue
+                row.cells["camera"] = camera
+                self.changed.add(entry)
+
     def _by_entry(self) -> dict[Entry, list[_Row]]:
-        """The rows of each entry that the scan writes and that holds a store."""
+        """The rows of each entry that is written and that holds a store."""
         written = {
             media_row_entry(row.cells) for row in self.rows if row.fresh and not row.out
         }
@@ -404,6 +515,17 @@ class _Pass:
             media_row_entry(prior) == media_row_entry(row.cells)
         )
         indexed = before if same else None
+        if row.scope is not None and is_store_row(row.cells):
+            # A sync uuid says that the store is one camera of several, so its camera
+            # is derived again, as a scan derives it.
+            synced = bool(read_link_cell(row.cells, "sync_uuid"))
+            return EntryMedia(
+                row.serial,
+                camera=None if synced else before,
+                indexed=indexed,
+                grouped=synced or row.scope.in_set,
+                explicit=row.scope.camera,
+            )
         if row.derives and not row.fixed:
             assert row.names is not None
             return EntryMedia(
@@ -455,21 +577,8 @@ class _Pass:
                 if not row.fresh or id(row) in self._left_out:
                     continue
                 found = True
-                outputs = self._camera_outputs(entry, old, new)
                 prior = row.prior
-                note = MediaNote(
-                    "file_left_out",
-                    _stored(row),
-                    _stored(row),
-                    entry,
-                    camera=old,
-                    wanted=new,
-                    outputs=outputs,
-                    unlisted=outputs is None,
-                    stays=None
-                    if prior is None
-                    else (media_row_entry(prior), _camera(prior)),
-                )
+                note = self._left_out_note(row, entry, old, new)
                 self._left_out[id(row)] = _LeftOut(
                     row, dict(row.cells), row.fixed, note
                 )
@@ -479,6 +588,22 @@ class _Pass:
                     self._restore(row, prior, MEDIA_IDENTITY_COLUMNS)
                     row.fixed = True
         return found
+
+    def _left_out_note(self, row: _Row, entry: Entry, old: str, new: str) -> MediaNote:
+        """The file of *row* cannot join the store that is kept at the camera *old*."""
+        outputs = self._camera_outputs(entry, old, new)
+        prior = row.prior
+        return MediaNote(
+            "file_left_out",
+            _stored(row),
+            _stored(row),
+            entry,
+            camera=old,
+            wanted=new,
+            outputs=outputs,
+            unlisted=outputs is None,
+            stays=None if prior is None else (media_row_entry(prior), _camera(prior)),
+        )
 
     def _let_back_in(self) -> bool:
         """Derive a left-out file again when its entry has no unnamed store now.
@@ -505,7 +630,7 @@ class _Pass:
     # --- what to report ----------------------------------------------------------
 
     def notes(self) -> list[MediaNote]:
-        """What the scan did or left, apart from ``identity_kept``."""
+        """What the write did or left, apart from ``identity_kept``."""
         notes = [left.note for left in self._left_out.values()]
         for entry, rows, placed in self._placed:
             reporter = next(_stored(row) for row in rows if row.fresh)
@@ -537,8 +662,43 @@ class _Pass:
                     )
                     notes.append(note.unnamed(outputs))
                 elif camera and _camera_before(row, entry) == "":
-                    notes.append(note.named(self._camera_outputs(entry, "", camera)))
+                    outputs = self._camera_outputs(entry, "", camera)
+                    by = _named_by(row, given=index in placed.given)
+                    # What a scope states of its own store is told only for its tracks.
+                    if by != "scope" or (outputs and outputs.hold.tracks):
+                        notes.append(note.named(outputs, by))
         return notes
+
+    def refused(self) -> list[MediaNote]:
+        """What stops the write of a scope."""
+        found: list[MediaNote] = []
+        for entry, rows, placed in self._placed:
+            for index, wanted in placed.stopped.items():
+                row, camera = rows[index], placed.cameras[index]
+                note = _Noted(row, entry, camera, _stored(row)).held(
+                    wanted, self._camera_outputs(entry, camera, wanted)
+                )
+                found.append(
+                    replace(
+                        note,
+                        named_by=_named_by(row, given=True),
+                        shared=placed.shared.get(index),
+                    )
+                )
+            found.extend(
+                self._left_out_note(rows[index], entry, old, new)
+                for index, (old, new) in placed.left_out.items()
+            )
+        return found
+
+    def shared(self) -> list[SharedCamera]:
+        """The stores that have their serial because other media has their camera."""
+        return [
+            SharedCamera(_stored(rows[index]), entry, camera, rows[index].serial)
+            for entry, rows, placed in self._placed
+            for index, camera in placed.shared.items()
+            if index not in placed.held
+        ]
 
     def kept_beside(self, again: _Pass) -> list[MediaNote]:
         """The derived rows to which *again*, a reassigning pass, gives another place."""
@@ -615,6 +775,7 @@ class _Noted:
             wanted=wanted,
             outputs=outputs,
             unlisted=outputs is None,
+            assigned=self.row.assigned,
         )
 
     def unnamed(self, outputs: CameraOutputs | None) -> MediaNote:
@@ -630,7 +791,7 @@ class _Noted:
             assigned=self.row.assigned,
         )
 
-    def named(self, outputs: CameraOutputs | None) -> MediaNote:
+    def named(self, outputs: CameraOutputs | None, by: NamedBy) -> MediaNote:
         """The row took a camera."""
         return MediaNote(
             "camera_named",
@@ -639,6 +800,7 @@ class _Noted:
             self.entry,
             camera=self.camera,
             outputs=outputs,
+            named_by=by,
         )
 
 
@@ -646,6 +808,13 @@ UNLISTED = "the index changed while the scan ran, so their outputs were not list
 """Why the outputs of an entry that a write came to need under its lock are unknown."""
 
 _ENTRY_COLUMNS = ("group", "sequence", "group_safe", "sequence_safe")
+
+
+def _named_by(row: _Row, *, given: bool) -> NamedBy:
+    """What gives a row its camera, *given* saying whether an explicit one does."""
+    if not given:
+        return "rule"
+    return "part" if row.scope is None or row.scope.camera is None else "scope"
 
 
 def _camera(row: Mapping[str, object]) -> str:
