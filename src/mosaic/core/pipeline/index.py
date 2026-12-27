@@ -41,6 +41,7 @@ from mosaic.core.pipeline.series_layout import (
     run_reads_recording_series,
     series_sides,
 )
+from mosaic.core.pipeline.verified_view import index_present
 from mosaic.core.recording import RecordingKey
 from mosaic.core.scope import Scope
 
@@ -329,7 +330,7 @@ def _index_is_present(path: Path) -> bool:
     An attempt writes no file until its rows are committed, and a later step of the
     process reads the records it holds.
     """
-    return path.exists() or pending_count(path) > 0
+    return pending_count(path) > 0 or index_present(path)
 
 
 _FEATURE_ROW_KEYS: Final = ("run_id", "group", "sequence")
@@ -602,7 +603,7 @@ def readable_feature_storages(ds: Dataset) -> list[str]:
 def _latest_recorded_run_id(path: Path) -> str | None:
     """The most recent run of the index at *path*, or ``None`` when it records none."""
     index = feature_index(path)
-    if not index.path.exists():
+    if not index_present(index.path):
         return None
     runs = index.list_runs()
     return None if runs.empty else str(runs.iloc[0]["run_id"])

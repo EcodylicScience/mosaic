@@ -376,13 +376,6 @@ ALLOWED: Final[tuple[Group, ...]] = (
         ),
     ),
     Group(
-        "Tests the selections index file, never a tracks table.",
-        _in(
-            "tracking/frame_extraction/selection.py",
-            "SelectFramesOp.run: path.exists",
-        ),
-    ),
-    Group(
         "Judges a feature result, which is always a stored file.",
         _in(
             "core/pipeline/track_universe.py",
@@ -399,7 +392,6 @@ ALLOWED: Final[tuple[Group, ...]] = (
         (
             *_in("core/dataset.py", "Dataset._unlink_tracks_tables: stat"),
             *_in("core/pipeline/delete_set.py", "_apply: exists"),
-            *_in("core/pipeline/feature_run_removal.py", "_checked_run_root: exists"),
             *_in(
                 "core/pipeline/reconcile_features.py",
                 "FeatureReconciler._finish_move: exists",
@@ -419,9 +411,6 @@ ALLOWED: Final[tuple[Group, ...]] = (
             *_in(
                 "core/pipeline/tracks_index.py",
                 "_digest_or_blank: values_digest",
-                "backfill_frame_extents: exists",
-                "backfill_pair_frames: exists",
-                "backfill_table_digests: exists",
                 "backfill_table_digests: values_digest",
                 "count_keypoints: read_parquet_column_names",
                 "frame_extent: read_parquet_table_columns",
@@ -628,7 +617,6 @@ ALLOWED: Final[tuple[Group, ...]] = (
     Group(
         "The raw input of a converter, or the index that lists it.",
         (
-            *_in("core/dataset.py", "Dataset.convert_all_tracks: exists"),
             *_in("core/track_library/ultralytics_tracks.py", "_read_raw: read_parquet"),
             *_in("tracking/ops/convert.py", "ConvertPointsOp.plan_identity: exists"),
         ),

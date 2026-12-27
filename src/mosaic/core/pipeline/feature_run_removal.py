@@ -373,6 +373,7 @@ def _checked_run_root(ds: Dataset, storage: str, run_id: str) -> Path:
         RuntimeError: The directory or a row's file is outside.
     """
     from .index import feature_index, feature_index_path, feature_run_root
+    from .verified_view import index_present
 
     features = ds.get_root("features").resolve()
     for part in (storage, run_id):
@@ -395,7 +396,7 @@ def _checked_run_root(ds: Dataset, storage: str, run_id: str) -> Path:
             f"features root {features}, or it is reached through a symlink"
         )
     index_path = feature_index_path(ds, storage)
-    if not index_path.exists():
+    if not index_present(index_path):
         return run_root
     try:
         rows = feature_index(index_path).read(run_id=run_id)

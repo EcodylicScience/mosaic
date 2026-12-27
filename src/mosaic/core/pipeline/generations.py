@@ -23,7 +23,9 @@ the latest generation's result loses the link, observes again and builds again.
    A writer that loses the link removes its files, notes the number as seen, backs
    off and starts again, so ``build`` runs again over the newer base.
 4. **Sidecars.** Write the files the record names.
-5. **Publish.** Rename the temporary file over the index.
+5. **Publish.** Rename the temporary file over the index
+   (:func:`~mosaic.core.pipeline.publish_temp.move_into_place`, which a sidecar and
+   a repair use too).
 
 Steps 1 to 5 run under :func:`~mosaic.core.pipeline.index_lock.index_lock`, which
 the writer releases for every wait and every backoff.
@@ -46,6 +48,11 @@ reader waits, and refuses a file that stays regressed past the limit, naming
 ``mosaic runs commit --repair``. :func:`repair_generation`, the writer that verb
 runs, writes no generation of its own and repairs a regressed file only once the
 latest record's writer is not live either.
+
+A refused rename, or a writer killed during one, can leave the index absent or empty
+beside a temporary file that holds the latest record's bytes. A writer publishes
+that file at once, under the lock it holds, and needs no wait and no verb. It takes
+the file whose size and digest the record holds, whatever its name.
 
 A sidecar that a repair does not reproduce, such as a ``params.json`` edited by hand
 or written by an older release, stops every writer of the index. The commit that
@@ -99,6 +106,7 @@ from mosaic.runlog import (
 from .index_lock import index_lock, mount_description
 from .markers import ATOMIC_TEMP_PREFIX, ATOMIC_TEMP_SUFFIX
 from .process_liveness import attempt_liveness, last_process_liveness
+from .publish_temp import move_into_place
 from .row_families import (
     LeftOut,
     PendingFinish,
@@ -1457,8 +1465,10 @@ class _Fence[V](_Observer):
         on_adopted: Callable[[tuple[str, ...]], None] | None,
         *,
         regression_waits_writer: bool = False,
+        sleep: Callable[[float], None] = time.sleep,
     ) -> None:
         super().__init__(view, base_dir, index)
+        self.sleep = sleep
         self.regression_waits_writer = regression_waits_writer
         self.repaired = False
         self.build = build
@@ -1513,6 +1523,8 @@ class _Fence[V](_Observer):
     def _pass(self) -> Observation[_Look[V]]:
         accepting = self.on_foreign is not None
         seen = self.observe(check_sidecars=not accepting, clock=self.clock)
+        if self._restore_kept(seen):
+            return self._pass()
         if isinstance(seen, _Damaged):
             return self._damaged(seen)
         self.since = None
@@ -1556,6 +1568,63 @@ class _Fence[V](_Observer):
         if isinstance(made, Observation):
             return made
         return self._write(made, built)
+
+    def _restore_kept(self, seen: _Observed | _Behind | _Damaged) -> bool:
+        """Publish a kept temporary file over an index that is absent or empty.
+
+        A rename that a mount refused, or a writer killed during it, can remove the
+        index and leave the temporary file that holds the latest record's bytes
+        (:func:`~mosaic.core.pipeline.publish_temp.move_into_place`). The caller
+        holds the index lock. A file of the latest record's base is left to the
+        repair, because its writer may still be about to rename.
+
+        Returns:
+            Whether a file was published, which the caller looks at again.
+        """
+        if isinstance(seen, _Behind) and seen.readable:
+            record = self.read_record(seen.latest)
+        elif isinstance(seen, _Damaged) and seen.kind == "regressed":
+            record = seen.record
+        else:
+            return False
+        if seen.data or record is None or record.size == 0:
+            return False
+        kept = self._kept_temporary(record)
+        if kept is None:
+            return False
+        self._move_into_place(kept, self.index)
+        self.view.fsync_directory(self.index.parent)
+        _LOGGER.warning("restored %s from %s, which a writer kept", self.index, kept)
+        self.since = None
+        self.repaired = True
+        return True
+
+    def _kept_temporary(self, record: GenerationRecord) -> Path | None:
+        """The temporary file beside the index that holds the bytes of *record*."""
+        prefix = f"{ATOMIC_TEMP_PREFIX}{self.index.stem}-"
+        for name in self.view.list_directory(self.index.parent):
+            if not (name.startswith(prefix) and name.endswith(ATOMIC_TEMP_SUFFIX)):
+                continue
+            candidate = self.index.parent / name
+            try:
+                if self.view.stat(candidate).size != record.size:
+                    continue
+                data = self.view.read_bytes(candidate)
+            except FileNotFoundError:
+                continue
+            if content_digest(data) == record.digest:
+                return candidate
+        return None
+
+    def _move_into_place(self, temporary: Path, final: Path) -> None:
+        """:func:`~mosaic.core.pipeline.publish_temp.move_into_place` through the view."""
+        move_into_place(
+            temporary,
+            final,
+            rename=self.view.rename,
+            clock=self.clock,
+            sleep=self.sleep,
+        )
 
     def _announce(self, latest: int) -> None:
         """Tell the caller which generation the next call of ``build`` reads from."""
@@ -1940,13 +2009,16 @@ class _Fence[V](_Observer):
         )
         try:
             _write_synced(temporary, body)
-            self.view.rename(temporary, path)
         except FileNotFoundError:
             _remove(temporary)
             return False
         except BaseException:
             _remove(temporary)
             raise
+        try:
+            self._move_into_place(temporary, path)
+        except FileNotFoundError:
+            return False
         return True
 
     def _publish_index(self, data: bytes) -> None:
@@ -1957,10 +2029,10 @@ class _Fence[V](_Observer):
         )
         try:
             _write_synced(temporary, data)
-            self.view.rename(temporary, self.index)
         except BaseException:
             _remove(temporary)
             raise
+        self._move_into_place(temporary, self.index)
         self.view.fsync_directory(self.index.parent)
 
     def _record_zero(self, seen: _Observed) -> _Observed | Observation[_Look[V]]:
@@ -2131,8 +2203,12 @@ class _Fence[V](_Observer):
         """
         for name, body in sorted(linked.sidecars.items()):
             _ = self._write_sidecar(name, body)
-        if linked.index_temporary is not None:
-            self.view.rename(linked.index_temporary, self.index)
+        temporary = linked.index_temporary
+        if temporary is not None:
+            # The move owns the file from here, and ``_drop`` must not remove one
+            # that it keeps.
+            linked.index_temporary = None
+            self._move_into_place(temporary, self.index)
             self.view.fsync_directory(self.index.parent)
         _remove(linked.record_temporary)
         self.linked = None
@@ -2477,6 +2553,7 @@ def commit_generation[V](
         on_base,
         on_sidecars,
         on_adopted,
+        sleep=sleep,
     )
     return _settled(fence, view, clock, sleep)
 
@@ -2570,6 +2647,7 @@ def repair_generation(
         None,
         None,
         regression_waits_writer=True,
+        sleep=sleep,
     )
     _ = _settled(fence, view, clock, sleep)
     return fence.repaired

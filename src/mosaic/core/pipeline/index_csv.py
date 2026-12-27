@@ -39,6 +39,7 @@ from .rows_file import (
     row_cells,
     rows_frame,
 )
+from .verified_view import index_present
 
 if TYPE_CHECKING:
     from ..dataset import Dataset
@@ -362,7 +363,7 @@ class IndexCSV(Generic[RowT]):
         """
         overlaid = overlaid_index(self.path)
         if overlaid is None:
-            if not self.path.exists():
+            if not index_present(self.path):
                 raise FileNotFoundError(f"Index not found: {self.path}")
             df = self._read_frame()
         else:
@@ -534,7 +535,7 @@ class IndexCSV(Generic[RowT]):
             rewritten (unless *dry_run*) only when at least one row is dropped.
         """
         row_cls = self._assert_path_index()
-        if not self.path.exists():
+        if not index_present(self.path):
             return pd.DataFrame()
 
         # The decision runs as the write's ``build``, under the lock, not just the
@@ -678,7 +679,7 @@ class IndexCSV(Generic[RowT]):
         *record* is the change a tracked index records for the write, where one
         describes it.
         """
-        if not self.path.exists() and not attempt_mode_active():
+        if not attempt_mode_active() and not index_present(self.path):
             return self.family.empty_frame()
 
         def build(base: pd.DataFrame) -> IndexBuild[pd.DataFrame]:
@@ -745,7 +746,7 @@ class IndexCSV(Generic[RowT]):
         # Checked before the lock, which would otherwise create an empty index
         # for a run that recorded no rows. Attempt mode takes no lock and records
         # the change for a commit to apply over the rows the attempt appended.
-        if not self.path.exists() and not recording:
+        if not recording and not index_present(self.path):
             return
         finished_at = now_iso()
         recorded = named if recording else None
@@ -820,7 +821,7 @@ class IndexCSV(Generic[RowT]):
                 written.
         """
         self._assert_run_index()
-        if not self.path.exists() and not sidecars:
+        if not sidecars and not index_present(self.path):
             return 0
 
         # An append adopts the current columns. A restamp does so only to hold the
@@ -954,7 +955,7 @@ class IndexCSV(Generic[RowT]):
             ValueError: *apply* names a column the index lacks.
         """
         self._assert_run_index()
-        if not self.path.exists() and not attempt_mode_active():
+        if not attempt_mode_active() and not index_present(self.path):
             return 0
 
         def build(base: pd.DataFrame) -> IndexBuild[int]:

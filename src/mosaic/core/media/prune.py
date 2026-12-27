@@ -52,6 +52,7 @@ from pathlib import Path
 from typing import Literal
 
 import pandas as pd
+from mosaic.core.pipeline.verified_view import index_present
 from mosaic_media.transcode import Target
 
 from mosaic.core.media.facts_columns import (
@@ -636,7 +637,7 @@ def commit_prune(
     already gone.
     """
     backups: list[Path] = []
-    if edit_originals is not None and originals_index_path.exists():
+    if edit_originals is not None and index_present(originals_index_path):
         _, backup = write_media_index_backed_up(
             originals_index_path,
             lambda base: edited_originals(base, edit_originals),
@@ -647,7 +648,7 @@ def commit_prune(
         # the ordered uids of a sequence's members; a forward-link cell is not
         # one of its terms, so clearing one cannot move the digest. The repair
         # path if that is ever wrong is rebuild_sequence_index.
-    if judged and derivative_index_path.exists():
+    if judged and index_present(derivative_index_path):
         _, backup = write_media_index_backed_up(
             derivative_index_path, lambda base: _rows_without(base, judged)
         )

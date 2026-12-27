@@ -16,6 +16,7 @@ from mosaic.core.entry import Entry, make_entry_key
 from mosaic.core.pipeline.atomic_temps import atomic_temp_prefix
 from mosaic.core.pipeline.file_digest import file_digest
 from mosaic.core.pipeline.markers import ATOMIC_TEMP_SUFFIX
+from mosaic.core.pipeline.publish_temp import move_into_place
 from mosaic.core.pipeline.series_layout import SeriesLayout, SeriesMemberFiles
 from mosaic.core.pipeline.storage_names import text_digest
 from mosaic.core.spaces import TableSchema, TrackSpace
@@ -470,9 +471,18 @@ def atomic_write(
 
     ``write_fn`` receives a temp path in the same directory and must write the
     full contents there. On success the temp is ``os.replace``-d onto
-    *final_path* (an atomic same-filesystem rename); a concurrent reader never
-    sees a partial file, and a failed/interrupted write never clobbers a
-    pre-existing *final_path*. The temp is removed if anything raises. The temp
+    *final_path* (a same-filesystem rename), so a concurrent reader never sees a
+    partial file. A write that fails or is interrupted while the temp is filled
+    removes it and leaves *final_path* as it was.
+
+    The rename is :func:`~mosaic.core.pipeline.publish_temp.move_into_place`, which
+    retries an ``EACCES`` or ``EBUSY`` refusal for a bounded time. A Linux CIFS
+    client removes the target of a rename it retries after a refusal, so a failed
+    write can leave *final_path* absent or empty there. The temp then holds the
+    only copy of the new content: it is kept, and the error names it. In every
+    other failure the temp is removed and *final_path* keeps its content.
+
+    The temp
     name is a leading-dot, ``.tmp``-suffixed hidden file so an orphan left by a
     hard kill never matches ``*.parquet`` output filters. It names its writer, so
     that the next run of the run root removes an orphan and leaves the temp of a
@@ -492,6 +502,7 @@ def atomic_write(
     Raises:
         FileNotFoundError: When *create_parent* is ``False`` and the parent
             directory does not exist. Nothing is created.
+        OSError: The rename failed.
     """
     if create_parent:
         final_path.parent.mkdir(parents=True, exist_ok=True)
@@ -507,10 +518,10 @@ def atomic_write(
         write_fn(tmp_path)
         if on_staged is not None:
             on_staged(tmp_path)
-        os.replace(tmp_path, final_path)
     except BaseException:
         tmp_path.unlink(missing_ok=True)
         raise
+    move_into_place(tmp_path, final_path)
 
 
 def atomic_write_digested(

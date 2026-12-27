@@ -111,6 +111,7 @@ from .media.store_division import (
 from .media.store_rate import store_rate_mismatch
 from .media.timeline import summed_frame_count
 from .media.uniformity import UniformityVerdict, camera_uniformity
+from .pipeline.verified_view import index_present
 from .root_lookup import RootLookup
 from .schema import (
     TrackSchemaError,
@@ -1300,7 +1301,7 @@ def _rewrite_index_cells(
     changes nothing, and a dry run, take no lock, so they leave no sidecar beside
     an index they do not write. An absent index changes nothing.
     """
-    if not idx_path.exists():
+    if not index_present(idx_path):
         return 0
     changed = write_index_file(idx_path, build, dry_run=True)
     if changed == 0 or dry_run:
@@ -5468,7 +5469,7 @@ class Dataset:
         """Remove *kind*'s rows inside *claim*, or every row when *claim* is ``None``."""
         if series is not None:
             index_path = series_index_path(self, series)
-            if not index_path.exists():
+            if not index_present(index_path):
                 return 0
 
             def drop_revisions(base: pd.DataFrame) -> IndexBuild[int]:
@@ -7542,7 +7543,7 @@ class Dataset:
         """
         from .pipeline.inventory.cameras import undecided_variants
 
-        if not self.has_root("tracks") or not tracks_index_path(self).exists():
+        if not self.has_root("tracks") or not index_present(tracks_index_path(self)):
             return frozenset()
         try:
             return undecided_variants(self)
@@ -7797,7 +7798,9 @@ class Dataset:
 
         stale: set[str] = set()
         for index in iter_dataset_indexes(self, _INDEX_PATH_COLUMNS):
-            if reconcilable_index(index.root_key) is None or not index.path.exists():
+            if reconcilable_index(index.root_key) is None or not index_present(
+                index.path
+            ):
                 continue
             frame = self._read_index_frame_or_none(index.path)
             if frame is None:
@@ -10628,7 +10631,7 @@ class Dataset:
 
         factory = reconcilable_index(root_key)
         index_path = self.get_root(root_key) / "index.csv"
-        if factory is None or not index_path.exists():
+        if factory is None or not index_present(index_path):
             return set()
         try:
             frame = pd.read_csv(index_path)
@@ -10669,7 +10672,7 @@ class Dataset:
         for root_key, pairs in sorted(by_root.items()):
             factory = reconcilable_index(root_key)
             index_path = self.get_root(root_key) / "index.csv"
-            if factory is None or not index_path.exists():
+            if factory is None or not index_present(index_path):
                 continue
             index = factory(index_path)
             for run_id, entry in pairs:
@@ -11966,7 +11969,7 @@ class Dataset:
         """
         media_key = self.resolve_media_root()
         idx_path = self.get_root(media_key) / index_filename
-        if not idx_path.exists():
+        if not index_present(idx_path):
             raise FileNotFoundError(
                 f"{media_key}/{index_filename} not found; run index_media() first."
             )
@@ -12258,7 +12261,7 @@ class Dataset:
         derivative_df: pd.DataFrame | None = None
         if route_derivatives:
             derivative_idx = self.get_root("media") / index_filename
-            if derivative_idx.exists():
+            if index_present(derivative_idx):
                 derivative_df = load_media_index_frame(derivative_idx)
         return route_derivatives, derivative_df
 
@@ -14457,7 +14460,7 @@ class Dataset:
         one = pd.DataFrame([raw_row.to_dict()])
         filled, records = self._filled_raw_digests(one, params)
         raw_index = self.get_root("tracks_raw") / "index.csv"
-        if records and raw_index.exists():
+        if records and index_present(raw_index):
             _ = self._record_raw_digests(raw_index, records)
         return filled.iloc[0]
 
@@ -15088,7 +15091,7 @@ class Dataset:
         if refusal := camera_scope_refusal("convert-tracks", scope, "refuses"):
             raise ScopeRefused(refusal)
         raw_idx = self.get_root("tracks_raw") / "index.csv"
-        if not raw_idx.exists():
+        if not index_present(raw_idx):
             raise FileNotFoundError(
                 "tracks_raw/index.csv not found; run index_tracks_raw first."
             )
@@ -15910,7 +15913,7 @@ class Dataset:
         if not self.has_root("tracks_raw"):
             return None
         raw_idx = self.get_root("tracks_raw") / "index.csv"
-        if not raw_idx.exists():
+        if not index_present(raw_idx):
             return None
         try:
             return load_tracks_raw_index_frame(raw_idx)
@@ -16940,7 +16943,7 @@ class Dataset:
         # The source side is labels_raw, not tracks_raw: a label file is a label
         # source even when the same physical file is also a track source.
         raw_idx = self.get_root("labels_raw") / "index.csv"
-        if not raw_idx.exists():
+        if not index_present(raw_idx):
             raise FileNotFoundError(
                 "labels_raw/index.csv not found; run index_labels_raw first."
             )
@@ -18102,7 +18105,7 @@ class Dataset:
 
         # Fallback: find in raw index and convert
         raw_idx = self.get_root("tracks_raw") / "index.csv"
-        if not raw_idx.exists():
+        if not index_present(raw_idx):
             raise FileNotFoundError(
                 "tracks_raw/index.csv not found; run index_tracks_raw first."
             )

@@ -52,6 +52,7 @@ from mosaic.core.pipeline.tracks_index import (
     read_tracks_index,
     tracks_rows,
 )
+from mosaic.core.pipeline.verified_view import index_present
 
 if TYPE_CHECKING:
     import pandas as pd
@@ -298,7 +299,7 @@ def target_rows(ds: Dataset, index: MovableIndex, new_address: str) -> list[Targ
     file exists, which then belongs to a run. The other rows are those of a
     deleted run, which the move drops.
     """
-    if not index.path.exists():
+    if not index_present(index.path):
         return []
     found: list[TargetRow] = []
     for row in index_records(index.read()):

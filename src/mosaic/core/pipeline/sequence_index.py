@@ -73,6 +73,7 @@ from mosaic.core.pipeline.index_csv import IndexCSV, SchemaRowBase, family_index
 from mosaic.core.pipeline.row_families import register_row_family
 from mosaic.core.pipeline.media_index import media_raw_compositions
 from mosaic.core.pipeline.rows_file import frame_cells, rows_frame
+from mosaic.core.pipeline.verified_view import index_present
 
 if TYPE_CHECKING:
     from mosaic.core.dataset import Dataset
@@ -258,7 +259,7 @@ def read_sequence_index(ds: Dataset, root: SourceRoot) -> pd.DataFrame:
     This reader serves display and the ``if_changed`` comparison.
     """
     path = _root_or_none(ds, root)
-    if path is None or not path.exists():
+    if path is None or not index_present(path):
         return empty_sequence_frame()
     return adopt_sequence_columns(read_index_frame(path))
 
@@ -430,7 +431,7 @@ def read_sequence_labels(ds: Dataset) -> pd.DataFrame:
     token has to be the ordinary path rather than an error case.
     """
     path = sequence_label_path(ds)
-    if not path.exists():
+    if not index_present(path):
         return empty_label_frame()
     return adopt_label_columns(sequence_labels(path).read())
 

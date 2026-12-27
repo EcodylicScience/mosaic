@@ -420,7 +420,8 @@ are in `graph/AGENTS.md`.
   (`verified_index_read(path, at_least=G)`, also the base of every commit),
   raises `IndexGenerationStale` after the limit and writes nothing. A file
   whose digest matches no record past the limit, or that is absent or empty
-  while records exist, is a foreign write: commits to it raise
+  while records exist and no kept temporary holds the latest generation, is a
+  foreign write: commits to it raise
   `IndexGenerationStale`, and
   `mosaic runs commit -m dataset.yaml --accept-current INDEX`
   (`accept_current`) re-applies the `append`, `finish`, `media_rows` and
@@ -742,6 +743,18 @@ are in `graph/AGENTS.md`.
   enumerates a root expects the sidecars
   (`tests/core/pipeline/test_index_lock_serialization.py`).
 - `index_lock` creates the guarded file empty when it is absent.
+- **A complete temporary file reaches its final path through `move_into_place`**
+  (`publish_temp.py`), in `atomic_write` and in the fence's index, repair and sidecar
+  publishes. A Linux CIFS client can unlink the target of a rename that the server
+  refuses, so it retries `EACCES` and `EBUSY` for `REPLACE_RETRY_SECONDS`, and it owns
+  the temporary file from the call on: a caller does not remove it, and it stays when
+  the target is left absent or empty. A kept index temporary is published by the next
+  writer (`_Fence._restore_kept`), chosen by the latest record's size and digest. A
+  kept sidecar temporary is not. A caller that decides from an index's absence asks
+  `index_present` (`verified_view.py`), which looks again for a tracked index that is
+  absent, and not `Path.exists`
+  (`tests/core/pipeline/test_publish_temp.py`, `test_generation_kept_temp.py`,
+  `test_index_present.py`).
 - **A run's and a variant's `params.json` are sidecars of their index.** A
   feature run's document (`run.py`) and a tracks variant's
   (`write_tracks_variant`) go through `write_index_file` as a `feature_params`

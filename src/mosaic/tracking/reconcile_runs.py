@@ -69,6 +69,7 @@ from mosaic.core.pipeline.reconcile_variants import relocated_cell
 from mosaic.core.pipeline.tracking_roots import TRACKING_ROOTS, tracking_root_default
 from mosaic.core.pipeline.tracks_identity import read_tracks_variant
 from mosaic.core.pipeline.tracks_index import read_tracks_index, tracks_index_path
+from mosaic.core.pipeline.verified_view import index_present
 from mosaic.tracking.common.index import tracker_kinds
 
 if TYPE_CHECKING:
@@ -434,7 +435,7 @@ class TrackingReconciler:
             ValueError: No run index is registered for the producer.
         """
         path = Path(record.index_path)
-        if not record.index_path or not path.exists():
+        if not record.index_path or not index_present(path):
             return None
         index = movable_run_index(record.variant_kind, path)
         if index is None:

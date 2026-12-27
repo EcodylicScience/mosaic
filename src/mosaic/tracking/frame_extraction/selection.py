@@ -69,6 +69,7 @@ from mosaic.core.pipeline.tracks_index import (
     select_variant_rows,
     tracks_rows,
 )
+from mosaic.core.pipeline.verified_view import index_present
 from mosaic.core.pipeline.writers import read_parquet_table, write_parquet_digested
 from mosaic.core.pose_columns import pose_column_pairs
 from mosaic.core.scope import Scope
@@ -1024,7 +1025,7 @@ def _forget_entry(
     pass that applies them.
     """
     recording = attempt_mode_active()
-    if not index.path.exists() and not recording:
+    if not recording and not index_present(index.path):
         return
     _ = index.drop_entries(scope=Scope(entries=[entry]), run_id=facts.run_id)
     (seq_dir / SELECTION_FILE_NAME).unlink(missing_ok=True)
@@ -1111,7 +1112,7 @@ class SelectFramesOp(Op[SelectFramesParams]):
             params_hash=hash_params(_identity_payload(params)),
         )
         index = frame_selection_index(selection_index_path(ds))
-        records = index_records(index.read()) if index.path.exists() else []
+        records = index_records(index.read()) if index_present(index.path) else []
         finished = finished_rows(records, run_id, SELECTION_KEY_COLUMNS)
         total = len(scoped.rows)
         ctx.set_total(total)
@@ -1208,8 +1209,8 @@ class SelectFramesOp(Op[SelectFramesParams]):
         params_path = run_root / EXTRACT_PARAMS_FILE_NAME
         if (
             _params_absent(params_path)
-            and index.path.exists()
             and not attempt_mode_active()
+            and index_present(index.path)
         ):
             rebuild_extract_params(ds, index, facts.run_root, facts.run_id)
         held = total - len(attempted)

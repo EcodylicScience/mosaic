@@ -11,7 +11,7 @@ The check reads each module's syntax tree and matches the calls that can write o
 replace a file, and the calls that take an index lock. The tracks-table check of
 ``tests/core/pipeline/test_tracks_table_atomicity.py`` is its model. A two-argument
 ``rename`` or ``link`` on any receiver, such as the shared-file view's, counts too,
-with its second argument as the target. A matched call outside ``index_commit.py``
+with its second argument as the target, as does a call of ``move_into_place``. A matched call outside ``index_commit.py``
 and ``generations.py`` is allowed only when it is listed here, by module, enclosing
 function, callee and the text of its target, with the number of such calls and the
 kind of non-index file it writes. An index path is never listed as a write target. A
@@ -51,6 +51,7 @@ LOCK_CALLEES: Final = frozenset(
     {"index_lock", "index_lock_unless_dry_run", "_index_write_lock"}
 )
 MOVE_CALLEES: Final = frozenset({"os.replace", "os.rename", "shutil.move"})
+PUBLISH_CALLEE: Final = "move_into_place"
 MODE_TEXT: Final = re.compile(r"[rwxabt+]+")
 WRITE_MODE_LETTERS: Final = frozenset("wax+")
 
@@ -115,6 +116,8 @@ def _match(node: ast.Call) -> tuple[str, ast.expr | None] | None:
         name = function.id
         if name in ATOMIC_CALLEES or name in LOCK_CALLEES:
             return name, _first(node)
+        if name == PUBLISH_CALLEE:
+            return name, node.args[1] if len(node.args) > 1 else None
         if name == "open":
             mode = _keyword(node, "mode")
             if mode is None and len(node.args) > 1:
@@ -282,7 +285,7 @@ _FILE_SITES: Final = _listing(
     core/pipeline/_utils.py | atomic_savez | atomic_write | final_path | the archive that atomic_savez publishes
     core/pipeline/_utils.py | atomic_savez_digested | atomic_write_digested | final_path | the archive that atomic_savez_digested publishes
     core/pipeline/_utils.py | atomic_write_digested | atomic_write | final_path | the file that atomic_write_digested publishes
-    core/pipeline/_utils.py | atomic_write | os.replace | final_path | the file that atomic_write publishes
+    core/pipeline/_utils.py | atomic_write | move_into_place | final_path | the file that atomic_write publishes
     core/pipeline/arena_index.py | write_layout_file | atomic_write | target | an arena layout file
     core/pipeline/arena_index.py | write_layout_file | index_lock | target | a lock on an arena layout file
     core/pipeline/dataset_lock.py | _holder_record | os.replace | record | the dataset lock's holder record
@@ -326,6 +329,7 @@ _FILE_SITES: Final = _listing(
     core/pipeline/preprocess.py | _record_recipe | atomic_write | path | a variant's recipe record
     core/pipeline/preprocess.py | _write_variant | .replace | partial | a media variant published from its partial name
     core/pipeline/pretrained.py | _link_one | os.replace | link | a pretrained weights link
+    core/pipeline/publish_temp.py | move_into_place | os.replace | final | the path its caller publishes, which the check matches at the call of move_into_place
     core/pipeline/progress.py | CSVProgressCallback.on_epoch_end | open | self.path | a training progress log
     core/pipeline/reconcile_features.py | FeatureReconciler._finish_move | shutil.move | str(new_root) | a run directory moved to its new address
     core/pipeline/reconcile_moves.py | write_move_record | atomic_write | _record_path(ds.base_dir, record) | a move record
@@ -468,6 +472,7 @@ def _found(body: str) -> list[tuple[str, str]]:
         ),
         ("os.replace(temporary, path)", [("os.replace", "path")]),
         ("os.rename(temporary, path)", [("os.rename", "path")]),
+        ("move_into_place(temporary, path)", [("move_into_place", "path")]),
         ("shutil.move(source, path)", [("shutil.move", "path")]),
         ("frame.to_csv(path, index=False)", [(".to_csv", "path")]),
         ("temporary.replace(path)", [(".replace", "temporary")]),

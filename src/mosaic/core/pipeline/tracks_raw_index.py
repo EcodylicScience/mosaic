@@ -99,6 +99,7 @@ from mosaic.core.pipeline.row_families import (
     register_row_family,
 )
 from mosaic.core.pipeline.sequence_index import sequence_composition_frame
+from mosaic.core.pipeline.verified_view import index_present
 
 # Column schema and order for ``tracks_raw/index.csv``. Owned here (not in the
 # ``core/media`` leaf like ``MEDIA_INDEX_COLUMNS``) because raw-tracks columns
@@ -995,7 +996,7 @@ def rebuild_tracks_raw_compositions(
         run_id: The tracks variant a record named. It keys the call and decides nothing.
     """
     _ = (dataset_dir, run_id)
-    if not index_path.exists():
+    if not index_present(index_path):
         return
     compositions = tracks_raw_compositions(
         frame_cells(read_committed_index(index_path))

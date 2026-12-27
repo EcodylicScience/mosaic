@@ -81,6 +81,7 @@ from .generations import (
     verified_index_look,
     verified_index_snapshot,
 )
+from .publish_temp import retry_pauses
 from .rows_file import csv_text, index_frame_from_bytes
 from .visibility import (
     OS_VIEW,
@@ -102,6 +103,7 @@ __all__ = [
     "ViewShipment",
     "bounded_reads",
     "display_reads",
+    "index_present",
     "process_view",
     "read_mode",
 ]
@@ -128,6 +130,42 @@ def display_reads() -> Generator[None]:
         yield
     finally:
         _DISPLAY.reset(token)
+
+
+def index_present(
+    path: Path,
+    *,
+    clock: Callable[[], float] | None = None,
+    sleep: Callable[[float], None] | None = None,
+) -> bool:
+    """Whether there is an index at *path*, for a caller that decides from its absence.
+
+    A rename that replaces an index can leave the path absent for a moment: a Linux
+    CIFS client removes the target of a rename it retries after a refusal. A tracked
+    index that is absent while its directory exists is therefore looked for again,
+    for as long as a writer retries such a rename
+    (:data:`~mosaic.core.pipeline.publish_temp.REPLACE_RETRY_SECONDS`), before this
+    answers ``False``. An untracked index that is absent answers at once, as a new
+    dataset has none, and so does every index inside :func:`display_reads`.
+    Nothing is written.
+
+    Args:
+        path: The index file.
+        clock: A monotonic clock in seconds, ``time.monotonic`` when ``None``.
+        sleep: The pause between looks, ``time.sleep`` when ``None``.
+    """
+    if path.exists():
+        return True
+    if _DISPLAY.get() or not path.parent.is_dir():
+        return False
+    if tracked_dataset_dir(OS_VIEW, path, None) is None:
+        return False
+    pause_for = time.sleep if sleep is None else sleep
+    for pause in retry_pauses(time.monotonic if clock is None else clock):
+        pause_for(pause)
+        if path.exists():
+            return True
+    return False
 
 
 class ReadNotYetVerified(RuntimeError):

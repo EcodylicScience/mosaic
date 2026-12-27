@@ -59,6 +59,7 @@ from mosaic.core.pipeline.models import (
 from mosaic.core.pipeline.op_identity import op_run_id, parse_op_run_id
 from mosaic.core.pipeline.ops import Op, OpIdentity, register_op
 from mosaic.core.pipeline.subprocess_util import command_summary, run_supervised
+from mosaic.core.pipeline.verified_view import index_present
 from mosaic.core.recording import RecordingKey, recording_name
 from mosaic.core.pipeline.toolenv import subprocess_env
 from mosaic.core.track_library.sleap import read_appearance_readback
@@ -764,7 +765,7 @@ class _SourceEntry:
 def _sleap_run_rows(ds: Dataset, run_id: str) -> list[dict[str, str]]:
     """Every index row of sleap run *run_id*, or none without an index."""
     index_path = sleap_index_path(ds)
-    if not index_path.exists():
+    if not index_present(index_path):
         return []
     frame = read_index_frame(index_path)
     return [row for row in index_records(frame) if row.get("run_id") == run_id]

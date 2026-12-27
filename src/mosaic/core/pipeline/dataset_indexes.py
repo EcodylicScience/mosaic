@@ -50,6 +50,7 @@ from mosaic.core.pipeline.preprocess_layout import (
     PREPROCESS_KIND,
 )
 from mosaic.core.pipeline.tracking_roots import TRACKING_ROOTS
+from mosaic.core.pipeline.verified_view import index_present
 from mosaic.core.scope import Scope
 
 if TYPE_CHECKING:
@@ -176,7 +177,7 @@ def root_subdirectories(
     return sorted(
         child.name
         for child in root.iterdir()
-        if child.is_dir() and (not require_index or (child / "index.csv").exists())
+        if child.is_dir() and (not require_index or index_present(child / "index.csv"))
     )
 
 

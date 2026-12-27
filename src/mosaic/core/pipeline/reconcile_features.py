@@ -102,6 +102,7 @@ from mosaic.core.pipeline.rows_file import FeatureParams, IndexMutation
 from mosaic.core.pipeline.table_reference import TableReference
 from mosaic.core.pipeline.tracks_identity import read_tracks_variant, tracks_run_id
 from mosaic.core.pipeline.types import Result
+from mosaic.core.pipeline.verified_view import index_present
 from mosaic.core.scope import Scope
 
 if TYPE_CHECKING:
@@ -259,7 +260,7 @@ def _recorded_scope(read: _RunRead) -> ResolvedScope:
 
 def _run_ids(ds: "Dataset", storage_name: str) -> list[str]:
     index_path = feature_index_path(ds, storage_name)
-    if not index_path.exists():
+    if not index_present(index_path):
         return []
     frame = feature_index(index_path).read()
     return sorted({str(run_id) for run_id in frame["run_id"]})

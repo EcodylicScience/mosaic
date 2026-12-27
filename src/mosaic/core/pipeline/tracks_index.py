@@ -57,6 +57,7 @@ from mosaic.core.pipeline.entry_keys import (
     append_refusing_key_collision,
     key_collision_at_write,
 )
+from mosaic.core.pipeline.verified_view import index_present
 from mosaic.core.pose_columns import pose_column_pairs
 from mosaic.core.pipeline.types.data_config import COLUMNS
 from mosaic.core.pipeline.parquet_reader import (
@@ -3076,7 +3077,7 @@ def backfill_frame_extents(ds: Dataset, *, dry_run: bool = False) -> pd.DataFram
     Returns the rows it filled (or would fill), with the measured values.
     """
     path = tracks_index_path(ds)
-    if not path.exists():
+    if not index_present(path):
         return empty_tracks_frame()
 
     def build(base: pd.DataFrame) -> IndexBuild[pd.DataFrame]:
@@ -3113,7 +3114,7 @@ def backfill_pair_frames(ds: Dataset, *, dry_run: bool = False) -> pd.DataFrame:
     Returns the rows it filled (or would fill), with the measured values.
     """
     path = tracks_index_path(ds)
-    if not path.exists():
+    if not index_present(path):
         return empty_tracks_frame()
 
     def build(base: pd.DataFrame) -> IndexBuild[pd.DataFrame]:
@@ -3157,7 +3158,7 @@ def backfill_table_digests(ds: Dataset, *, dry_run: bool = False) -> pd.DataFram
     Returns the rows it filled (or would fill), with the measured digests.
     """
     path = tracks_index_path(ds)
-    if not path.exists():
+    if not index_present(path):
         return empty_tracks_frame()
     judged = read_tracks_index(ds)
     digests: dict[tuple[str, ...], str] = {}
@@ -3254,7 +3255,7 @@ def _backfill_cell(
     the rule was asked. A dry run writes nothing and takes no lock.
     """
     path = tracks_index_path(ds)
-    if not path.exists():
+    if not index_present(path):
         empty = empty_tracks_frame()
         return CellBackfill(
             written=empty, cleared=empty, not_established=empty, unregistered=empty

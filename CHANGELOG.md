@@ -8,6 +8,22 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
+## Unreleased: a refused rename on a network mount no longer deletes a file
+
+No run id, recipe hash, op version, feature version, entry name or golden line moves,
+and no file changes its format.
+
+- Fixed: a Linux CIFS mount whose server refused to rename over a file could leave that
+  file gone, and mosaic then removed the temporary file that held its new content. Every
+  atomic write and every index write now retries a refused rename for up to 30 seconds.
+  When it gives up on a file that is gone or empty, it keeps the temporary file and the
+  error names it.
+- A writer that finds a tracked index absent or empty beside a kept temporary file
+  holding the latest generation publishes that file, so no
+  `mosaic runs commit --accept-current` is needed.
+- A read of a tracked index that is absent waits up to 30 seconds for it before taking
+  it for absent. Verbs that only show a dataset do not wait.
+
 ## Unreleased: a k above the template rows is refused
 
 No run id, recipe hash, op version, feature version, entry name or golden line moves.

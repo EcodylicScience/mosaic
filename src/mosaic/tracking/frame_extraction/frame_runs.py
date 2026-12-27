@@ -37,6 +37,7 @@ from mosaic.core.pipeline.inventory.model import (
     InventoryScope,
 )
 from mosaic.core.pipeline.linked_rows import LINK_ID_COLUMN, merge_linked_rows
+from mosaic.core.pipeline.verified_view import index_present
 from mosaic.core.stored_paths import manifest_file_path
 
 if TYPE_CHECKING:
@@ -195,7 +196,7 @@ def list_frame_runs(ds: Dataset, method: str | None = None) -> pd.DataFrame:
     dfs: list[pd.DataFrame] = []
     for m in methods:
         idx_path = frames_root / m / "index.csv"
-        if idx_path.exists():
+        if index_present(idx_path):
             # Through the typed reader, not a bare read_csv: inference reads an
             # all-digit cell as int64 and an empty one as NaN, so a numeric-looking
             # ``video_uuids`` or ``params_hash`` would come back as a number and a

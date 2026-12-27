@@ -49,6 +49,7 @@ from mosaic.core.pipeline.inventory.model import (
     shared_camera,
 )
 from mosaic.core.pipeline.tracking_roots import TRACKING_ROOTS
+from mosaic.core.pipeline.verified_view import index_present
 
 if TYPE_CHECKING:
     from mosaic.core.pipeline.inventory._read import IndexReader
@@ -212,7 +213,7 @@ def list_tracker_runs(ds: Dataset, kind: str, row_cls: type[RowT]) -> pd.DataFra
     if not ds.has_root(kind):
         return pd.DataFrame(columns=columns)
     path = tracker_index_path(ds, kind)
-    if not path.exists():
+    if not index_present(path):
         return pd.DataFrame(columns=columns)
     return _adopt_for(row_cls)(tracker_index(path, row_cls).read())
 

@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
 import pandas as pd
+from mosaic.core.pipeline.verified_view import index_present
 from mosaic_media import MediaFacts
 
 from mosaic.core.entry import make_entry_key, validate_entry_name
@@ -260,7 +261,7 @@ def read_media_variant_index(ds: Dataset) -> pd.DataFrame:
     write, and an index written before a column existed stays as it is.
     """
     path = media_variant_index_path(ds)
-    frame = media_variant_index(path).read() if path.exists() else pd.DataFrame()
+    frame = media_variant_index(path).read() if index_present(path) else pd.DataFrame()
     return project_to_schema(frame, _COLUMNS)
 
 

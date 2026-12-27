@@ -189,9 +189,10 @@ def model_index_row(ds: Dataset, model_name: str, run_id: str) -> dict[str, str]
     """
     from mosaic.core.pipeline.index_commit import read_index_frame
     from mosaic.core.pipeline.index_csv import index_records
+    from mosaic.core.pipeline.verified_view import index_present
 
     index_path = model_index_path(ds, model_name)
-    if not index_path.exists():
+    if not index_present(index_path):
         return None
     frame = read_index_frame(index_path)
     if "run_id" not in frame.columns:

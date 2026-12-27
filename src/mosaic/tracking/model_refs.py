@@ -34,6 +34,7 @@ from mosaic.core.json_value import JsonValue
 from mosaic.core.narrowing import is_str_mapping, value_at
 from mosaic.core.pipeline._utils import hash_params
 from mosaic.core.pipeline.error_kind import ClassifiedError, ErrorKind
+from mosaic.core.pipeline.verified_view import index_present
 from mosaic.user_paths import user_path
 from mosaic.core.pipeline.file_digest import file_digest
 from mosaic.core.pipeline.models import (
@@ -835,7 +836,7 @@ def _registered_artifact(ds: Dataset, ref: str, kind: str) -> _RegisteredArtifac
     for linked in ds.lookup_order("models"):
         idx_path = model_index_path(linked.dataset, kind)
         searched.append(str(idx_path))
-        any_index = any_index or idx_path.exists()
+        any_index = any_index or index_present(idx_path)
         found = _artifact_path_in(linked.dataset, ref, kind)
         if found is None:
             continue

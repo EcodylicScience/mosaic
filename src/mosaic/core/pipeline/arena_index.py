@@ -46,7 +46,7 @@ from mosaic.core.pipeline.index_csv import (
 from mosaic.core.pipeline.row_families import register_row_family
 from mosaic.core.pipeline.index_lock import index_lock
 from mosaic.core.pipeline.index_stamp import FileStamp, file_stamp
-from mosaic.core.pipeline.verified_view import ReadMode, read_mode
+from mosaic.core.pipeline.verified_view import ReadMode, index_present, read_mode
 from mosaic.core.pipeline.sequence_index import (
     compositions_within,
     read_entry_compositions,
@@ -298,7 +298,7 @@ def read_arena_index_rows(ds: Dataset) -> dict[ArenaKey, IndexedLayout]:
     if not ds.has_root(ARENAS_ROOT):
         return {}
     path = arena_index_path(ds)
-    if not path.is_file():
+    if not index_present(path):
         return {}
     try:
         records = index_records(arena_index(path).read())

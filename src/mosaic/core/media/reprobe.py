@@ -42,6 +42,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from mosaic.core.pipeline.verified_view import index_present
 from mosaic_media import MediaProbeError
 
 from mosaic.core.helpers import to_safe_name
@@ -422,7 +423,7 @@ def _read_widened_media_index(index_path: Path) -> MediaIndex:
     ``NULL`` cell is already destroyed by the time its NaN handling runs, and a
     ``video_order`` column with one blank cell comes back as ``float64``.
     """
-    if not index_path.exists():
+    if not index_present(index_path):
         raise ReprobeAbort(f"no media index to re-probe at {index_path}")
     records = read_media_index(index_path)
     return MediaIndex(
@@ -572,7 +573,7 @@ def _plan_derivatives(
     no file is equally a no-op rather than an abort: a dataset that has never
     transcoded anything is a normal state, not a broken one.
     """
-    if index_path is None or not index_path.exists():
+    if index_path is None or not index_present(index_path):
         return DerivativePlan()
 
     media_index = _read_widened_media_index(index_path)

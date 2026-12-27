@@ -1,0 +1,180 @@
+"""A refused rename over a tracked index, and the temporary file that it leaves.
+
+A CIFS client can remove the index and refuse the rename that replaces it. The
+record of the generation is linked by then, so the temporary file holds the only
+copy of the bytes the record names. The writer keeps it, and the next writer
+publishes it under the lock, without a wait and without a verb.
+"""
+
+from __future__ import annotations
+
+import errno
+from collections.abc import Callable
+from pathlib import Path
+
+import pandas as pd
+import pytest
+
+from mosaic.core.pipeline.generations import (
+    NO_SIDECAR_RULES,
+    IndexGenerationStale,
+    repair_generation,
+)
+from mosaic.core.pipeline.visibility import (
+    VISIBILITY_LIMIT_VARIABLE,
+    OsView,
+    visibility_limit_seconds,
+)
+from tests.helpers import (
+    INDEX_NAME,
+    WRITER,
+    Appending,
+    RecordingView,
+    SteppedClock,
+    commit_over,
+    index_text,
+    record_numbers,
+)
+
+
+@pytest.fixture(autouse=True)
+def _no_limit_in_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv(VISIBILITY_LIMIT_VARIABLE, raising=False)
+
+
+@pytest.fixture
+def index(tmp_path: Path) -> Path:
+    return tmp_path / INDEX_NAME
+
+
+def _keys(index: Path) -> list[str]:
+    frame = pd.read_csv(index, dtype=str, keep_default_na=False)
+    return frame["key"].tolist()
+
+
+def _temporaries(index: Path) -> list[Path]:
+    return sorted(index.parent.glob(".*.tmp"))
+
+
+def _removed(path: Path) -> None:
+    path.unlink(missing_ok=True)
+
+
+def _emptied(path: Path) -> None:
+    _ = path.write_bytes(b"")
+
+
+def _seed(root: Path, index: Path, *, over_a_file: bool) -> list[str]:
+    """Commit ``s`` and return the keys, over an existing file or over none.
+
+    A history that began over an absent index holds a record of the empty file, and
+    one that began over a file does not.
+    """
+    if over_a_file:
+        index.parent.mkdir(parents=True)
+        _ = index.write_bytes(index_text("x"))
+    _ = commit_over(OsView(), root, index, Appending("s"), SteppedClock())
+    return ["x", "s"] if over_a_file else ["s"]
+
+
+def _refusing(
+    index: Path, damage: Callable[[Path], None], *, times: int
+) -> RecordingView:
+    """A view whose first *times* renames over *index* damage it and are refused."""
+    view = RecordingView(OsView())
+    refused: list[Path] = []
+
+    def hook(operation: str, path: Path) -> None:
+        if operation == "rename" and path == index and len(refused) < times:
+            refused.append(path)
+            damage(path)
+            raise PermissionError(errno.EACCES, "Permission denied", str(path))
+
+    view.hook = hook
+    return view
+
+
+def _lose(root: Path, index: Path, damage: Callable[[Path], None]) -> Path:
+    """Commit ``a`` and ``b`` with every rename refused, and return the kept file."""
+    with pytest.raises(PermissionError, match="only copy"):
+        _ = commit_over(
+            _refusing(index, damage, times=1_000_000),
+            root,
+            index,
+            Appending("a", "b"),
+            SteppedClock(),
+        )
+    [kept] = _temporaries(index)
+    return kept
+
+
+def test_a_rename_refused_once_commits_every_row(tmp_path: Path, index: Path) -> None:
+    keys = _seed(tmp_path, index, over_a_file=False)
+
+    _ = commit_over(
+        _refusing(index, _removed, times=1),
+        tmp_path,
+        index,
+        Appending("a"),
+        SteppedClock(),
+    )
+
+    assert _keys(index) == [*keys, "a"]
+    assert _temporaries(index) == []
+
+
+@pytest.mark.parametrize("damage", [_removed, _emptied], ids=["absent", "empty"])
+@pytest.mark.parametrize("over_a_file", [False, True], ids=["new", "existing"])
+def test_the_next_writer_restores_a_lost_index_from_the_kept_file_and_adds_its_rows(
+    tmp_path: Path,
+    index: Path,
+    over_a_file: bool,
+    damage: Callable[[Path], None],
+) -> None:
+    keys = _seed(tmp_path, index, over_a_file=over_a_file)
+    _ = _lose(tmp_path, index, damage)
+    clock = SteppedClock()
+
+    _ = commit_over(OsView(), tmp_path, index, Appending("c"), clock)
+
+    assert _keys(index) == [*keys, "a", "b", "c"]
+    assert _temporaries(index) == []
+    assert record_numbers(tmp_path, index) == [0, 1, 2, 3]
+    assert clock.now < visibility_limit_seconds()
+
+
+def test_the_kept_file_is_taken_by_its_content_and_not_by_its_name(
+    tmp_path: Path, index: Path
+) -> None:
+    keys = _seed(tmp_path, index, over_a_file=True)
+    kept = _lose(tmp_path, index, _removed)
+    _ = kept.rename(kept.with_name(".index-repair-0123456789abcdef.tmp"))
+
+    repaired = repair_generation(
+        OsView(),
+        tmp_path,
+        index,
+        WRITER,
+        rules=NO_SIDECAR_RULES,
+        clock=SteppedClock(),
+    )
+
+    assert repaired
+    assert _keys(index) == [*keys, "a", "b"]
+    assert _temporaries(index) == []
+
+
+def test_an_absent_index_without_a_matching_file_is_still_refused(
+    tmp_path: Path, index: Path
+) -> None:
+    _ = _seed(tmp_path, index, over_a_file=True)
+    size = index.stat().st_size
+    index.unlink()
+    decoy = index.with_name(".index-decoy.tmp")
+    _ = decoy.write_bytes(b"z" * size)
+
+    with pytest.raises(IndexGenerationStale):
+        _ = commit_over(OsView(), tmp_path, index, Appending("c"), SteppedClock())
+
+    assert not index.exists()
+    assert decoy.read_bytes() == b"z" * size

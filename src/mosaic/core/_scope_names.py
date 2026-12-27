@@ -265,9 +265,11 @@ def corrected_entries(ds: Dataset, source_format: str | None) -> set[Entry]:
     if not ds.has_root("tracks_raw"):
         return set()
     index = ds.get_root("tracks_raw") / "index.csv"
-    if not index.exists():
+    # Imported here and below: they load pandas, which the contract's imports must not.
+    from mosaic.core.pipeline.verified_view import index_present
+
+    if not index_present(index):
         return set()
-    # Imported here: they load pandas, which the contract's imports must not.
     from mosaic.core.dataset import raw_row_cells
     from mosaic.core.helpers import text_cell
     from mosaic.core.pipeline.promotion import correction_revision

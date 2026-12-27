@@ -33,7 +33,7 @@ from mosaic.core.entry import validate_entry_name
 from mosaic.core.json_value import JsonValue
 from mosaic.core.pipeline._utils import atomic_write
 from mosaic.core.pipeline.index_stamp import FileStamp, file_stamp
-from mosaic.core.pipeline.verified_view import ReadMode, read_mode
+from mosaic.core.pipeline.verified_view import ReadMode, index_present, read_mode
 from mosaic.core.pipeline.file_digest import MODEL_DIGEST_HEX, file_digest
 from mosaic.core.pipeline.index_commit import (
     IndexBuild,
@@ -973,7 +973,7 @@ def carried_series_digests(ds: Dataset, series: str) -> dict[Path, str]:
 def read_label_series(ds: Dataset, series: str) -> pd.DataFrame:
     """Every indexed revision of *series* in *ds*. Absent reads as empty."""
     path = series_index_path(ds, series)
-    if not path.exists():
+    if not index_present(path):
         return pd.DataFrame(columns=list(LABEL_SERIES_INDEX_COLUMNS))
     return label_series_index(path).read()
 
