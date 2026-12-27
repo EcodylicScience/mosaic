@@ -52,8 +52,13 @@ ScanProblem = Literal[
     "sequence_path_pattern_unmatched",
     "sequence_path_pattern_missed",
     "row_unmatched",
+    "identity_kept",
+    "kept_with_outputs",
+    "file_left_out",
+    "camera_named",
+    "camera_unnamed",
 ]
-"""Why a source's files were dropped, or a row it imports names no entry.
+"""Why a source's files were dropped, kept or renamed, or a row names no entry.
 
 ``path_missing``: the source's directory does not exist, or is a link to one that
 does not. ``listed_file_missing``: a file source lists a file that is not there.
@@ -70,11 +75,22 @@ and a group pattern is asked of no file. A group pattern is judged over the file
 the sequence pattern named.
 ``row_unmatched``: a row of a CSV the dataset imports
 names no entry.
+
+The last five are about imgstores without a sync uuid and the media that joins them.
+``identity_kept``: stores keep the entry and the camera that the index has, where a
+scan with ``reassign=True`` would give another. ``kept_with_outputs``: a scan with
+``reassign=True`` left stores as they were, because outputs name their entry or
+camera, or could not be listed. ``file_left_out``: a file without a camera was not
+put into an entry, because outputs keep the store of that entry without a camera and
+the two would be clips of one camera. ``camera_named``: a store that had no camera
+took its serial, because its entry has other media. The message says what becomes of
+tracks that name no camera. ``camera_unnamed``: a store without a camera is in an
+entry beside a named camera, reported on each scan while that lasts.
 """
 
 
 class ScanFinding(StrictModel):
-    """One thing a scan or a CSV import dropped or could not place.
+    """One thing a scan or a CSV import dropped, could not place, or left as it was.
 
     Attributes:
         kind: Which raw root the source feeds. A sequence tag import reports

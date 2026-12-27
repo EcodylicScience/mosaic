@@ -58,12 +58,15 @@ from .helpers import (
 from .label_intervals import refuse_segments_only
 from .multi_label import refuse_multi_label
 from .media.camera_sets import (
+    NamedEntry,
+    StoreNames,
     camera_set_of,
     declared_camera_sets,
     store_sequence_name,
 )
 from .media.drift import MeasurementOrigin, MediaDrift, classify_identity
 from .media.facts_columns import (
+    MEDIA_IDENTITY_COLUMNS,
     MEDIA_INDEX_COLUMNS as MEDIA_INDEX_COLUMNS,  # re-exported for API/tests
     AnalysisDerivativeMissingError,
     AssignmentSource,
@@ -81,6 +84,13 @@ from .media.facts_columns import (
     series_facts_or_none,
 )
 from .media.probe_row import probe_video_metadata, row_from_facts
+from .media.scan_arrangement import (
+    EntryHold,
+    ListedOutputs,
+    MediaArrangement,
+    MediaNote,
+    arrange_media,
+)
 from .media.store_division import (
     DIVISION_ASSIGNMENT_SOURCE,
     CommittedDivision,
@@ -93,6 +103,7 @@ from .media.store_division import (
     StoreWindow,
     held_back_of,
     refused_of,
+    store_base_name,
 )
 from .media.store_rate import store_rate_mismatch
 from .media.timeline import summed_frame_count
@@ -478,7 +489,6 @@ if TYPE_CHECKING:
     from numpy.typing import NDArray
 
     from .pipeline.feature_run_removal import AfterCommit
-    from .pipeline.inventory import ArtifactRef
     from .pipeline.job import CancelToken
     from .pipeline.progress import ProgressCallback
     from .pipeline.reconcile import ReconcileFinding, ReconcileReport
@@ -2397,10 +2407,17 @@ def _media_extensions(source: MediaScanSource) -> set[str]:
 
 @dataclass(frozen=True)
 class _ScannedMedia:
-    """The rows that one source's scan derived, and the recordings it divided."""
+    """The rows that one source's scan derived, and the recordings it divided.
+
+    Attributes:
+        rows: The derived rows.
+        divided: The recordings that the source divided.
+        names: The two names of each store without a sync uuid, by its row's key.
+    """
 
     rows: list[dict[str, object]]
     divided: _DividedRows
+    names: Mapping[MediaRowKey, StoreNames]
 
 
 @dataclass(frozen=True, slots=True)
@@ -2448,11 +2465,13 @@ class _MediaMerge:
         rows: The merged rows, in file order.
         frame: The rows as a frame.
         undivided: Each recording whose stores the write indexes whole, with why.
+        notes: The rows that a scan left as they were, left out or named.
     """
 
     rows: list[dict[str, object]]
     frame: pd.DataFrame
     undivided: list[tuple[str, str]]
+    notes: tuple[MediaNote, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -3397,11 +3416,6 @@ _OUTPUT_KINDS: Final[tuple[ArtifactKind, ...]] = (
 
 _TRACKING_OUTPUT_ROOTS: Final = ("frames", "frame_predictions", "selections", "models")
 """The roots besides ``TRACKING_ROOTS`` whose files only tracking code lists."""
-
-
-def _output_label(ref: ArtifactRef) -> str:
-    """Name an artifact by its kind and identifiers, as a refusal lists it."""
-    return " ".join([ref.kind, *(str(value) for value in dataclasses.astuple(ref))])
 
 
 def _refuse_assigned_store(rows: Iterable[Mapping[str, object]]) -> None:
@@ -5574,10 +5588,16 @@ class Dataset:
         recorded it keeps that row's measurement. Every other plain video is
         probed, in worker processes. *reassign* probes every file.
 
+        A store without a sync uuid whose serial no set declares has no camera while
+        it is the only camera of its entry. It keeps the entry and the camera that
+        the index has, unless other media joins its entry, which names it by its
+        serial. *reassign* applies the rule again, except to a store whose entry or
+        camera has outputs. Each such row is among the findings (``ScanProblem``).
+
         Args:
             only: Restrict to these source ids. The declaration is not changed.
-            reassign: Let the scan re-derive identity for rows a caller assigned, and
-                probe every media file again.
+            reassign: Let the scan re-derive identity for rows a caller assigned and
+                for indexed stores, and probe every media file again.
             prune_unsourced: Also drop rows no scanned source claims. Off by
                 default: those rows are usually an assignment or an external
                 reference, not garbage.
@@ -5603,8 +5623,12 @@ class Dataset:
             )
             raise ValueError(msg)
 
+        from .media.camera_findings import media_findings
+
         claim = ScanClaim()
         rows: list[dict[str, object]] = []
+        names: dict[MediaRowKey, StoreNames] = {}
+        sources: dict[str, str] = {}
         plans: list[DivisionPlan] = []
         redivided: list[tuple[str, str]] = []
         display_names: dict[Entry, str] = {}
@@ -5633,6 +5657,10 @@ class Dataset:
                 log=log,
             )
             rows.extend(scanned.rows)
+            for key, both in scanned.names.items():
+                names.setdefault(key, both)
+            for row in scanned.rows:
+                sources.setdefault(read_link_cell(row, "abs_path"), source.id)
             plans.extend(scanned.divided.plans)
             redivided.extend(scanned.divided.redivided)
             display_names.update(scanned.divided.display_names)
@@ -5645,14 +5673,18 @@ class Dataset:
         # One dedupe across every source, not one per source: two sources may
         # legitimately reach the same file through different paths, and the first
         # recipe that named it wins, deterministically in declaration order.
-        path = self._write_scanned_media(
+        path, notes = self._write_scanned_media(
             self._dedupe_scope_rows(rows),
+            names=names,
             claim=claim,
             index_filename=index_filename,
             reassign=reassign,
             prune_unsourced=prune_unsourced,
             divided=divided,
         )
+        by_source = {log.source: log for log in logs}
+        for finding in media_findings(notes, sources, self.resolve_path):
+            by_source.get(finding.source, logs[0]).add(finding)
         self._label_divided_recordings(divided)
         return MediaScanResult(
             path=path, divisions=divided.plans, findings=merged_findings(logs)
@@ -8159,6 +8191,13 @@ class Dataset:
           a blank ``sync_uuid``. Two stores of one serial, or stores of two sets,
           are still refused. Stores that the index already has in one entry,
           each under its own camera, are not refused.
+        - An unsynchronized store of no declared set has its full directory name and
+          ``camera`` ``""`` while it is the only camera of its entry, and its serial
+          beside other media. It keeps the entry and the camera that the index has
+          on a scan without *reassign*, unless other media joins its entry. A store
+          at ``""`` then takes its serial, except where outputs without a camera
+          hold it, and a file without a camera is then left out. What was kept, left
+          out or named is printed.
         - Columns: name, group, sequence, group_safe, sequence_safe, camera,
           sync_uuid, camera_serial, abs_path, size_bytes, mtime_iso, width,
           height, fps, codec, media_type, frame_count, analysis_transcode,
@@ -8217,24 +8256,31 @@ class Dataset:
         # a generator argument produced an empty claim, and the write silently
         # became an append instead of the replace it reports.
         search = [user_path(d) for d in search_dirs]
-        rows = self._scan_media_dirs(
+        from .media.camera_findings import media_findings
+
+        log = FindingLog("media", "")
+        scanned = self._scan_media_dirs(
             search,
             recipe,
             committed=_read_media_index(
                 self.get_root(self.resolve_media_root()) / index_filename
             ),
             reassign=reassign,
-            log=FindingLog("media", ""),
-        ).rows
+            log=log,
+        )
         if claim is None:
             claim = ScanClaim.over_directories(search)
-        return self._write_scanned_media(
-            rows,
+        path, notes = self._write_scanned_media(
+            scanned.rows,
+            names=scanned.names,
             claim=claim,
             index_filename=index_filename,
             reassign=reassign,
             prune_unsourced=prune_unsourced,
         )
+        for finding in media_findings(notes, {}, self.resolve_path):
+            log.add(finding)
+        return path
 
     def _scan_media_dirs(
         self,
@@ -8336,10 +8382,12 @@ class Dataset:
                 )
             )
         divided = _DividedRows()
+        names: dict[MediaRowKey, StoreNames] = {}
         if source.division is None:
-            rows.extend(
-                self._imgstore_rows(imgstore_entries, seq_key_map, sequence_match_mode)
+            store_rows, names = self._imgstore_rows(
+                imgstore_entries, seq_key_map, sequence_match_mode
             )
+            rows.extend(store_rows)
         elif imgstore_entries:
             divided = self._divided_rows(
                 [
@@ -8367,24 +8415,33 @@ class Dataset:
             seen.add(k)
             dedup.append(r)
 
-        return _ScannedMedia(rows=dedup, divided=divided)
+        return _ScannedMedia(rows=dedup, divided=divided, names=names)
 
     def _write_scanned_media(
         self,
         dedup: list[dict[str, object]],
         *,
+        names: Mapping[MediaRowKey, StoreNames],
         claim: ScanClaim,
         index_filename: str = "index.csv",
         reassign: bool = False,
         prune_unsourced: bool = False,
         divided: _DividedRows | None = None,
-    ) -> Path:
+    ) -> tuple[Path, tuple[MediaNote, ...]]:
         """Commit scanned media rows, replacing only what *claim* covers.
 
         The write half of a media scan, shared by the ad-hoc search-dir pass and
         the declared-source pass so the preserve rule cannot be right in one and
         wrong in the other. The manifest is raised for *divided*'s recordings
         once the write's refusals pass (:meth:`_prepare_divided_manifest`).
+
+        *names* are the names of the scanned stores, from which
+        :func:`~mosaic.core.media.scan_arrangement.arrange_media` chooses the entry
+        and the camera of each. The outputs that it asks for are listed before the
+        lock. A row that needs others under it stays as it is.
+
+        Returns:
+            The index, and what the scan reports of the rows it kept or named.
         """
         media_root = self.get_root(self.resolve_media_root())
         out_csv = media_root / index_filename
@@ -8423,25 +8480,47 @@ class Dataset:
         claim = claim | self.walked_claim(dedup)
         camera_sets = self._camera_sets()
 
-        def merge(base: pd.DataFrame) -> IndexBuild[_MediaMerge]:
-            committed = index_records(base)
-            prior_order = build_prior_order(committed, resolve=self._media_file_path)
-            preserved: list[dict[str, object]] = [
-                dict(row) for row in committed if not self._row_claimed(row, claim)
-            ]
+        def arrange(
+            committed: Sequence[Mapping[str, object]], listed: ListedOutputs
+        ) -> MediaArrangement:
+            preserved: list[dict[str, object]] = (
+                []
+                if prune_unsourced
+                else [
+                    dict(row) for row in committed if not self._row_claimed(row, claim)
+                ]
+            )
             # The steps below edit rows in place, so each call starts from copies.
             fresh = [dict(row) for row in dedup]
             if not reassign:
                 self._keep_assigned_identity(fresh, committed)
                 fresh = self._keep_assigned_divisions(fresh, committed)
+            return arrange_media(
+                fresh,
+                preserved,
+                committed,
+                names,
+                reassign=reassign,
+                listed=listed,
+                stored_key=self._stored_row_key,
+            )
+
+        listed = self._listed_outputs(
+            lambda listed: arrange(_read_media_index(out_csv), listed)
+        )
+
+        def merge(base: pd.DataFrame) -> IndexBuild[_MediaMerge]:
+            committed = index_records(base)
+            prior_order = build_prior_order(committed, resolve=self._media_file_path)
+            arranged = arrange(committed, listed)
+            fresh, preserved = arranged.fresh, arranged.preserved
+            in_order = touched | arranged.entries
             # Unconditional, and deliberately outside the ``reassign`` guard: a
             # calibration is not identity. ``reassign`` says the scan may
             # re-derive which sequence a file belongs to, which no more licenses
             # discarding how many centimetres its pixels are than it licenses
             # discarding the file.
             self._keep_calibration(fresh, committed)
-            if prune_unsourced:
-                preserved = []
             refuse_merged_store_recordings(
                 fresh,
                 beside=preserved,
@@ -8465,7 +8544,7 @@ class Dataset:
             in_scope = [
                 row
                 for row in merged
-                if (str(row.get("group", "")), str(row.get("sequence", ""))) in touched
+                if (str(row.get("group", "")), str(row.get("sequence", ""))) in in_order
             ]
             densify_video_order(
                 in_scope,
@@ -8475,7 +8554,8 @@ class Dataset:
             )
             frame = frame_from_rows(merged)
             return IndexBuild(
-                media_index_frame(frame), _MediaMerge(merged, frame, undivided)
+                media_index_frame(frame),
+                _MediaMerge(merged, frame, undivided, tuple(arranged.notes)),
             )
 
         written_media = self._write_media_rows(out_csv, merge, divided)
@@ -8498,7 +8578,38 @@ class Dataset:
             f"[index_media] Wrote {len(df_out)} entries -> {out_csv}"
             + (f" ({multi_count} multi-video sequences)" if multi_count else "")
         )
-        return out_csv
+        return out_csv, written_media.notes
+
+    def _listed_outputs(
+        self, arrange: Callable[[ListedOutputs], MediaArrangement]
+    ) -> ListedOutputs:
+        """List the outputs that *arrange* asks for, until it asks for no more.
+
+        Entries come first, because a store that changes its entry can ask for a
+        camera there. An arrangement that asks for nothing lists nothing. Only
+        this dataset's outputs count: a linked dataset's cannot be removed here.
+        """
+        from .media.camera_outputs import camera_outputs
+
+        listed = ListedOutputs()
+        while True:
+            found = arrange(listed)
+            if found.unlisted_entries:
+                listed.entries.update(self._entry_holds(found.unlisted_entries))
+            elif found.unlisted_cameras:
+                listed.cameras.update(camera_outputs(self, found.unlisted_cameras))
+            else:
+                return listed
+
+    def _entry_holds(self, entries: Collection[Entry]) -> dict[Entry, EntryHold]:
+        """The outputs that keep a store in each of *entries*, or why none is known."""
+        try:
+            outputs = self.entry_outputs(entries, linked=False)
+        except DivisionRefused as error:
+            if error.reason != "tracking_unregistered":
+                raise
+            return {entry: EntryHold(why=str(error)) for entry in entries}
+        return {entry: EntryHold(tuple(outputs[entry])) for entry in entries}
 
     def _camera_sets(self) -> tuple[frozenset[str], ...]:
         """The camera sets that any media source of the dataset declares."""
@@ -8542,7 +8653,7 @@ class Dataset:
         entries: list[ProbedEntry],
         seq_key_map: dict[str, list[dict[str, str]]],
         sequence_match_mode: str,
-    ) -> list[dict[str, object]]:
+    ) -> tuple[list[dict[str, object]], dict[MediaRowKey, StoreNames]]:
         """Build media-index rows for imgstore stores, grouping cameras.
 
         Stores sharing a non-empty ``sync_uuid`` are one recording -> one
@@ -8552,12 +8663,19 @@ class Dataset:
         matched once against the track keymap so a keymap hit assigns every
         camera the same ``(group, sequence)``. An unsynced store is named alone,
         and the stores of a declared camera set share an entry because they
-        share the base name. Emission is deterministic: groups
-        and their member stores sort by ``(sync_uuid, camera_serial, path)``.
+        share the base name. Its row here has its serial as its camera, and
+        :func:`~mosaic.core.media.scan_arrangement.arrange_media` gives it the
+        entry and the camera that it is written with, from the names returned.
+        Emission is deterministic: groups and their member stores sort by
+        ``(sync_uuid, camera_serial, path)``.
         Two recordings that derive one entry, and a store without a serial that
         joins the cameras of its recording kept in the index, are refused by
         the caller after assigned identity is restored
         (:func:`refuse_merged_store_recordings`).
+
+        Returns:
+            The rows, and the two names of each store without a sync uuid by its
+            row's key.
 
         Raises:
             StoreGroupingError: If the stores of one synchronized recording
@@ -8572,7 +8690,22 @@ class Dataset:
             key = entry.sync_uuid or f"\x00{entry.path}"
             groups.setdefault(key, []).append(entry)
 
+        def named(base: str) -> NamedEntry:
+            meta = self._match_media_sequence(
+                seq_key_map, base, mode=sequence_match_mode
+            )
+            if meta is None:
+                return NamedEntry(base, "", base, "", to_safe_name(base))
+            return NamedEntry(
+                base,
+                meta.get("group", ""),
+                meta.get("sequence", base),
+                meta.get("group_safe", ""),
+                meta.get("sequence_safe", to_safe_name(base)),
+            )
+
         rows: list[dict[str, object]] = []
+        names: dict[MediaRowKey, StoreNames] = {}
         for _key, members in sorted(groups.items()):
             members = sorted(
                 members, key=lambda e: (e.sync_uuid, e.camera_serial, str(e.path))
@@ -8595,42 +8728,38 @@ class Dataset:
                     "<recording>.<camera_serial>."
                 )
                 raise StoreGroupingError(message)
-            base = bases.pop()
-            meta = self._match_media_sequence(
-                seq_key_map, base, mode=sequence_match_mode
-            )
-            group = meta.get("group", "") if meta else ""
-            sequence = meta.get("sequence", base) if meta else base
-            group_safe = meta.get("group_safe", "") if meta else ""
-            sequence_safe = (
-                meta.get("sequence_safe", to_safe_name(base))
-                if meta
-                else to_safe_name(base)
-            )
+            derived = named(bases.pop())
             for entry in members:
-                rows.append(
-                    build_media_index_row(
-                        path=entry.path,
-                        stat=entry.stat,
-                        to_store_path=self.relative_to_root,
-                        group=group,
-                        sequence=sequence,
-                        group_safe=group_safe,
-                        sequence_safe=sequence_safe,
-                        camera=entry.camera_serial,
-                        sync_uuid=entry.sync_uuid,
-                        camera_serial=entry.camera_serial,
-                        probe=entry.probe,
-                        media_type=entry.media_type,
-                        # A store's identity is its directory name (minus the
-                        # camera serial) whether or not the keymap matched, so
-                        # both outcomes are the same kind of derivation and get
-                        # one value -- unlike a plain video, where a keymap hit
-                        # and a stem fallback are genuinely different claims.
-                        assignment_source="scan-imgstore-sync",
-                    )
+                row = build_media_index_row(
+                    path=entry.path,
+                    stat=entry.stat,
+                    to_store_path=self.relative_to_root,
+                    group=derived.group,
+                    sequence=derived.sequence,
+                    group_safe=derived.group_safe,
+                    sequence_safe=derived.sequence_safe,
+                    camera=entry.camera_serial,
+                    sync_uuid=entry.sync_uuid,
+                    camera_serial=entry.camera_serial,
+                    probe=entry.probe,
+                    media_type=entry.media_type,
+                    # A store's identity is its directory name (minus the
+                    # camera serial) whether or not the keymap matched, so
+                    # both outcomes are the same kind of derivation and get
+                    # one value -- unlike a plain video, where a keymap hit
+                    # and a stem fallback are genuinely different claims.
+                    assignment_source="scan-imgstore-sync",
                 )
-        return rows
+                rows.append(row)
+                if entry.sync_uuid:
+                    continue
+                full = entry.path.name
+                names[media_row_key(row)] = StoreNames(
+                    full=named(full),
+                    bare=named(store_base_name(full, entry.camera_serial)),
+                    in_set=any(entry.camera_serial in item for item in camera_sets),
+                )
+        return rows, names
 
     def _store_row(
         self, entry: ProbedEntry, assignment_source: AssignmentSource
@@ -9137,7 +9266,9 @@ class Dataset:
 
         amend_sequence_labels(self, sorted(display_names), label)
 
-    def entry_outputs(self, entries: Iterable[Entry]) -> dict[Entry, list[str]]:
+    def entry_outputs(
+        self, entries: Iterable[Entry], *, linked: bool = True
+    ) -> dict[Entry, list[str]]:
         """Return the outputs each of *entries* has, by artifact.
 
         An output is a tracks variant, a converted labels variant, a feature run
@@ -9147,17 +9278,27 @@ class Dataset:
         selection. Each output is named by its kind and identifiers. An entry
         without outputs maps to an empty list.
 
+        Args:
+            entries: The entries to look up.
+            linked: Whether the outputs of linked datasets count too.
+
         Raises:
             DivisionRefused: ``tracking_unregistered``, when the tracking kinds
                 are not registered and a root they own holds files.
         """
         from .pipeline.inventory import inventory
+        from .pipeline.inventory.model import artifact_label
 
         wanted = sorted(set(entries))
         found: dict[Entry, list[str]] = {entry: [] for entry in wanted}
         if not wanted:
             return found
-        held = inventory(self, kinds=_OUTPUT_KINDS)
+        own = (
+            self
+            if linked
+            else self.without_links({link.id for link in self.manifest.links})
+        )
+        held = inventory(own, kinds=_OUTPUT_KINDS)
         unlisted = held.unavailable_kinds & frozenset(_TRACKING_OUTPUT_KINDS)
         if unlisted:
             occupied = self._tracking_roots_with_files()
@@ -9173,7 +9314,7 @@ class Dataset:
                 for key in record.rows | record.coverage.present
                 if not isinstance(key, str)
             }
-            label = _output_label(record.ref)
+            label = artifact_label(record.ref)
             for entry in wanted:
                 if entry in covered:
                     found[entry].append(label)
@@ -10648,19 +10789,6 @@ class Dataset:
         ]
         return clip_sets, unresolved
 
-    # Identity cells: what a row says it *is*, as opposed to what was measured
-    # about the file. A scan re-measures freely and must not re-decide these.
-    _IDENTITY_COLUMNS: Final[tuple[str, ...]] = (
-        "group",
-        "sequence",
-        "group_safe",
-        "sequence_safe",
-        "camera",
-        "sync_uuid",
-        "video_order",
-        "assignment_source",
-    )
-
     def _keep_assigned_identity(
         self,
         fresh: list[dict[str, object]],
@@ -10700,7 +10828,7 @@ class Dataset:
             prior = None if key is None else assigned.get(key)
             if prior is None:
                 continue
-            for column in self._IDENTITY_COLUMNS:
+            for column in MEDIA_IDENTITY_COLUMNS:
                 if column in prior:
                     row[column] = prior[column]
             kept += 1

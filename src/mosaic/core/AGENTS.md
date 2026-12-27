@@ -250,6 +250,14 @@ importing `mosaic.tracking` registers none.
   caller assigned through `MediaIndexScope` (`Dataset._keep_assigned_identity`) unless
   `reassign=True`, and keeps a store's assigned division rows
   (`_keep_assigned_divisions`).
+- The entry and the camera of a store without a sync uuid are decided in one place,
+  `arrange_media` (`core/media/scan_arrangement.py`), over the fresh and the kept rows
+  of each entry the scan writes and before `refuse_merged_store_recordings`. The rules
+  are pure functions in `core/media/camera_sets.py` (`store_entry`, `place_cameras`). A
+  lone store has camera `""` and its serial in `camera_serial` only. The outputs that
+  can hold a row are listed before the index lock (`camera_outputs`,
+  `entry_outputs(linked=False)`), and a row that needs a list only under the lock is
+  kept (`tests/core/media/test_lone_store_camera.py`).
 - A dividing media source and a division `MediaIndexScope` both divide through
   `Dataset._divided_rows`, which plans each recording with
   `media/division_index.py` and raises every refusal before a row is written

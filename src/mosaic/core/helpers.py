@@ -72,7 +72,8 @@ def entry_camera_path(root: Path, group: str, sequence: str, camera: str) -> Pat
     """Return the path of one camera of an entry under *root*.
 
     The path is ``<root>/<entry_key>`` for single-camera media, and
-    ``<root>/<entry_key>/<camera>`` when *camera* names one. The cameras of one
+    ``<root>/<entry_key>/<camera>`` when *camera* names one. A store that is the
+    only camera of its entry can have no camera, although it has a serial. The cameras of one
     recording do not collide. A caller that writes a file adds its suffix to the
     returned path.
     """

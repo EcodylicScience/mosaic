@@ -1,0 +1,671 @@
+"""The entry and the camera of the media rows that a scan writes.
+
+A scan derives each row again from its file. :func:`arrange_media` then decides, over
+every row of the entries that the scan writes, which rows keep what the index has.
+An ordinary scan moves no image store to another entry because a camera set was
+declared or removed, and keeps its camera unless other media joins it. A scan with
+``reassign=True`` applies the rule again, except where outputs would be left behind.
+
+The function changes none of the rows it is given, and it reads no output itself. It
+reports which outputs it needs, so that a caller can list them before it takes the
+index lock and call again.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+from .camera_sets import (
+    CameraChange,
+    CameraHold,
+    CameraOutputs,
+    EntryMedia,
+    NamedEntry,
+    PlacedCameras,
+    StoreNames,
+    place_cameras,
+    store_entry,
+)
+from .facts_columns import (
+    MEDIA_IDENTITY_COLUMNS,
+    is_store_row,
+    media_row_entry,
+    media_row_key,
+    media_row_uuid,
+    read_link_cell,
+)
+
+if TYPE_CHECKING:
+    from mosaic.core.entry import Entry
+    from mosaic.core.scan_findings import ScanProblem
+
+    from .store_division import MediaRowKey
+
+type MediaRow = dict[str, object]
+type StoredKey = Callable[[Mapping[str, object]], MediaRowKey | None]
+"""The key of a row with its path resolved, ``None`` for a row without a path."""
+
+
+@dataclass(frozen=True, slots=True)
+class EntryHold:
+    """What keeps a store in its entry.
+
+    Attributes:
+        labels: The outputs of the entry, by label.
+        why: Why the outputs could not be listed, ``""`` when they were.
+    """
+
+    labels: tuple[str, ...] = ()
+    why: str = ""
+
+
+@dataclass(slots=True)
+class ListedOutputs:
+    """The outputs that were listed for a write, before its lock.
+
+    Attributes:
+        entries: The outputs of each entry that a store would leave.
+        cameras: The outputs of each camera that a store would lose.
+    """
+
+    entries: dict[Entry, EntryHold] = field(default_factory=dict)
+    cameras: dict[CameraChange, CameraOutputs] = field(default_factory=dict)
+
+
+@dataclass(frozen=True, slots=True)
+class MediaNote:
+    """One row that a scan left as it was, left out, or named.
+
+    Attributes:
+        problem: What happened.
+        stored: The row's stored path.
+        reporter: The stored path of a scanned file, whose source reports the note.
+        entry: The entry of the row, or the one that a left-out file would join.
+        camera: The camera that the row has.
+        target: The entry that the row would have, where it differs.
+        wanted: The camera that the row would have.
+        hold: What keeps the row in its entry.
+        outputs: What names the row's camera, ``None`` when it was not asked, or
+            when it was not listed.
+        unlisted: Whether the outputs were needed and not listed.
+        assigned: Whether a caller assigned the row.
+        stays: The entry and the camera at which a left-out file is kept, ``None``
+            for a file that the index does not have.
+    """
+
+    problem: ScanProblem
+    stored: str
+    reporter: str
+    entry: Entry
+    camera: str = ""
+    target: Entry | None = None
+    wanted: str = ""
+    hold: EntryHold = EntryHold()
+    outputs: CameraOutputs | None = None
+    unlisted: bool = False
+    assigned: bool = False
+    stays: tuple[Entry, str] | None = None
+
+
+@dataclass(slots=True)
+class MediaArrangement:
+    """The rows of a scan with their entries and cameras decided.
+
+    Attributes:
+        fresh: The scanned rows to write.
+        preserved: The rows of the index that the scan does not replace.
+        entries: Each entry in which a row was changed.
+        notes: What the scan reports.
+        unlisted_entries: The entries whose outputs were needed and not listed.
+        unlisted_cameras: The changes whose outputs were needed and not listed.
+    """
+
+    fresh: list[MediaRow]
+    preserved: list[MediaRow]
+    entries: set[Entry] = field(default_factory=set)
+    notes: list[MediaNote] = field(default_factory=list)
+    unlisted_entries: set[Entry] = field(default_factory=set)
+    unlisted_cameras: set[CameraChange] = field(default_factory=set)
+
+
+@dataclass(slots=True)
+class _Row:
+    """A row under arrangement.
+
+    Attributes:
+        cells: The row, copied before it is changed.
+        fresh: Whether the scan found it.
+        prior: The committed row of the file, if any. A preserved row is its own.
+        names: The two names of a store without a sync uuid.
+        fixed: Whether the row keeps the camera that its cells have.
+        hold: What keeps the row in its entry.
+        target: The entry that the row would have without the hold.
+        out: Whether the row is not written.
+    """
+
+    cells: MediaRow
+    fresh: bool
+    prior: Mapping[str, object] | None = None
+    names: StoreNames | None = None
+    fixed: bool = False
+    hold: EntryHold | None = None
+    target: Entry | None = None
+    out: bool = False
+
+    @property
+    def assigned(self) -> bool:
+        """Whether a caller assigned the row."""
+        return _is_assigned(self.cells)
+
+    @property
+    def serial(self) -> str:
+        """The store's serial. A row of an earlier release has it as its camera."""
+        if not is_store_row(self.cells):
+            return ""
+        serial = read_link_cell(self.cells, "camera_serial")
+        return serial or (_camera(self.cells) if not self.fresh else "")
+
+    @property
+    def derives(self) -> bool:
+        """Whether a scan derived the row of a store without a sync uuid."""
+        return self.fresh and self.names is not None and not self.assigned
+
+
+def arrange_media(
+    fresh: Sequence[MediaRow],
+    preserved: Sequence[MediaRow],
+    committed: Sequence[Mapping[str, object]],
+    names: Mapping[MediaRowKey, StoreNames],
+    *,
+    reassign: bool,
+    listed: ListedOutputs,
+    stored_key: StoredKey,
+) -> MediaArrangement:
+    """Decide the entry and the camera of every row of the entries a scan writes.
+
+    Args:
+        fresh: The scanned rows, with their assigned identity restored.
+        preserved: The rows of the index that the scan does not replace.
+        committed: Every row of the index.
+        names: The two names of each scanned store without a sync uuid, by the key
+            of its scanned row.
+        reassign: Whether the scan derives the identity of indexed rows again.
+        listed: The outputs listed so far. A row whose outputs are needed and not
+            listed stays as it is.
+        stored_key: The key of a row with its path resolved.
+
+    Returns:
+        The rows to write, with what was changed and what to report.
+    """
+    if not any(is_store_row(row) for row in (*fresh, *preserved)):
+        return MediaArrangement(list(fresh), list(preserved))
+    index = _Committed(committed, stored_key)
+    done = _Pass(fresh, preserved, index, names, reassign=reassign, listed=listed).run()
+    result = MediaArrangement(
+        fresh=[row.cells for row in done.rows if row.fresh and not row.out],
+        preserved=[row.cells for row in done.rows if not row.fresh],
+        entries=done.changed,
+        unlisted_entries=done.unlisted_entries,
+        unlisted_cameras=done.unlisted_cameras,
+    )
+    result.notes = done.notes()
+    if not reassign:
+        # What a reassigning scan that no output holds would write.
+        again = _Pass(fresh, preserved, index, names, reassign=True, listed=None)
+        result.notes.extend(done.kept_beside(again.run()))
+    return result
+
+
+class _Committed:
+    """The committed rows, looked up as the row of a scanned file."""
+
+    def __init__(
+        self, rows: Sequence[Mapping[str, object]], stored_key: StoredKey
+    ) -> None:
+        self._stored_key = stored_key
+        self._by_key: dict[MediaRowKey, Mapping[str, object]] = {}
+        self._stores: dict[str, list[tuple[Path, Mapping[str, object]]]] = {}
+        for row in rows:
+            key = stored_key(row)
+            if key is None:
+                continue
+            self._by_key[key] = row
+            uuid = media_row_uuid(row)
+            if uuid and key.window is None and is_store_row(row):
+                self._stores.setdefault(uuid, []).append((Path(key.abs_path), row))
+
+    def of(self, row: Mapping[str, object]) -> Mapping[str, object] | None:
+        """The committed row of the file that *row* scanned.
+
+        A store without one takes the one row with its uuid whose path is gone, so
+        a store that was moved keeps its camera and a copy of it does not.
+        """
+        key = self._stored_key(row)
+        if key is None:
+            return None
+        found = self._by_key.get(key)
+        if found is not None or key.window is not None or not is_store_row(row):
+            return found
+        gone = [
+            moved
+            for path, moved in self._stores.get(media_row_uuid(row), ())
+            if not path.exists()
+        ]
+        return gone[0] if len(gone) == 1 else None
+
+
+@dataclass(frozen=True, slots=True)
+class _LeftOut:
+    """A file that cannot join an entry.
+
+    Attributes:
+        row: The file's row.
+        cells: The row as the scan derived it.
+        fixed: Whether the row kept its camera before.
+        note: What the scan reports.
+    """
+
+    row: _Row
+    cells: MediaRow
+    fixed: bool
+    note: MediaNote
+
+
+class _Pass:
+    """One arrangement of the rows of a scan.
+
+    ``listed`` is ``None`` for an arrangement that no output holds.
+    """
+
+    def __init__(
+        self,
+        fresh: Sequence[MediaRow],
+        preserved: Sequence[MediaRow],
+        index: _Committed,
+        names: Mapping[MediaRowKey, StoreNames],
+        *,
+        reassign: bool,
+        listed: ListedOutputs | None,
+    ) -> None:
+        self.rows = [_Row(dict(row), fresh=False, prior=row) for row in preserved]
+        for cells in fresh:
+            row = _Row(dict(cells), fresh=True, prior=index.of(cells))
+            row.names = names.get(media_row_key(cells))
+            self.rows.append(row)
+        self.reassign = reassign
+        self.listed = listed
+        self.changed: set[Entry] = set()
+        self.unlisted_entries: set[Entry] = set()
+        self.unlisted_cameras: set[CameraChange] = set()
+        self._left_out: dict[int, _LeftOut] = {}
+        self._let_in: set[int] = set()
+        self._placed: list[tuple[Entry, list[_Row], PlacedCameras]] = []
+
+    def run(self) -> _Pass:
+        """Choose the entries, then the cameras."""
+        for row in self.rows:
+            if row.derives:
+                self._choose_entry(row)
+        while True:
+            self._placed = [
+                (entry, rows, place_cameras(self._media(rows), self._outputs(entry)))
+                for entry, rows in self._by_entry().items()
+            ]
+            # A left-out file that the index has goes back to its own entry, which
+            # changes the media there. That can name the store of the entry, and
+            # another file left out of it can then join.
+            if not self._leave_out() and not self._let_back_in():
+                break
+        for entry, rows, placed in self._placed:
+            for row, camera in zip(rows, placed.cameras, strict=True):
+                if _camera(row.cells) == camera:
+                    continue
+                row.cells["camera"] = camera
+                self.changed.add(entry)
+        return self
+
+    # --- entries -----------------------------------------------------------------
+
+    def _choose_entry(self, row: _Row) -> None:
+        """Give a derived store the entry that it keeps or takes."""
+        names, prior = row.names, row.prior
+        if names is None or prior is None or _is_assigned(prior):
+            return
+        before = media_row_entry(prior)
+        kept = store_entry(names, before)
+        if not self.reassign:
+            if kept is None:
+                self._restore(row, prior, _ENTRY_COLUMNS)
+                self.changed.add(before)
+            elif kept.entry != names.derived.entry:
+                self._name(row, kept)
+            return
+        target = names.derived.entry
+        # A keymap that names the row otherwise renames it on any scan.
+        stays = kept is None or kept.entry != target
+        if before == target or not stays or self.listed is None:
+            return
+        hold = self.listed.entries.get(before)
+        if hold is None:
+            self.unlisted_entries.add(before)
+            hold = EntryHold(why=UNLISTED)
+        if hold.labels or hold.why:
+            self._restore(row, prior, MEDIA_IDENTITY_COLUMNS)
+            row.fixed, row.hold, row.target = True, hold, target
+
+    def _name(self, row: _Row, named: NamedEntry) -> None:
+        row.cells.update(
+            group=named.group,
+            sequence=named.sequence,
+            group_safe=named.group_safe,
+            sequence_safe=named.sequence_safe,
+        )
+        self.changed.add(named.entry)
+
+    def _restore(
+        self, row: _Row, prior: Mapping[str, object], columns: Iterable[str]
+    ) -> None:
+        row.cells.update({name: prior[name] for name in columns if name in prior})
+
+    # --- cameras -----------------------------------------------------------------
+
+    def _by_entry(self) -> dict[Entry, list[_Row]]:
+        """The rows of each entry that the scan writes and that holds a store."""
+        written = {
+            media_row_entry(row.cells) for row in self.rows if row.fresh and not row.out
+        }
+        found: dict[Entry, list[_Row]] = {}
+        for row in self.rows:
+            entry = media_row_entry(row.cells)
+            if not row.out and entry in written:
+                found.setdefault(entry, []).append(row)
+        return {
+            entry: rows
+            for entry, rows in found.items()
+            if any(is_store_row(row.cells) for row in rows)
+        }
+
+    def _media(self, rows: Iterable[_Row]) -> list[EntryMedia]:
+        """The rows of one entry as :func:`place_cameras` reads them."""
+        return [self._entry_media(row) for row in rows]
+
+    def _entry_media(self, row: _Row) -> EntryMedia:
+        camera = _camera(row.cells)
+        if not row.fresh:
+            return EntryMedia(
+                row.serial, camera, indexed=camera, division=_is_division(row)
+            )
+        prior = row.prior
+        before = None if prior is None else _camera(prior)
+        same = prior is not None and (
+            media_row_entry(prior) == media_row_entry(row.cells)
+        )
+        indexed = before if same else None
+        if row.derives and not row.fixed:
+            assert row.names is not None
+            return EntryMedia(
+                row.serial,
+                camera=None if self.reassign else before,
+                indexed=indexed,
+                grouped=row.names.in_set,
+            )
+        return EntryMedia(
+            row.serial,
+            camera,
+            indexed=indexed,
+            grouped=bool(read_link_cell(row.cells, "sync_uuid")),
+            holdable=row.names is not None or row.assigned,
+            division=_is_division(row),
+        )
+
+    def _outputs(self, entry: Entry) -> Callable[[str, str], CameraHold]:
+        """What holds a camera of *entry*, noting what is not listed."""
+
+        def outputs_of(old: str, new: str) -> CameraHold:
+            if self.listed is None:
+                return CameraHold(tracks=False, others=False)
+            change = CameraChange(*entry, old=old, new=new)
+            found = self.listed.cameras.get(change)
+            if found is None:
+                self.unlisted_cameras.add(change)
+                return CameraHold(tracks=True, others=True)
+            return found.hold
+
+        return outputs_of
+
+    def _camera_outputs(self, entry: Entry, old: str, new: str) -> CameraOutputs | None:
+        """The outputs listed for a change, ``None`` when they are not listed."""
+        if self.listed is None:
+            return None
+        return self.listed.cameras.get(CameraChange(*entry, old=old, new=new))
+
+    def _leave_out(self) -> bool:
+        """Drop the files that cannot join, or give them back what the index has.
+
+        Returns:
+            Whether a file was.
+        """
+        found = False
+        for entry, rows, placed in self._placed:
+            for index, (old, new) in placed.left_out.items():
+                row = rows[index]
+                if not row.fresh or id(row) in self._left_out:
+                    continue
+                found = True
+                outputs = self._camera_outputs(entry, old, new)
+                prior = row.prior
+                note = MediaNote(
+                    "file_left_out",
+                    _stored(row),
+                    _stored(row),
+                    entry,
+                    camera=old,
+                    wanted=new,
+                    outputs=outputs,
+                    unlisted=outputs is None,
+                    stays=None
+                    if prior is None
+                    else (media_row_entry(prior), _camera(prior)),
+                )
+                self._left_out[id(row)] = _LeftOut(
+                    row, dict(row.cells), row.fixed, note
+                )
+                if prior is None:
+                    row.out = True
+                else:
+                    self._restore(row, prior, MEDIA_IDENTITY_COLUMNS)
+                    row.fixed = True
+        return found
+
+    def _let_back_in(self) -> bool:
+        """Derive a left-out file again when its entry has no unnamed store now.
+
+        A file is let in once, so two entries cannot pass their files back and forth.
+
+        Returns:
+            Whether a file was.
+        """
+        placed = {entry for entry, _, _ in self._placed}
+        waiting = {media_row_entry(row.cells) for row in self._stores_without_camera()}
+        found = False
+        for key, left in list(self._left_out.items()):
+            entry = left.note.entry
+            if key in self._let_in or entry not in placed or entry in waiting:
+                continue
+            found = True
+            self._let_in.add(key)
+            del self._left_out[key]
+            left.row.cells.update(left.cells)
+            left.row.fixed, left.row.out = left.fixed, False
+        return found
+
+    # --- what to report ----------------------------------------------------------
+
+    def notes(self) -> list[MediaNote]:
+        """What the scan did or left, apart from ``identity_kept``."""
+        notes = [left.note for left in self._left_out.values()]
+        for entry, rows, placed in self._placed:
+            reporter = next(_stored(row) for row in rows if row.fresh)
+            named = any(placed.cameras)
+            for index, row in enumerate(rows):
+                camera = placed.cameras[index]
+                note = _Noted(
+                    row,
+                    entry,
+                    camera,
+                    _stored(row) if row.fresh else reporter,
+                )
+                if row.hold is not None:
+                    notes.append(note.kept_entry(row.hold, row.target))
+                wanted = placed.held.get(index)
+                if (not row.serial and wanted is None) or _is_division(row):
+                    continue
+                # A store that its entry holds is reported above, camera included.
+                told = row.hold is not None
+                if not told and wanted is not None and (camera or not named):
+                    outputs = self._camera_outputs(entry, camera, wanted)
+                    notes.append(note.held(wanted, outputs))
+                elif not told and not camera and named:
+                    # Without a change to stop, only the state is reported.
+                    outputs = (
+                        CameraOutputs()
+                        if wanted is None
+                        else self._camera_outputs(entry, camera, wanted)
+                    )
+                    notes.append(note.unnamed(outputs))
+                elif camera and _camera_before(row, entry) == "":
+                    notes.append(note.named(self._camera_outputs(entry, "", camera)))
+        return notes
+
+    def kept_beside(self, again: _Pass) -> list[MediaNote]:
+        """The derived rows to which *again*, a reassigning pass, gives another place."""
+        told = {id(row) for row in self._stores_without_camera(beside_named=True)}
+        waiting = {left.note.entry for left in self._left_out.values()}
+        kept: list[MediaNote] = []
+        for row, other in zip(self.rows, again.rows, strict=True):
+            entry = media_row_entry(row.cells)
+            if (
+                not row.derives
+                or row.prior is None
+                or id(row) in told
+                or entry in waiting
+            ):
+                continue
+            target = media_row_entry(other.cells)
+            wanted = _camera(other.cells)
+            if (target, wanted) == (entry, _camera(row.cells)):
+                continue
+            kept.append(
+                MediaNote(
+                    "identity_kept",
+                    _stored(row),
+                    _stored(row),
+                    entry,
+                    camera=_camera(row.cells),
+                    target=target,
+                    wanted=wanted,
+                )
+            )
+        return kept
+
+    def _stores_without_camera(self, *, beside_named: bool = False) -> list[_Row]:
+        """The stores with a serial at ``""``, or those of them beside a named camera."""
+        return [
+            row
+            for _, rows, placed in self._placed
+            if any(placed.cameras) or not beside_named
+            for row, camera in zip(rows, placed.cameras, strict=True)
+            if row.serial and not camera and not _is_division(row)
+        ]
+
+
+@dataclass(frozen=True, slots=True)
+class _Noted:
+    """A placed row, as its notes name it."""
+
+    row: _Row
+    entry: Entry
+    camera: str
+    reporter: str
+
+    def kept_entry(self, hold: EntryHold, target: Entry | None) -> MediaNote:
+        """The outputs of its entry keep the row there."""
+        return MediaNote(
+            "kept_with_outputs",
+            _stored(self.row),
+            self.reporter,
+            self.entry,
+            camera=self.camera,
+            target=target,
+            hold=hold,
+            unlisted=hold.why == UNLISTED,
+        )
+
+    def held(self, wanted: str, outputs: CameraOutputs | None) -> MediaNote:
+        """The outputs of its camera keep the row at it."""
+        return MediaNote(
+            "kept_with_outputs",
+            _stored(self.row),
+            self.reporter,
+            self.entry,
+            camera=self.camera,
+            wanted=wanted,
+            outputs=outputs,
+            unlisted=outputs is None,
+        )
+
+    def unnamed(self, outputs: CameraOutputs | None) -> MediaNote:
+        """The row has no camera beside a named one."""
+        return MediaNote(
+            "camera_unnamed",
+            _stored(self.row),
+            self.reporter,
+            self.entry,
+            wanted=self.row.serial,
+            outputs=outputs,
+            unlisted=outputs is None,
+            assigned=self.row.assigned,
+        )
+
+    def named(self, outputs: CameraOutputs | None) -> MediaNote:
+        """The row took a camera."""
+        return MediaNote(
+            "camera_named",
+            _stored(self.row),
+            self.reporter,
+            self.entry,
+            camera=self.camera,
+            outputs=outputs,
+        )
+
+
+UNLISTED = "the index changed while the scan ran, so their outputs were not listed"
+"""Why the outputs of an entry that a write came to need under its lock are unknown."""
+
+_ENTRY_COLUMNS = ("group", "sequence", "group_safe", "sequence_safe")
+
+
+def _camera(row: Mapping[str, object]) -> str:
+    return read_link_cell(row, "camera")
+
+
+def _stored(row: _Row) -> str:
+    return read_link_cell(row.cells, "abs_path")
+
+
+def _is_division(row: _Row) -> bool:
+    return media_row_key(row.cells).window is not None
+
+
+def _is_assigned(row: Mapping[str, object]) -> bool:
+    return read_link_cell(row, "assignment_source") == "assigned"
+
+
+def _camera_before(row: _Row, entry: Entry) -> str | None:
+    """The camera that the index has for a row in *entry*, ``None`` when it joins."""
+    if row.prior is None or media_row_entry(row.prior) != entry:
+        return None
+    return _camera(row.prior)

@@ -12,7 +12,7 @@ import json
 import math
 from collections.abc import Mapping
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal, TypedDict
+from typing import TYPE_CHECKING, Final, Literal, TypedDict
 
 from mosaic_media import MediaFacts, MediaProbeError, Verdict
 from mosaic_media.transcode import Target
@@ -129,6 +129,22 @@ MEDIA_INDEX_COLUMNS: list[str] = [
     *DIVISION_COLUMNS,
 ]
 
+MEDIA_IDENTITY_COLUMNS: Final[tuple[str, ...]] = (
+    "group",
+    "sequence",
+    "group_safe",
+    "sequence_safe",
+    "camera",
+    "sync_uuid",
+    "video_order",
+    "assignment_source",
+)
+"""What a media row says it *is*, as opposed to what was measured about the file.
+
+A scan measures the file again freely, and must not decide these again for a row
+that keeps its identity.
+"""
+
 AssignmentSource = Literal[
     "",
     "assigned",
@@ -148,7 +164,9 @@ AssignmentSource = Literal[
   backwards, and it is why a composition over such a sequence is not well
   defined: converting more tracks would silently repartition media.
 - ``"scan-imgstore-sync"`` -- a store's directory name, minus its camera-serial
-  suffix, grouped with the other cameras sharing its ``sync_uuid``.
+  suffix where a ``sync_uuid`` or a declared camera set joins it to the other
+  cameras of its recording. A store that neither joins keeps the full name, and
+  its camera is empty while no other media is in its entry.
 - ``"scan-imgstore-division"`` -- one division of a store: its recording's name
   and the UTC start of its chunks, written by
   :func:`~mosaic.core.media.store_division.build_division_rows`. A division

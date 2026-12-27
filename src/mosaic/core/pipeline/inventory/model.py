@@ -26,7 +26,7 @@ which is the failure mode that makes people mark tasks succeeded by hand.
 from __future__ import annotations
 
 from collections.abc import Iterable
-from dataclasses import dataclass, field
+from dataclasses import astuple, dataclass, field
 from pathlib import Path
 from typing import ClassVar, Literal, Protocol, overload
 
@@ -79,6 +79,7 @@ __all__ = [
     "TracksVariantRef",
     "TrainedModelRef",
     "UnitRecord",
+    "artifact_label",
     "classify",
     "is_artifact_kind",
     "is_artifact_status",
@@ -319,6 +320,11 @@ type ArtifactRef = (
     | MediaDerivativeRef
     | MediaVariantRef
 )
+
+
+def artifact_label(ref: ArtifactRef) -> str:
+    """Name an artifact by its kind and identifiers, as a refusal lists it."""
+    return " ".join([ref.kind, *(str(value) for value in astuple(ref))])
 
 
 # --- the record ---------------------------------------------------------------

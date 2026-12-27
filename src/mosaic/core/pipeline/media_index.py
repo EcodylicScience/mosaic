@@ -62,7 +62,9 @@ class StoreGroupingError(ValueError):
 
     A media index write raises it before it writes anything, when stores of
     different recordings would join one entry or a synchronized set cannot tell
-    its cameras apart.
+    its cameras apart. A scan chooses the entry and the camera of each store before
+    it checks them, so a store that keeps the entry of a removed camera set is
+    checked under that entry.
     """
 
 
@@ -492,8 +494,8 @@ def build_media_index_row(
     encoder that produced the derivative, which is empty for a copy remux --
     permitting hardware does not decide it, since a machine whose device cannot
     open the hardware encoder encodes on the CPU instead. *camera* is the
-    within-sequence camera axis (``""`` for single-camera
-    media) and *sync_uuid* the recording id that groups a recording's cameras;
+    within-sequence camera axis (``""`` for single-camera media, a lone store
+    without a sync uuid included) and *sync_uuid* the recording id that groups a recording's cameras;
     both feed :func:`densify_video_order` (which numbers ``video_order`` per
     ``(group, sequence, camera)``) and persist as schema columns.
     *camera_serial* is the serial an imgstore's metadata records, empty for a

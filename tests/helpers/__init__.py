@@ -184,6 +184,8 @@ What lives where:
   series a test lists, changes a written file into one the readers refuse, and finds
   a file of the DANDI sets or skips the test.
 - ``media`` -- media files, media-index rows, transcode derivatives.
+- ``motif_stores`` -- a Motif store without a sync uuid, its folder declared a media
+  source with or without a camera set, and the rows of the media index.
 - ``variants`` contains media variant files, their index rows and recorded
   recipes, and a count of the index reads that a variant's consumers make.
 - ``identity`` -- the digest a feature run is named by, from its parameters.
@@ -724,6 +726,13 @@ from tests.helpers.media import (
     write_mpeg4_mp4,
     write_painted_entry,
     write_painted_recording,
+)
+from tests.helpers.motif_stores import (
+    declare_media_source,
+    media_index_bytes,
+    motif_store,
+    placed_media,
+    redeclare_media_source,
 )
 from tests.helpers.driver_leases import write_driver_lease
 from tests.helpers.guide_recipes import (
@@ -1948,6 +1957,11 @@ __all__ = [
     "write_two_camera_entry",
     "MOTIF_SYNC_UUID",
     "MakeStore",
+    "declare_media_source",
+    "media_index_bytes",
+    "motif_store",
+    "placed_media",
+    "redeclare_media_source",
     "MediaClip",
     "MockDataset",
     "Build",

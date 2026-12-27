@@ -18,6 +18,7 @@ import mosaic.core.dataset as dataset_module
 from mosaic.core.dataset import Dataset
 from mosaic.core.dataset_summary import dataset_summary
 from mosaic.core.media import imgstore_io
+from mosaic.core.media.camera_sets import StoreNames
 from mosaic.core.media.facts_columns import (
     MEDIA_INDEX_COLUMNS,
     media_row_division_key,
@@ -187,8 +188,10 @@ def test_a_scan_keeps_each_division_its_assigned_identity_and_calibration(
     ]
     rescanned = [*guessed, guessed[0]]
 
-    def scanned_store_rows(*_args: object) -> list[dict[str, object]]:
-        return [dict(row) for row in rescanned]
+    def scanned_store_rows(
+        *_args: object,
+    ) -> tuple[list[dict[str, object]], dict[MediaRowKey, StoreNames]]:
+        return [dict(row) for row in rescanned], {}
 
     monkeypatch.setattr(Dataset, "_imgstore_rows", scanned_store_rows)
     _ = divided.index_media([divided_store(divided).parent])

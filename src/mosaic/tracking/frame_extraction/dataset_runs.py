@@ -1302,8 +1302,9 @@ def _run_extract_frames(
         paths = (joined,) if joined is not None else tuple(resolved.paths)
         facts = () if joined is not None else tuple(resolved.facts)
         windows = (None,) if joined is not None else tuple(resolved.windows)
-        # A multi-camera recording writes each camera into its own subdir so the
-        # cameras never collide; single-camera media keeps the flat layout.
+        # A named camera has its own subdir, so the cameras of a recording never
+        # collide. Media without a camera keeps the flat layout, a store that is
+        # the only camera of its entry included.
         seq_dir = entry_camera_path(run_root, group, sequence, camera)
         specs.append(
             _ExtractSpec(
