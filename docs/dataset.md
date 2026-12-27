@@ -116,6 +116,10 @@ raised before the first such entry is converted, and it is not lowered again. A 
 up to and including 0.33.0 refuses to open the dataset, because it would take those
 entries for missing tables.
 
+A dataset is saved at version 10 once a media source declares an `entry_pattern` or
+`camera_sets` ([Several cameras](#several-cameras)). An older mosaic refuses to open it.
+The version is not lowered once no source declares either.
+
 ## Dataset folder layout
 
 ```
@@ -886,6 +890,339 @@ media --prune-unsourced` (or `tracks`, or `labels`) drops every row of that kind
 index, the references included, and no file. A scan of every kind leaves a kind with no
 source alone.
 
+### Several cameras
+
+An entry can hold the recordings of several cameras. Each media row then names its camera
+in the `camera` cell, and a tracker reads one camera of the entry
+([Several cameras](concepts/tracks.md#several-cameras)). How a scan finds the entry and
+the camera of a file depends on the file. In the examples, `ds` is the dataset and
+`dataset.yaml` its manifest.
+Each example starts from a new dataset, except where it continues the one before.
+
+#### Synchronized Motif stores
+
+The stores of one synchronized recording record one `synchronizationuuid`. They are one
+entry, named without `.<camera_serial>`, and each store's camera is its serial. Nothing
+has to be declared. A store that records `synchronization: none` counts as one without a
+sync uuid. For the folders `rec.23200001` and `rec.23200002` under `/data/synced`:
+
+```bash
+mosaic sources add -m dataset.yaml --kind media --path /data/synced
+mosaic scan -m dataset.yaml
+```
+
+```python
+for row in ds.read_media_index():
+    print(repr(row["sequence"]), repr(row["camera"]))
+# 'rec' '23200001'
+# 'rec' '23200002'
+```
+
+#### Cameras that record together without a sync uuid
+
+Declare their serials as a set on a media source. The stores of the set's serials that
+share a directory name before `.<camera_serial>` are then the cameras of one entry. For
+`cam1/rec.23200003` and `cam2/rec.23200004` under `/data/paired`:
+
+```bash
+mosaic sources add -m dataset.yaml --kind media --path /data/paired \
+    --camera-set 23200003,23200004
+mosaic scan -m dataset.yaml
+```
+
+```python
+for row in ds.read_media_index():
+    print(repr(row["sequence"]), repr(row["camera"]))
+# 'rec' '23200003'
+# 'rec' '23200004'
+```
+
+In Python, give `MediaScanSource(..., camera_sets=(("23200003", "23200004"),))`. Repeat
+`--camera-set` for another set. A set names at least two serials, and a serial is in one
+set. Sets apply to every media source of the dataset, and two sources that name a serial
+declare the same set for it. One store of a set that is indexed alone already has the
+set's name and its serial. The sibling joins that entry later. Two stores of one serial,
+or stores of two sets, that give one entry are refused.
+
+#### A store alone
+
+A store without a sync uuid, of no set, is a recording of its own. Its sequence is its
+whole directory name. While it is the only camera of its entry, its `camera` is `""` and
+its serial is in `camera_serial` alone. Its frame and media paths have no camera folder.
+For the folder `rec.23200005` under `/data/single`:
+
+```bash
+mosaic sources add -m dataset.yaml --kind media --path /data/single
+mosaic scan -m dataset.yaml
+```
+
+```python
+for row in ds.read_media_index():
+    print(repr(row["sequence"]), repr(row["camera"]), row["camera_serial"])
+# 'rec.23200005' '' 23200005
+```
+
+When a plain video or a store of another serial joins its entry, the store takes its
+serial as its camera, unless [outputs hold it](#what-outputs-hold). A further part of the
+same serial in the entry is a clip of it and has the same camera. A store that records
+no serial has camera `""`.
+
+#### Plain videos named by their paths
+
+`--entry-pattern` (`entry_pattern` in Python) is a regex searched in a video's path below
+the source, with `/` separators. Its named groups give the entry: `sequence`, which is
+required, and `group` and `camera`, which are optional. It refuses any other named group
+and ignores unnamed ones. Anchor it with `^` and `$`. It is refused beside a `--layout`
+other than `stem`. It does not consult the tracks, and importing tracks does not rename
+a video. For `trial02/left/0.mp4`, `trial02/left/3500.mp4`, `trial02/left/10500.mp4` and
+`trial02/right/0.mp4` under `/data/videos`:
+
+```bash
+mosaic sources add -m dataset.yaml --kind media --path /data/videos \
+    --entry-pattern '^(?P<sequence>[^/]+)/(?P<camera>[^/]+)/[^/]+\.mp4$'
+mosaic scan -m dataset.yaml
+```
+
+```python
+from pathlib import Path
+
+rows = ds.read_media_index()
+for row in sorted(rows, key=lambda row: (row["camera"], int(row["video_order"]))):
+    name = "/".join(Path(row["abs_path"]).parts[-2:])
+    print(row["sequence"], row["camera"], row["video_order"], name)
+# trial02 left 0 left/0.mp4
+# trial02 left 1 left/3500.mp4
+# trial02 left 2 left/10500.mp4
+# trial02 right 0 right/0.mp4
+```
+
+A video that the pattern misses is not indexed, and the scan reports it
+(`entry_pattern_missed`, or `entry_pattern_unmatched` when it misses every video). A
+video that the index already holds keeps its row, and is measured again when its size or
+modification time changed. One that can no longer be read keeps its old measurement, and
+the finding counts and names it. A scan with `--reassign` drops such a row when a scan
+derived it, it has no `cm_per_pixel`, its entry has no outputs and the pattern matches
+another video. An image store under such a source is named as in the
+sections above, takes `--match-mode`, and is not counted as missed.
+
+#### By hand
+
+A `MediaIndexScope` gives the files of a scope their entry and camera. For
+`top.mp4` and `side.mp4` under `/data/pair`:
+
+```python
+from pathlib import Path
+
+from mosaic.core.pipeline.media_index import MediaIndexScope
+
+ds.write_media_index(
+    [
+        MediaIndexScope(
+            files=(Path(f"/data/pair/{camera}.mp4"),),
+            group="",
+            sequence="trial03",
+            camera=camera,
+        )
+        for camera in ("top", "side")
+    ]
+)
+for row in ds.read_media_index():
+    print(row["sequence"], row["camera"])
+# trial03 top
+# trial03 side
+```
+
+`camera` is `None` by default. A plain video then has `""`, and an image store follows
+the rules above. A value, `""` included, replaces a store's serial or its indexed camera.
+A store without a serial keeps its indexed camera when the scope states none. A store
+does not share a camera with media of another serial or of none: it keeps its serial, and
+a line on stderr says so. A camera should not be the serial of another store. A video
+that states it becomes a clip of that store's camera without a message, and a store that
+states it can lose it on a repeated write. A camera may not contain `/`, `\` or NUL.
+
+The write is refused, and writes nothing, when:
+
+- A file would become a clip of a store that outputs keep at its camera, such as a file
+  without a camera beside a tracked store of camera `""`. Give the file a camera of its
+  own.
+- An explicit camera would change a store that [outputs hold](#what-outputs-hold) at its
+  present camera. The message lists them.
+- A camera holds `/`, `\` or NUL, and the file does not have that camera already.
+
+Unsynchronized stores of two serials under one scope are refused too, unless one declared
+set holds both serials.
+
+#### Clips
+
+Files of one `(group, sequence, camera)` are its clips. Files that are at an entry
+already stay first, also in a scan with `--reassign`. New files of pattern sources follow
+them in the order of the sources and, within a source, in the natural order of their
+paths, so `3500.mp4` comes before `10500.mp4`. A clip that arrives late becomes the last
+one. `rearrange_media` corrects the order. It only previews unless `apply=True`. Converted
+labels of the sequence block it, as does an order that would leave a camera unreadable.
+An applied reorder makes the sequence's rows assigned ones:
+
+```python
+from mosaic.core.media.rearrange import Arrangement, rearrange_media
+
+order = Arrangement(
+    group="",
+    sequence="trial02",
+    order_by_name={"0.mp4": 0, "3500.mp4": 1, "10500.mp4": 2},
+)
+print(rearrange_media(ds, [order]).would_proceed)
+# True
+rearrange_media(ds, [order], apply=True)
+```
+
+#### What a scan reports
+
+Each finding is reported once per source, with a count and up to five paths
+(`mosaic scan --json` lists them under `findings`).
+
+| Finding | Reported when |
+| --- | --- |
+| `entry_pattern_missed` | the pattern misses some videos |
+| `entry_pattern_unmatched` | the pattern misses every video of the source |
+| `identity_kept` | rows keep the entry and camera that the index has, where `--reassign` would give others, or `--reassign` adds files behind clips against their natural order |
+| `kept_with_outputs` | outputs keep a row as it was in a scan with `--reassign`, or keep a store at its camera |
+| `file_left_out` | a file is not indexed, or an indexed one is not moved, because other files of its entry are elsewhere or kept by outputs, or a store there is kept without a camera |
+| `camera_named` | a store that had no camera took one. With tracks or tracker runs of unknown camera, the message says what to do with them |
+| `camera_unnamed` | a store with a serial, or a file of an entry that a pattern names, has no camera beside a named one |
+
+`index_media` and `write_media_index` print them on stderr.
+
+#### Add a set or a pattern to a declared source
+
+No command edits a source. Remove it, declare it again, and scan with `--reassign`:
+
+```bash
+mosaic sources remove -m dataset.yaml --kind media --id single
+mosaic sources add -m dataset.yaml --kind media --path /data/single \
+    --camera-set 23200005,23200006
+mosaic scan -m dataset.yaml --kind media --reassign
+```
+
+```python
+for row in ds.read_media_index():
+    print(repr(row["sequence"]), repr(row["camera"]))
+# 'rec' '23200005'
+```
+
+`sources remove` keeps the rows, and `sources add` declares the source again. An
+ordinary scan moves no indexed image store or video because a set or pattern was added
+or removed, and reports `identity_kept`. A [table that is not
+stored](#tables-that-are-not-stored) stays readable after such a scan. One case differs:
+a store of a removed set whose entry or group came from tracks that are gone too is
+renamed without a report. A folder that was never scanned takes a new pattern at once.
+
+`--reassign` also measures every file again, and derives again the rows that a
+`MediaIndexScope` assigned. Outputs do not hold the entry of a store that a scope
+assigned, nor the entry or the camera of a plain video that a scope assigned, unless a
+pattern names or misses the video. Such a row is derived again, its outputs stay where
+they are, and nothing is printed. Assign it again with a `MediaIndexScope` to bring it
+back.
+
+`--only <source>` limits `--reassign` to one source. Scan all sources that feed one
+entry together: `--reassign` with `--only` on one of them can put clips in the wrong
+order without a message.
+
+#### What outputs hold
+
+A later join, an explicit camera and `--reassign` leave a row where it is when the
+change would strand outputs of this dataset. With `--reassign`, outputs hold the entry
+of a video that a pattern names, misses or named before it was removed. They also hold
+the entry of a store that a scan indexed, when a set was declared or removed for its
+serial. They do not hold a store, or a video that no pattern names, that a scan indexed
+and that takes the name or the group of imported tracks: any scan renames it, and its
+outputs stay under the old entry.
+
+| Change | Held by |
+| --- | --- |
+| Another entry for such a video or store, with `--reassign` | every output of the entry: tracks, imported ones included, converted labels, feature runs, media variants, tracker runs, frame runs, frame predictions and frame selections |
+| Another camera of an image store | frame runs, frame predictions and media variants of the old camera, tracker runs and tracks that name it, tracks of camera `""` while no other media of a named camera is in the entry, and an [arena layout](#arenas) of the old camera where the new one finds none |
+| Another camera of a plain video, through a pattern or its removal, with `--reassign` | the same, and every track of camera `""` |
+
+Imported tracks and converted labels never hold a camera, and neither do feature runs or
+frame selections. Where imported tracks or labels keep an entry, a pattern or set can
+give the entry their name instead.
+
+A reassigning scan moves such videos of one new entry together. While outputs keep one
+of them, it keeps all of them. It also leaves out a new video of that entry
+(`file_left_out`), one of a source without a pattern included.
+
+A linked dataset's outputs hold nothing and are not found under a new entry name, until
+the entry has its old name again. To list the outputs of an entry, a scan with
+`--reassign` needs the tracking kinds. The CLI registers them. In Python, call
+`mosaic.tracking.register_ops()` first. Without it, the scan keeps the rows when a
+tracking folder has files. A change of camera marks imported tracks that were timed from
+the media, and features that read the media, as drifted, and the next run makes them
+again under the same id.
+
+To change the camera of one store alone, index it with a `MediaIndexScope` that states
+the camera. The other parts of its serial take it too.
+
+#### Tables that are not stored
+
+A conversion [without a stored table](guides/tracking/import.md#convert-without-storing-the-tables)
+records the media that it was measured with. Any change of an entry's cameras or media
+makes such a table refuse to be read, with `the media of the entry changed since the
+table was measured`, until it is converted again:
+
+```bash
+mosaic convert-tracks -m dataset.yaml
+```
+
+Such a change is a second store that joins, a scan with `--reassign` after a set is
+declared or removed, a pattern that adds a camera, or a camera that a `MediaIndexScope`
+states. Not every such change prints a finding: removing a set and scanning with
+`--reassign` prints none.
+
+#### A second camera for a tracked recording
+
+When a second camera joins a recording that was tracked, the tracks name no camera. Do
+these in order:
+
+1. Index the second cameras of all recordings that the tracks variant covers, in the
+   entries that have the tracks. A scan does this when both stores give one name, such as
+   `camA/rec` and `camB/rec` of a declared set. A tracked `rec.<serial>` stays in the
+   entry of its full name. Give the other stores of the recording that entry with one
+   `MediaIndexScope(files=(...), group=..., sequence="rec.<serial>")`. A declared camera
+   set can stay, and one scope over two or more other stores needs it. Ordinary scans
+   keep the stores there and can report `identity_kept` for the first store while the set
+   is declared. Do not follow that with `--reassign`, which takes the other stores out of
+   the entry again. A store that already has outputs under another entry leaves them
+   there when a scope moves it. If those outputs are tracks of the same variant,
+   reconcile moves nothing of the variant and reports `identity_shift_recompute`. The
+   tracks of the first store then stay without a camera too. Before you apply in step 2,
+   drop the variant's tracks of each such old entry with
+   `ds.drop_entries(scope=Scope(entries=[("<group>", "<old sequence>")]),
+   run_id="<id>")`, which keeps the table files. After step 2, track the second camera,
+   which is needed in any case.
+2. Run `mosaic reconcile -m dataset.yaml`, read its report, then run it with `--apply`.
+   Both come before `mosaic sweep-tracking` or `mosaic reindex`, which can remove the
+   records that tell the camera.
+3. Track again per camera what reconcile lists. Also run again, per camera, a tracker
+   run that has no tracks and tracks without a variant id.
+4. Make the tables from those tracks (`resample-tracks`, `assign-arenas`,
+   `assign-identities`) again.
+
+Tracking again before the last second camera is indexed keeps the old variant from
+moving. A variant that moved reads `complete-but-drifted` and stays usable. Tracks of
+`infer-pose` and `infer-points` over a store are always listed, because their records
+name a file that is not in the media index. See [Tracks of several cameras that name
+none](guides/pipelines/keep-organized.md#tracks-of-several-cameras-that-name-none).
+
+A frame run without a camera keeps the first store unnamed, as does a frame prediction
+or a media variant of camera `""`, and the scan reports `camera_unnamed`. Remove them,
+then scan with `--reassign`. When a `MediaIndexScope` assigned any media of the entry,
+do not scan with `--reassign`. Instead, index the first store with a `MediaIndexScope`
+that states its serial as `camera`.
+
+A file without a camera cannot join a store that outputs keep at `""`. Tracks keep it
+there only while no named camera is in the entry. A scan leaves the file out
+(`file_left_out`), and `write_media_index` refuses it.
+
 ## Entry names
 
 Each sequence is an **entry**, named by a `group` and a `sequence`, and `group` may be
@@ -961,8 +1298,11 @@ mosaic scan -m dataset.yaml
 - **Gaps.** A step between frames wider than ten frame intervals ends a sequence early,
   and the next starts after it. A store boundary ends a sequence too. The sequence
   before a gap or a boundary is not the neighbor of the one after it.
+- **Camera sets.** A source that divides refuses a scan that finds a store of a declared
+  [camera set](#several-cameras), so the stores of a set need a source of their own, in a
+  folder that the dividing source does not take.
 - **Refusals.** A scan refuses, before it writes anything: a rule that is not whole
-  chunks, a store of a synchronized camera set, a store whose identity
+  chunks, a store with a sync uuid or of a declared camera set, a store whose identity
   `write_media_index` assigned (scan with `--reassign` to divide it), a name another
   recording or an empty-group sequence has, and a group declared by hand with other
   sequences. A division whose chunk lacks an index is refused alone, and a store with

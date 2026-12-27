@@ -142,7 +142,9 @@ The synchronized cameras of one Motif recording are one entry. `scan_media()` gr
 stores that share a `synchronizationuuid` under their shared base name (`rec` for
 `rec.CAM1` and `rec.CAM2`), and each store becomes a `camera` row of that entry, named by
 its `camera_serial`. A store recorded by an independent camera is an entry of its own.
-The index records each store's serial in `camera_serial`.
+The index records each store's serial in `camera_serial`. Cameras that record together
+without a `synchronizationuuid` are declared as a camera set
+([Several cameras](../../dataset.md#several-cameras)).
 
 A scan refuses stores it cannot group, and writes nothing:
 
@@ -156,8 +158,9 @@ A scan refuses stores it cannot group, and writes nothing:
   Rename the store directories apart, or assign each store its entry with
   `write_media_index`.
 
-`write_media_index` refuses a scope holding unsynchronized stores of different cameras.
-The stores of one camera under one scope join its entry as clips.
+`write_media_index` refuses a scope holding unsynchronized stores of different cameras,
+unless one declared camera set holds their serials. The stores of one camera under one
+scope join its entry as clips.
 
 ### An imgstore divided into sequences
 

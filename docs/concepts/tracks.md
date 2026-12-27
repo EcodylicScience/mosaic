@@ -139,7 +139,8 @@ has to be mapped through the store's own index before it is joined on `frame`.
 
 A sequence that several synchronized cameras recorded is one entry. A tracker or an
 `infer-*` op reads one camera of it, the one that its `camera` parameter names, by the
-media index's `camera` cell:
+media index's `camera` cell. [Several cameras](../dataset.md#several-cameras) says how a
+scan finds the entry and the camera of each file.
 
 ```bash
 mosaic track trex -m dataset.yaml --set camera=left \

@@ -8,6 +8,45 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
+## Unreleased: camera sets, an entry pattern and the lone-store rule
+
+No run id, recipe hash, op version, feature version, index column or golden line moves.
+
+- Changed: a store without a sync uuid, of no camera set, has camera `""` when it is
+  newly indexed as the only camera of its entry, with its serial in `camera_serial`
+  only. Its flat frame and media paths therefore have no camera folder. An indexed row
+  keeps its camera until other media joins its entry. `mosaic scan --reassign` derives
+  the camera again unless outputs name the camera.
+- Changed: `MediaIndexScope.camera` is `None` by default, and `""` now means no camera.
+  An explicit camera now applies to a store with a serial, which kept that serial
+  whatever the scope said. A store without one took it before too.
+- Changed: a store without a serial, written again by a scope with `camera=None`, keeps
+  its indexed camera, which was cleared before.
+- Changed: an ordinary scan keeps, and reports, the entry of a store that
+  `match_mode: prefix` named from tracks that are gone, where it renamed the store
+  before.
+- Changed: a scan now leaves out a plain video, or a store without a serial, that would
+  join a store which outputs keep at camera `""`, and reports `file_left_out`. It was
+  indexed before.
+- A source that divides refuses a scan that finds a store of a declared camera set.
+- Three writes that were accepted are refused: a file without a camera that would join a
+  store that outputs keep at `""`, an explicit camera over a store that outputs keep,
+  and a camera that holds `/`, `\` or NUL.
+- New: a media source takes `entry_pattern` (`mosaic sources add --entry-pattern`), a
+  regex on a video's path below the source whose groups `sequence`, `group` and `camera`
+  name its entry, and `camera_sets` (`--camera-set`), the serials of cameras that record
+  together. The MCP's `manage_dataset` takes both. Rows that a pattern names have the
+  `assignment_source` `scan-pattern`.
+- New scan findings: `entry_pattern_missed`, `entry_pattern_unmatched`,
+  `identity_kept`, `kept_with_outputs`, `file_left_out`, `camera_named` and
+  `camera_unnamed`.
+- When a second camera joins a lone store that was tracked, run `mosaic reconcile` and
+  then `--apply` ([Several cameras](docs/dataset.md#several-cameras)). A tracks table
+  that is not stored is read again only after `mosaic convert-tracks`.
+- A dataset with a media source that declares `entry_pattern` or `camera_sets` is saved
+  at manifest version 10, which an older mosaic refuses to open. No other dataset needs
+  it.
+
 ## Unreleased: features from installed packages
 
 No run id, recipe hash, op version, feature version, entry name or golden line moves.

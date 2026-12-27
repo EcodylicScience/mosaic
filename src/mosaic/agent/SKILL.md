@@ -314,6 +314,30 @@ than that without asking the user.
   (`mosaic sources add --file ...`) claims only the paths it lists, and indexes each
   that exists, whatever its suffix. A source whose path is missing keeps its rows
   through a scan.
+- Cameras that record one entry: synchronized Motif stores share a `synchronizationuuid`
+  and need no declaration. Declare `--camera-set SERIAL,SERIAL` (`camera_sets`) for
+  stores of cameras that record together without one, and `--entry-pattern REGEX`
+  (`entry_pattern`) for plain videos whose paths name the entry, with named groups
+  `sequence`, optionally `group` and `camera`. A store without a sync uuid and of no set
+  has camera `""` while it is its entry's only camera. To add either to a declared
+  source, `mosaic sources remove`, `sources add` and
+  `mosaic scan --kind media --reassign`, which also derives assigned rows again. Outputs
+  do not keep an assigned row in its entry, and nothing is printed. Ask the user before a
+  `--reassign` over assigned media that has outputs. Scan all sources that feed one entry
+  together. Do not name a camera by another store's serial. What each finding asks for:
+  `entry_pattern_missed` or `entry_pattern_unmatched`: fix the pattern or the file
+  names. `identity_kept`: show the user, and scan with `--reassign` only if they want
+  the move. When it says that videos were added behind clips, `rearrange_media` corrects
+  the order, not another scan. `kept_with_outputs`: the message names the outputs. Ask
+  before removing any, and never remove imported tracks or labels for a camera.
+  `file_left_out`: follow the message (`--reassign`, or a `MediaIndexScope`).
+  `camera_named`: follow its numbered steps if it has any, in order, and do not run
+  `mosaic sweep-tracking` or `mosaic reindex` first. `camera_unnamed`: follow the
+  message. Ask before removing any outputs that it names.
+  Ask the user before you drop tracks with `drop_entries`.
+  Once an entry's cameras or media change, a tracks table that is not stored is read
+  again only after `mosaic convert-tracks`.
+  (https://ecodylicscience.github.io/mosaic/dataset/#several-cameras)
 - To assign media that shares a folder to several sequences, give
   `ds.write_media_index()` one `MediaIndexScope(files=(...), group=..., sequence=...)`
   per sequence and folder (`mosaic.core.pipeline.media_index`). The files stay where
@@ -413,6 +437,11 @@ than that without asking the user.
   give each entry's recording, a media-only entry included, and a division's
   `first_frame`, `frame_count`, `start_utc` and `follows_gap`. A division's label is
   its local wall-clock start.
+- Classifiers: https://ecodylicscience.github.io/mosaic/guides/analysis/train-a-classifier/.
+- Labels: https://ecodylicscience.github.io/mosaic/guides/analysis/import-labels/.
+
+### Arenas and sequence tags
+
 - Tanks of one camera's view are **arenas**. Declare them once per recording
   (`mosaic arenas set -r <recording> --xs ... --ys ...`, `ds.set_arena_layout`,
   `manage_dataset` action `set_arenas`) as half-open pixel rects, then run the
@@ -485,8 +514,6 @@ than that without asking the user.
   id's previous frame, NaN on its first row and after a gap. `rois` may then be left
   out, and no region column is written:
   https://ecodylicscience.github.io/mosaic/guides/analysis/features/#time-in-regions.
-- Classifiers: https://ecodylicscience.github.io/mosaic/guides/analysis/train-a-classifier/.
-- Labels: https://ecodylicscience.github.io/mosaic/guides/analysis/import-labels/.
 
 ## Track tables
 
