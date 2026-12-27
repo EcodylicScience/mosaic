@@ -61,8 +61,10 @@ def scan_command(
             "--reassign",
             help=(
                 "Let the scan re-derive identity for rows a caller assigned, and "
-                "probe every media file again. Off by default: a scan's identity is "
-                "a guess and an assignment is not."
+                "probe every media file again. Indexed media also takes the entry "
+                "and camera that an entry pattern, a camera set or the rule for a "
+                "lone store gives it, except where outputs hold it. Off by default: "
+                "a scan's identity is a guess and an assignment is not."
             ),
         ),
     ] = False,

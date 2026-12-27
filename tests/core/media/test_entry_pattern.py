@@ -34,7 +34,9 @@ from mosaic.cli import app
 from mosaic.core.dataset import Dataset
 from mosaic.core.manifest import MediaScanSource
 from mosaic.core.media.facts_columns import ProbeMetadata
+from mosaic.core.media.pattern_rows import PatternRows
 from mosaic.core.media.probe_row import row_from_facts
+from mosaic.core.media.scan_arrangement import StoredKey
 from mosaic.core.pipeline.entry_pattern import PatternNames, entry_pattern_rule
 from mosaic.core.pipeline.index_lock import index_lock_held_by_this_thread
 from mosaic.core.pipeline.media_index import MediaIndexScope
@@ -242,6 +244,20 @@ def assign(
     _ = dataset.write_media_index(
         [MediaIndexScope(files=(path,), group=group, sequence=sequence, camera=camera)]
     )
+
+
+def listings(dataset: Dataset, monkeypatch: pytest.MonkeyPatch) -> list[bool]:
+    """Whether the media index is locked at each listing of outputs from now on."""
+    calls: list[bool] = []
+    index = dataset.get_root("media_raw") / "index.csv"
+
+    def listing(*_args: object, **_kwargs: object) -> None:
+        calls.append(index_lock_held_by_this_thread(index))
+
+    monkeypatch.setattr(
+        inventory_module, "inventory", observed(inventory_module.inventory, listing)
+    )
+    return calls
 
 
 def drop_tracks(dataset: Dataset) -> None:
@@ -731,15 +747,7 @@ def test_the_outputs_are_listed_once_or_not_at_all(
     _ = scan(dataset)
     declare(dataset, source(nas, SESSIONS))
     _ = clip(nas / "s1/videos/Camera1/7000.mp4")
-    calls: list[bool] = []
-    index = dataset.get_root("media_raw") / "index.csv"
-
-    def listing(*_args: object, **_kwargs: object) -> None:
-        calls.append(index_lock_held_by_this_thread(index))
-
-    monkeypatch.setattr(
-        inventory_module, "inventory", observed(inventory_module.inventory, listing)
-    )
+    calls = listings(dataset, monkeypatch)
 
     _ = scan(dataset, reassign=reassign)
 
@@ -1236,6 +1244,299 @@ def test_the_names_stay_when_the_pattern_is_removed(
     assert {row["camera"] for row in dataset.read_media_index()} == {""}
 
 
+# --- a source whose pattern is removed ---------------------------------------------------
+
+
+SIDES = r"^(?P<sequence>[^/]+)/(?P<camera>left|right)/\d+\.mp4$"
+"""Names a trial's clip by its trial folder and the side it was filmed from."""
+
+
+@pytest.fixture
+def trial(dataset: Dataset, nas: Path) -> dict[str, Place]:
+    """Index both sides of ``trial02`` by ``SIDES``, then remove the pattern."""
+    for side in ("left", "right"):
+        _ = clip(nas / "trial02" / side / "0.mp4")
+    declare(dataset, source(nas, SIDES))
+    _ = scan(dataset)
+    declare(dataset, source(nas))
+    return places(dataset)
+
+
+@pytest.mark.parametrize("other", [False, True])
+@pytest.mark.parametrize("output", [tracker_table, imported_table, frame_run])
+def test_outputs_hold_the_names_of_a_removed_pattern(
+    dataset: Dataset,
+    nas: Path,
+    trial: dict[str, Place],
+    output: Callable[..., str],
+    other: bool,
+) -> None:
+    """*other* declares a second source, which has a pattern."""
+    if other:
+        beside = clip(nas.parent / "beside" / "s1/videos/Camera1/0.mp4").parents[3]
+        declare(dataset, source(nas), source(beside, SESSIONS))
+        _ = scan(dataset)
+        trial = places(dataset)
+    run_id = output(dataset, "trial02", "left")
+
+    found = scan_changing_nothing(dataset, reassign=True)
+
+    assert places(dataset) == trial
+    (held,) = found
+    assert (held.problem, held.source, held.count) == ("kept_with_outputs", "nas", 2)
+    assert held.message.startswith(
+        f"2 video(s) were not derived again. {nas / 'trial02/left/0.mp4'} stays "
+        "'trial02' at camera 'left', where the scan would move it to '0' at camera "
+        "''. The videos of '0' move together, and 'trial02' has outputs: "
+    )
+    assert run_id in held.message
+    assert problems(scan_changing_nothing(dataset)) == ["identity_kept"]
+
+    late = clip(nas / "trial03" / "left" / "0.mp4")
+    found = scan_changing_nothing(dataset, reassign=True)
+    assert problems(found) == ["file_left_out", "kept_with_outputs"]
+    assert finding_of(found, "file_left_out").sample == (str(late),)
+    late.unlink()
+
+    if output is frame_run:
+        shutil.rmtree(dataset.get_root("frames") / "uniform")
+    else:
+        drop_tracks(dataset)
+    assert scan(dataset, reassign=True) == ()
+    assert {row[1:3] for name, row in places(dataset).items() if "trial" in name} == {
+        ("0", "")
+    }
+
+
+def test_outputs_hold_the_names_of_a_removed_pattern_in_index_media(
+    dataset: Dataset,
+    nas: Path,
+    trial: dict[str, Place],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    run_id = tracker_table(dataset, "trial02", "left")
+    before = media_index_bytes(dataset)
+    _ = capsys.readouterr()
+
+    _ = dataset.index_media([nas], reassign=True)
+
+    assert media_index_bytes(dataset) == before
+    assert places(dataset) == trial
+    assert run_id in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("output", "holds"),
+    [(frame_run, True), (tracker_table, True), (imported_table, False)],
+)
+def test_a_removed_pattern_that_only_gave_a_camera(
+    dataset: Dataset, nas: Path, output: Callable[..., str], holds: bool
+) -> None:
+    _ = clip(nas / "cam1" / "rec.mp4")
+    declare(dataset, source(nas, STEM_CAMERA))
+    _ = scan(dataset)
+    run_id = output(dataset, "rec", "cam1")
+    declare(dataset, source(nas))
+
+    found = scan(dataset, reassign=True)
+
+    if holds:
+        assert places(dataset) == {"cam1/rec.mp4": ("", "rec", "cam1", "0")}
+        assert problems(found) == ["kept_with_outputs"]
+        assert run_id in found[0].message
+        assert scan_changing_nothing(dataset, reassign=True) == found
+    else:
+        assert places(dataset) == {"cam1/rec.mp4": ("", "rec", "", "0")}
+        assert found == ()
+
+
+def test_outputs_hold_the_names_of_a_changed_pattern(
+    dataset: Dataset, nas: Path, trial: dict[str, Place]
+) -> None:
+    run_id = frame_run(dataset, "trial02", "left")
+    declare(dataset, source(nas, r"^[^/]+/(?P<sequence>left|right)/\d+\.mp4$"))
+
+    found = scan_changing_nothing(dataset, reassign=True)
+
+    assert places(dataset) == trial
+    assert problems(found) == ["kept_with_outputs"]
+    assert run_id in found[0].message
+
+
+def test_outputs_hold_the_row_of_a_changed_pattern_that_misses_it(
+    dataset: Dataset, nas: Path, trial: dict[str, Place]
+) -> None:
+    run_id = frame_run(dataset, "trial02", "left")
+    sessions(nas, ["s1"], ["Camera1"], [0])
+    declare(dataset, source(nas, SESSIONS))
+
+    found = scan(dataset, reassign=True)
+
+    assert places(dataset) == trial | session_places(["s1"], ["Camera1"], [0])
+    assert problems(found) == ["entry_pattern_missed", "kept_with_outputs"]
+    held = finding_of(found, "kept_with_outputs")
+    assert held.count == 2
+    assert run_id in held.message
+
+
+@pytest.mark.parametrize("named", [False, True])
+def test_outputs_hold_no_other_video_of_a_source_without_a_pattern(
+    dataset: Dataset, nas: Path, monkeypatch: pytest.MonkeyPatch, named: bool
+) -> None:
+    """*named* adds a video to which a removed pattern gave its stem.
+
+    An assigned video is derived again, and the row of a stem stays as it is. Neither
+    lists an output.
+    """
+    if named:
+        _ = clip(nas / "kept" / "s3.mp4")
+        declare(dataset, source(nas, r"(?P<sequence>s3)\.mp4$"))
+        _ = scan(dataset)
+    _ = clip(nas / "plain.mp4")
+    declare(dataset, source(nas))
+    _ = scan(dataset)
+    assign(dataset, clip(nas / "mine.mp4"), "s", "top")
+    for sequence, camera in (("s", "top"), ("plain", ""), ("s3", "")):
+        _ = tracker_table(dataset, sequence, camera)
+    _ = clip(nas / "new.mp4")
+    calls = listings(dataset, monkeypatch)
+
+    assert scan(dataset, reassign=True) == ()
+
+    stems = ["mine.mp4", "new.mp4", "plain.mp4", *(["kept/s3.mp4"] if named else [])]
+    assert places(dataset) == {name: ("", Path(name).stem, "", "0") for name in stems}
+    assert calls == []
+
+
+@pytest.mark.parametrize("reassign", [False, True])
+def test_a_new_video_of_a_source_without_a_pattern_beside_held_ones(
+    dataset: Dataset, nas: Path, reassign: bool
+) -> None:
+    """An ordinary scan indexes it by its stem, and a reassigning one leaves it out."""
+    sessions(nas, ["s1"], ["Camera1"], [0])
+    declare(dataset, source(nas))
+    _ = scan(dataset)
+    _ = tracker_table(dataset, "0")
+    new = clip(nas.parent / "plain" / "s1.mp4")
+    declare(dataset, source(nas, SESSIONS), source(new.parent))
+    before = places(dataset)
+
+    found = scan(dataset, reassign=reassign)
+
+    if reassign:
+        assert places(dataset) == before
+        assert finding_of(found, "file_left_out").sample == (str(new),)
+    else:
+        assert places(dataset) == before | {"s1.mp4": ("", "s1", "", "0")}
+
+
+@pytest.mark.parametrize("named", [False, True], ids=["by-stem", "by-pattern"])
+def test_a_reassigning_scan_uses_the_rule_only_for_rows_that_a_pattern_named(
+    dataset: Dataset, nas: Path, monkeypatch: pytest.MonkeyPatch, named: bool
+) -> None:
+    sessions(nas, ["s1"], ["Camera1"], [0])
+    declare(dataset, source(nas, SESSIONS if named else None))
+    _ = scan(dataset)
+    declare(dataset, source(nas))
+    index = dataset.get_root("media_raw") / "index.csv"
+    used: list[bool] = []
+    rule = PatternRows.without_pattern
+
+    def without_pattern(stored_key: StoredKey) -> PatternRows:
+        used.append(index_lock_held_by_this_thread(index))
+        return rule(stored_key)
+
+    monkeypatch.setattr(PatternRows, "without_pattern", without_pattern)
+
+    _ = scan(dataset, reassign=True)
+
+    assert set(used) == ({False, True} if named else set())
+    assert places(dataset) == {"s1/videos/Camera1/0.mp4": ("", "0", "", "0")}
+
+
+def test_a_row_that_a_pattern_names_while_the_scan_runs_is_kept(
+    dataset: Dataset, nas: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The scan reads no such row before the lock, so the outputs are not listed."""
+    sessions(nas, ["s1"], ["Camera1"], [0])
+    declare(dataset, source(nas, SESSIONS))
+    _ = scan(dataset)
+    by_pattern = places(dataset)
+    index = dataset.get_root("media_raw") / "index.csv"
+    written = index.read_text()
+    _ = index.write_text(written.splitlines()[0] + "\n")
+    declare(dataset, source(nas))
+    before_the_media_write(monkeypatch, lambda: index.write_text(written))
+
+    found = scan(dataset, reassign=True)
+
+    assert places(dataset) == by_pattern
+    assert "scan again" in finding_of(found, "kept_with_outputs").message.lower()
+
+
+def test_the_outputs_of_a_removed_pattern_are_listed_once(
+    dataset: Dataset,
+    trial: dict[str, Place],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    del trial
+    calls = listings(dataset, monkeypatch)
+
+    _ = scan(dataset, reassign=True)
+
+    assert calls == [False]
+
+
+def test_a_video_that_a_pattern_names_while_the_scan_runs_is_kept(
+    dataset: Dataset, nas: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its outputs were not listed before the lock."""
+    _ = clip(nas / "trial02" / "left" / "0.mp4")
+    declare(dataset, source(nas))
+    _ = scan(dataset)
+
+    def name() -> None:
+        declare(dataset, source(nas, SIDES))
+        _ = scan(dataset, reassign=True)
+        _ = tracker_table(dataset, "trial02", "left")
+        declare(dataset, source(nas))
+
+    before_the_media_write(monkeypatch, name)
+
+    found = scan(dataset, reassign=True)
+
+    assert places(dataset) == {"trial02/left/0.mp4": ("", "trial02", "left", "0")}
+    assert problems(found) == ["kept_with_outputs"]
+    assert "Scan again" in found[0].message
+
+
+def test_a_store_that_outputs_keep_holds_the_names_of_both_sources(
+    dataset: Dataset, nas: Path, make_imgstore: MakeStore
+) -> None:
+    """The video of the removed pattern cannot join the store, so the other stays."""
+    _ = motif_store(make_imgstore, nas / "rec", "A")
+    _ = clip(nas / "left" / "rec.mp4")
+    other = clip(nas.parent / "beside" / "rec-top.mp4")
+    declare(
+        dataset,
+        source(nas, r"^(?P<sequence>left)/rec\.mp4$"),
+        source(other.parent),
+    )
+    _ = scan(dataset)
+    _ = frame_run(dataset, "rec")
+    before = places(dataset)
+    declare(
+        dataset,
+        source(nas),
+        source(other.parent, r"^(?P<sequence>rec)-(?P<camera>top)\.mp4$"),
+    )
+
+    found = scan_changing_nothing(dataset, reassign=True)
+
+    assert places(dataset) == before
+    assert problems(found) == ["kept_with_outputs", "kept_with_outputs"]
+
+
 # --- two sources that reach one file --------------------------------------------------------
 
 
@@ -1450,6 +1751,9 @@ def test_a_change_that_is_needed_only_under_the_lock_is_not_made(
 CASES = 16
 """How many layouts are drawn."""
 
+SEED = 37
+"""A seed whose first ``CASES`` layouts reach each of ``RULES``."""
+
 SAMPLED = tuple(
     f"{folder}/{session}/videos/{camera}/{start}.mp4"
     for folder, session, camera, start in itertools.product(
@@ -1474,6 +1778,7 @@ class Layout:
         before: The files that the first scan indexes.
         after: The files that arrive then.
         by_stem: The sources without a pattern in the first scan.
+        removed: The sources without a pattern in the scan that follows.
         assigned: The file that a scope assigns, and its place, if any.
         output: What makes an output of ``holder``, or ``None``.
         holder: The entry with the output, named by its sequence.
@@ -1483,19 +1788,41 @@ class Layout:
     before: tuple[str, ...]
     after: tuple[str, ...]
     by_stem: tuple[str, ...]
+    removed: tuple[str, ...]
     assigned: tuple[str, str, str] | None
     output: Callable[[Dataset, str], str] | None
     holder: str
     reassign: bool
 
     @property
+    def named(self) -> dict[str, tuple[str, str]]:
+        """The sequence and camera that the scan would give each file, if any."""
+        found: dict[str, tuple[str, str]] = {}
+        for name in (*self.before, *self.after):
+            match = re.search(SESSIONS, name[2:])
+            if name[0] in self.removed:
+                found[name] = (Path(name).stem, "")
+            elif match is not None:
+                found[name] = (match["sequence"], match["camera"])
+        return found
+
+    @property
     def splits(self) -> bool:
-        """Whether one entry of the pattern has files of both sources."""
-        feeds = [
-            {name.split("/")[1] for name in (*self.before, *self.after) if name[0] == f}
-            for f in ("a", "b")
-        ]
-        return bool(feeds[0] & feeds[1] & {"s1", "s2"})
+        """Whether both sources have files of one entry, before or after the scan."""
+        files = [(name[0], entry) for name, (entry, _) in self.named.items()]
+        if self.assigned is not None:
+            files.append((self.assigned[0][0], self.assigned[1]))
+        feeds = [{entry for of, entry in files if of == name} for name in ("a", "b")]
+        return bool(feeds[0] & feeds[1])
+
+    def holdable(self, name: str) -> bool:
+        """Whether outputs can hold an indexed file.
+
+        A source without a pattern holds only what a pattern named.
+        """
+        assigned = self.assigned is not None and self.assigned[0] == name
+        by_pattern = name[0] not in self.by_stem and re.search(SESSIONS, name[2:])
+        return name[0] not in self.removed or bool(by_pattern and not assigned)
 
 
 def drawn_layout(rng: random.Random) -> Layout:
@@ -1516,6 +1843,7 @@ def drawn_layout(rng: random.Random) -> Layout:
         before=before,
         after=tuple(files[len(before) :]),
         by_stem=rng.choice([("a", "b"), ("a",), ("b",), ()]),
+        removed=rng.choice([(), (), (), ("a",), ("b",), ("a", "b")]),
         assigned=assigned,
         output=rng.choice([None, imported_table, tracker_table, frame_run]),
         holder=rng.choice(["20", "100", "s1", "mine", "overview"]),
@@ -1553,7 +1881,11 @@ def scanned_layout(
         _ = layout.output(dataset, layout.holder)
     for name in layout.after:
         os.utime(clip(nas / name), (1_700_000_000, 1_700_000_000))
-    declare(dataset, source(nas / "a", SESSIONS), source(nas / "b", SESSIONS))
+    then = [
+        source(nas / name, None if name in layout.removed else SESSIONS)
+        for name in ("a", "b")
+    ]
+    declare(dataset, *then)
     found = [
         finding
         for only in ((["a"], ["b"]) if one_by_one else ((),))
@@ -1562,7 +1894,17 @@ def scanned_layout(
     return dataset, before, tuple(found)
 
 
-RULES = ("apart", "stays", "held", "moved", "left out", "joined", "dropped")
+RULES = (
+    "apart",
+    "stays",
+    "held",
+    "held without a pattern",
+    "moved",
+    "moved without a pattern",
+    "left out",
+    "joined",
+    "dropped",
+)
 """What :func:`check_layout` counts, and the comparison of one scan with two."""
 
 
@@ -1577,30 +1919,29 @@ def check_layout(
 
     *reported* says whether the scan reports a file with a problem.
     """
-    matches = {
-        name: re.search(SESSIONS, name[2:]) for name in (*layout.before, *layout.after)
-    }
-    named = {
-        name: (match["sequence"], match["camera"])
-        for name, match in matches.items()
-        if match is not None
-    }
+    named = layout.named
     for name, (_, sequence, camera, _) in before.items():
         row = after.get(name)
         moves = row is None or row[1:3] != (sequence, camera)
         if not layout.reassign:
             assert not moves, (name, layout)
             seen["stays"] += 1
-        elif layout.output is not None and sequence == layout.holder:
+        elif (
+            layout.output is not None
+            and sequence == layout.holder
+            and layout.holdable(name)
+        ):
             # Another camera of the same entry strands only what names this one, which
             # is "" for the frame run and for the table of the tracker.
             leaves = name not in named or named[name][0] != sequence
             if leaves or (not camera and layout.output is not imported_table):
                 assert not moves, (name, layout)
                 seen["held"] += 1
+                seen["held without a pattern"] += name[0] in layout.removed
         elif moves:
             assert row is None or row[1:3] == named[name], (name, layout)
             seen["dropped" if row is None else "moved"] += 1
+            seen["moved without a pattern"] += name[0] in layout.removed
         if layout.reassign and not moves and named.get(name) != (sequence, camera):
             # A missed file stays for no outputs when it is assigned, or when the
             # pattern names nothing in its source.
@@ -1616,10 +1957,18 @@ def check_layout(
             seen["joined"] += 1
         else:
             assert reported(name, "file_left_out"), (name, layout)
+            assert name[0] not in layout.removed or layout.reassign, (name, layout)
             seen["left out"] += 1
     # No recording is split between its names and other places by this scan.
-    for session in ("s1", "s2"):
-        members = [name for name, (entry, _) in named.items() if entry == session]
+    # A source without a pattern takes a new file on an ordinary scan as it always does.
+    for target in {entry for entry, _ in named.values()}:
+        members = [
+            name
+            for name, (entry, _) in named.items()
+            if entry == target
+            and (name[0] not in layout.removed or layout.reassign)
+            and (name not in before or layout.holdable(name))
+        ]
         arrived = {name for name in members if name not in before and name in after}
         stays = {n for n in members if n in before and after[n][1:3] != named[n]}
         assert not (arrived and stays), layout
@@ -1633,7 +1982,7 @@ def check_layout(
 def test_the_rules_hold_over_a_sample_of_layouts(
     tmp_path: Path, nas: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    rng = random.Random(7)
+    drawing, rng = random.Random(SEED), random.Random(0)
     walk = Path.rglob
     seen: Counter[str] = Counter()
 
@@ -1643,7 +1992,7 @@ def test_the_rules_hold_over_a_sample_of_layouts(
         return found
 
     for number in range(CASES):
-        layout = drawn_layout(rng)
+        layout = drawn_layout(drawing)
         base = tmp_path / str(number)
         dataset, before, found = scanned_layout(layout, base / "one", nas)
         after = places(dataset)

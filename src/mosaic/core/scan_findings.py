@@ -85,10 +85,12 @@ with ``reassign=True`` would give another. A scan with ``reassign=True`` reports
 videos that it added behind clips that come after them in natural order.
 ``kept_with_outputs``: a scan with ``reassign=True`` left rows as they were, because
 outputs name their entry or camera, or could not be listed. ``file_left_out``: a new
-file was not indexed. A store without a camera keeps its entry, and the two would be
-clips of one camera, or the other videos of the file's entry are indexed elsewhere.
-``camera_named``: a store that had no camera took its serial, because its entry has
-other media. The message says what becomes of tracks that name no camera.
+file was not indexed, or an indexed one was not moved. A store without a camera keeps
+its entry, and the two would be clips of one camera, or the other videos of the file's
+entry are indexed elsewhere.
+``camera_named``: a store that had no camera took one, its serial or the camera that a
+scope states, because its entry has other media. The message says what becomes of
+tracks that name no camera.
 ``camera_unnamed``: a store or a video without a camera is in an entry beside a named
 camera, reported on each scan while that lasts.
 

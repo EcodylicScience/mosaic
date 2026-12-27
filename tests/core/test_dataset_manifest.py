@@ -1747,6 +1747,18 @@ class TestCameraSourcesBesideSourceTracks:
 
         assert path.read_bytes() == before
 
+    def test_declaring_source_tracks_keeps_the_version_of_an_undeclared_source(
+        self, tmp_path: Path, fields: dict[str, object]
+    ) -> None:
+        dataset = make_dataset(tmp_path / "d")
+        dataset.add_scan_source(self._source(fields))
+        _ = dataset.undeclare_scan_source("media", "m")
+
+        dataset.declare_source_tracks()
+
+        path = dataset.manifest_path
+        assert _version_on_disk(path) == CAMERA_SOURCES_MANIFEST_VERSION
+
     @pytest.mark.parametrize("unstored", [False, True])
     @pytest.mark.parametrize("declared", ["here", "locked", "elsewhere"])
     @pytest.mark.parametrize("locked", [False, True])

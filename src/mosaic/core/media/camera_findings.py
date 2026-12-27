@@ -287,7 +287,7 @@ def _store_message(notes: Sequence[MediaNote], paths: Sequence[str]) -> str:
     if first.problem == "file_left_out":
         return _file_left_out(notes, paths)
     if first.problem == "camera_unnamed":
-        return _camera_unnamed(first, len(notes), path)
+        return _camera_unnamed(notes, path)
     return _camera_named(notes, path)
 
 
@@ -321,11 +321,17 @@ def _kept_with_outputs(note: MediaNote, count: int, path: str) -> str:
         )
     if note.hold.why:
         return f"{subject}, where the scan would move it to {target}: {note.hold.why}"
+    with_scope = (
+        ". To keep its tracks, index the other stores of the recording in "
+        f"{entry} with a MediaIndexScope"
+        if note.can_join
+        else ""
+    )
     return (
         f"{subject}, where the scan would move it to {target}, because {entry} has "
         f"outputs: {_listed(note.hold.labels)}. Remove the outputs that mosaic "
         "computed and scan again. Or give the entry the name that its imported "
-        "tracks and labels have, which stay under it"
+        f"tracks and labels have, which stay under it{with_scope}"
     )
 
 
@@ -366,12 +372,14 @@ def _store_kept(note: MediaNote) -> str:
     )
 
 
-def _camera_unnamed(note: MediaNote, count: int, path: str) -> str:
+def _camera_unnamed(notes: Sequence[MediaNote], path: str) -> str:
+    note = notes[0]
     subject = (
-        f"{count} store(s) have no camera beside a camera with a name, so no run can "
-        f"address their media: {path} in {_entry(note.entry)}"
+        f"{len(notes)} store(s) have no camera beside a camera with a name, so no run "
+        f"can address their media: {path} in {_entry(note.entry)}"
     )
-    if note.assigned:
+    if any(each.assigned for each in notes):
+        # A reassigning scan would derive the assigned media again too.
         remedy = f"index it with a MediaIndexScope of camera={note.wanted!r}"
     else:
         remedy = (

@@ -20,6 +20,7 @@ from mosaic.core.dataset import Dataset
 from mosaic.core.json_value import JsonValue
 from mosaic.core.media.facts_columns import media_row_uuid
 from mosaic.core.pipeline.inventory import inventory
+from mosaic.core.pipeline.media_index import MediaIndexScope
 from mosaic.core.pipeline.ops import run_op
 from mosaic.core.pipeline.reconcile import ReconcileFinding, ReconcileReport
 from mosaic.core.pipeline.tracks_index import entry_tracks_row, read_tracks_index
@@ -31,6 +32,7 @@ from tests.helpers import (
     declare_media_source,
     install_fake_pose_inference,
     make_dataset,
+    media_index_bytes,
     motif_store,
     placed_media,
     redeclare_media_source,
@@ -186,6 +188,33 @@ def test_a_tracker_s_variant_moves_to_the_camera_of_the_store(
         if record.run_id == new
     ]
     assert record.status == "complete-but-drifted"
+
+
+def test_a_scope_joins_the_second_store_to_the_entry_of_the_tracks(
+    recordings: Recordings, track: Track
+) -> None:
+    """The way that a scan names for a store whose set would move it from its tracks."""
+    dataset, stores = recordings.dataset, recordings.stores
+    recordings.add("A", "rec.A")
+    _ = recordings.scan()
+    run_id = track()
+    recordings.add("B", "rec.B")
+    redeclare_media_source(dataset, stores, camera_sets=SETS)
+    held = dataset.scan_media(reassign=True).findings
+    assert any("with a MediaIndexScope" in finding.message for finding in held)
+
+    scope = MediaIndexScope(
+        files=(stores / "camB" / "rec.B",), group="", sequence="rec.A"
+    )
+    _ = dataset.write_media_index([scope])
+
+    expected = [("", "rec.A", "A", "0"), ("", "rec.A", "B", "0")]
+    assert placed_media(dataset) == expected
+    written = media_index_bytes(dataset)
+    for _ in range(2):
+        _ = recordings.scan()
+        assert media_index_bytes(dataset) == written
+    _ = moves(recordings, run_id, 1)
 
 
 def test_a_variant_of_a_release_without_cameras_moves_too(

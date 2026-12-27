@@ -3431,6 +3431,14 @@ _TRACKING_OUTPUT_ROOTS: Final = ("frames", "frame_predictions", "selections", "m
 """The roots besides ``TRACKING_ROOTS`` whose files only tracking code lists."""
 
 
+def _named_by_pattern(rows: Iterable[Mapping[str, object]]) -> bool:
+    """Whether an entry pattern named any of the media *rows*."""
+    return any(
+        read_link_cell(row, "assignment_source") == PATTERN_ASSIGNMENT_SOURCE
+        for row in rows
+    )
+
+
 def _refuse_assigned_store(rows: Iterable[Mapping[str, object]]) -> None:
     """Refuse a scan's division of a store whose identity a caller assigned.
 
@@ -5617,7 +5625,8 @@ class Dataset:
         pattern misses is not indexed. One that the index has keeps its row, which
         *prune_unsourced* does not drop. *reassign* drops it when a scan derived it,
         it has no ``cm_per_pixel``, its entry has no outputs and the pattern matches
-        another video.
+        another video. Outputs also keep a video that a pattern named when its source
+        has no pattern any more. Without outputs *reassign* derives it as any other.
 
         Args:
             only: Restrict to these source ids. The declaration is not changed.
@@ -8613,7 +8622,9 @@ class Dataset:
         *pattern* decides the rows of the plain videos of a pattern scan first. A
         committed row of such a video that the scan writes none for, because the
         pattern misses the video or the video was left out, stays as it stands,
-        although *claim* covers it and with *prune_unsourced* too.
+        although *claim* covers it and with *prune_unsourced* too. A reassigning
+        scan without a pattern takes the rule too, for the rows that a removed
+        pattern named.
 
         Returns:
             The index, and what the scan reports of the rows it kept or named.
@@ -8693,10 +8704,16 @@ class Dataset:
                     stored_key=self._stored_row_key,
                 )
 
+            rule = pattern
+            if rule is None and reassign and _named_by_pattern(committed):
+                # Imported here for the reason that _name_media gives.
+                from .media.pattern_rows import PatternRows
+
+                rule = PatternRows.without_pattern(self._stored_row_key)
             result = (
                 arranged(fresh, preserved)
-                if pattern is None
-                else pattern.arrange(fresh, preserved, committed, listed, arranged)
+                if rule is None
+                else rule.arrange(fresh, preserved, committed, listed, arranged)
             )
             result.notes.extend(kept_names)
             result.entries.update(note.entry for note in kept_names)

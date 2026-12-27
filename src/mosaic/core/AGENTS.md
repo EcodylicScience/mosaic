@@ -112,9 +112,11 @@ importing `mosaic.tracking` registers none.
 
 - `manifest.py` defines the format as pydantic models. A read migrates an older version
   in memory and writes nothing, and a newer version raises `ManifestVersionError`. The
-  `MANIFEST_VERSION` docstring says when to bump it. A manifest is written at 8 only
-  when a tracks or labels source declares a `group_path_pattern` with more than one
-  capture group, at 7 only when one declares a `sequence_path_pattern`, at 6 only
+  `MANIFEST_VERSION` docstring says when to bump it. A manifest is written at 10 when a
+  media source declares an `entry_pattern` or `camera_sets`, ahead of all others
+  (`TestCameraSources`), at 8 only when a tracks or labels source declares a
+  `group_path_pattern` with more than one capture group, at 7 only when one declares a
+  `sequence_path_pattern`, at 6 only
   when it declares a link (`links`), at 5 only when a tracks or labels source declares a
   `group_path_pattern`, and at 4 only when a media source declares a `division` or a
   write raised it for division rows (`written_manifest_version`), and every other at
@@ -207,26 +209,27 @@ importing `mosaic.tracking` registers none.
   beside `read_tracks_index`).
 - A scan replaces the rows its sources claim (`ScanClaim` in
   `core/pipeline/scan_claim.py`) and keeps every other row unless
-  `prune_unsourced=True`. A scan claims through `Dataset.scan_claim`, which claims
-  nothing for a source whose path is missing, so an unmounted share keeps its rows
-  (`source_claim` is the claim a removal uses). A tracks source and a labels source
-  without `series` own the paths below their directory that their
-  `SourceFileFilter` accepts, plus the resolved target of each file their walk
-  finds, so a symlink to another name or outside the directory stays theirs
-  (`source_claim`). A media source owns its whole subtree and the resolved path of
-  each file its walk finds (`_walk_media`, the discovery half of a scan's probe, shared
-  by `_media_walked_claim`), so a link to a video outside the subtree stays its own. A
-  series source owns its whole subtree. A kind no source feeds
-  (`Dataset.index_sources`) has no scan to prune in: `Dataset.prune_unfed_index` empties
-  its per-sequence index, and the CLI runs it for `scan --kind K --prune-unsourced` only
-  when `--kind` names the kind. A scan of every kind skips it. A
-  scan of a tracks or labels directory source claims its whole subtree less what
-  the kind's other declared sources own (`_rescan_claim`, `Unclaimed`), plus its
-  walk, so a rescan after narrowing drops what the source no longer takes and
-  keeps a sibling's rows. A row whose file is gone is claimed without asking the
-  others. Their claim is built once per scan, and only when a row under the folder
-  whose file exists, or a missed file, asks for it. A removal (`source_removal`)
-  counts and drops what the source owns and no other source of its kind owns.
+  `prune_unsourced=True`. A claimed media row can stay too, where a pattern misses its
+  file or outputs keep it (`test_a_derived_row_that_the_pattern_misses`). A scan claims
+  through `Dataset.scan_claim`, which claims nothing for a source whose path is missing,
+  so an unmounted share keeps its rows (`source_claim` is the claim a removal uses). A
+  tracks source and a labels source without `series` own the paths below their directory
+  that their `SourceFileFilter` accepts, plus the resolved target of each file their
+  walk finds, so a symlink to another name or outside the directory stays theirs
+  (`source_claim`). A media source owns its whole subtree and the resolved path of each
+  file its walk finds (`_walk_media`, the discovery half of a scan's probe, shared by
+  `_media_walked_claim`), so a link to a video outside the subtree stays its own. A
+  series source owns its whole subtree. A kind no source feeds (`Dataset.index_sources`)
+  has no scan to prune in: `Dataset.prune_unfed_index` empties its per-sequence index,
+  and the CLI runs it for `scan --kind K --prune-unsourced` only when `--kind` names the
+  kind. A scan of every kind skips it. A scan of a tracks or labels directory source
+  claims its whole subtree less what the kind's other declared sources own
+  (`_rescan_claim`, `Unclaimed`), plus its walk, so a rescan after narrowing drops what
+  the source no longer takes and keeps a sibling's rows. A row whose file is gone is
+  claimed without asking the others. Their claim is built once per scan, and only when a
+  row under the folder whose file exists, or a missed file, asks for it. A removal
+  (`source_removal`) counts and drops what the source owns and no other source of its
+  kind owns.
 - `overlapping_sources` refuses, at declaration, two sources of one kind that could
   claim one file. Two tracks or labels directory sources without `series` whose paths
   are equal or nested are refused only for a file both walks reach, by resolved path,
@@ -246,10 +249,16 @@ importing `mosaic.tracking` registers none.
   reorder reaches no file that the sequence's rows do not name. `video_order` positions
   are looked up by the resolved path (`build_prior_order`, `densify_video_order`).
 - A media scan reuses the measurement of an unchanged plain video unless
-  `reassign=True` (an imgstore is measured again), and keeps the identity cells a
-  caller assigned through `MediaIndexScope` (`Dataset._keep_assigned_identity`) unless
-  `reassign=True`, and keeps a store's assigned division rows
-  (`_keep_assigned_divisions`).
+  `reassign=True` (an imgstore is measured again). It keeps the identity cells that a
+  caller assigned (`Dataset._keep_assigned_identity`) or a pattern named, and a store's
+  assigned division rows (`_keep_assigned_divisions`). An ordinary scan also keeps an
+  indexed identity that a pattern or set would change
+  (`test_the_files_of_a_stem_scan_move_with_reassign`). `reassign=True` moves it unless
+  outputs keep it (`test_outputs_of_an_entry_hold_every_recording_that_would_leave_it`).
+  Outputs keep a video that a pattern named also after the pattern is removed
+  (`test_outputs_hold_the_names_of_a_removed_pattern`). They do not keep the entry or the
+  camera of an assigned video that no pattern names
+  (`test_an_assigned_plain_video_is_derived_again`).
 - The entry and the camera of a store without a sync uuid are decided in one place,
   `arrange_media` (`core/media/scan_arrangement.py`), over the fresh and the kept rows
   of each entry the scan writes and before `refuse_merged_store_recordings`. The rules
@@ -257,7 +266,9 @@ importing `mosaic.tracking` registers none.
   lone store has camera `""` and its serial in `camera_serial` only. The outputs that
   can hold a row are listed before the index lock (`camera_outputs`,
   `entry_outputs(linked=False)`), and a row that needs a list only under the lock is
-  kept (`tests/core/media/test_lone_store_camera.py`).
+  kept (`tests/core/media/test_lone_store_camera.py`). `arrange_scopes`, beside it,
+  does this for media scopes (`test_scope_camera.py`), and `core/media/pattern_rows.py`
+  decides the plain videos of an `entry_pattern` first (`test_entry_pattern.py`).
 - A dividing media source and a division `MediaIndexScope` both divide through
   `Dataset._divided_rows`, which plans each recording with
   `media/division_index.py` and raises every refusal before a row is written
@@ -286,6 +297,10 @@ importing `mosaic.tracking` registers none.
   scan drops a file reports through a `FindingLog`, never a bare `print`. The CSV import
   of sequence tags reports each row that names no entry as `row_unmatched` with its
   `line`.
+- A pattern that misses media videos reports `entry_pattern_missed`, or
+  `entry_pattern_unmatched` alone when it misses all
+  (`test_a_derived_row_that_the_pattern_misses`,
+  `test_a_pattern_that_matches_nothing_changes_no_row`).
 - A file that a declared `group_pattern` or `group_path_pattern` misses is not indexed.
   `group_for_path` (`core/pipeline/tracks_raw_index.py`) decides each file's group and
   returns `None` for a miss, and `_plan_raw_rows` skips it and reports one
@@ -328,9 +343,12 @@ importing `mosaic.tracking` registers none.
 - A media write raises `StoreGroupingError` (`core/pipeline/media_index.py`) for
   imgstores it cannot group: a synchronized set of two or more stores with divergent
   base names or a store without `camera_serial`, two recordings that derive one entry,
-  and unsynchronized stores of distinct serials under one `MediaIndexScope`. A scan
-  checks the serial and entry rules after it restores assigned identity, against the
-  kept rows of each entry it writes as well. `camera_serial` is a fact column outside
+  and unsynchronized stores of distinct serials under one `MediaIndexScope`. Stores of
+  one declared set pass the last two (`test_camera_sets.py`). A scope write also raises
+  for a file without a camera that joins a store that outputs keep, and for a stated
+  camera over a store that outputs keep (`test_scope_camera.py`). A scan checks the
+  serial and entry rules after it restores assigned identity, against the kept rows of
+  each entry it writes as well. `camera_serial` is a fact column outside
   every composition (`tests/core/media/test_index_media_imgstore.py`).
 
 ## Arenas

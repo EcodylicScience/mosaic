@@ -1033,7 +1033,7 @@ def test_a_lone_store_of_a_set_is_named_for_its_set(
     assert "a camera set declares their serial" in message
 
 
-def assign(dataset: Dataset, clip: Path, sequence: str, camera: str) -> None:
+def assign(dataset: Dataset, clip: Path, sequence: str, camera: str = "") -> None:
     """Index *clip* as a camera of an entry, as a caller assigns it."""
     scope = MediaIndexScope(files=(clip,), group="", sequence=sequence, camera=camera)
     _ = dataset.write_media_index([scope])
@@ -1047,6 +1047,78 @@ def assign_beside_unnamed(dataset: Dataset, clip: Path) -> None:
     _ = frame_run(dataset, "rec")
     assign(dataset, clip, "rec", "top")
     drop_frames(dataset)
+
+
+def test_the_remedy_for_an_unnamed_store_keeps_what_a_scope_joined(
+    dataset: Dataset,
+    stores: Path,
+    make_imgstore: MakeStore,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A reassigning scan would take the assigned store out of the entry again."""
+    first = motif_store(make_imgstore, stores / "rec.A", "A")
+    _ = scan(dataset)
+    _ = frame_run(dataset, "rec.A")
+    second = motif_store(make_imgstore, stores / "rec.B", "B")
+    _ = capsys.readouterr()
+
+    assign(dataset, second, "rec.A")
+
+    unnamed = [("", "rec.A", "", "0"), ("", "rec.A", "B", "0")]
+    assert placed_media(dataset) == unnamed
+    remedy = "index it with a MediaIndexScope of camera='A'"
+    printed = capsys.readouterr()
+    assert f"Remove them, then {remedy}" in printed.out + printed.err
+    assert remedy in message_of(scan(dataset), "camera_unnamed")
+
+    drop_frames(dataset)
+    assert remedy in message_of(scan_changing_nothing(dataset), "camera_unnamed")
+    assign(dataset, first, "rec.A", "A")
+
+    named = [("", "rec.A", "A", "0"), ("", "rec.A", "B", "0")]
+    assert placed_media(dataset) == named
+    assert scan(dataset) == ()
+    assert placed_media(dataset) == named
+
+
+def test_the_remedy_for_an_unnamed_store_without_assigned_media_is_a_scan(
+    dataset: Dataset, stores: Path, make_imgstore: MakeStore
+) -> None:
+    _ = motif_store(make_imgstore, stores / "camA" / "rec", "A")
+    _ = scan(dataset)
+    _ = frame_run(dataset, "rec")
+    _ = motif_store(make_imgstore, stores / "camB" / "rec", "B")
+    redeclare_media_source(dataset, stores, camera_sets=PAIR)
+
+    message = message_of(scan(dataset), "camera_unnamed")
+
+    assert "Remove them, then scan with reassign=True" in message
+    assert "MediaIndexScope" not in message
+    drop_frames(dataset)
+    _ = scan(dataset, reassign=True)
+    assert placed_media(dataset) == [("", "rec", "A", "0"), ("", "rec", "B", "0")]
+
+
+def test_one_message_about_two_entries_undoes_no_assignment(
+    dataset: Dataset, stores: Path, make_imgstore: MakeStore
+) -> None:
+    """The entry that the message names has no assigned media, and the other has."""
+    for name in ("one.A", "two.A"):
+        _ = motif_store(make_imgstore, stores / name, "A")
+    _ = motif_store(make_imgstore, stores / "camA" / "rec", "A")
+    _ = scan(dataset)
+    _ = frame_run(dataset, "rec")
+    redeclare_media_source(dataset, stores, camera_sets=PAIR)
+    _ = motif_store(make_imgstore, stores / "camB" / "rec", "B")
+    _ = scan(dataset)
+    _ = frame_run(dataset, "two.A")
+    assign(dataset, motif_store(make_imgstore, stores / "two.B", "B"), "two.A")
+
+    message = message_of(scan(dataset), "camera_unnamed")
+
+    assert message.startswith("2 store(s)")
+    assert "index it with a MediaIndexScope of camera='A'" in message
+    assert "reassign" not in message
 
 
 @pytest.mark.parametrize("output", [frame_run, tracker_table])
@@ -1183,7 +1255,132 @@ def test_imported_tracks_hold_the_entry_of_a_store(
     assert "'rec'" in message
     assert "that mosaic computed" in message
     assert "give the entry the name" in message
+    assert "MediaIndexScope" not in message
     assert scan_changing_nothing(store_to_move, reassign=True) == found
+
+
+@pytest.mark.parametrize("indexed", [False, True], ids=["new", "indexed-before"])
+@pytest.mark.parametrize("others", ["B", "BC"])
+def test_a_scope_joins_the_other_stores_of_a_set_to_the_tracks(
+    dataset: Dataset,
+    stores: Path,
+    make_imgstore: MakeStore,
+    others: str,
+    indexed: bool,
+) -> None:
+    """One scope takes them all while the set is declared, and a scan keeps them."""
+    _ = motif_store(make_imgstore, stores / "rec.A", "A")
+    _ = scan(dataset)
+    run_id = tracker_table(dataset, "rec.A")
+    files = [
+        motif_store(make_imgstore, stores / f"rec.{serial}", serial)
+        for serial in others
+    ]
+    if indexed:
+        _ = scan(dataset)
+    redeclare_media_source(dataset, stores, camera_sets=(("A", *others),))
+
+    message = message_of(scan(dataset, reassign=True), "kept_with_outputs")
+
+    assert run_id in message
+    assert message.endswith(
+        "To keep its tracks, index the other stores of the recording in 'rec.A' "
+        "with a MediaIndexScope"
+    )
+    _ = dataset.write_media_index(
+        [MediaIndexScope(files=tuple(files), group="", sequence="rec.A")]
+    )
+    joined = [("", "rec.A", serial, "0") for serial in ("A", *others)]
+    assert placed_media(dataset) == joined
+    _ = scan_changing_nothing(dataset)
+
+
+def test_no_scope_is_named_when_the_set_is_together(
+    dataset: Dataset, stores: Path, make_imgstore: MakeStore
+) -> None:
+    """Neither store name gives the entry, whose tracks row is gone."""
+    redeclare_media_source(dataset, stores, camera_sets=PAIR)
+    add_tracks_table(dataset, "v1", track_table("g", "rec"))
+    for serial in "AB":
+        _ = motif_store(make_imgstore, stores / f"rec.{serial}", serial)
+    _ = scan(dataset)
+    drop_tracks_rows(dataset)
+    _ = extract_frames(dataset, ExtractFramesParams(n_frames=2, method="uniform"))
+
+    found = scan_changing_nothing(dataset, reassign=True)
+
+    assert "MediaIndexScope" not in message_of(found, "kept_with_outputs")
+    _ = scan_changing_nothing(dataset)
+    together = [("g", "rec", "A", "0"), ("g", "rec", "B", "0")]
+    assert placed_media(dataset) == together
+
+
+def test_no_scope_is_named_for_a_store_with_outputs_of_its_own(
+    dataset: Dataset, stores: Path, make_imgstore: MakeStore
+) -> None:
+    """The scope would leave the outputs of the other store without media."""
+    for serial in "AB":
+        _ = motif_store(make_imgstore, stores / f"rec.{serial}", serial)
+    _ = scan(dataset)
+    for serial in "AB":
+        _ = tracker_table(dataset, f"rec.{serial}")
+    redeclare_media_source(dataset, stores, camera_sets=PAIR)
+
+    found = scan_changing_nothing(dataset, reassign=True)
+
+    assert "MediaIndexScope" not in message_of(found, "kept_with_outputs")
+
+
+@pytest.mark.parametrize("output", [None, tracker_table, frame_run])
+def test_no_scope_is_named_for_a_store_with_outputs_in_the_shared_entry(
+    dataset: Dataset,
+    stores: Path,
+    make_imgstore: MakeStore,
+    monkeypatch: pytest.MonkeyPatch,
+    output: Output | None,
+) -> None:
+    """The second store is in the entry of the set already, tracked there or not."""
+    _ = motif_store(make_imgstore, stores / "rec.A", "A")
+    _ = scan(dataset)
+    run_id = tracker_table(dataset, "rec.A")
+    redeclare_media_source(dataset, stores, camera_sets=PAIR)
+    _ = motif_store(make_imgstore, stores / "rec.B", "B")
+    _ = scan(dataset)
+    if output is not None:
+        _ = output(dataset, "rec", "B")
+    calls: list[str] = []
+
+    def listing(*_args: object, **_kwargs: object) -> None:
+        calls.append("listed")
+
+    monkeypatch.setattr(
+        inventory_module, "inventory", observed(inventory_module.inventory, listing)
+    )
+
+    message = message_of(
+        scan_changing_nothing(dataset, reassign=True), "kept_with_outputs"
+    )
+
+    assert calls == ["listed"]
+    assert run_id in message
+    assert ("MediaIndexScope" in message) == (output is None)
+    apart = [("", "rec", "B", "0"), ("", "rec.A", "", "0")]
+    assert placed_media(dataset) == apart
+
+
+def test_the_entry_of_a_removed_set_is_not_kept_by_a_scope(
+    dataset: Dataset, stores: Path, make_imgstore: MakeStore
+) -> None:
+    """The message names no scope, because no set joins the stores."""
+    redeclare_media_source(dataset, stores, camera_sets=PAIR)
+    _ = motif_store(make_imgstore, stores / "rec.A", "A")
+    _ = scan(dataset)
+    _ = imported_table(dataset, "rec")
+    redeclare_media_source(dataset, stores)
+
+    found = scan_changing_nothing(dataset, reassign=True)
+
+    assert "MediaIndexScope" not in message_of(found, "kept_with_outputs")
 
 
 def test_a_conversion_without_a_table_holds_a_store_until_its_row_is_dropped(
@@ -1226,7 +1423,7 @@ def test_a_conversion_without_a_table_is_measured_again_after_a_sibling_joins(
     with registered_read_converters():
         with pytest.raises(SourceReadFailed, match="the media of the entry changed"):
             _ = dataset.load_tracks("", "rec", auto_convert=False)
-        assert convert_as_source(dataset, overwrite=True).ok
+        assert convert_as_source(dataset).ok
         assert len(dataset.load_tracks("", "rec", auto_convert=False)) == 2
 
 

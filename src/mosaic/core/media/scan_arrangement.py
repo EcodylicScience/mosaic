@@ -121,7 +121,8 @@ class MediaNote:
         outputs: What names the row's camera, ``None`` when it was not asked, or
             when it was not listed.
         unlisted: Whether the outputs were needed and not listed.
-        assigned: Whether a caller assigned the row.
+        assigned: Whether a caller assigned the row. For ``camera_unnamed``, whether
+            a caller assigned any media of the entry.
         stays: The entry and the camera at which a left-out file is kept, ``None``
             for a file that the index does not have.
         named_by: What gives the row the camera that it has or would have.
@@ -131,6 +132,8 @@ class MediaNote:
             about a store or what joins one.
         cause: The note of the file that keeps the others of its target, where it is
             another one.
+        can_join: Whether a scope can index the other stores of the row's camera set
+            in its entry: some are outside it, and no outputs hold those.
     """
 
     problem: ScanProblem
@@ -149,6 +152,7 @@ class MediaNote:
     shared: str | None = None
     video: VideoNote | None = None
     cause: MediaNote | None = None
+    can_join: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -474,6 +478,9 @@ class _Pass:
         stays = kept is None or kept.entry != target
         if before == target or not stays or self.listed is None:
             return
+        if names.in_set and target not in self.listed.entries:
+            # Asked for with the outputs of *before*, for what _set_can_join says.
+            self.unlisted_entries.add(target)
         hold = self.listed.entries.get(before)
         if hold is None:
             self.unlisted_entries.add(before)
@@ -664,6 +671,7 @@ class _Pass:
         for entry, rows, placed in self._placed:
             reporter = next(_stored(row) for row in rows if row.fresh)
             named = any(placed.cameras)
+            assigned = any(row.assigned for row in rows)
             for index, row in enumerate(rows):
                 camera = placed.cameras[index]
                 note = _Noted(
@@ -673,7 +681,10 @@ class _Pass:
                     _stored(row) if row.fresh else reporter,
                 )
                 if row.hold is not None:
-                    notes.append(note.kept_entry(row.hold, row.target))
+                    joinable = self._set_can_join(row, entry)
+                    notes.append(
+                        note.kept_entry(row.hold, row.target, can_join=joinable)
+                    )
                 wanted = placed.held.get(index)
                 if (not row.serial and wanted is None) or _is_division(row):
                     continue
@@ -689,7 +700,7 @@ class _Pass:
                         if wanted is None
                         else self._camera_outputs(entry, camera, wanted)
                     )
-                    notes.append(note.unnamed(outputs))
+                    notes.append(note.unnamed(outputs, assigned=assigned))
                 elif camera and _camera_before(row, entry) == "":
                     outputs = self._camera_outputs(entry, "", camera)
                     by = _named_by(row, given=index in placed.given)
@@ -697,6 +708,35 @@ class _Pass:
                     if by != "scope" or (outputs and outputs.hold.tracks):
                         notes.append(note.named(outputs, by))
         return notes
+
+    def _set_can_join(self, held: _Row, entry: Entry) -> bool:
+        """Whether a scope can index the other stores of *held*'s set in *entry*."""
+        if held.names is None or not held.names.in_set:
+            return False
+        apart = [
+            row
+            for row in self.rows
+            if row.names is not None
+            and row.names.in_set
+            and row.names.bare.entry == held.names.bare.entry
+            and media_row_entry(row.cells) != entry
+        ]
+        return bool(apart) and not any(self._has_outputs(row) for row in apart)
+
+    def _has_outputs(self, row: _Row) -> bool:
+        """Whether outputs may name the entry that the index has for a store of a set.
+
+        A store that would leave that entry has a hold for them. For a store that is in
+        the entry of its set already, the outputs of that entry decide.
+        """
+        if row.hold is not None:
+            return True
+        assert row.names is not None
+        shared = row.names.bare.entry
+        if row.prior is None or media_row_entry(row.prior) != shared:
+            return False
+        listed = None if self.listed is None else self.listed.entries.get(shared)
+        return listed is None or bool(listed.labels or listed.why)
 
     def refused(self) -> list[MediaNote]:
         """What stops the write of a scope."""
@@ -780,7 +820,9 @@ class _Noted:
     camera: str
     reporter: str
 
-    def kept_entry(self, hold: EntryHold, target: Entry | None) -> MediaNote:
+    def kept_entry(
+        self, hold: EntryHold, target: Entry | None, *, can_join: bool
+    ) -> MediaNote:
         """The outputs of its entry keep the row there."""
         return MediaNote(
             "kept_with_outputs",
@@ -791,6 +833,7 @@ class _Noted:
             target=target,
             hold=hold,
             unlisted=hold.why == UNLISTED,
+            can_join=can_join,
         )
 
     def held(self, wanted: str, outputs: CameraOutputs | None) -> MediaNote:
@@ -807,8 +850,8 @@ class _Noted:
             assigned=self.row.assigned,
         )
 
-    def unnamed(self, outputs: CameraOutputs | None) -> MediaNote:
-        """The row has no camera beside a named one."""
+    def unnamed(self, outputs: CameraOutputs | None, *, assigned: bool) -> MediaNote:
+        """The row has no camera beside a named one, in an entry with media *assigned*."""
         return MediaNote(
             "camera_unnamed",
             _stored(self.row),
@@ -817,7 +860,7 @@ class _Noted:
             wanted=self.row.serial,
             outputs=outputs,
             unlisted=outputs is None,
-            assigned=self.row.assigned,
+            assigned=assigned,
         )
 
     def named(self, outputs: CameraOutputs | None, by: NamedBy) -> MediaNote:

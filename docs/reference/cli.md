@@ -405,7 +405,7 @@ $ mosaic scan [OPTIONS]
 * `-m, --manifest <path>`: Path to the dataset manifest (dataset.yaml).  [required]
 * `--kind <str>`: Restrict to one kind (repeatable). Default: all.
 * `--only <str>`: Restrict to these source ids (repeatable). The declaration is unchanged.
-* `--reassign`: Let the scan re-derive identity for rows a caller assigned, and probe every media file again. Off by default: a scan's identity is a guess and an assignment is not.
+* `--reassign`: Let the scan re-derive identity for rows a caller assigned, and probe every media file again. Indexed media also takes the entry and camera that an entry pattern, a camera set or the rule for a lone store gives it, except where outputs hold it. Off by default: a scan's identity is a guess and an assignment is not.
 * `--prune-unsourced`: Also drop rows no scanned source claims. Off by default: those are usually an assignment or a reference to a file elsewhere. With --only, refused when a source left out shares a folder with one scanned. With --kind naming a kind that no source feeds any more, drops every row of that kind, and a scan of every kind leaves such a kind alone.
 * `--include-partial`: Write each divided recording's trailing sequence that is still recording. Off by default: it is held back until it closes.
 * `--checksum-workers <int range>`: Threads that read tracks and labels files, and the files beside them, for their checksums. A scan of a large corpus on a slow share is faster with several. The rows are the same for any count, and the media scan ignores it.  [default: 1; x>=1]

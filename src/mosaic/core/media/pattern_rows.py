@@ -1,10 +1,13 @@
-"""The rows of the plain videos that the ``entry_pattern`` of a source names or misses.
+"""The rows of the plain videos that an ``entry_pattern`` names, misses or named before.
 
 :func:`settle_files` names every file of the scanned sources and gives each to one
 source, before a file is probed. :class:`PatternRows` then decides over the committed
 rows which files keep what the index has, which new files stay out and, with
 ``reassign=True``, which move. The files of an entry move together or stay together. A
 move does not split a recording between two entries.
+
+A reassigning scan holds the files that a pattern named also when their source has no
+pattern any more. Their names are then those that the scan derived.
 
 Nothing here opens a file, reads an index or lists an output. Like
 :mod:`~mosaic.core.media.scan_arrangement`, the decision names the outputs that it
@@ -336,6 +339,8 @@ class PatternRows:
             may drop, by resolved path.
         reassign: Whether the scan derives the identity of indexed rows again.
         stored_key: The key of a row with its path resolved.
+
+    The rule of a scan without a pattern has no files.
     """
 
     files: PatternFiles
@@ -375,11 +380,46 @@ class PatternRows:
                     probed -= {key for key, _ in members if key not in rows}
         return cls(files, frozenset(probed), droppable, reassign, stored_key)
 
+    @classmethod
+    def without_pattern(cls, stored_key: StoredKey) -> PatternRows:
+        """Return the rule of a reassigning scan in which no source has a pattern."""
+        files = PatternFiles(named={}, missed={}, positions={}, misses=())
+        return cls.before_probe(files, (), reassign=True, stored_key=stored_key)
+
+    def _derived(
+        self,
+        fresh: Iterable[Mapping[str, object]],
+        committed: Iterable[Mapping[str, object]],
+    ) -> dict[str, FoundFile]:
+        """The files of sources without a pattern that a reassigning scan can hold.
+
+        They are those whose committed row a pattern named, and the new ones. A row
+        that a scan derived or a caller assigned is derived again, held by nothing.
+
+        Returns:
+            The files by resolved path, with the names that their rows have.
+        """
+        if not self.reassign:
+            return {}
+        rows = _video_rows(committed, self.stored_key)
+        found: dict[str, FoundFile] = {}
+        for key, row in _video_rows(fresh, self.stored_key).items():
+            prior = rows.get(key)
+            if self.path_of(row) or (
+                prior is not None
+                and read_link_cell(prior, "assignment_source")
+                != PATTERN_ASSIGNMENT_SOURCE
+            ):
+                continue
+            (group, sequence), camera = _place(row)
+            stored = read_link_cell(row, "abs_path")
+            names = PatternNames(group, sequence, camera)
+            found[key] = FoundFile(Path(key), "", stored, names)
+        return found
+
     def path_of(self, row: Mapping[str, object]) -> str:
         """The resolved path of *row* where it is one of the files, else ``""``."""
-        key = None if is_store_row(row) else self.stored_key(row)
-        path = "" if key is None else key.abs_path
-        return path if path in self.files.named or path in self.files.missed else ""
+        return self._decided_path(row, self.files.named)
 
     def cells_of(self, path: Path) -> dict[str, str]:
         """The identity cells that a pattern gives the file at *path*, none if missed."""
@@ -425,6 +465,9 @@ class PatternRows:
     ) -> MediaArrangement:
         """Decide the rows of the files, then those of the stores beside them.
 
+        The files of sources without a pattern that :meth:`_derived` returns are held
+        or moved with those that a pattern names.
+
         A reassigning scan can move a file to an entry whose store outputs keep
         without a camera, and *arrange_stores* then sends the file back alone. The
         other files of that entry stay too, and both are decided again.
@@ -448,17 +491,24 @@ class PatternRows:
             for row in preserved
             if not (path := self.path_of(row)) or path in failed
         ]
+        named = {**self.files.named, **self._derived(fresh, committed)}
         blocked: dict[Entry, MediaNote] = {}
         unlisted_entries: set[Entry] = set()
         unlisted_cameras: set[CameraChange] = set()
         while True:
             decision = self.decide(
-                [dict(row) for row in fresh], committed, listed=listed, blocked=blocked
+                [dict(row) for row in fresh],
+                committed,
+                named=named,
+                listed=listed,
+                blocked=blocked,
             )
             result = arrange_stores(decision.fresh, [*beside, *decision.kept])
             unlisted_entries |= decision.unlisted_entries | result.unlisted_entries
             unlisted_cameras |= decision.unlisted_cameras | result.unlisted_cameras
-            sent_back = self._sent_back(result.notes, blocked) if self.reassign else {}
+            sent_back = (
+                self._sent_back(result.notes, named, blocked) if self.reassign else {}
+            )
             if not sent_back:
                 break
             blocked.update(sent_back)
@@ -470,10 +520,13 @@ class PatternRows:
         return result
 
     def _sent_back(
-        self, notes: Iterable[MediaNote], blocked: Mapping[Entry, MediaNote]
+        self,
+        notes: Iterable[MediaNote],
+        named: Mapping[str, FoundFile],
+        blocked: Mapping[Entry, MediaNote],
     ) -> dict[Entry, MediaNote]:
         """The entries that an indexed file could not join, with the note of the first."""
-        stored = {found.stored for found in self.files.named.values()}
+        stored = {found.stored for found in named.values()}
         found: dict[Entry, MediaNote] = {}
         for note in notes:
             if (
@@ -490,6 +543,7 @@ class PatternRows:
         fresh: Sequence[MediaRow],
         committed: Iterable[Mapping[str, object]],
         *,
+        named: Mapping[str, FoundFile],
         listed: ListedOutputs,
         blocked: Mapping[Entry, MediaNote],
     ) -> PatternDecision:
@@ -501,6 +555,7 @@ class PatternRows:
         Args:
             fresh: Every scanned row. The rows of the files are changed in place.
             committed: Every row of the index.
+            named: The files with names, by resolved path.
             listed: The outputs listed so far. A row whose outputs are needed and not
                 listed stays as it is.
             blocked: The target entries whose files stay, because one of them cannot
@@ -509,10 +564,15 @@ class PatternRows:
         Returns:
             The rows to write and what to report.
         """
-        paths = [self.path_of(row) for row in fresh]
+        paths = [self._decided_path(row, named) for row in fresh]
         scanned = {path: row for path, row in zip(paths, fresh, strict=True) if path}
         deciding = _Deciding(
-            self, scanned, _video_rows(committed, self.stored_key), listed, blocked
+            self,
+            named,
+            scanned,
+            _video_rows(committed, self.stored_key),
+            listed,
+            blocked,
         )
         deciding.run()
         result = deciding.result
@@ -522,6 +582,14 @@ class PatternRows:
             if path not in deciding.out
         ]
         return result
+
+    def _decided_path(
+        self, row: Mapping[str, object], named: Mapping[str, FoundFile]
+    ) -> str:
+        """The resolved path of *row* where its place is decided here, else ``""``."""
+        key = None if is_store_row(row) else self.stored_key(row)
+        path = "" if key is None else key.abs_path
+        return path if path in named or path in self.files.missed else ""
 
     def session_positions(
         self,
@@ -656,12 +724,14 @@ class _Deciding:
     def __init__(
         self,
         rules: PatternRows,
+        named: Mapping[str, FoundFile],
         scanned: Mapping[str, MediaRow],
         committed: Mapping[str, Mapping[str, object]],
         listed: ListedOutputs,
         blocked: Mapping[Entry, MediaNote],
     ) -> None:
         self.rules = rules
+        self.named = named
         self.scanned = scanned
         self.committed = committed
         self.listed = listed
@@ -671,10 +741,9 @@ class _Deciding:
 
     def run(self) -> None:
         """Decide each target entry, then the missed files."""
-        files = self.rules.files
         present = {
             key: file
-            for key, file in files.named.items()
+            for key, file in self.named.items()
             if key in self.scanned or key not in self.rules.probed
         }
         for target, members in _by_target(present).items():
@@ -682,7 +751,7 @@ class _Deciding:
                 self._move(target, members)
             else:
                 self._stay(target, members)
-        for key, file in sorted(files.missed.items()):
+        for key, file in sorted(self.rules.files.missed.items()):
             self._missed(key, file)
 
     # --- an ordinary scan ---------------------------------------------------------
