@@ -197,6 +197,10 @@ decorated class that no entry point of `mosaic.features` names is refused. When 
 own code imports the module before mosaic does, such a class is registered as your own,
 as in a notebook.
 
+Look up a mosaic feature, a converter or the step catalog inside a function, not at the
+top of a plugin module. A lookup loads the installed packages, and one made while your
+module is still being imported can leave its features or converters refused.
+
 Install the package in the environment of the command line, in every queue worker image
 and in the environment of mosaic-api. A process reads the installed packages once, so
 restart a running MCP server or notebook kernel after an install. Raise the class's
