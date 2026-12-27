@@ -34,6 +34,7 @@ from mosaic.behavior.feature_library.registry import (
 )
 from mosaic.behavior.feature_library.speed_angvel import SpeedAngvel
 from mosaic.cli._features import feature_class_for_slug as cli_feature_class
+from mosaic.core.pipeline.definitions.store import DefinitionModelMissing
 from mosaic.core.pipeline.graph.lanes import lane_for_step
 from mosaic.core.pipeline.graph.resolve import (
     StepBuildError,
@@ -44,6 +45,7 @@ from mosaic.core.pipeline.graph.resolve import (
     fill_builtin_registries,
     registry_snapshot,
 )
+from mosaic.core.pipeline.index import feature_run_root
 from mosaic.core.pipeline.types import Feature
 from mosaic.entry_points import InstalledOrigin
 from tests.helpers import (
@@ -55,6 +57,7 @@ from tests.helpers import (
     add_track_sequences,
     installed_features,
     make_dataset,
+    model_reference,
     plugin_module,
     run_child,
     run_with_distribution,
@@ -228,6 +231,95 @@ def test_a_module_that_decorates_its_feature_is_accepted(
         assert feature_class_for_slug(SLUG) is _imported(module)
         assert feature_origin(SLUG) is not None
         assert refused_features() == {}
+
+
+# --- A model of an installed feature -------------------------------------------
+
+FITTER_SOURCE = """
+import joblib
+
+from mosaic.behavior.feature_library import register_feature
+from mosaic.core.params import Params
+from mosaic.core.pipeline.types import Inputs, JoblibArtifact, JoblibLoadSpec, TrackInput
+
+
+class MeanX(JoblibArtifact[dict]):
+    feature: str = "acme__tail-beat"
+    pattern: str = "model.joblib"
+    load: JoblibLoadSpec = JoblibLoadSpec()
+
+
+@register_feature
+class TailBeat:
+    name = "acme__tail-beat"
+    version = "1.0"
+    parallelizable = False
+    scope_dependent = True
+    accepts_overlap = False
+    emits = "individual"
+    consumed_roots = ()
+
+    class Inputs(Inputs[TrackInput]):
+        pass
+
+    class Params(Params):
+        scale: float = 1.0
+        model: MeanX | None = None
+
+    def __init__(self, inputs, params=None):
+        self.inputs = inputs
+        self.params = self.Params.from_overrides(params)
+        self.fits = self.scope_dependent = self.params.model is None
+        self.mean = None
+
+    def load_state(self, run_root, artifact_paths, dependency_lookups):
+        path = artifact_paths.get("model", run_root / "model.joblib")
+        if not path.exists():
+            return False
+        self.mean = joblib.load(path)["mean"]
+        return True
+
+    def fit(self, inputs):
+        values = [float(df["X"].mean()) for _, df in inputs()]
+        self.mean = self.params.scale * sum(values) / len(values)
+
+    def save_state(self, run_root):
+        if self.fits:
+            joblib.dump({"mean": self.mean}, run_root / "model.joblib")
+
+    def apply(self, df):
+        keys = [c for c in ("frame", "time", "id", "group", "sequence") if c in df]
+        return df[keys].assign(beat=df["X"] - self.mean)
+"""
+
+
+def test_an_installed_features_unpinned_model_is_refused_over_two_fits(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = make_dataset(tmp_path / "ds")
+    add_track_sequences(ds, ("g", "s1"), n_rows=12)
+    module = plugin_module(tmp_path, monkeypatch, FITTER_SOURCE)
+
+    with installed_features(monkeypatch, _entry_point(SLUG, module)):
+        first = ds.run_feature(build_feature(SLUG, None, None))
+        unpinned = {"model": {"feature": first.feature}}
+        applied = ds.run_feature(build_feature(SLUG, None, unpinned))
+        second = ds.run_feature(build_feature(SLUG, None, {"scale": 2.0}))
+        runs = feature_run_root(ds, first.feature, str(first.run_id)).parent
+        before = sorted(runs.iterdir())
+
+        with pytest.raises(DefinitionModelMissing) as refused:
+            _ = ds.run_feature(build_feature(SLUG, None, unpinned))
+
+        pinned = {"model": model_reference(first)}
+        again = ds.run_feature(build_feature(SLUG, None, pinned))
+
+    assert refused.value.reason == "unpinned"
+    assert refused.value.candidates == tuple(
+        sorted([str(first.run_id), str(second.run_id)])
+    )
+    assert sorted(runs.iterdir()) == before
+    assert again.run_id == applied.run_id
 
 
 # --- Refusals -----------------------------------------------------------------
