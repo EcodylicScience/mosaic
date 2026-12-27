@@ -2228,7 +2228,11 @@ class _Fence[V](_Observer):
             # The move owns the file from here, and ``_drop`` must not remove one
             # that it keeps.
             linked.index_temporary = None
-            self._move_into_place(temporary, self.index)
+            try:
+                self._move_into_place(temporary, self.index)
+            except FileNotFoundError:
+                if not self._published_by_another(linked):
+                    raise
             self.view.fsync_directory(self.index.parent)
         _remove(linked.record_temporary)
         self.linked = None
@@ -2236,6 +2240,28 @@ class _Fence[V](_Observer):
             self._retain()
         except OSError as error:
             _LOGGER.warning("retention of %s did not finish: %s", self.directory, error)
+
+    def _published_by_another(self, linked: _Linked[V]) -> bool:
+        """Whether another writer published this writer's generation.
+
+        A writer that waits outside the lock for its record to read can find its
+        temporary file gone: another writer published it over a lost index
+        (:meth:`_restore_kept`), and later writers may have built on it. The
+        generation is committed when the index holds the bytes of its record, or
+        those of a newer latest record.
+        """
+        try:
+            data = read_visible(self.view, self.index)
+        except FileNotFoundError:
+            return False
+        digest = content_digest(data)
+        if digest == linked.record.digest:
+            return True
+        latest = self.latest_record()
+        if latest <= linked.number:
+            return False
+        newest = self.read_record(latest)
+        return newest is not None and newest.digest == digest
 
     def _retain(self) -> None:
         """Delete the records older than 14 days but the latest two, and their rows.

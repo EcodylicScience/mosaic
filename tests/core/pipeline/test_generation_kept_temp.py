@@ -18,6 +18,7 @@ import pytest
 from mosaic.core.pipeline.generations import (
     NO_SIDECAR_RULES,
     IndexGenerationStale,
+    commit_generation,
     repair_generation,
 )
 from mosaic.core.pipeline.visibility import (
@@ -214,3 +215,102 @@ def test_the_first_rows_of_a_new_index_are_restored_without_a_wait(
     assert _keys(index) == ["a", "b", "c"]
     assert record_numbers(tmp_path, index) == [0, 1, 2]
     assert clock.sleeps == []
+
+
+class LostLinkReply(RecordingView):
+    """A view whose first link succeeds, reports the name taken and hides the record.
+
+    The writer then waits outside the lock for its own record to read, as after a
+    hard-link reply that a network mount lost.
+    """
+
+    def __init__(self) -> None:
+        super().__init__(OsView())
+        self.lost = False
+
+    def link(self, source: Path, target: Path) -> None:
+        super().link(source, target)
+        if not self.lost:
+            self.lost = True
+            self.invisible.add(target)
+            raise FileExistsError(errno.EEXIST, "File exists", str(target))
+
+
+def _commit_while_pending(
+    root: Path, index: Path, meanwhile: Callable[[], None]
+) -> None:
+    """Commit ``a`` with a lost link reply, running *meanwhile* at its first wait."""
+    view = LostLinkReply()
+    clock = SteppedClock()
+
+    def sleep(seconds: float) -> None:
+        clock.sleep(seconds)
+        if view.invisible:
+            meanwhile()
+            view.invisible.clear()
+
+    _ = commit_generation(
+        view,
+        root,
+        index,
+        Appending("a"),
+        WRITER,
+        clock=clock,
+        sleep=sleep,
+        rules=NO_SIDECAR_RULES,
+    )
+
+
+def test_a_pending_link_whose_file_another_writer_published_commits_once(
+    tmp_path: Path, index: Path
+) -> None:
+    keys = _seed(tmp_path, index, over_a_file=True)
+
+    def restore() -> None:
+        index.unlink()
+        assert repair_generation(
+            OsView(),
+            tmp_path,
+            index,
+            WRITER,
+            rules=NO_SIDECAR_RULES,
+            clock=SteppedClock(),
+        )
+
+    _commit_while_pending(tmp_path, index, restore)
+
+    assert _keys(index) == [*keys, "a"]
+    assert record_numbers(tmp_path, index) == [0, 1, 2]
+    assert _temporaries(index) == []
+
+
+def test_a_pending_link_commits_once_under_a_later_generation(
+    tmp_path: Path, index: Path
+) -> None:
+    keys = _seed(tmp_path, index, over_a_file=True)
+
+    def restore_and_add() -> None:
+        index.unlink()
+        _ = commit_over(OsView(), tmp_path, index, Appending("c"), SteppedClock())
+
+    _commit_while_pending(tmp_path, index, restore_and_add)
+
+    assert _keys(index) == [*keys, "a", "c"]
+    assert record_numbers(tmp_path, index) == [0, 1, 2, 3]
+    assert _temporaries(index) == []
+
+
+def test_a_pending_link_whose_file_is_gone_over_other_content_still_raises(
+    tmp_path: Path, index: Path
+) -> None:
+    _ = _seed(tmp_path, index, over_a_file=True)
+
+    def replace_with_other_content() -> None:
+        [pending] = _temporaries(index)
+        pending.unlink()
+        _ = index.write_bytes(index_text("z"))
+
+    with pytest.raises(FileNotFoundError):
+        _commit_while_pending(tmp_path, index, replace_with_other_content)
+
+    assert _keys(index) == ["z"]
