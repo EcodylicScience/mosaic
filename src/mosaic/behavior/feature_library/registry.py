@@ -85,9 +85,10 @@ def register_feature(cls: type[_F]) -> type[_F]:
     A module that an entry point of another group imports, such as a converter's
     or a sequence head's, may register a feature. That feature follows the entry points of
     ``mosaic.features``: it is registered when one of them names the class and the
-    class passes their checks, and refused otherwise. Before the group has
-    loaded, its load decides. After that, a key that is not registered stays out,
-    and :func:`refused_features` records why.
+    class passes their checks, and refused otherwise. Until the group has loaded,
+    its load decides, also for an import that the load itself causes, as the check
+    of a sequence classifier imports the installed heads. After that, a key that is
+    not registered stays out, and :func:`refused_features` records why.
 
     Raises:
         ValueError: when another class holds the class's key or its ``name``,
@@ -114,17 +115,16 @@ def register_feature(cls: type[_F]) -> type[_F]:
         if held_key != key:
             stale.append(held_key)
     origin = loading_entry_point()
-    # The load of this group does not see what another group's import registers.
-    # A nested import during the load is one that the load does see.
-    unseen = (
+    # What another group's import registers is the load's of this group to decide,
+    # whether that import runs before the load or during it.
+    foreign = (
         origin is not None
         and origin.group != FEATURE_GROUP
         and not cls.__module__.startswith("mosaic.")
-        and not INSTALLED_STATE.loading
         and key not in FEATURES
         and not stale
     )
-    if origin is not None and unseen and INSTALLED_STATE.loaded:
+    if origin is not None and foreign and INSTALLED_STATE.loaded:
         _ = INSTALLED_STATE.refusals.setdefault(
             key, unnamed_registration(origin, "feature", key, FEATURE_GROUP)
         )
@@ -132,7 +132,7 @@ def register_feature(cls: type[_F]) -> type[_F]:
     for held_key in stale:
         del FEATURES[held_key]
     FEATURES[key] = cls
-    if unseen:
+    if foreign:
         carry_registration(FEATURES, key)
     for listener in _listeners:
         listener()

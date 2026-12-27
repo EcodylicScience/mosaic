@@ -596,6 +596,11 @@ class _ClassLoad[Key: Hashable, Base](_Load):
     @override
     def run(self) -> None:
         """Settle the carried keys, then decide each entry point."""
+        self._settle_carried()
+        super().run()
+
+    def _settle_carried(self) -> None:
+        """Settle the keys that other groups' imports have added to the registry."""
         carried: dict[InstalledOrigin, list[Key]] = {}
         taken = drop_carried_registrations(registry=self.group.registry)
         for origin, carried_key in taken:
@@ -604,7 +609,6 @@ class _ClassLoad[Key: Hashable, Base](_Load):
                     carried.setdefault(origin, []).append(key)
         for origin, keys in carried.items():
             self._settle(origin, keys)
-        super().run()
 
     @override
     def _keys(self) -> frozenset[object]:
@@ -684,19 +688,24 @@ class _ClassLoad[Key: Hashable, Base](_Load):
         group = self.group
         origin = InstalledOrigin.from_entry_point(found)
         before = frozenset(group.registry)
+        # The import and the check both run package code, which may import more of
+        # it and so register more classes. What was added is read once both are
+        # done, so that no class registered in that time goes unsettled.
         try:
             cls = load_entry_point(found, group.base, subclass=True)
+            settled = {
+                key: group.registry[key]
+                for key in before - self.provisional
+                if key in group.registry
+            }
+            problem = self._problem(origin, name, cls, settled)
         except EntryPointRefused as error:
             added = frozenset(group.registry) - before
             self.refuse(name, str(error), added | self._own_keys(name))
             return
+        finally:
+            self._settle_carried()
         added = frozenset(group.registry) - before
-        settled = {
-            key: group.registry[key]
-            for key in before - self.provisional
-            if key in group.registry
-        }
-        problem = self._problem(origin, name, cls, settled)
         if problem is None:
             try:
                 _ = group.register(cls)
@@ -759,6 +768,9 @@ def load_installed_classes[Key: Hashable, Base](group: ClassGroup[Key, Base]) ->
     and still passes that entry point's checks when its name comes up. Any other key
     is refused and removed, and so is every key that the import of a refused entry
     point added. A key whose name was refused earlier keeps that refusal's message.
+    The same holds for a key that an import registers while a class is imported or
+    checked, such as a head that the check of a class looks up: it is settled once
+    the check is done.
     With ``group.removes_refused_class``, a refused name also loses the key that
     holds a class of the package its entry point names, when a caller's import of
     the module registered it before the load.

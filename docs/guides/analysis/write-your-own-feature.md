@@ -194,7 +194,8 @@ and names the group. A module may decorate its classes with `@register_feature` 
 leave registration to the entry points. When mosaic imports a module, for a feature or
 for an entry point of another group such as a converter's or a sequence head's, a
 decorated class that no entry point of `mosaic.features` names is refused. When your
-own code imports the module, such a class is registered as your own, as in a notebook.
+own code imports the module before mosaic does, such a class is registered as your own,
+as in a notebook.
 
 Install the package in the environment of the command line, in every queue worker image
 and in the environment of mosaic-api. A process reads the installed packages once, so

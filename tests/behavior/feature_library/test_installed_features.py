@@ -504,6 +504,89 @@ def test_a_class_that_another_group_s_module_registers_follows_the_entry_points(
     }
 
 
+_CHECKED_ENTRY_POINTS = f"""[mosaic.sequence_heads]
+xhead = x_head:HEAD
+
+[{FEATURE_GROUP}]
+x__lazy = x_lazy_feature:Lazy
+x__sub = x_sub:Sub
+"""
+
+_REFUSED_SUB_ENTRY_POINT = "x__a-sub = x_sub:RefusedSub\n"
+
+_CHECKED_MODULES = {
+    # The check of a sequence classifier reads the reach of every installed head,
+    # which imports the head's module while the features are still loading. The
+    # first classifier by name makes that import: RefusedSub, which is refused for
+    # its version after its check, when it is declared, and Sub otherwise.
+    "x_sub": """
+from mosaic.behavior.feature_library.sequence_classifier import SequenceClassifier
+
+class Sub(SequenceClassifier):
+    name = "x__sub"
+
+class RefusedSub(SequenceClassifier):
+    name = "x__a-sub"
+    version = "abc"
+""",
+    # Features that no entry point names, one of them malformed and one misnamed,
+    # and one that takes the name of a declared classifier.
+    "x_head": HEADER
+    + _HEAD.format(name="xhead")
+    + _class_source("InHead", "x__in-head", decorate=True)
+    + _class_source(
+        "BrokenInHead", "x__broken", attributes={"provides": "3"}, decorate=True
+    )
+    + _class_source("BadName", "x__bad_name", decorate=True)
+    + _class_source("Squatter", "x__sub", decorate=True),
+    # A feature whose check imports a module that no entry point names.
+    "x_lazy_feature": HEADER
+    + _class_source("Lazy", "x__lazy")
+    + """
+def _reach(params):
+    import x_lazy
+    return 0
+
+Lazy.temporal_reach = staticmethod(_reach)
+""",
+    "x_lazy": HEADER
+    + _class_source(
+        "LazilyImported", "x__lazily", attributes={"provides": "3"}, decorate=True
+    ),
+}
+
+
+@pytest.mark.parametrize("refused_first", [False, True], ids=["accepted", "refused"])
+@pytest.mark.parametrize(
+    "order", [(), ("features",), ("heads",)], ids=["catalog", "features", "heads"]
+)
+def test_a_class_registered_while_a_feature_is_checked_follows_the_entry_points(
+    order: tuple[str, ...], refused_first: bool, tmp_path: Path
+) -> None:
+    entry_points_txt = _CHECKED_ENTRY_POINTS
+    if refused_first:
+        entry_points_txt += _REFUSED_SUB_ENTRY_POINT
+
+    proc = run_with_distribution(
+        tmp_path,
+        entry_points_txt,
+        _CHECKED_MODULES,
+        [sys.executable, "-c", _LOAD_IN_ORDER, *order],
+    )
+
+    assert proc.returncode == 0, proc.stderr
+    refused = ["x__bad_name", "x__broken", "x__in-head", "x__lazily"]
+    if refused_first:
+        refused = ["x__a-sub", *refused]
+    assert json.loads(proc.stdout) == {
+        "converters": [],
+        "refused": refused,
+        "registered": ["x__lazy", "x__sub"],
+        "listed": ["x__lazy", "x__sub"],
+        "built_in": True,
+    }
+
+
 # --- Registration in Python ---------------------------------------------------
 
 

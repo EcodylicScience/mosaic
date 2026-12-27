@@ -21,6 +21,10 @@ No run id, recipe hash, op version, feature version, entry name or golden line m
   built-in. It loads after the built-ins, once per process. An entry point that cannot
   be registered is refused and recorded, and the other features keep working. A process
   without the package refuses its name and names the group.
+- A feature that is decorated in a converter's, a track schema's or a sequence head's
+  module is now refused unless an entry point of `mosaic.features` names it, when mosaic
+  imports the module. Such a feature was registered once the module loaded, so a package
+  that relied on this declares it in `mosaic.features`.
 - `register_feature` now refuses a class that would take the registry key or the `name`
   of a class of another module or qualified name, and so refuses a notebook class that
   is named like a built-in's class or slug. Such a class replaced the built-in before.
