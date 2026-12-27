@@ -21,7 +21,7 @@ import os
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from pathlib import Path
+from pathlib import Path, PurePath
 from typing import TypeVar
 
 import pandas as pd
@@ -29,9 +29,11 @@ from mosaic_media import MediaFacts
 
 from mosaic.core.index_backup import backup_index_text
 from mosaic.core.manifest import MediaDivision
+from mosaic.core.media.camera_sets import camera_set_of, store_sequence_name
 from mosaic.core.media.facts_columns import (
     MEDIA_INDEX_COLUMNS,
     AssignmentSource,
+    media_row_key,
     media_row_uuid,
 )
 from mosaic.core.pipeline.composition import (
@@ -79,21 +81,114 @@ def unnamed_cameras_error(sync_uuid: str, paths: Sequence[str]) -> StoreGrouping
     return StoreGroupingError(message)
 
 
+@dataclass(frozen=True)
+class _DerivedStore:
+    """A store whose entry a scan derived.
+
+    Attributes:
+        path: The store's stored path.
+        dirname: The name of the store's directory, as the scan found it.
+        sync_uuid: The store's sync uuid, ``""`` without one.
+        serial: The store's camera serial, ``""`` without one.
+        camera: The camera that the write gives the store.
+    """
+
+    path: str
+    dirname: str
+    sync_uuid: str
+    serial: str
+    camera: str
+
+
+def _store_recordings(
+    stores: Iterable[_DerivedStore], camera_sets: Sequence[frozenset[str]]
+) -> dict[str, list[str]]:
+    """Group the *stores* of one entry into recordings.
+
+    A recording is named by its ``sync_uuid``, else by the path of its first
+    store. The stores of one declared set that share a base name are one
+    recording when each has a serial of its own. Otherwise each of them is a
+    recording.
+    """
+    recordings: dict[str, list[str]] = {}
+    in_set: dict[tuple[frozenset[str], str], dict[str, str]] = {}
+    for store in stores:
+        camera_set = camera_set_of(store.serial, store.sync_uuid, camera_sets)
+        if camera_set:
+            base = store_sequence_name(
+                store.dirname, store.serial, store.sync_uuid, camera_sets
+            )
+            in_set.setdefault((camera_set, base), {})[store.path] = store.serial
+        else:
+            name = store.sync_uuid or store.path
+            recordings.setdefault(name, []).append(store.path)
+    for serials in in_set.values():
+        paths = list(serials)
+        if len(set(serials.values())) == len(paths):
+            recordings[paths[0]] = paths
+        else:
+            recordings.update({path: [path] for path in paths})
+    return recordings
+
+
+def _cameras_apart(
+    entry: tuple[str, str],
+    stores: Sequence[_DerivedStore],
+    committed: Iterable[Mapping[str, object]],
+    resolve: Callable[[str], Path],
+) -> bool:
+    """Whether the *stores* of *entry* are its cameras in the index and the write.
+
+    The index has every store in the entry under a camera of its own, and the
+    write leaves no two of them under one camera. The write may change a camera.
+    A division row is no row of the whole store.
+    """
+    if len({store.camera for store in stores}) < len(stores):
+        return False
+    cameras: dict[Path, str] = {}
+    for row in committed:
+        if (str(row.get("group", "")), str(row.get("sequence", ""))) != entry:
+            continue
+        key = media_row_key(row)
+        if key.window is None and key.abs_path:
+            cameras[resolve(key.abs_path)] = str(row.get("camera", ""))
+    held = [cameras.get(resolve(store.path)) for store in stores]
+    return None not in held and len(set(held)) == len(held)
+
+
 def refuse_merged_store_recordings(
     rows: Iterable[Mapping[str, object]],
     *,
     beside: Iterable[Mapping[str, object]] = (),
+    camera_sets: Sequence[frozenset[str]] = (),
+    committed: Sequence[Mapping[str, object]] = (),
+    resolve: Callable[[str], Path] = Path,
 ) -> None:
     """Refuse the stores a scan derived into one entry that it cannot group.
 
     Only imgstore rows whose entry is still derived (``scan-imgstore-sync``) are
     compared. An entry that a caller assigned is kept. A store's recording is
-    its ``sync_uuid``, else the store itself. Two stores of one camera that
-    derive one entry are therefore refused too. A synchronized recording of two or more
-    stores is refused when one of them names no camera: its ``camera_serial``
-    and ``camera`` are both empty (an index older than ``camera_serial`` names
-    the camera in ``camera``). *beside* holds the index rows the write keeps,
-    compared only on an entry that *rows* write.
+    its ``sync_uuid``, else the store itself, so two stores of one camera that
+    derive one entry are refused too. Stores without a ``sync_uuid`` whose
+    base names are equal and whose serials lie in one declared camera set are
+    one recording while each serial occurs once. A synchronized recording of two
+    or more stores is refused when one of them names no camera: its
+    ``camera_serial`` and ``camera`` are both empty (an index older than
+    ``camera_serial`` names the camera in ``camera``).
+
+    Stores that the index already has in the entry, each under a camera of its
+    own, are left as they are while no other store joins them and the write
+    gives no two of them one camera. A camera set that is removed from the
+    manifest therefore stops no scan. Two stores that would become clips of one
+    camera are refused, whatever their cameras were.
+
+    Args:
+        rows: The rows of the write.
+        beside: The index rows that the write keeps, compared only on an entry
+            that *rows* write.
+        camera_sets: The declared camera sets of the dataset.
+        committed: The index rows before the write.
+        resolve: Turns a stored ``abs_path`` into the file's path.
 
     Raises:
         StoreGroupingError: Naming the entry and the stores of each recording,
@@ -103,7 +198,7 @@ def refuse_merged_store_recordings(
     written = {
         (str(row.get("group", "")), str(row.get("sequence", ""))) for row in fresh
     }
-    stores: dict[tuple[str, str], dict[str, list[str]]] = {}
+    stores: dict[tuple[str, str], list[_DerivedStore]] = {}
     unnamed: dict[tuple[tuple[str, str], str], list[str]] = {}
     for row in [*beside, *fresh]:
         if row.get("media_type") != "imgstore":
@@ -114,25 +209,41 @@ def refuse_merged_store_recordings(
         if entry not in written:
             continue
         path = str(row.get("abs_path", ""))
-        sync_uuid = str(row.get("sync_uuid", ""))
-        stores.setdefault(entry, {}).setdefault(sync_uuid or path, []).append(path)
-        if sync_uuid and not (row.get("camera_serial") or row.get("camera")):
-            unnamed.setdefault((entry, sync_uuid), []).append(path)
-    for entry, recordings in sorted(stores.items()):
-        for sync_uuid, members in sorted(recordings.items()):
-            if len(members) > 1 and (entry, sync_uuid) in unnamed:
+        store = _DerivedStore(
+            path=path,
+            # A store reached by a link is stored under the link's target.
+            dirname=str(row.get("name") or PurePath(path).name),
+            sync_uuid=str(row.get("sync_uuid", "")),
+            serial=str(row.get("camera_serial") or row.get("camera") or ""),
+            camera=str(row.get("camera", "")),
+        )
+        stores.setdefault(entry, []).append(store)
+        if store.sync_uuid and not store.serial:
+            unnamed.setdefault((entry, store.sync_uuid), []).append(store.path)
+    for entry, members in sorted(stores.items(), key=lambda item: item[0]):
+        recordings = _store_recordings(members, camera_sets)
+        for sync_uuid, named in sorted(recordings.items()):
+            if len(named) > 1 and (entry, sync_uuid) in unnamed:
                 paths = sorted(unnamed[entry, sync_uuid])
                 raise unnamed_cameras_error(sync_uuid, paths)
-        group, sequence = entry
         if len(recordings) < 2:
             continue
-        paths = sorted(path for members in recordings.values() for path in members)
+        paths = sorted(store.path for store in members)
+        if _cameras_apart(entry, members, committed, resolve):
+            continue
+        group, sequence = entry
         message = (
             f"imgstores {paths} belong to {len(recordings)} recordings but all "
             f"derive the entry ({group!r}, {sequence!r}). Rename the store "
             "directories apart, or assign each recording its entry with "
             "write_media_index."
         )
+        serials = frozenset(store.serial for store in members if store.serial)
+        if len(_store_recordings(members, [serials])) == 1:
+            message += (
+                f" If the cameras {sorted(serials)} record together, declare "
+                "their serials as one set in camera_sets of a media source."
+            )
         raise StoreGroupingError(message)
 
 
@@ -176,8 +287,9 @@ class MediaIndexScope:
     with a camera axis. A probed imgstore supplies ``camera_serial`` and
     ``sync_uuid`` from store metadata, and its serial names its camera. The
     override applies only when the probe records no serial. Unsynchronized stores
-    under one scope must share one ``camera_serial``, and stores of one camera
-    join the sequence as clips.
+    under one scope must share one ``camera_serial`` or have serials of one
+    declared camera set (``MediaScanSource.camera_sets``), and stores of one
+    camera join the sequence as clips.
 
     ``division`` divides the one imgstore that ``directory`` is into sequences
     of whole chunks. ``sequence`` is then ``""``, and ``group`` is the

@@ -57,6 +57,11 @@ from .helpers import (
 )
 from .label_intervals import refuse_segments_only
 from .multi_label import refuse_multi_label
+from .media.camera_sets import (
+    camera_set_of,
+    declared_camera_sets,
+    store_sequence_name,
+)
 from .media.drift import MeasurementOrigin, MediaDrift, classify_identity
 from .media.facts_columns import (
     MEDIA_INDEX_COLUMNS as MEDIA_INDEX_COLUMNS,  # re-exported for API/tests
@@ -88,7 +93,6 @@ from .media.store_division import (
     StoreWindow,
     held_back_of,
     refused_of,
-    store_base_name,
 )
 from .media.store_rate import store_rate_mismatch
 from .media.timeline import summed_frame_count
@@ -8149,7 +8153,12 @@ class Dataset:
           two compare the stores of this scan with those the index keeps under
           each entry the scan writes. Each
           unsynchronized store is a recording of its own here, whatever its
-          ``camera_serial``.
+          ``camera_serial``, unless a media source of the dataset declares its
+          serial in ``camera_sets``. The stores of one declared set that share a
+          base name collapse into one sequence as the synchronized ones do, with
+          a blank ``sync_uuid``. Two stores of one serial, or stores of two sets,
+          are still refused. Stores that the index already has in one entry,
+          each under its own camera, are not refused.
         - Columns: name, group, sequence, group_safe, sequence_safe, camera,
           sync_uuid, camera_serial, abs_path, size_bytes, mtime_iso, width,
           height, fps, codec, media_type, frame_count, analysis_transcode,
@@ -8412,6 +8421,7 @@ class Dataset:
         # directory claim does not cover, so without this the scan preserves its
         # own rows and appends a duplicate set on every pass.
         claim = claim | self.walked_claim(dedup)
+        camera_sets = self._camera_sets()
 
         def merge(base: pd.DataFrame) -> IndexBuild[_MediaMerge]:
             committed = index_records(base)
@@ -8432,7 +8442,13 @@ class Dataset:
             self._keep_calibration(fresh, committed)
             if prune_unsourced:
                 preserved = []
-            refuse_merged_store_recordings(fresh, beside=preserved)
+            refuse_merged_store_recordings(
+                fresh,
+                beside=preserved,
+                camera_sets=camera_sets,
+                committed=committed,
+                resolve=self._media_file_path,
+            )
             self._carry_forward_derivative_links(fresh, committed)
             # Checked on the entries the rows are written under: a filename's
             # guess that an assigned identity replaced above writes nothing.
@@ -8484,51 +8500,42 @@ class Dataset:
         )
         return out_csv
 
-    @staticmethod
+    def _camera_sets(self) -> tuple[frozenset[str], ...]:
+        """The camera sets that any media source of the dataset declares."""
+        return declared_camera_sets(self.manifest.sources.media)
+
     def _refuse_unsynced_cameras(
-        scope: MediaIndexScope, entries: Sequence[ProbedEntry]
+        self, scope: MediaIndexScope, entries: Sequence[ProbedEntry]
     ) -> None:
         """Refuse a scope that would join independent cameras into one sequence.
 
         Unsynchronized imgstores under one scope become clips of one sequence,
         which is right for one camera's stores. Stores of distinct non-empty
-        ``camera_serial`` values record separate recordings.
+        ``camera_serial`` values record separate recordings, unless one declared
+        camera set holds all of the serials.
 
         Raises:
             StoreGroupingError: Naming the scope's entry and the serials.
         """
-        serials = sorted(
-            {
-                entry.camera_serial
-                for entry in entries
-                if entry.media_type == "imgstore"
-                and not entry.sync_uuid
-                and entry.camera_serial
-            }
-        )
+        serials = {
+            entry.camera_serial
+            for entry in entries
+            if entry.media_type == "imgstore"
+            and not entry.sync_uuid
+            and entry.camera_serial
+        }
         if len(serials) < 2:
+            return
+        if any(serials <= camera_set for camera_set in self._camera_sets()):
             return
         message = (
             f"the scope for ({scope.group!r}, {scope.sequence!r}) holds "
-            f"unsynchronized imgstores of cameras {serials}, which are separate "
-            "recordings. Give each camera's stores a scope of their own."
+            f"unsynchronized imgstores of cameras {sorted(serials)}, which are "
+            "separate recordings. Give each camera's stores a scope of their "
+            "own. If the cameras record together, declare their serials as one "
+            "set in camera_sets of a media source."
         )
         raise StoreGroupingError(message)
-
-    @staticmethod
-    def _store_base_name(entry: ProbedEntry, *, strip_camera: bool) -> str:
-        """The sequence base name of an imgstore directory.
-
-        For a synchronized recording (*strip_camera* true) the shared sequence
-        name is the dir name minus its ``.<camera_serial>`` suffix
-        (:func:`~mosaic.core.media.store_division.store_base_name`). An
-        unsynchronized store keeps its **full** dir name so two separate
-        recordings that happen to share a base (``rec.A`` / ``rec.B``, different
-        or absent sync ids) never collapse into one bogus 2-camera sequence.
-        """
-        if strip_camera:
-            return store_base_name(entry.path.name, entry.camera_serial)
-        return entry.path.name
 
     def _imgstore_rows(
         self,
@@ -8540,10 +8547,12 @@ class Dataset:
 
         Stores sharing a non-empty ``sync_uuid`` are one recording -> one
         sequence with a ``camera`` row per store, the camera named by the store's
-        ``camera_serial``; an unsynced store forms its own singleton sequence.
-        The sequence name is each store's base name (:meth:`_store_base_name`),
+        ``camera_serial``. The sequence name is each store's base name
+        (:func:`~mosaic.core.media.camera_sets.store_sequence_name`),
         matched once against the track keymap so a keymap hit assigns every
-        camera the same ``(group, sequence)``. Emission is deterministic: groups
+        camera the same ``(group, sequence)``. An unsynced store is named alone,
+        and the stores of a declared camera set share an entry because they
+        share the base name. Emission is deterministic: groups
         and their member stores sort by ``(sync_uuid, camera_serial, path)``.
         Two recordings that derive one entry, and a store without a serial that
         joins the cameras of its recording kept in the index, are refused by
@@ -8555,6 +8564,7 @@ class Dataset:
                 reduce to different base names, or two or more of them include
                 a store with an empty ``camera_serial``.
         """
+        camera_sets = self._camera_sets()
         groups: dict[str, list[ProbedEntry]] = {}
         for entry in entries:
             # An unsynced store keys on its own path so distinct stores never
@@ -8567,14 +8577,17 @@ class Dataset:
             members = sorted(
                 members, key=lambda e: (e.sync_uuid, e.camera_serial, str(e.path))
             )
-            # A non-empty group key is a shared sync_uuid: these stores are one
-            # recording's cameras, so strip the serial to their shared base name.
             synced = bool(members[0].sync_uuid)
             if synced and len(members) > 1:
                 unnamed = [str(e.path) for e in members if not e.camera_serial]
                 if unnamed:
                     raise unnamed_cameras_error(members[0].sync_uuid, unnamed)
-            bases = {self._store_base_name(e, strip_camera=synced) for e in members}
+            bases = {
+                store_sequence_name(
+                    e.path.name, e.camera_serial, e.sync_uuid, camera_sets
+                )
+                for e in members
+            }
             if len(bases) > 1:
                 message = (
                     f"imgstore recording {members[0].sync_uuid!r} has cameras "
@@ -8755,6 +8768,7 @@ class Dataset:
         )
 
         divisions = self._committed_divisions(committed)
+        camera_sets = self._camera_sets()
         planned: list[tuple[PlannedRecording, list[StoreToDivide]]] = []
         redivided: list[tuple[str, str]] = []
         for stores, division in recordings:
@@ -8763,6 +8777,9 @@ class Dataset:
                     path=store.path.resolve(),
                     store_row=self._store_row(store, assignment_source),
                     sync_uuid=store.sync_uuid,
+                    camera_set=camera_set_of(
+                        store.camera_serial, store.sync_uuid, camera_sets
+                    ),
                 )
                 for store in stores
             ]
@@ -9386,7 +9403,9 @@ class Dataset:
 
         Unsynchronized imgstores under one scope join its sequence as clips when
         they share a ``camera_serial``. A scope holding unsynchronized stores of
-        two or more distinct serials is refused before anything is written.
+        two or more distinct serials is refused before anything is written,
+        unless one ``camera_sets`` item of a media source holds all of the
+        serials. Each serial is then a camera of the sequence.
 
         A scope with a ``division`` divides its one store into sequences of
         whole chunks (:class:`MediaIndexScope`). Its rows replace every row of
@@ -9412,7 +9431,8 @@ class Dataset:
                 files of one scope's list share a basename, or if a scope's
                 ``directory`` is a file. Nothing is probed or written.
             StoreGroupingError: If a scope holds unsynchronized imgstores of
-                distinct non-empty ``camera_serial`` values.
+                distinct non-empty ``camera_serial`` values that no declared
+                camera set joins.
             DivisionRefused: If a division scope's store cannot be divided, each
                 refusal with its ``reason``. Nothing is written.
         """

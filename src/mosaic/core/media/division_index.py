@@ -61,11 +61,14 @@ class StoreToDivide:
             it. Its ``abs_path`` is the stored path that the division rows
             record.
         sync_uuid: The store's synchronization uuid, ``""`` without one.
+        camera_set: The serials of the declared camera set that the store
+            belongs to, empty without one.
     """
 
     path: Path
     store_row: Mapping[str, object]
     sync_uuid: str = ""
+    camera_set: frozenset[str] = frozenset()
 
     @property
     def abs_path(self) -> str:
@@ -133,6 +136,14 @@ def _refuse_synchronized(stores: Sequence[StoreToDivide]) -> None:
                 "not supported. Index its stores whole."
             )
             raise DivisionRefused("synchronized_store", message)
+        if store.camera_set:
+            message = (
+                f"the store {store.abs_path!r} is one camera of the declared "
+                f"camera set {sorted(store.camera_set)}. Dividing a synchronized "
+                "set is not supported. Index its stores whole, from a source "
+                "without a division."
+            )
+            raise DivisionRefused("synchronized_store", message)
 
 
 def _rule(
@@ -184,8 +195,8 @@ def plan_recording(
         committed: The recording's division rows in the media index.
 
     Raises:
-        DivisionRefused: If a store belongs to a synchronized set, or the
-            planner refuses the recording.
+        DivisionRefused: If a store belongs to a synchronized recording or to
+            a declared camera set, or the planner refuses the recording.
         MediaProbeError: If a store does not open.
     """
     _refuse_synchronized(stores)
