@@ -9,7 +9,7 @@ publishes it under the lock, without a wait and without a verb.
 from __future__ import annotations
 
 import errno
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 
 import pandas as pd
@@ -237,7 +237,10 @@ class LostLinkReply(RecordingView):
 
 
 def _commit_while_pending(
-    root: Path, index: Path, meanwhile: Callable[[], None]
+    root: Path,
+    index: Path,
+    meanwhile: Callable[[], None],
+    sidecars: Mapping[str, bytes] | None = None,
 ) -> None:
     """Commit ``a`` with a lost link reply, running *meanwhile* at its first wait."""
     view = LostLinkReply()
@@ -253,7 +256,7 @@ def _commit_while_pending(
         view,
         root,
         index,
-        Appending("a"),
+        Appending("a", sidecars=sidecars),
         WRITER,
         clock=clock,
         sleep=sleep,
@@ -314,3 +317,45 @@ def test_a_pending_link_whose_file_is_gone_over_other_content_still_raises(
         _commit_while_pending(tmp_path, index, replace_with_other_content)
 
     assert _keys(index) == ["z"]
+
+
+def test_a_pending_writer_leaves_a_sidecar_that_a_later_generation_wrote(
+    tmp_path: Path, index: Path
+) -> None:
+    keys = _seed(tmp_path, index, over_a_file=True)
+    name = "features/speed/params.json"
+    sidecar = tmp_path / name
+    _ = sidecar.write_bytes(b"old")
+
+    def restore_change_and_add() -> None:
+        index.unlink()
+        newer = Appending("c", sidecars={name: b"new"})
+        _ = commit_over(OsView(), tmp_path, index, newer, SteppedClock())
+        _ = commit_over(OsView(), tmp_path, index, Appending("d"), SteppedClock())
+
+    _commit_while_pending(
+        tmp_path, index, restore_change_and_add, sidecars={name: b"old"}
+    )
+
+    assert sidecar.read_bytes() == b"new"
+    assert _keys(index) == [*keys, "a", "c", "d"]
+
+
+def test_a_pending_writer_writes_a_sidecar_that_no_later_generation_names(
+    tmp_path: Path, index: Path
+) -> None:
+    keys = _seed(tmp_path, index, over_a_file=True)
+    name = "features/speed/run/params.json"
+    sidecar = tmp_path / name
+
+    def restore_add_and_show_the_folder() -> None:
+        index.unlink()
+        _ = commit_over(OsView(), tmp_path, index, Appending("c"), SteppedClock())
+        sidecar.parent.mkdir()
+
+    _commit_while_pending(
+        tmp_path, index, restore_add_and_show_the_folder, sidecars={name: b"old"}
+    )
+
+    assert sidecar.read_bytes() == b"old"
+    assert _keys(index) == [*keys, "a", "c"]

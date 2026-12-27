@@ -109,9 +109,6 @@ __all__ = [
     "read_mode",
 ]
 
-_EMPTY_DIGEST: Final = content_digest(b"")
-"""The digest an absent index reads as."""
-
 _DISPLAY: Final = ContextVar("verified_view_display", default=False)
 """Whether the current context reads for display. A context variable, because a server
 answers several tool calls at once and a call in another thread keeps the verified
@@ -144,7 +141,8 @@ class ReadNotYetVerified(RuntimeError):
 
     Attributes:
         path: The file read, an index or a sidecar.
-        digest: The digest of the bytes the file held.
+        digest: The digest of the bytes the file held, or for an absent index one
+            that stands for its absence.
         unverified_since: When this boot first saw those bytes, on the boot clock.
     """
 
@@ -866,6 +864,16 @@ def process_view() -> VerifiedView:
     return _PROCESS
 
 
+def _absence_digest(base_dir: Path, path: Path) -> str:
+    """The digest that stands for the absence of the index at *path*.
+
+    It names the index by its path from the dataset root, so every process and host
+    gives one index the same digest and two indexes different ones.
+    """
+    relative = path.relative_to(base_dir).as_posix()
+    return content_digest(f"absent index\0{relative}".encode())
+
+
 def index_present(
     path: Path,
     *,
@@ -896,7 +904,10 @@ def index_present(
     Raises:
         ReadNotYetVerified: Inside :func:`bounded_reads`, the deadline came before
             the index or the end of the wait. ``False`` there would read as a final
-            answer. The first sight it reports, given to the next block, counts.
+            answer. The first sight it reports, given to the next block with its
+            digest, counts. The digest stands for this index alone. A block carries
+            one first sight, so two lost indexes can still take it from each other
+            in turn across runs.
     """
     view = process_view()
     if path.exists():
@@ -910,20 +921,21 @@ def index_present(
     now = boot_seconds if clock is None else clock
     pause_for = time.sleep if sleep is None else sleep
     bound = _BOUND.get()
+    absence = _absence_digest(base_dir, path)
     pauses = retry_pauses(now)
     while True:
         generation, size = latest_record_size(OS_VIEW, base_dir, path)
         if size == 0:
             return False
         at = now()
-        seen = at if bound is None else bound.first_sight(_EMPTY_DIGEST, at)
+        seen = at if bound is None else bound.first_sight(absence, at)
         first = view.absent_since(path, generation, seen)
         left = first + REPLACE_RETRY_SECONDS - at
         if left <= 0.0:
             return False
         if bound is not None:
             if at >= bound.deadline:
-                raise ReadNotYetVerified(path, _EMPTY_DIGEST, first)
+                raise ReadNotYetVerified(path, absence, first)
             left = min(left, bound.deadline - at)
         pause_for(min(next(pauses, left), left))
         if path.exists():

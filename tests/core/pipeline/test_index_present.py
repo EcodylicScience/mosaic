@@ -152,3 +152,34 @@ def test_a_bounded_read_raises_at_its_deadline_and_the_first_sight_carries_over(
         assert not index_present(index, clock=clock, sleep=clock.sleep)
 
     assert len(clock.sleeps) == slept
+
+
+def test_the_first_sight_of_one_absent_index_does_not_shorten_the_wait_for_another(
+    tmp_path: Path, index: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _ = _lost_tracked_index(tmp_path, index)
+    other = tmp_path / "features/other/index.csv"
+    other.parent.mkdir(parents=True)
+    _ = _lost_tracked_index(tmp_path, other)
+    clock = SteppedClock()
+
+    with (
+        bounded_reads(clock.now + 5.0),
+        pytest.raises(ReadNotYetVerified) as first,
+    ):
+        _ = index_present(index, clock=clock, sleep=clock.sleep)
+
+    monkeypatch.setattr(verified_view, "_PROCESS", VerifiedView())
+    clock.sleep(REPLACE_RETRY_SECONDS)
+    with (
+        bounded_reads(
+            clock.now + 5.0,
+            unverified_since=first.value.unverified_since,
+            unverified_digest=first.value.digest,
+        ),
+        pytest.raises(ReadNotYetVerified) as second,
+    ):
+        _ = index_present(other, clock=clock, sleep=clock.sleep)
+
+    assert second.value.digest != first.value.digest
+    assert second.value.unverified_since > first.value.unverified_since

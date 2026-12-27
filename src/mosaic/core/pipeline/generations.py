@@ -2210,18 +2210,25 @@ class _Fence[V](_Observer):
             if found.token != linked.record.token:
                 self._drop(linked)
                 return Observation(_Lost(linked.number), False)
-            self._publish(linked)
+            self._publish(linked, read_back=True)
             return Observation(_Committed(linked.value), True)
         except BaseException:
             self._drop(linked)
             raise
 
-    def _publish(self, linked: _Linked[V]) -> None:
+    def _publish(self, linked: _Linked[V], *, read_back: bool = False) -> None:
         """Steps 4 and 5: the sidecars, the rename over the index, the directory.
 
         Retention follows, in the writer that committed.
         """
+        # A writer that read its record back may have waited outside the lock while
+        # later generations wrote their sidecars.
+        latest = self.latest_record() if read_back else linked.number
         for name, body in sorted(linked.sidecars.items()):
+            if latest > linked.number and self._named_after(
+                name, linked.number, latest
+            ):
+                continue
             _ = self._write_sidecar(name, body)
         temporary = linked.index_temporary
         if temporary is not None:
@@ -2240,6 +2247,11 @@ class _Fence[V](_Observer):
             self._retain()
         except OSError as error:
             _LOGGER.warning("retention of %s did not finish: %s", self.directory, error)
+
+    def _named_after(self, name: str, number: int, latest: int) -> bool:
+        """Whether a record numbered above *number* names the sidecar *name*."""
+        record = self.shown_sidecar(name, latest).record
+        return record is not None and record.generation > number
 
     def _published_by_another(self, linked: _Linked[V]) -> bool:
         """Whether another writer published this writer's generation.
