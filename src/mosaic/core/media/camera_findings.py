@@ -1,8 +1,10 @@
-"""What a scan or a media scope says about the stores that it kept, left out or named.
+"""What a scan or a media scope says about the media that it kept, left out or named.
 
 :func:`media_findings` turns the notes of an arrangement
 (:mod:`~mosaic.core.media.scan_arrangement`) into one finding per source and problem,
-with a count and a sample of the paths. A message describes the first of its rows.
+with a count and a sample of the paths. A message describes the first of its rows. Where
+stores and the plain videos of an ``entry_pattern`` share a problem, it describes the
+first of each.
 The advice of ``camera_named`` covers the tracks of every row that was named.
 :func:`refuse_scopes` raises for what stops the write of a scope, and
 :func:`shared_camera_message` names a store that could not have the camera of other
@@ -21,7 +23,13 @@ from mosaic.core.pipeline.tracking_roots import reads_media
 from mosaic.core.scan_findings import MISSED_SAMPLE, ScanFinding
 
 from .camera_sets import CameraOutputs
-from .scan_arrangement import UNLISTED, MediaArrangement, MediaNote, SharedCamera
+from .scan_arrangement import (
+    UNLISTED,
+    MediaArrangement,
+    MediaNote,
+    SharedCamera,
+    VideoNote,
+)
 
 if TYPE_CHECKING:
     from mosaic.core.entry import Entry
@@ -42,7 +50,8 @@ def media_findings(
 ) -> list[ScanFinding]:
     """Return one finding per source and problem of *notes*, in their order.
 
-    Stores that got their camera in different ways are told apart.
+    Stores that got their camera in different ways are told apart, and one message
+    covers the stores and the videos of a problem.
 
     Args:
         notes: What the arrangement of a scan or of media scopes noted.
@@ -142,6 +151,134 @@ def _refusal(note: MediaNote, path: str) -> str:
 
 def _message(notes: Sequence[MediaNote], paths: Sequence[str]) -> str:
     """The message of the notes of one problem, each about the path beside it."""
+    kinds: dict[VideoNote | None, list[tuple[MediaNote, str]]] = {}
+    for note, path in zip(notes, paths, strict=True):
+        kinds.setdefault(note.video, []).append((note, path))
+    parts: list[str] = []
+    for video, pairs in kinds.items():
+        alike = [note for note, _ in pairs]
+        at = [path for _, path in pairs]
+        parts.append(
+            _store_message(alike, at)
+            if video is None
+            else _video_message(video, alike[0], len(alike), at[0])
+        )
+    *earlier, last = parts
+    return ". ".join([*(part.removesuffix(".") for part in earlier), last])
+
+
+def _video_message(video: VideoNote, note: MediaNote, count: int, path: str) -> str:
+    """What happened to *count* plain videos of a pattern, the first of them at *path*."""
+    entry = _entry(note.entry)
+    if video == "names":
+        return (
+            f"{count} indexed video(s) keep the entry and the camera that the index "
+            "has. A scan with reassign=True (`mosaic scan --reassign`) would derive "
+            f"them again: {path} is {_place(note.entry, note.camera)} and would be "
+            f"{_place(note.target or note.entry, note.wanted)}"
+        )
+    if video == "order":
+        return (
+            f"{count} video(s) were added behind clips that their entry had, which "
+            f"come after them in the order of the paths: {path} in {entry}. "
+            "rearrange_media puts the clips of an entry in another order"
+        )
+    if video == "target":
+        target = _entry(note.target or note.entry)
+        return (
+            f"{count} video(s) were not derived again. {path} stays "
+            f"{_place(note.entry, note.camera)}, where the scan would move it to "
+            f"{_place(note.target or note.entry, note.wanted)}. The videos of "
+            f"{target} move together, and {_kept_by(note.cause or note)}"
+        )
+    if video == "missed":
+        return (
+            f"{count} video(s) that entry_pattern does not match keep their rows. "
+            f"{path} stays {_place(note.entry, note.camera)}, where the scan would "
+            f"drop its row, and {_entry_kept(note)}"
+        )
+    if video == "unnamed":
+        return (
+            f"{count} file(s) have no camera beside a camera with a name, so no run "
+            f"can address their media: {path} in {entry}. Let entry_pattern name a "
+            "camera for every file of the entry, or give each one with a MediaIndexScope"
+        )
+    left_out = f"{count} new video(s) were left out of the index. {path} belongs to"
+    if video == "elsewhere":
+        sibling = _place(note.target or note.entry, note.camera)
+        again = (
+            "scan with reassign=True (`mosaic scan --reassign`), which derives every "
+            "file of the entry again"
+        )
+        remedy = (
+            f"Assign the new files with a MediaIndexScope, or {again}, the assigned "
+            "ones too"
+            if note.assigned
+            else f"To index them together, {again}"
+        )
+        return (
+            f"{left_out} {entry}, and another video of that entry is indexed "
+            f"{sibling}, so the recording would be split. {remedy}"
+        )
+    if video == "held":
+        return (
+            f"{left_out} {entry}, whose other videos keep their rows, because "
+            f"{_kept_by(note.cause or note)}"
+        )
+    return (
+        f"{left_out} {entry}. It was not probed, because another video of that entry "
+        f"was indexed elsewhere when the scan started. {_SCAN_AGAIN}"
+    )
+
+
+def _kept_by(note: MediaNote) -> str:
+    """Why the video of *note* cannot move, and what releases it."""
+    if note.problem == "file_left_out":
+        if note.outputs is None:
+            return f"the store of {_entry(note.entry)} was kept: {UNLISTED}. Scan again"
+        return (
+            f"the store of {_entry(note.entry)} is kept by outputs that name no camera: "
+            f"{_listed(_holding(note.outputs, ''))}. Remove them and scan again"
+        )
+    if note.target != note.entry:
+        return _entry_kept(note)
+    place = _place(note.entry, note.camera)
+    if note.outputs is None:
+        return f"one stays {place}: {UNLISTED}. {_SCAN_AGAIN}"
+    parts: list[str] = []
+    labels = (*note.outputs.frames, *note.outputs.track_labels)
+    if labels:
+        parts.append(
+            f"these outputs name {place}: {_listed(labels)}. Remove them and scan again"
+        )
+    if note.outputs.layout:
+        parts.append(_layout_step(note, "scan again"))
+    return ". ".join(parts)
+
+
+def _entry_kept(note: MediaNote) -> str:
+    """Which outputs keep a video in its entry, and what releases it."""
+    entry = _entry(note.entry)
+    if note.hold.why == UNLISTED:
+        return f"{entry} may have outputs: {UNLISTED}. {_SCAN_AGAIN}"
+    if note.hold.why:
+        return f"{entry} may have outputs: {note.hold.why}"
+    return (
+        f"{entry} has outputs: {_listed(note.hold.labels)}. Remove the outputs that "
+        "mosaic computed and scan again. Or let entry_pattern give the entry the name "
+        "that its imported tracks and labels have, which stay under it"
+    )
+
+
+def _layout_step(note: MediaNote, again: str) -> str:
+    """What to do about an arena layout that a new camera would not find."""
+    return (
+        f"An arena layout is declared for camera {note.camera!r} and none is found "
+        f"for {note.wanted!r}. Declare it for camera {note.wanted!r} and {again}"
+    )
+
+
+def _store_message(notes: Sequence[MediaNote], paths: Sequence[str]) -> str:
     first, path = notes[0], paths[0]
     if first.problem == "identity_kept":
         return _identity_kept(first, len(notes), path)
@@ -346,10 +483,7 @@ def _held_by(note: MediaNote, again: str) -> str:
             f"These outputs {which}: {_listed(labels)}. Remove them{other} and {again}"
         )
     if outputs.layout:
-        parts.append(
-            f"An arena layout is declared for camera {note.camera!r} and none is found "
-            f"for {note.wanted!r}. Declare it for camera {note.wanted!r} and {again}"
-        )
+        parts.append(_layout_step(note, again))
     return ". ".join(parts)
 
 

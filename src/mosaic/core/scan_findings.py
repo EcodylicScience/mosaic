@@ -57,6 +57,8 @@ ScanProblem = Literal[
     "file_left_out",
     "camera_named",
     "camera_unnamed",
+    "entry_pattern_missed",
+    "entry_pattern_unmatched",
 ]
 """Why a source's files were dropped, kept or renamed, or a row names no entry.
 
@@ -76,16 +78,25 @@ the sequence pattern named.
 ``row_unmatched``: a row of a CSV the dataset imports
 names no entry.
 
-The last five are about imgstores without a sync uuid and the media that joins them.
-``identity_kept``: stores keep the entry and the camera that the index has, where a
-scan with ``reassign=True`` would give another. ``kept_with_outputs``: a scan with
-``reassign=True`` left stores as they were, because outputs name their entry or
-camera, or could not be listed. ``file_left_out``: a file without a camera was not
-put into an entry, because outputs keep the store of that entry without a camera and
-the two would be clips of one camera. ``camera_named``: a store that had no camera
-took its serial, because its entry has other media. The message says what becomes of
-tracks that name no camera. ``camera_unnamed``: a store without a camera is in an
-entry beside a named camera, reported on each scan while that lasts.
+The next five are about imgstores without a sync uuid, the media that joins them, and
+the plain videos of a source with an ``entry_pattern``.
+``identity_kept``: rows keep the entry and the camera that the index has, where a scan
+with ``reassign=True`` would give another. A scan with ``reassign=True`` reports it for
+videos that it added behind clips that come after them in natural order.
+``kept_with_outputs``: a scan with ``reassign=True`` left rows as they were, because
+outputs name their entry or camera, or could not be listed. ``file_left_out``: a new
+file was not indexed. A store without a camera keeps its entry, and the two would be
+clips of one camera, or the other videos of the file's entry are indexed elsewhere.
+``camera_named``: a store that had no camera took its serial, because its entry has
+other media. The message says what becomes of tracks that name no camera.
+``camera_unnamed``: a store or a video without a camera is in an entry beside a named
+camera, reported on each scan while that lasts.
+
+``entry_pattern_missed``: the ``entry_pattern`` of a media source misses some of its
+videos. A missed video is not indexed, and one that the index has keeps its row. The
+message counts those, and names the ones that could not be read and keep their
+measurement. ``entry_pattern_unmatched``: the pattern misses every video of the source,
+which reports no ``entry_pattern_missed``. Its message counts and names the same.
 """
 
 

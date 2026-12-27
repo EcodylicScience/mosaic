@@ -65,7 +65,8 @@ What lives where:
 - ``clocks`` -- a clock that reads one second every time, for a module's ``datetime``.
 - ``dataset_locks`` -- the dataset lock held exclusive by another thread, as a running
   reconcile holds it.
-- ``index_races`` -- a row that another writer puts in a media index inside the lock of
+- ``index_races`` -- a change between a media scan's rehearsal and its write, and a
+  row that another writer puts in a media index inside the lock of
   a backing-up write.
 - ``late_rename`` -- a writer whose rename lands after another writer's, reporting the
   digest of the bytes it staged.
@@ -401,7 +402,10 @@ from tests.helpers.cgroup_cpus import (
 )
 from tests.helpers.clocks import NoonClock
 from tests.helpers.dataset_locks import reconcile_holds_the_dataset_lock
-from tests.helpers.index_races import row_lands_inside_the_lock
+from tests.helpers.index_races import (
+    before_the_media_write,
+    row_lands_inside_the_lock,
+)
 from tests.helpers.late_rename import rename_over_late
 from tests.helpers.fenced_outputs import (
     INDEX as FENCED_INDEX,
@@ -2640,6 +2644,7 @@ __all__ = [
     "LmtRecording",
     "RebuildSpoil",
     "alter_lmt_sqlite",
+    "before_the_media_write",
     "conversion_growth",
     "default_lmt_recording",
     "lmt_dataset",

@@ -55,6 +55,29 @@ type StoredKey = Callable[[Mapping[str, object]], MediaRowKey | None]
 type NamedBy = Literal["rule", "scope", "part"]
 """What gives a store its camera: the rule, its own scope or that of another part."""
 
+type VideoNote = Literal[
+    "names",
+    "order",
+    "target",
+    "missed",
+    "elsewhere",
+    "held",
+    "late",
+    "unnamed",
+]
+"""What a note says of a plain video of an ``entry_pattern``.
+
+``names``: the row keeps an entry or a camera that a reassigning scan would change.
+``order``: the file was added behind clips that come after it in natural order.
+``target``: the files of the target entry stay, because outputs keep one of them.
+``missed``: outputs keep the row of a file that the pattern misses. ``elsewhere``: a
+new file stays out, because another file of its entry is indexed elsewhere. ``held``: a
+new file stays out, because the files of its entry stay. ``late``: a new file was
+not probed, because another file of its entry was indexed elsewhere when the scan
+started, and none is when the scan writes. ``unnamed``: the row has no camera beside a
+named one.
+"""
+
 
 @dataclass(frozen=True, slots=True)
 class EntryHold:
@@ -104,6 +127,10 @@ class MediaNote:
         named_by: What gives the row the camera that it has or would have.
         shared: The camera that the row was to have and other media has, so that
             ``wanted`` is its serial, or ``None``.
+        video: What the note says of a plain video of a pattern, ``None`` for a note
+            about a store or what joins one.
+        cause: The note of the file that keeps the others of its target, where it is
+            another one.
     """
 
     problem: ScanProblem
@@ -120,6 +147,8 @@ class MediaNote:
     stays: tuple[Entry, str] | None = None
     named_by: NamedBy = "rule"
     shared: str | None = None
+    video: VideoNote | None = None
+    cause: MediaNote | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -207,7 +236,7 @@ class _Row:
     @property
     def assigned(self) -> bool:
         """Whether a caller assigned the row."""
-        return _is_assigned(self.cells)
+        return is_assigned(self.cells)
 
     @property
     def serial(self) -> str:
@@ -429,7 +458,7 @@ class _Pass:
     def _choose_entry(self, row: _Row) -> None:
         """Give a derived store the entry that it keeps or takes."""
         names, prior = row.names, row.prior
-        if names is None or prior is None or _is_assigned(prior):
+        if names is None or prior is None or is_assigned(prior):
             return
         before = media_row_entry(prior)
         kept = store_entry(names, before)
@@ -829,7 +858,8 @@ def _is_division(row: _Row) -> bool:
     return media_row_key(row.cells).window is not None
 
 
-def _is_assigned(row: Mapping[str, object]) -> bool:
+def is_assigned(row: Mapping[str, object]) -> bool:
+    """Whether a caller assigned *row* its entry and camera."""
     return read_link_cell(row, "assignment_source") == "assigned"
 
 

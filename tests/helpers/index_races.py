@@ -9,8 +9,9 @@ from types import ModuleType
 import pandas as pd
 import pytest
 
+import mosaic.core.dataset as dataset_module
 import mosaic.core.pipeline.index_commit as index_commit_module
-from mosaic.core.pipeline.index_commit import IndexBuild
+from mosaic.core.pipeline.index_commit import IndexBuild, write_index_file
 from mosaic.core.pipeline.media_index import (
     frame_from_rows,
     read_media_index,
@@ -56,3 +57,19 @@ def row_lands_inside_the_lock(
         return real_write(path, build)
 
     monkeypatch.setattr(writer, "write_media_index_backed_up", write)
+
+
+def before_the_media_write(
+    monkeypatch: pytest.MonkeyPatch, change: Callable[[], object]
+) -> None:
+    """Call *change* once, between a media scan's rehearsal and its write."""
+    real = write_index_file
+
+    def write(path: Path, *args: object, **kwargs: object) -> object:
+        if not kwargs.get("dry_run") and path.parent.name == "media_raw":
+            monkeypatch.setattr(dataset_module, "write_index_file", real)
+            _ = change()
+        written: Callable[..., object] = real
+        return written(path, *args, **kwargs)
+
+    monkeypatch.setattr(dataset_module, "write_index_file", write)

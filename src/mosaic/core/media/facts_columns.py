@@ -152,6 +152,7 @@ AssignmentSource = Literal[
     "scan-keymap",
     "scan-imgstore-sync",
     "scan-imgstore-division",
+    "scan-pattern",
 ]
 """Where a media row's ``(group, sequence)`` came from.
 
@@ -171,12 +172,18 @@ AssignmentSource = Literal[
   and the UTC start of its chunks, written by
   :func:`~mosaic.core.media.store_division.build_division_rows`. A division
   written through a ``MediaIndexScope`` is ``"assigned"``.
+- ``"scan-pattern"`` -- the ``entry_pattern`` of the file's source named the entry
+  and the camera from its path. The tracks take no part, and the row keeps them until
+  a scan with ``reassign=True``, also after the pattern is gone.
 - ``""`` -- no claim. Either the row predates the column (the house idiom for an
   honest unknown) or it is a derivative under ``media/``, which takes its
   identity from the source row it was made from and has none of its own. Both
   are "do not draw a conclusion from this row's partition", which is the only
   thing a reader may do with an empty cell.
 """
+
+PATTERN_ASSIGNMENT_SOURCE: Final[AssignmentSource] = "scan-pattern"
+"""The ``assignment_source`` of a row that an ``entry_pattern`` named."""
 
 # The analysis and playback transcode verdicts are independent: each target gets
 # its own derivative and its own forward-link column, so a playback transcode can

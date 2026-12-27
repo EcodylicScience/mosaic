@@ -610,7 +610,7 @@ def _walk_track_files(
     )
 
 
-def _path_below(root: Path, path: Path) -> str:
+def path_below(root: Path, path: Path) -> str:
     """*path* relative to *root* with ``/`` separators, or its name if elsewhere."""
     try:
         return path.relative_to(root).as_posix()
@@ -623,12 +623,13 @@ SequenceRule = Callable[[Path], str | None]
 
 
 class SequenceCaptureError(ValueError):
-    """A ``sequence_path_pattern`` matched a path with a capture that names nothing.
+    """A path pattern matched a path with a capture that names no sequence.
 
-    A group that did not take part in the match, or that matched the empty
-    string, would name a blank sequence. The report of the raw files catches this
-    class and no other. A file the scan would refuse is therefore listed as a
-    miss.
+    The pattern is the ``sequence_path_pattern`` of a tracks or labels source, or
+    the ``entry_pattern`` of a media source. A group that did not take part in the
+    match, or that matched the empty string, would name a blank sequence. The
+    report of the raw files catches this class and no other. A file the scan would
+    refuse is therefore listed as a miss.
     """
 
 
@@ -695,7 +696,7 @@ def sequence_rule(
         raise ValueError(msg)
 
     def name_from_path(path: Path) -> str | None:
-        found = compiled.search(_path_below(path_root, path))
+        found = compiled.search(path_below(path_root, path))
         if found is None:
             return None
         captures = found.groups()
@@ -749,7 +750,7 @@ def group_for_path(
     if group_from_path is not None:
         return str(group_from_path(path))
     if path_re is not None and path_root is not None:
-        found = path_re.search(_path_below(path_root, path))
+        found = path_re.search(path_below(path_root, path))
         if found is None:
             return None
         return "_".join(capture for capture in found.groups() if capture)

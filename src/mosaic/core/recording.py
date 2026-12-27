@@ -257,7 +257,7 @@ def recording_name_collision(
 _DIGITS = re.compile(r"(\d+)")
 
 
-def _natural_key(name: str) -> tuple[tuple[tuple[int, int, str], ...], str]:
+def natural_key(name: str) -> tuple[tuple[tuple[int, int, str], ...], str]:
     """Sort key that orders digit runs by value, so ``s2`` sorts before ``s10``.
 
     The odd parts of the split are the captured decimal runs. A character such
@@ -279,7 +279,7 @@ def _member_key(
     The leading rank keeps a partly recorded group total. A member placed by a
     stronger fact sorts before one placed by a weaker fact.
     """
-    name = _natural_key(entry[1])
+    name = natural_key(entry[1])
     if facts is not None:
         if facts.first_frame is not None:
             return (0, facts.first_frame, 0.0, name)

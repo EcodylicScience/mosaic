@@ -18,14 +18,12 @@ import pandas as pd
 import pytest
 from typer.testing import CliRunner
 
-import mosaic.core.dataset as dataset_module
 import mosaic.core.pipeline.inventory as inventory_module
 from mosaic.agent.mcp.local import LocalBackend
 from mosaic.agent.mcp.spec import DatasetChange, call_tool
 from mosaic.cli import app
 from mosaic.core.arenas import Arena, ArenaLayout, Rect
 from mosaic.core.dataset import Dataset
-from mosaic.core.pipeline.index_commit import write_index_file
 from mosaic.core.pipeline.index_lock import index_lock_held_by_this_thread
 from mosaic.core.media.camera_sets import CameraHold, EntryMedia, place_cameras
 from mosaic.core.pipeline.index_csv import index_records
@@ -51,6 +49,7 @@ from tests.helpers import (
     MOTIF_SYNC_UUID,
     MakeStore,
     RecordingStarter,
+    before_the_media_write,
     add_feature_run,
     add_labels,
     add_media_variant,
@@ -1325,20 +1324,6 @@ def test_the_outputs_are_listed_once_and_outside_the_lock(
     assert calls == ["inventory"]
 
 
-def in_the_lock(monkeypatch: pytest.MonkeyPatch, change: Callable[[], object]) -> None:
-    """Call *change* once, between the scan's rehearsal and its write."""
-    real = write_index_file
-
-    def write(path: Path, *args: object, **kwargs: object) -> object:
-        if not kwargs.get("dry_run") and path.parent.name == "media_raw":
-            monkeypatch.setattr(dataset_module, "write_index_file", real)
-            _ = change()
-        written: Callable[..., object] = real
-        return written(path, *args, **kwargs)
-
-    monkeypatch.setattr(dataset_module, "write_index_file", write)
-
-
 def test_a_store_that_becomes_a_candidate_under_the_lock_is_kept(
     dataset: Dataset,
     stores: Path,
@@ -1352,7 +1337,7 @@ def test_a_store_that_becomes_a_candidate_under_the_lock_is_kept(
     indexed = index.read_bytes()
     index.unlink()
     redeclare_media_source(dataset, stores, camera_sets=PAIR)
-    in_the_lock(monkeypatch, lambda: index.write_bytes(indexed))
+    before_the_media_write(monkeypatch, lambda: index.write_bytes(indexed))
 
     found = scan(dataset, reassign=True)
 
@@ -1372,7 +1357,7 @@ def test_a_file_that_is_assigned_under_the_lock_is_not_left_out(
     _ = scan(dataset)
     _ = frame_run(dataset, "rec.A")
     joining = video(stores / "rec.A.mp4")
-    in_the_lock(
+    before_the_media_write(
         monkeypatch,
         lambda: dataset.write_media_index(
             [

@@ -66,6 +66,7 @@ from .media.camera_sets import (
 )
 from .media.drift import MeasurementOrigin, MediaDrift, classify_identity
 from .media.facts_columns import (
+    PATTERN_ASSIGNMENT_SOURCE,
     MEDIA_IDENTITY_COLUMNS,
     MEDIA_INDEX_COLUMNS as MEDIA_INDEX_COLUMNS,  # re-exported for API/tests
     AnalysisDerivativeMissingError,
@@ -497,6 +498,7 @@ if TYPE_CHECKING:
     from .media.prune import DeclineReason as TranscodeDeclineReason
     from .media.prune_exports import PruneExportsReport
     from .media.prune_joined import JoinedPruneReport
+    from .media.pattern_rows import PatternRows
     from .pipeline.sweep import SweepClass, SweepReport
 
 
@@ -621,6 +623,13 @@ def _source_description(source: str, sequence_path_pattern: str | None) -> str:
     return who
 
 
+def _sampled(paths: Sequence[Path]) -> str:
+    """The first ``MISSED_SAMPLE`` of *paths*, and how many more there are."""
+    more = len(paths) - MISSED_SAMPLE
+    listed = ", ".join(str(path) for path in paths[:MISSED_SAMPLE])
+    return listed + (f" and {more} more" if more > 0 else "")
+
+
 def _report_pattern_misses(
     log: FindingLog,
     missed: list[Path],
@@ -632,31 +641,31 @@ def _report_pattern_misses(
     hint: str,
     missed_problem: ScanProblem,
     unmatched_problem: ScanProblem,
+    fate: str = "indexed",
+    note: str = "",
 ) -> None:
     """Report one pattern's misses among *total* files: all of them, or some.
 
     *name* is the pattern's field, *where* what it was searched in and *hint* an
-    addition to the message of a pattern that missed every file.
+    addition to the message of a pattern that missed every file. *fate* is what a
+    missed file is not, and *note* ends either message.
     """
     if len(missed) == total:
         log.report(
             unmatched_problem,
             f"{name} {pattern!r} matched none of the {total} {where}{hint}, "
-            "so no file is indexed",
+            f"so no file is {fate}{note}",
             pattern=pattern,
         )
         return
-    sample = missed[:MISSED_SAMPLE]
-    listed = ", ".join(str(path) for path in sample)
-    more = len(missed) - len(sample)
     log.report(
         missed_problem,
         f"{name} {pattern!r} matched {total - len(missed)} of {total} {where}, "
         f"so {len(missed)} {'file is' if len(missed) == 1 else 'files are'} "
-        f"not indexed: {listed}" + (f" and {more} more" if more else ""),
+        f"not {fate}: {_sampled(missed)}{note}",
         pattern=pattern,
         count=len(missed),
-        sample=sample,
+        sample=missed[:MISSED_SAMPLE],
     )
 
 
@@ -5598,6 +5607,18 @@ class Dataset:
         serial. *reassign* applies the rule again, except to a store whose entry or
         camera has outputs. Each such row is among the findings (``ScanProblem``).
 
+        A source with an ``entry_pattern`` names the entry and the camera of a plain
+        video from its path below the source. Every video is named before one is
+        probed, and a refused name writes nothing. An indexed video keeps its entry
+        and camera, and a new one stays out while another video of its entry is
+        indexed elsewhere. *reassign* moves the videos of an entry together, except
+        where outputs keep one of them. New clips follow the indexed ones, in the
+        order of the sources and the natural order of their paths. A video that the
+        pattern misses is not indexed. One that the index has keeps its row, which
+        *prune_unsourced* does not drop. *reassign* drops it when a scan derived it,
+        it has no ``cm_per_pixel``, its entry has no outputs and the pattern matches
+        another video.
+
         Args:
             only: Restrict to these source ids. The declaration is not changed.
             reassign: Let the scan re-derive identity for rows a caller assigned and
@@ -5614,7 +5635,9 @@ class Dataset:
 
         Raises:
             KeyError: If *only* names a source that is not declared.
-            ValueError: If no media source is declared at all.
+            ValueError: If no media source is declared at all, or if an
+                ``entry_pattern`` gives a video a name that an entry cannot have.
+                Nothing is probed or written.
             DivisionRefused: If a dividing source's store cannot be divided.
                 Nothing is written.
         """
@@ -5640,6 +5663,7 @@ class Dataset:
             self.get_root(self.resolve_media_root()) / index_filename
         )
         logs: list[FindingLog] = []
+        searches: list[tuple[MediaScanSource, FindingLog, list[str | Path]]] = []
         for source in selected:
             if not isinstance(source, MediaScanSource):
                 continue
@@ -5652,13 +5676,24 @@ class Dataset:
             if missing is not None:
                 log.add(missing)
                 continue
+            searches.append((source, log, self._search_paths(source, log)))
+        walks, pattern = self._name_media(
+            [(source, search) for source, _, search in searches],
+            committed,
+            reassign=reassign,
+        )
+        if pattern is not None:
+            sources.update(pattern.files.sources())
+        for source, log, search in searches:
             scanned = self._scan_media_dirs(
-                self._search_paths(source, log),
+                search,
                 source,
                 committed=committed,
                 include_partial=include_partial,
                 reassign=reassign,
                 log=log,
+                walk=walks.get(source.id),
+                pattern=pattern,
             )
             rows.extend(scanned.rows)
             for key, both in scanned.names.items():
@@ -5685,8 +5720,13 @@ class Dataset:
             reassign=reassign,
             prune_unsourced=prune_unsourced,
             divided=divided,
+            pattern=pattern,
         )
         by_source = {log.source: log for log in logs}
+        if pattern is not None:
+            self._report_entry_pattern_misses(
+                pattern, pattern.unread(rows), _read_media_index(path), by_source
+            )
         for finding in media_findings(notes, sources, self.resolve_path):
             by_source.get(finding.source, logs[0]).add(finding)
         self._label_divided_recordings(divided)
@@ -5970,6 +6010,97 @@ class Dataset:
         if source.mode == "files" or not self.resolve_source_path(source).exists():
             return self.scan_claim(source)
         return ScanClaim.over_filtered(self.resolve_source_path(source), others)
+
+    def _name_media(
+        self,
+        searches: Sequence[tuple[MediaScanSource, Sequence[str | Path]]],
+        committed: Sequence[Mapping[str, object]],
+        *,
+        reassign: bool,
+    ) -> tuple[dict[str, _MediaWalk], PatternRows | None]:
+        """Name the plain videos of a scan that has an ``entry_pattern``, unprobed.
+
+        Every source is walked and every video named before one is probed. The walk
+        of each source that is returned has the videos that the source's own scan
+        probes or takes the measurement of.
+
+        Returns:
+            The walk of each source by its id, and the rule for the rows. A scan
+            without an ``entry_pattern`` walks nothing here and has no rule.
+        """
+        if all(source.entry_pattern is None for source, _ in searches):
+            return {}, None
+        # At module level this import changes the order in which the inventory package
+        # loads. An MCP server that imports it from two threads can then deadlock.
+        from .media.pattern_rows import PatternRows, SourceFiles, settle_files
+
+        found: list[tuple[_MediaWalk, SourceFiles]] = []
+        for source, search in searches:
+            walk = self._walk_media(
+                [user_path(item) for item in search],
+                _media_extensions(source),
+                source.recursive,
+            )
+            files = SourceFiles(
+                source=source.id,
+                pattern=source.entry_pattern,
+                path_root=self.resolve_source_path(source),
+                paths=tuple(path for path, _ in walk.candidates),
+            )
+            found.append((walk, files))
+        pattern = PatternRows.before_probe(
+            settle_files([files for _, files in found], self.relative_to_root),
+            committed,
+            reassign=reassign,
+            stored_key=self._stored_row_key,
+        )
+        walks: dict[str, _MediaWalk] = {}
+        for walk, files in found:
+            chosen = pattern.files.to_scan(files, pattern.probed)
+            walks[files.source] = dataclasses.replace(
+                walk, candidates=[item for item in walk.candidates if item[0] in chosen]
+            )
+        return walks, pattern
+
+    def _report_entry_pattern_misses(
+        self,
+        pattern: PatternRows,
+        unread: Collection[str],
+        written: Sequence[Mapping[str, object]],
+        logs: Mapping[str, FindingLog],
+    ) -> None:
+        """Report what each ``entry_pattern`` misses, over the rows *written*.
+
+        *unread* has the resolved paths of the files whose probe failed.
+        """
+        for misses in pattern.files.misses:
+            if not misses.missed:
+                continue
+            kept = pattern.rows_kept(misses, written)
+            note = ""
+            if kept:
+                keeps = "keeps" if len(kept) == 1 else "keep"
+                note = f". {len(kept)} of them {keeps} the row that the index has"
+            old = [path for key, path in kept.items() if key in unread]
+            if old:
+                keeps = "keeps" if len(old) == 1 else "keep"
+                note += (
+                    f". Of these, {len(old)} could not be read and {keeps} the "
+                    f"measurement that the index has: {_sampled(old)}"
+                )
+            _report_pattern_misses(
+                logs[misses.source],
+                list(misses.missed.values()),
+                total=misses.total,
+                name="entry_pattern",
+                pattern=misses.pattern,
+                where=f"video paths below {misses.path_root}",
+                hint="",
+                missed_problem="entry_pattern_missed",
+                unmatched_problem="entry_pattern_unmatched",
+                fate="named by it",
+                note=note,
+            )
 
     def _search_paths(self, source: ScanSource, log: FindingLog) -> list[str | Path]:
         """What to walk for *source*: its directory, or each listed file.
@@ -7996,6 +8127,7 @@ class Dataset:
         cached_facts_by_key: Mapping[MediaRowKey, MediaFacts] | None = None,
         log: FindingLog | None = None,
         walked: set[Path] | None = None,
+        walk: _MediaWalk | None = None,
     ) -> list[ProbedEntry]:
         """Probe the media files + imgstores under *search_dirs* (identity-free).
 
@@ -8027,6 +8159,9 @@ class Dataset:
         *walked* receives the path of every file and imgstore the walk found,
         including one that yields no entry because it cannot be read or does
         not decode.
+
+        *walk* is a walk of *search_dirs* that was made before, whose files alone
+        are probed.
         """
         facts_map = facts_by_name or {}
         cache = cached_facts_by_key or {}
@@ -8036,7 +8171,10 @@ class Dataset:
             store_stat,
         )
 
-        walk = self._walk_media([user_path(d) for d in search_dirs], exts, recursive)
+        if walk is None:
+            walk = self._walk_media(
+                [user_path(d) for d in search_dirs], exts, recursive
+            )
         for missing in walk.missing:
             print(f"[WARN] search dir missing: {missing}", file=sys.stderr)
         for unreadable, error in walk.unreadable:
@@ -8202,6 +8340,9 @@ class Dataset:
           at ``""`` then takes its serial, except where outputs without a camera
           hold it, and a file without a camera is then left out. What was kept, left
           out or named is printed.
+        - A plain video that the ``entry_pattern`` of a media source named keeps its
+          entry and camera without *reassign*, and is printed when this scan would
+          name it otherwise. No pattern is searched here.
         - Columns: name, group, sequence, group_safe, sequence_safe, camera,
           sync_uuid, camera_serial, abs_path, size_bytes, mtime_iso, width,
           height, fps, codec, media_type, frame_count, analysis_transcode,
@@ -8295,6 +8436,8 @@ class Dataset:
         include_partial: bool = False,
         reassign: bool = False,
         log: FindingLog,
+        walk: _MediaWalk | None = None,
+        pattern: PatternRows | None = None,
     ) -> _ScannedMedia:
         """Probe *search_dirs* into media index rows, using *source*'s recipe.
 
@@ -8306,6 +8449,10 @@ class Dataset:
 
         A source with a ``division`` divides the stores it finds
         (:meth:`_divided_rows`) against the *committed* rows of the index.
+
+        *walk* and *pattern* are those of :meth:`_name_media`. A video that a pattern
+        names has its names, and the row of a missed one has none until
+        :meth:`_write_scanned_media` gives it those of its committed row.
         """
         exts = _media_extensions(source)
         recursive = source.recursive
@@ -8323,19 +8470,19 @@ class Dataset:
         # A rescan probes a file only when it is new or its size or mtime moved:
         # the unchanged files keep the measurement their committed row holds.
         # ``reassign`` asks for every row to be measured again.
-        cached = (
-            {}
-            if reassign
-            else self._cached_media_facts(
-                committed,
-                ScanClaim.over_directories(user_path(d) for d in search_dirs),
-            )
-        )
+        claim = ScanClaim.over_directories(user_path(d) for d in search_dirs)
+        if walk is not None:
+            # A link to a video outside the source is not under its directory.
+            claim = claim | ScanClaim.over_files(path for path, _ in walk.candidates)
+        cached = {} if reassign else self._cached_media_facts(committed, claim)
         for entry in self._probe_dir_rows(
-            search_dirs, exts, recursive, cached_facts_by_key=cached, log=log
+            search_dirs, exts, recursive, cached_facts_by_key=cached, log=log, walk=walk
         ):
             if entry.media_type == "imgstore":
                 imgstore_entries.append(entry)
+                continue
+            if pattern is not None and source.entry_pattern is not None:
+                rows.append(self._pattern_row(entry, pattern.cells_of(entry.path)))
                 continue
             meta = self._match_media_sequence(
                 seq_key_map, entry.path.stem, mode=sequence_match_mode
@@ -8421,6 +8568,24 @@ class Dataset:
 
         return _ScannedMedia(rows=dedup, divided=divided, names=names)
 
+    def _pattern_row(
+        self, entry: ProbedEntry, identity: Mapping[str, str]
+    ) -> dict[str, object]:
+        """The row of one video of a pattern source, unnamed without an *identity*."""
+        row = build_media_index_row(
+            path=entry.path,
+            stat=entry.stat,
+            to_store_path=self.relative_to_root,
+            group="",
+            sequence="",
+            group_safe="",
+            sequence_safe="",
+            probe=entry.probe,
+            media_type=entry.media_type,
+        )
+        row.update(identity)
+        return row
+
     def _write_scanned_media(
         self,
         dedup: list[dict[str, object]],
@@ -8431,6 +8596,7 @@ class Dataset:
         reassign: bool = False,
         prune_unsourced: bool = False,
         divided: _DividedRows | None = None,
+        pattern: PatternRows | None = None,
     ) -> tuple[Path, tuple[MediaNote, ...]]:
         """Commit scanned media rows, replacing only what *claim* covers.
 
@@ -8443,6 +8609,11 @@ class Dataset:
         :func:`~mosaic.core.media.scan_arrangement.arrange_media` chooses the entry
         and the camera of each. The outputs that it asks for are listed before the
         lock. A row that needs others under it stays as it is.
+
+        *pattern* decides the rows of the plain videos of a pattern scan first. A
+        committed row of such a video that the scan writes none for, because the
+        pattern misses the video or the video was left out, stays as it stands,
+        although *claim* covers it and with *prune_unsourced* too.
 
         Returns:
             The index, and what the scan reports of the rows it kept or named.
@@ -8475,7 +8646,9 @@ class Dataset:
         # is correct there.
         out_csv.parent.mkdir(parents=True, exist_ok=True)
         touched = {
-            (str(row.get("group", "")), str(row.get("sequence", ""))) for row in dedup
+            (str(row.get("group", "")), str(row.get("sequence", "")))
+            for row in dedup
+            if pattern is None or pattern.path_of(row) not in pattern.files.missed
         }
         # What the walk found, added to where it looked. See walked_claim: a
         # symlinked source stores each row under the target path, which the
@@ -8496,18 +8669,38 @@ class Dataset:
             )
             # The steps below edit rows in place, so each call starts from copies.
             fresh = [dict(row) for row in dedup]
+            kept_names: list[MediaNote] = []
             if not reassign:
-                self._keep_assigned_identity(fresh, committed)
+                kept_names = self._keep_assigned_identity(
+                    fresh
+                    if pattern is None
+                    else [row for row in fresh if not pattern.path_of(row)],
+                    committed,
+                )
                 fresh = self._keep_assigned_divisions(fresh, committed)
-            return arrange_media(
-                fresh,
-                preserved,
-                committed,
-                names,
-                reassign=reassign,
-                listed=listed,
-                stored_key=self._stored_row_key,
+
+            def arranged(
+                fresh: Sequence[dict[str, object]],
+                preserved: Sequence[dict[str, object]],
+            ) -> MediaArrangement:
+                return arrange_media(
+                    fresh,
+                    preserved,
+                    committed,
+                    names,
+                    reassign=reassign,
+                    listed=listed,
+                    stored_key=self._stored_row_key,
+                )
+
+            result = (
+                arranged(fresh, preserved)
+                if pattern is None
+                else pattern.arrange(fresh, preserved, committed, listed, arranged)
             )
+            result.notes.extend(kept_names)
+            result.entries.update(note.entry for note in kept_names)
+            return result
 
         listed = self._listed_outputs(
             lambda listed: arrange(_read_media_index(out_csv), listed)
@@ -8552,7 +8745,11 @@ class Dataset:
             ]
             densify_video_order(
                 in_scope,
-                session_positions={},
+                session_positions=(
+                    {}
+                    if pattern is None
+                    else pattern.session_positions(fresh, prior_order)
+                ),
                 prior_order=prior_order,
                 resolve=self._media_file_path,
             )
@@ -10889,7 +11086,7 @@ class Dataset:
         self,
         fresh: list[dict[str, object]],
         committed: Sequence[Mapping[str, object]],
-    ) -> int:
+    ) -> list[MediaNote]:
         """Restore assigned identity onto freshly scanned rows. In place.
 
         A scan derives ``(group, sequence)`` from a filename stem, a directory
@@ -10904,31 +11101,55 @@ class Dataset:
         it. The measured cells -- size, mtime, probe, facts -- are still taken
         from this scan, because those genuinely are what the scan just observed.
 
+        A row that an ``entry_pattern`` named keeps its identity too, when its source
+        has no pattern any more or the scan declares none.
+
         Rows are matched by key: the resolved path and a division's chunks.
 
         Returns:
-            How many rows kept an assigned identity.
+            A note of each row that a pattern named and that the scan would name
+            otherwise.
         """
         assigned: dict[MediaRowKey, Mapping[str, object]] = {}
         for row in committed:
-            if read_link_cell(row, "assignment_source") != "assigned":
+            if read_link_cell(row, "assignment_source") not in (
+                "assigned",
+                PATTERN_ASSIGNMENT_SOURCE,
+            ):
                 continue
             key = self._stored_row_key(row)
             if key is not None:
                 assigned[key] = row
+        notes: list[MediaNote] = []
         if not assigned:
-            return 0
-        kept = 0
+            return notes
         for row in fresh:
             key = self._stored_row_key(row)
             prior = None if key is None else assigned.get(key)
             if prior is None:
                 continue
+            target, wanted = media_row_entry(row), read_link_cell(row, "camera")
             for column in MEDIA_IDENTITY_COLUMNS:
                 if column in prior:
                     row[column] = prior[column]
-            kept += 1
-        return kept
+            entry, camera = media_row_entry(row), str(row["camera"] or "")
+            if read_link_cell(
+                prior, "assignment_source"
+            ) == PATTERN_ASSIGNMENT_SOURCE and (entry, camera) != (target, wanted):
+                stored = read_link_cell(row, "abs_path")
+                notes.append(
+                    MediaNote(
+                        "identity_kept",
+                        stored,
+                        stored,
+                        entry,
+                        camera=camera,
+                        target=target,
+                        wanted=wanted,
+                        video="names",
+                    )
+                )
+        return notes
 
     def _keep_assigned_divisions(
         self,
