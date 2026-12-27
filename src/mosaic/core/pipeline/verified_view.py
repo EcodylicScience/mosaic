@@ -73,6 +73,7 @@ from .generations import (
     boot_seconds,
     content_digest,
     generation_directory,
+    latest_record_size,
     record_present,
     shown_generation,
     shown_sidecar,
@@ -81,7 +82,7 @@ from .generations import (
     verified_index_look,
     verified_index_snapshot,
 )
-from .publish_temp import retry_pauses
+from .publish_temp import REPLACE_RETRY_SECONDS, retry_pauses
 from .rows_file import csv_text, index_frame_from_bytes
 from .visibility import (
     OS_VIEW,
@@ -108,6 +109,9 @@ __all__ = [
     "read_mode",
 ]
 
+_EMPTY_DIGEST: Final = content_digest(b"")
+"""The digest an absent index reads as."""
+
 _DISPLAY: Final = ContextVar("verified_view_display", default=False)
 """Whether the current context reads for display. A context variable, because a server
 answers several tool calls at once and a call in another thread keeps the verified
@@ -130,42 +134,6 @@ def display_reads() -> Generator[None]:
         yield
     finally:
         _DISPLAY.reset(token)
-
-
-def index_present(
-    path: Path,
-    *,
-    clock: Callable[[], float] | None = None,
-    sleep: Callable[[float], None] | None = None,
-) -> bool:
-    """Whether there is an index at *path*, for a caller that decides from its absence.
-
-    A rename that replaces an index can leave the path absent for a moment: a Linux
-    CIFS client removes the target of a rename it retries after a refusal. A tracked
-    index that is absent while its directory exists is therefore looked for again,
-    for as long as a writer retries such a rename
-    (:data:`~mosaic.core.pipeline.publish_temp.REPLACE_RETRY_SECONDS`), before this
-    answers ``False``. An untracked index that is absent answers at once, as a new
-    dataset has none, and so does every index inside :func:`display_reads`.
-    Nothing is written.
-
-    Args:
-        path: The index file.
-        clock: A monotonic clock in seconds, ``time.monotonic`` when ``None``.
-        sleep: The pause between looks, ``time.sleep`` when ``None``.
-    """
-    if path.exists():
-        return True
-    if _DISPLAY.get() or not path.parent.is_dir():
-        return False
-    if tracked_dataset_dir(OS_VIEW, path, None) is None:
-        return False
-    pause_for = time.sleep if sleep is None else sleep
-    for pause in retry_pauses(time.monotonic if clock is None else clock):
-        pause_for(pause)
-        if path.exists():
-            return True
-    return False
 
 
 class ReadNotYetVerified(RuntimeError):
@@ -376,8 +344,35 @@ class VerifiedView:
     def __init__(self) -> None:
         self._held: dict[Path, _Held] = {}
         self._first_sight: dict[tuple[Path, str], float] = {}
+        self._absent: dict[Path, tuple[int, float]] = {}
         self._records: dict[Path, dict[int, GenerationRecord]] = {}
         self._lock = threading.Lock()
+
+    def absent_since(self, path: Path, generation: int, now: float) -> float:
+        """The first sight of the absence of the index at *path*.
+
+        Args:
+            path: The index file.
+            generation: The number of its latest record. A newer one than the sight
+                was made at starts over.
+            now: This sight, on the boot clock, or an earlier one of this boot.
+        """
+        key = resolved_path(path)
+        with self._lock:
+            known = self._absent.get(key)
+            if known is not None and known[0] >= generation:
+                generation, now = known[0], min(known[1], now)
+            self._absent[key] = (generation, now)
+            return now
+
+    def saw_index(self, path: Path) -> None:
+        """Forget the absence of the index at *path*, which is there now."""
+        # Resolving costs a round trip on a network mount, so only when one is kept.
+        if not self._absent:
+            return
+        key = resolved_path(path)
+        with self._lock:
+            _ = self._absent.pop(key, None)
 
     def verify(
         self,
@@ -869,3 +864,68 @@ _PROCESS: Final = VerifiedView()
 def process_view() -> VerifiedView:
     """The verified view of this process."""
     return _PROCESS
+
+
+def index_present(
+    path: Path,
+    *,
+    clock: Callable[[], float] | None = None,
+    sleep: Callable[[float], None] | None = None,
+) -> bool:
+    """Whether there is an index at *path*, for a caller that decides from its absence.
+
+    A rename that replaces an index can leave the path absent for a moment: a Linux
+    CIFS client removes the target of a rename it retries after a refusal. A tracked
+    index that is absent while its directory exists is therefore looked for again
+    before this answers ``False``, when its latest record says it has bytes or cannot
+    be read. A latest record of no bytes, as a params write on an absent index makes,
+    answers at once, and so do an untracked index and every index inside
+    :func:`display_reads`. Nothing is written.
+
+    The wait ends once
+    :data:`~mosaic.core.pipeline.publish_temp.REPLACE_RETRY_SECONDS` have passed
+    since this process first saw the index absent, so a lost index costs that once
+    and not at every call. The first sight is forgotten when a call sees the index
+    again, and starts over at a newer generation.
+
+    Args:
+        path: The index file.
+        clock: The boot clock in seconds, ``boot_seconds`` when ``None``.
+        sleep: The pause between looks, ``time.sleep`` when ``None``.
+
+    Raises:
+        ReadNotYetVerified: Inside :func:`bounded_reads`, the deadline came before
+            the index or the end of the wait. ``False`` there would read as a final
+            answer. The first sight it reports, given to the next block, counts.
+    """
+    view = process_view()
+    if path.exists():
+        view.saw_index(path)
+        return True
+    if _DISPLAY.get() or not path.parent.is_dir():
+        return False
+    base_dir = tracked_dataset_dir(OS_VIEW, path, None)
+    if base_dir is None:
+        return False
+    now = boot_seconds if clock is None else clock
+    pause_for = time.sleep if sleep is None else sleep
+    bound = _BOUND.get()
+    pauses = retry_pauses(now)
+    while True:
+        generation, size = latest_record_size(OS_VIEW, base_dir, path)
+        if size == 0:
+            return False
+        at = now()
+        seen = at if bound is None else bound.first_sight(_EMPTY_DIGEST, at)
+        first = view.absent_since(path, generation, seen)
+        left = first + REPLACE_RETRY_SECONDS - at
+        if left <= 0.0:
+            return False
+        if bound is not None:
+            if at >= bound.deadline:
+                raise ReadNotYetVerified(path, _EMPTY_DIGEST, first)
+            left = min(left, bound.deadline - at)
+        pause_for(min(next(pauses, left), left))
+        if path.exists():
+            view.saw_index(path)
+            return True

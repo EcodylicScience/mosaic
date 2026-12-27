@@ -42,7 +42,6 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from mosaic.core.pipeline.verified_view import index_present
 from mosaic_media import MediaProbeError
 
 from mosaic.core.helpers import to_safe_name
@@ -54,6 +53,7 @@ from mosaic.core.pipeline.media_index import (
     stat_cells,
     write_media_index_backed_up,
 )
+from mosaic.core.pipeline.verified_view import index_present
 from mosaic.core.stored_paths import resolve_stored_path
 
 from .drift import IdentityChange, classify_identity

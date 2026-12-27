@@ -25,7 +25,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
 import pandas as pd
-from mosaic.core.pipeline.verified_view import index_present
 from mosaic_media import MediaFacts
 
 from mosaic.core.entry import make_entry_key, validate_entry_name
@@ -47,6 +46,7 @@ from mosaic.core.pipeline.preprocess_layout import (
     media_variant_index_path,
     media_variant_work_root,
 )
+from mosaic.core.pipeline.verified_view import index_present
 
 if TYPE_CHECKING:
     from mosaic.core.dataset import Dataset

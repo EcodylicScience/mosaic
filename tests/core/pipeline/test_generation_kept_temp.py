@@ -178,3 +178,39 @@ def test_an_absent_index_without_a_matching_file_is_still_refused(
 
     assert not index.exists()
     assert decoy.read_bytes() == b"z" * size
+
+
+def test_a_restore_that_fails_keeps_the_file_for_a_later_writer(
+    tmp_path: Path, index: Path
+) -> None:
+    keys = _seed(tmp_path, index, over_a_file=True)
+    kept = _lose(tmp_path, index, _removed)
+    view = RecordingView(OsView())
+
+    def failing(operation: str, path: Path) -> None:
+        if operation == "rename" and path == index:
+            raise OSError(errno.EIO, "Input/output error", str(path))
+
+    view.hook = failing
+    with pytest.raises(OSError, match="only copy"):
+        _ = commit_over(view, tmp_path, index, Appending("c"), SteppedClock())
+    assert _temporaries(index) == [kept]
+
+    _ = commit_over(OsView(), tmp_path, index, Appending("c"), SteppedClock())
+
+    assert _keys(index) == [*keys, "a", "b", "c"]
+    assert _temporaries(index) == []
+
+
+def test_the_first_rows_of_a_new_index_are_restored_without_a_wait(
+    tmp_path: Path, index: Path
+) -> None:
+    index.parent.mkdir(parents=True)
+    _ = _lose(tmp_path, index, _removed)
+    clock = SteppedClock()
+
+    _ = commit_over(OsView(), tmp_path, index, Appending("c"), clock)
+
+    assert _keys(index) == ["a", "b", "c"]
+    assert record_numbers(tmp_path, index) == [0, 1, 2]
+    assert clock.sleeps == []

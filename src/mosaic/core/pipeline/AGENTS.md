@@ -746,13 +746,17 @@ are in `graph/AGENTS.md`.
 - **A complete temporary file reaches its final path through `move_into_place`**
   (`publish_temp.py`), in `atomic_write` and in the fence's index, repair and sidecar
   publishes. A Linux CIFS client can unlink the target of a rename that the server
-  refuses, so it retries `EACCES` and `EBUSY` for `REPLACE_RETRY_SECONDS`, and it owns
+  refuses, so it retries `EACCES` and `EBUSY` for `REPLACE_RETRY_SECONDS` (for each
+  rename, so a locked pass can take several times that), and it owns
   the temporary file from the call on: a caller does not remove it, and it stays when
   the target is left absent or empty. A kept index temporary is published by the next
-  writer (`_Fence._restore_kept`), chosen by the latest record's size and digest. A
-  kept sidecar temporary is not. A caller that decides from an index's absence asks
-  `index_present` (`verified_view.py`), which looks again for a tracked index that is
-  absent, and not `Path.exists`
+  writer (`_Fence._restore_kept`), chosen by the latest record's size and digest, with
+  `target_lost=True`, so no failure of that publish removes it. A kept sidecar
+  temporary is not published. A caller that decides from an index's absence asks
+  `index_present` (`verified_view.py`), and not `Path.exists`. It looks again for a
+  tracked index that is absent while its latest record has bytes, counted from the
+  process's first sight of the absence, and raises `ReadNotYetVerified` at a
+  `bounded_reads` deadline
   (`tests/core/pipeline/test_publish_temp.py`, `test_generation_kept_temp.py`,
   `test_index_present.py`).
 - **A run's and a variant's `params.json` are sidecars of their index.** A

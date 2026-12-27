@@ -21,8 +21,10 @@ and no file changes its format.
 - A writer that finds a tracked index absent or empty beside a kept temporary file
   holding the latest generation publishes that file, so no
   `mosaic runs commit --accept-current` is needed.
-- A read of a tracked index that is absent waits up to 30 seconds for it before taking
-  it for absent. Verbs that only show a dataset do not wait.
+- A read of a tracked index that is absent and whose latest generation has rows waits
+  up to 30 seconds for it, once for each process, before taking it for absent. Verbs
+  that only show a dataset do not wait. `input-size` and `settle` report
+  `not_yet_verified` (exit 75) when their deadline comes first.
 
 ## Unreleased: a k above the template rows is refused
 

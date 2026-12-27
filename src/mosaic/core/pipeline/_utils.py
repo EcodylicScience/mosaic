@@ -482,10 +482,9 @@ def atomic_write(
     only copy of the new content: it is kept, and the error names it. In every
     other failure the temp is removed and *final_path* keeps its content.
 
-    The temp
-    name is a leading-dot, ``.tmp``-suffixed hidden file so an orphan left by a
-    hard kill never matches ``*.parquet`` output filters. It names its writer, so
-    that the next run of the run root removes an orphan and leaves the temp of a
+    The temp name is a leading-dot, ``.tmp``-suffixed hidden file so an orphan left
+    by a hard kill never matches ``*.parquet`` output filters. It names its writer,
+    so that the next run of the run root removes an orphan and leaves the temp of a
     write still running
     (:func:`~mosaic.core.pipeline.atomic_temps.sweep_atomic_temps`).
 

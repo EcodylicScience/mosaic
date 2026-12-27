@@ -49,10 +49,11 @@ reader waits, and refuses a file that stays regressed past the limit, naming
 runs, writes no generation of its own and repairs a regressed file only once the
 latest record's writer is not live either.
 
-A refused rename, or a writer killed during one, can leave the index absent or empty
-beside a temporary file that holds the latest record's bytes. A writer publishes
-that file at once, under the lock it holds, and needs no wait and no verb. It takes
-the file whose size and digest the record holds, whatever its name.
+A refused rename can leave the index absent or empty beside a temporary file that
+holds the latest record's bytes, the first rows of a new index included. A writer
+publishes that file at once, under the lock it holds, and needs no wait and no verb.
+It takes the file whose size and digest the record holds, whatever its name, and a
+publish that fails leaves the file where it is.
 
 A sidecar that a repair does not reproduce, such as a ``params.json`` edited by hand
 or written by an older release, stops every writer of the index. The commit that
@@ -180,6 +181,7 @@ __all__ = [
     "VerifiedFrame",
     "ShownGeneration",
     "ShownSidecar",
+    "latest_record_size",
     "listed_generation",
     "record_present",
     "shown_generation",
@@ -605,6 +607,21 @@ def tracked_dataset_dir(
         if is_tracked(view, ancestor, index):
             return ancestor
     return None
+
+
+def latest_record_size(
+    view: SharedView, base_dir: Path, index: Path
+) -> tuple[int, int | None]:
+    """The latest record of *index*: its number, and the size of the file it records.
+
+    The number is -1 when no record is listed, and the size ``None`` when the record
+    does not read on this host.
+    """
+    observer = _Observer(view, base_dir, index)
+    view.refresh_directory(observer.directory)
+    number = observer.latest_record()
+    record = observer.read_record(number) if number >= 0 else None
+    return number, None if record is None else record.size
 
 
 def remove_empty_index(path: Path) -> None:
@@ -1575,15 +1592,15 @@ class _Fence[V](_Observer):
         A rename that a mount refused, or a writer killed during it, can remove the
         index and leave the temporary file that holds the latest record's bytes
         (:func:`~mosaic.core.pipeline.publish_temp.move_into_place`). The caller
-        holds the index lock. A file of the latest record's base is left to the
-        repair, because its writer may still be about to rename.
+        holds the index lock, under which a writer renames. The file is the only
+        copy, so a publish that fails for any reason keeps it.
 
         Returns:
             Whether a file was published, which the caller looks at again.
         """
         if isinstance(seen, _Behind) and seen.readable:
             record = self.read_record(seen.latest)
-        elif isinstance(seen, _Damaged) and seen.kind == "regressed":
+        elif isinstance(seen, _Damaged) and seen.kind in ("incomplete", "regressed"):
             record = seen.record
         else:
             return False
@@ -1592,7 +1609,7 @@ class _Fence[V](_Observer):
         kept = self._kept_temporary(record)
         if kept is None:
             return False
-        self._move_into_place(kept, self.index)
+        self._move_into_place(kept, self.index, target_lost=True)
         self.view.fsync_directory(self.index.parent)
         _LOGGER.warning("restored %s from %s, which a writer kept", self.index, kept)
         self.since = None
@@ -1616,7 +1633,9 @@ class _Fence[V](_Observer):
                 return candidate
         return None
 
-    def _move_into_place(self, temporary: Path, final: Path) -> None:
+    def _move_into_place(
+        self, temporary: Path, final: Path, *, target_lost: bool = False
+    ) -> None:
         """:func:`~mosaic.core.pipeline.publish_temp.move_into_place` through the view."""
         move_into_place(
             temporary,
@@ -1624,6 +1643,7 @@ class _Fence[V](_Observer):
             rename=self.view.rename,
             clock=self.clock,
             sleep=self.sleep,
+            target_lost=target_lost,
         )
 
     def _announce(self, latest: int) -> None:

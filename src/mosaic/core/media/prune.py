@@ -52,7 +52,6 @@ from pathlib import Path
 from typing import Literal
 
 import pandas as pd
-from mosaic.core.pipeline.verified_view import index_present
 from mosaic_media.transcode import Target
 
 from mosaic.core.media.facts_columns import (
@@ -69,6 +68,7 @@ from mosaic.core.pipeline.media_index import (
     read_media_index,
     write_media_index_backed_up,
 )
+from mosaic.core.pipeline.verified_view import index_present
 from mosaic.core.stored_paths import resolve_stored_path
 
 # Every target, spelled out rather than read back from `get_args(Target)`: the

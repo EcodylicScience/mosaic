@@ -26,8 +26,9 @@ __all__ = [
 ]
 
 REPLACE_RETRY_SECONDS: Final = 30.0
-"""How long a refused rename is retried. Under the index lock's timeout, so a writer
-that retries under its lock does not time out the writers that wait for it."""
+"""How long one refused rename is retried. A writer that publishes several files under
+one lock, the sidecars of an index and then the index, retries each for this long, so
+it can hold the lock for longer."""
 
 _FIRST_PAUSE_SECONDS: Final = 0.05
 _LONGEST_PAUSE_SECONDS: Final = 1.0
@@ -56,6 +57,7 @@ def move_into_place(
     rename: Callable[[Path, Path], object] | None = None,
     clock: Callable[[], float] | None = None,
     sleep: Callable[[float], None] | None = None,
+    target_lost: bool = False,
 ) -> None:
     """Rename *temporary* over *final*, and own *temporary* from the call on.
 
@@ -68,7 +70,8 @@ def move_into_place(
     call that fails or is interrupted removes it, except after a refused rename
     that left *final* absent, or empty while *temporary* is not, or that left
     *final* in a state that cannot be examined. *temporary* then holds the only
-    copy of the new content: it stays, and the error says where it is.
+    copy of the new content: it stays, and the error says where it is. With
+    *target_lost* the same holds after any failure, a refused rename or not.
 
     Args:
         temporary: The complete file, in the directory of *final*.
@@ -76,6 +79,8 @@ def move_into_place(
         rename: The rename to use, ``os.replace`` when ``None``.
         clock: A monotonic clock in seconds, ``time.monotonic`` when ``None``.
         sleep: The pause between retries, ``time.sleep`` when ``None``.
+        target_lost: That *final* is known to be absent or empty before the call, as
+            when a kept temporary file is published over it.
 
     Raises:
         OSError: The rename failed. When *temporary* was kept, the error has the
@@ -102,12 +107,12 @@ def move_into_place(
                     raise
             pause_for(pause)
     except BaseException as error:
-        if not (refused and _holds_the_only_copy(temporary, final)):
+        if not ((refused or target_lost) and _holds_the_only_copy(temporary, final)):
             temporary.unlink(missing_ok=True)
             raise
         kept = (
-            f"{final} is gone or empty after a refused rename, and {temporary} "
-            "holds the only copy of its new content. Do not delete it"
+            f"{final} is gone or empty, and {temporary} holds the only copy of its "
+            "new content. Do not delete it"
         )
         if isinstance(error, OSError) and error.errno is not None:
             message = f"{error.strerror}. {kept}"

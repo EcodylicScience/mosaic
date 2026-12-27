@@ -11,8 +11,16 @@ from pathlib import Path
 
 import pytest
 
+from mosaic.core.pipeline import verified_view
+from mosaic.core.pipeline.generations import GenerationBuild
 from mosaic.core.pipeline.publish_temp import REPLACE_RETRY_SECONDS
-from mosaic.core.pipeline.verified_view import display_reads, index_present
+from mosaic.core.pipeline.verified_view import (
+    ReadNotYetVerified,
+    VerifiedView,
+    bounded_reads,
+    display_reads,
+    index_present,
+)
 from mosaic.core.pipeline.visibility import OsView
 from tests.helpers import INDEX_NAME, Appending, SteppedClock, commit_over
 
@@ -72,3 +80,75 @@ def test_a_display_read_does_not_wait(tmp_path: Path, index: Path) -> None:
         assert not index_present(index, clock=clock, sleep=clock.sleep)
 
     assert clock.sleeps == []
+
+
+def test_a_tracked_index_whose_record_holds_no_bytes_is_not_waited_for(
+    tmp_path: Path, index: Path
+) -> None:
+    _ = commit_over(
+        OsView(),
+        tmp_path,
+        index,
+        lambda base: GenerationBuild(
+            None, None, sidecars={"features/speed/params.json": b"{}"}
+        ),
+        SteppedClock(),
+    )
+    assert not index.exists()
+    clock = SteppedClock()
+
+    assert not index_present(index, clock=clock, sleep=clock.sleep)
+    assert clock.sleeps == []
+
+
+def test_a_lost_index_is_waited_for_once(tmp_path: Path, index: Path) -> None:
+    _ = _lost_tracked_index(tmp_path, index)
+    clock = SteppedClock()
+    assert not index_present(index, clock=clock, sleep=clock.sleep)
+    waited = len(clock.sleeps)
+
+    assert not index_present(index, clock=clock, sleep=clock.sleep)
+
+    assert len(clock.sleeps) == waited
+
+
+def test_an_index_that_came_back_and_vanished_again_is_waited_for_again(
+    tmp_path: Path, index: Path
+) -> None:
+    data = _lost_tracked_index(tmp_path, index)
+    clock = SteppedClock()
+    assert not index_present(index, clock=clock, sleep=clock.sleep)
+    _ = index.write_bytes(data)
+    assert index_present(index, clock=clock, sleep=clock.sleep)
+    index.unlink()
+    waited = len(clock.sleeps)
+
+    assert not index_present(index, clock=clock, sleep=clock.sleep)
+
+    assert len(clock.sleeps) > waited
+
+
+def test_a_bounded_read_raises_at_its_deadline_and_the_first_sight_carries_over(
+    tmp_path: Path, index: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _ = _lost_tracked_index(tmp_path, index)
+    clock = SteppedClock()
+    started = clock.now
+
+    with bounded_reads(started + 5.0), pytest.raises(ReadNotYetVerified) as raised:
+        _ = index_present(index, clock=clock, sleep=clock.sleep)
+
+    assert clock.now == pytest.approx(started + 5.0)
+
+    # Another process, past the wait that counts from the first sight.
+    monkeypatch.setattr(verified_view, "_PROCESS", VerifiedView())
+    clock.sleep(REPLACE_RETRY_SECONDS)
+    slept = len(clock.sleeps)
+    with bounded_reads(
+        clock.now + 5.0,
+        unverified_since=raised.value.unverified_since,
+        unverified_digest=raised.value.digest,
+    ):
+        assert not index_present(index, clock=clock, sleep=clock.sleep)
+
+    assert len(clock.sleeps) == slept

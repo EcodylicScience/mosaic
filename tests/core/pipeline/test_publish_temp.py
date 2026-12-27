@@ -182,3 +182,19 @@ def test_atomic_write_keeps_the_new_content_over_a_rename_that_removed_the_targe
     assert final.read_text() == NEW
     assert [path.name for path in final.parent.iterdir()] == [final.name]
     assert len(sleeps) == 1
+
+
+def test_a_lost_target_keeps_the_temporary_file_after_any_failure(
+    temporary: Path, final: Path
+) -> None:
+    final.unlink()
+
+    with pytest.raises(OSError, match="only copy"):
+        move_into_place(
+            temporary,
+            final,
+            rename=FakeRename(ALWAYS, code=errno.EIO),
+            target_lost=True,
+        )
+
+    assert temporary.read_text() == NEW
