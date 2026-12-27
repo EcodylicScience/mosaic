@@ -70,6 +70,7 @@ from mosaic.core.typed_attribute import (
 )
 
 __all__ = [
+    "CAMERA_SOURCES_MANIFEST_VERSION",
     "DIVISION_MANIFEST_VERSION",
     "GROUP_PATH_MANIFEST_VERSION",
     "LINKS_MANIFEST_VERSION",
@@ -127,7 +128,10 @@ __all__ = [
 ]
 
 
-MANIFEST_VERSION: Final = 9
+CAMERA_SOURCES_MANIFEST_VERSION: Final = 10
+"""The version that a dataset whose media source names entries or cameras writes."""
+
+MANIFEST_VERSION: Final = CAMERA_SOURCES_MANIFEST_VERSION
 """The newest manifest format this code reads and writes.
 
 Bumped only for a change that older code would misread. Reading tolerates any
@@ -173,6 +177,11 @@ Older code drops the columns it does not know when it writes an index, and the
 row then reads as a stored table that is missing. Only a dataset where a
 conversion leaves a table unstored writes 9
 (``Dataset.declare_source_tracks``).
+
+10 added ``entry_pattern`` and ``camera_sets`` to a media source. Sources forbid
+unknown keys, so older code would meet one as a schema error naming a field.
+Only a dataset with a media source that declares either writes 10
+(:func:`written_manifest_version`).
 """
 
 SOURCE_TRACKS_MANIFEST_VERSION: Final = 9
@@ -450,6 +459,9 @@ def legacy_tracking_roots(roots: Mapping[str, str]) -> dict[str, str]:
 
 _SOURCE_ID_RE: Final = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 
+_ENTRY_PATTERN_GROUPS: Final = frozenset({"group", "sequence", "camera"})
+"""The named groups that a media source's ``entry_pattern`` may have."""
+
 _DISCOVERY_FIELDS: Final = frozenset(
     {"recursive", "extensions", "patterns", "exclude_patterns"}
 )
@@ -611,6 +623,14 @@ class MediaScanSource(ScanSource):
         match_mode: How a stem is matched against known sequence names.
         division: How each imgstore recording found is divided into sequences,
             ``None`` to index each store whole.
+        entry_pattern: Regex searched in a video's path below *path*, with ``/``
+            separators, whose named groups give the video's entry:
+            ``sequence``, and optionally ``group`` and ``camera``. ``None`` names
+            a video from its stem or its folder, as *layout* says. It is refused
+            beside a *layout* other than ``stem``.
+        camera_sets: Sets of camera serials that record together, each of at
+            least two serials. A source names a serial in one set only, and two
+            sources that name a serial declare the same set for it.
     """
 
     kind: Literal["media"] = "media"
@@ -618,13 +638,80 @@ class MediaScanSource(ScanSource):
     layout: MediaLayout = "stem"
     match_mode: SequenceMatchMode = "exact"
     division: MediaDivision | None = None
+    entry_pattern: str | None = None
+    camera_sets: tuple[tuple[str, ...], ...] = ()
 
     def _inapplicable_fields(self) -> frozenset[str]:
-        """The knobs of :class:`ScanSource`, and ``division`` while it is unset."""
-        unset: frozenset[str] = (
-            frozenset({"division"}) if self.division is None else frozenset()
-        )
+        """The knobs of :class:`ScanSource`, and each optional one while unset."""
+        declared = {
+            "division": self.division is not None,
+            "entry_pattern": self.entry_pattern is not None,
+            "camera_sets": bool(self.camera_sets),
+        }
+        unset = frozenset(name for name, is_set in declared.items() if not is_set)
         return super()._inapplicable_fields() | unset
+
+    @field_validator("entry_pattern")
+    @classmethod
+    def _entry_pattern_names_an_entry(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        try:
+            compiled = re.compile(value)
+        except re.error as error:
+            msg = f"entry_pattern {value!r} is not a regular expression: {error}"
+            raise ValueError(msg) from error
+        if "sequence" not in compiled.groupindex:
+            msg = (
+                f"entry_pattern {value!r} has no group named 'sequence'; "
+                "write it as (?P<sequence>...)"
+            )
+            raise ValueError(msg)
+        unknown = sorted(set(compiled.groupindex) - _ENTRY_PATTERN_GROUPS)
+        if unknown:
+            named = ", ".join(repr(name) for name in unknown)
+            msg = (
+                f"entry_pattern {value!r} has the named group(s) {named}; "
+                f"the names it reads are {sorted(_ENTRY_PATTERN_GROUPS)}"
+            )
+            raise ValueError(msg)
+        return value
+
+    @field_validator("camera_sets")
+    @classmethod
+    def _camera_sets_are_disjoint(
+        cls, value: tuple[tuple[str, ...], ...]
+    ) -> tuple[tuple[str, ...], ...]:
+        named: set[str] = set()
+        for serials in value:
+            if len(serials) < 2:
+                msg = f"camera set {list(serials)} needs at least two serials"
+                raise ValueError(msg)
+            own: set[str] = set()
+            for serial in serials:
+                if not serial or serial != serial.strip():
+                    msg = f"camera set {list(serials)} has a blank or padded serial"
+                    raise ValueError(msg)
+                if serial in own:
+                    msg = f"camera set {list(serials)} names serial {serial!r} twice"
+                    raise ValueError(msg)
+                if serial in named:
+                    msg = f"camera_sets names serial {serial!r} in two camera sets"
+                    raise ValueError(msg)
+                own.add(serial)
+            named |= own
+        return value
+
+    @model_validator(mode="after")
+    def _an_entry_pattern_replaces_no_layout(self) -> Self:
+        if self.entry_pattern is not None and self.layout != "stem":
+            msg = (
+                f"source {self.id!r} declares entry_pattern beside layout "
+                f"{self.layout!r}; both name a video's entry, so entry_pattern "
+                "takes layout 'stem' only"
+            )
+            raise ValueError(msg)
+        return self
 
     @field_validator("extensions")
     @classmethod
@@ -854,6 +941,23 @@ class ScanSources(StrictModel):
                     msg = f"two {kind} sources share the id {source.id!r}"
                     raise ValueError(msg)
                 seen.add(source.id)
+        return self
+
+    @model_validator(mode="after")
+    def _media_sources_agree_on_camera_sets(self) -> Self:
+        """A serial that two media sources name has the same set in both."""
+        declared: dict[str, tuple[frozenset[str], str]] = {}
+        for source in self.media:
+            for serials in source.camera_sets:
+                camera_set = frozenset(serials)
+                for serial in serials:
+                    other, owner = declared.setdefault(serial, (camera_set, source.id))
+                    if other != camera_set:
+                        msg = (
+                            f"serial {serial!r} is in different camera sets of "
+                            f"media sources {owner!r} and {source.id!r}"
+                        )
+                        raise ValueError(msg)
         return self
 
     def of_kind(self, kind: SourceKind) -> tuple[AnyScanSource, ...]:
@@ -1611,7 +1715,10 @@ def manifest_header(version: int = UNDIVIDED_MANIFEST_VERSION) -> str:
 #          source with `series:` claims revisions of a versioned label series
 #          (an editor's saved states) instead of uploaded label files. A
 #          media source with `division:` divides each imgstore recording it
-#          finds into sequences of whole chunks, `frames` long.
+#          finds into sequences of whole chunks, `frames` long. A media source
+#          with `entry_pattern:` names each video's entry from its path below the
+#          source, and `camera_sets:` lists the serials of cameras that record
+#          together.
 # notes    Free text that travels with the dataset.
 # tags     Typed dataset attributes: the same type / type_constraints / value
 #          shape as the sequence and individual tags in mosaic-api. These
@@ -1677,6 +1784,10 @@ def _source_payload(source: AnyScanSource) -> dict[str, JsonValue]:
         payload["match_mode"] = source.match_mode
         if source.division is not None:
             payload["division"] = _division_payload(source.division)
+        if source.entry_pattern is not None:
+            payload["entry_pattern"] = source.entry_pattern
+        if source.camera_sets:
+            payload["camera_sets"] = [list(serials) for serials in source.camera_sets]
     else:
         payload["src_format"] = source.src_format
         if source.multi_sequences_per_file:
@@ -1747,10 +1858,12 @@ def _several_capture_group_sources(manifest: DatasetManifest) -> list[RawScanSou
 def written_manifest_version(manifest: DatasetManifest) -> int:
     """Return the version that *manifest* is written at.
 
-    It is :data:`SEVERAL_FOLDER_GROUP_MANIFEST_VERSION` when a tracks or labels
+    It is :data:`CAMERA_SOURCES_MANIFEST_VERSION` when a media source declares an
+    ``entry_pattern`` or ``camera_sets``, ahead of all others,
+    :data:`SEVERAL_FOLDER_GROUP_MANIFEST_VERSION` when a tracks or labels
     source declares a ``group_path_pattern`` with more than one capture group,
-    ahead of the others, :data:`SEQUENCE_PATH_MANIFEST_VERSION` when a tracks or
-    labels source declares a ``sequence_path_pattern``, ahead of the rest,
+    :data:`SEQUENCE_PATH_MANIFEST_VERSION` when a tracks or labels source
+    declares a ``sequence_path_pattern``, ahead of the rest,
     :data:`LINKS_MANIFEST_VERSION` when the manifest declares a link,
     :data:`GROUP_PATH_MANIFEST_VERSION` when a tracks or labels source declares a
     ``group_path_pattern``, :data:`DIVISION_MANIFEST_VERSION` when a media source
@@ -1761,6 +1874,11 @@ def written_manifest_version(manifest: DatasetManifest) -> int:
     """
     divides = any(
         isinstance(source, MediaScanSource) and source.division is not None
+        for source in manifest.sources.of_kind("media")
+    )
+    names_cameras = any(
+        isinstance(source, MediaScanSource)
+        and (source.entry_pattern is not None or bool(source.camera_sets))
         for source in manifest.sources.of_kind("media")
     )
     path_grouped = any(
@@ -1775,7 +1893,9 @@ def written_manifest_version(manifest: DatasetManifest) -> int:
         for source in manifest.sources.of_kind(kind)
     )
     needed = (
-        SEVERAL_FOLDER_GROUP_MANIFEST_VERSION
+        CAMERA_SOURCES_MANIFEST_VERSION
+        if names_cameras
+        else SEVERAL_FOLDER_GROUP_MANIFEST_VERSION
         if several_folder_grouped
         else SEQUENCE_PATH_MANIFEST_VERSION
         if path_sequenced

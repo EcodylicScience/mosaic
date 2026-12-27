@@ -68,6 +68,24 @@ def test_a_media_source_takes_a_division() -> None:
     assert whole.division is None
 
 
+def test_a_media_source_takes_an_entry_pattern_and_camera_sets() -> None:
+    pattern = r"^(?P<sequence>[^/]+)/(?P<camera>[^/]+)\.mp4$"
+    sets = (("21000001", "21000002"), ("cam-a", "cam-b"))
+
+    source = scan_source_from_fields(
+        SourceFields(
+            kind="media",
+            path="/data/videos",
+            entry_pattern=pattern,
+            camera_sets=sets,
+        )
+    )
+
+    assert source == MediaScanSource(
+        id="videos", path="/data/videos", entry_pattern=pattern, camera_sets=sets
+    )
+
+
 @pytest.mark.parametrize(
     ("fields", "fragment"),
     [
@@ -102,6 +120,22 @@ def test_a_media_source_takes_a_division() -> None:
         (
             SourceFields(kind="labels", path="/l", recording_name="r"),
             "recording_name does not apply to a labels source",
+        ),
+        (
+            SourceFields(kind="tracks", path="/t", entry_pattern="(?P<sequence>a)"),
+            "entry_pattern does not apply to a tracks source",
+        ),
+        (
+            SourceFields(kind="tracks", path="/t", camera_sets=(("a", "b"),)),
+            "camera_sets does not apply to a tracks source",
+        ),
+        (
+            SourceFields(kind="labels", path="/l", entry_pattern="(?P<sequence>a)"),
+            "entry_pattern does not apply to a labels source",
+        ),
+        (
+            SourceFields(kind="labels", path="/l", camera_sets=(("a", "b"),)),
+            "camera_sets does not apply to a labels source",
         ),
         (
             SourceFields(kind="media", path="/v", recording_identity="camera"),

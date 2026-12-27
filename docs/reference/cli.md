@@ -2199,6 +2199,8 @@ $ mosaic sources add [OPTIONS]
 * `--divide-frames <int>`: Media only: divide each imgstore recording into sequences of this many frames, a whole multiple of the store's chunksize.
 * `--recording-by <store|camera>`: Media only, with --divide-frames: 'store' (default) makes each store a recording; 'camera' joins every store of a camera serial.
 * `--recording-name <str>`: Media only, with --divide-frames: the recording's name, in place of <camera_serial>_<directory name>.
+* `--entry-pattern <str>`: Media only: regex searched in a video's path relative to the source, with '/' separators. Its group 'sequence', and optionally 'group' and 'camera', name the video's entry.
+* `--camera-set <str>`: Media only: comma-separated serials of cameras that record together (repeatable, one set each).
 * `--json`: Emit JSON.
 * `--help`: Show this message and exit.
 

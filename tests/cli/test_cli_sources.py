@@ -199,6 +199,168 @@ class TestSources:
         assert "'store', 'camera'" in result.output
         assert Dataset(manifest_path=manifest).load().manifest.sources.media == ()
 
+    def test_a_source_takes_an_entry_pattern_and_camera_sets(
+        self, tmp_path: Path
+    ) -> None:
+        manifest = make_dataset(tmp_path)
+        pattern = r"^(?P<sequence>[^/]+)/(?P<camera>[^/]+)\.mp4$"
+
+        result = runner.invoke(
+            app,
+            [
+                "sources",
+                "add",
+                "-m",
+                str(manifest),
+                "--kind",
+                "media",
+                "--path",
+                "/mnt/videos",
+                "--entry-pattern",
+                pattern,
+                "--camera-set",
+                "21000001,21000002",
+                "--camera-set",
+                "cam-a,cam-b",
+            ],
+        )
+        assert result.exit_code == 0, result.output
+
+        (source,) = Dataset(manifest_path=manifest).load().manifest.sources.media
+        assert source == MediaScanSource(
+            id="videos",
+            path="/mnt/videos",
+            entry_pattern=pattern,
+            camera_sets=(("21000001", "21000002"), ("cam-a", "cam-b")),
+            added_at=source.added_at,
+        )
+
+    def test_an_entry_pattern_with_a_comma_arrives_whole(self, tmp_path: Path) -> None:
+        manifest = make_dataset(tmp_path)
+        pattern = r"^(?P<sequence>\d{2,4})/(?P<camera>[^/]+)\.mp4$"
+
+        result = runner.invoke(
+            app,
+            [
+                "sources",
+                "add",
+                "-m",
+                str(manifest),
+                "--kind",
+                "media",
+                "--path",
+                "/mnt/videos",
+                "--entry-pattern",
+                pattern,
+            ],
+        )
+        assert result.exit_code == 0, result.output
+
+        (source,) = Dataset(manifest_path=manifest).load().manifest.sources.media
+        assert source.entry_pattern == pattern
+
+    @pytest.mark.parametrize(
+        ("flags", "fragment"),
+        [
+            (
+                ["--entry-pattern", "(?P<sequence>a)"],
+                "--entry-pattern does not apply to a tracks source",
+            ),
+            (
+                ["--camera-set", "a,b"],
+                "--camera-set does not apply to a tracks source",
+            ),
+        ],
+    )
+    def test_a_media_field_on_a_tracks_source_names_the_flag(
+        self, tmp_path: Path, flags: list[str], fragment: str
+    ) -> None:
+        manifest = make_dataset(tmp_path)
+
+        result = runner.invoke(
+            app,
+            [
+                "sources",
+                "add",
+                "-m",
+                str(manifest),
+                "--kind",
+                "tracks",
+                "--path",
+                "/mnt/tracks",
+                *flags,
+            ],
+        )
+
+        assert result.exit_code != 0
+        assert fragment in result.output
+        assert Dataset(manifest_path=manifest).load().manifest.sources.tracks == ()
+
+    @pytest.mark.parametrize(
+        ("kind", "flag", "pattern", "problem"),
+        [
+            (
+                "media",
+                "--entry-pattern",
+                "^series/(?P<seq>x)$",
+                "has no group named 'sequence'",
+            ),
+            (
+                "tracks",
+                "--group-path-pattern",
+                r"^it's/layout\d$",
+                "has no capture group",
+            ),
+        ],
+    )
+    def test_a_refused_pattern_is_quoted_as_it_was_given(
+        self, tmp_path: Path, kind: str, flag: str, pattern: str, problem: str
+    ) -> None:
+        """A pattern that contains the name of a source field keeps it."""
+        manifest = make_dataset(tmp_path)
+
+        result = runner.invoke(
+            app,
+            [
+                "sources",
+                "add",
+                "-m",
+                str(manifest),
+                "--kind",
+                kind,
+                "--path",
+                "/mnt/data",
+                flag,
+                pattern,
+            ],
+        )
+
+        assert result.exit_code != 0
+        assert f"{flag} {pattern!r} {problem}" in result.output
+
+    def test_a_camera_set_of_one_serial_is_refused(self, tmp_path: Path) -> None:
+        manifest = make_dataset(tmp_path)
+
+        result = runner.invoke(
+            app,
+            [
+                "sources",
+                "add",
+                "-m",
+                str(manifest),
+                "--kind",
+                "media",
+                "--path",
+                "/mnt/videos",
+                "--camera-set",
+                "A",
+            ],
+        )
+
+        assert result.exit_code != 0
+        assert "camera set ['A'] needs at least two serials" in result.output
+        assert Dataset(manifest_path=manifest).load().manifest.sources.media == ()
+
     def test_an_unknown_kind_says_what_it_wanted(self, tmp_path: Path) -> None:
         manifest = make_dataset(tmp_path)
         result = runner.invoke(

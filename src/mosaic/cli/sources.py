@@ -49,7 +49,8 @@ SourceKindArg = Literal["media", "tracks", "labels"]
 _FIELD_FLAGS = re.compile(
     r"(?<![\w-])(?<!a )(multi_sequences_per_file|exclude_patterns|group_path_pattern"
     r"|sequence_path_pattern|group_pattern|group_from|match_mode|src_format"
-    r"|extensions|patterns|layout|series|divide_frames|recording_name)(?![\w-])"
+    r"|extensions|patterns|layout|series|divide_frames|recording_name"
+    r"|entry_pattern)(?![\w-])"
 )
 """A source field named in a refusal, to spell as the flag that sets it.
 
@@ -57,9 +58,25 @@ _FIELD_FLAGS = re.compile(
 """
 
 
+_QUOTED = re.compile(r"""(?<!\w)('(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*")""")
+"""A value quoted in a refusal by its ``repr``. An apostrophe opens none."""
+
+
 def _flagged(message: str) -> str:
-    """*message* with each field it names spelled as the flag that sets it."""
-    named = message.replace("recording_identity", "--recording-by")
+    """*message* with each field it names spelled as the flag that sets it.
+
+    Text in quotes is a value that the caller gave, and stays as it is.
+    """
+    parts = _QUOTED.split(message)
+    # The split alternates between the text around the quotes and the quotes.
+    parts[::2] = [_flagged_text(part) for part in parts[::2]]
+    return "".join(parts)
+
+
+def _flagged_text(text: str) -> str:
+    """*text*, which quotes nothing, with its fields spelled as flags."""
+    named = text.replace("recording_identity", "--recording-by")
+    named = named.replace("camera_sets", "--camera-set")
     return _FIELD_FLAGS.sub(
         lambda match: "--" + match.group(1).replace("_", "-"), named
     )
@@ -286,6 +303,27 @@ def add_source(
             ),
         ),
     ] = None,
+    entry_pattern: Annotated[
+        str | None,
+        typer.Option(
+            "--entry-pattern",
+            help=(
+                "Media only: regex searched in a video's path relative to the "
+                "source, with '/' separators. Its group 'sequence', and "
+                "optionally 'group' and 'camera', name the video's entry."
+            ),
+        ),
+    ] = None,
+    camera_set: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--camera-set",
+            help=(
+                "Media only: comma-separated serials of cameras that record "
+                "together (repeatable, one set each)."
+            ),
+        ),
+    ] = None,
     as_json: Annotated[bool, typer.Option("--json", help="Emit JSON.")] = False,
 ) -> None:
     """Declare a source. A source may point outside the dataset, unlike a root."""
@@ -332,6 +370,10 @@ def add_source(
         divide_frames=divide_frames,
         recording_identity=recording_by,
         recording_name=recording_name,
+        entry_pattern=entry_pattern,
+        camera_sets=(
+            None if camera_set is None else tuple(_csv(one) for one in camera_set)
+        ),
     )
     try:
         source = scan_source_from_fields(fields)

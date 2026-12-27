@@ -40,7 +40,7 @@ from mosaic.core.dataset import Dataset, open_dataset
 from mosaic.core.dataset_summary import DatasetSummary
 from mosaic.core.entry import Entry
 from mosaic.core.json_value import JsonValue
-from mosaic.core.manifest import TracksScanSource
+from mosaic.core.manifest import MediaScanSource, TracksScanSource
 from mosaic.core.pipeline.cancel import read_request
 from mosaic.core.pipeline.error_envelope import ErrorEnvelope
 from mosaic.core.pipeline.graph import submit_request
@@ -380,6 +380,61 @@ def test_exclude_patterns_of_a_media_source_are_refused(backend: LocalBackend) -
 
     assert refused.reason == "invalid_source"
     assert "exclude_patterns" in refused.message
+
+
+def test_an_entry_pattern_and_camera_sets_are_kept_on_the_added_source(
+    backend: LocalBackend, roots: tuple[Path, Path]
+) -> None:
+    uuid = _created(backend).dataset
+    pattern = r"^(?P<sequence>[^/]+)/(?P<camera>[^/]+)\.mp4$"
+
+    added = _call(
+        backend,
+        DatasetChange,
+        action="add_source",
+        dataset=uuid,
+        path="calms",
+        source_id="videos",
+        kind="media",
+        entry_pattern=pattern,
+        camera_sets=[["21000001", "21000002"], ["cam-a", "cam-b"]],
+        confirm=True,
+    )
+
+    [source] = open_dataset(Path(added.manifest)).manifest.sources.media
+    assert source == MediaScanSource(
+        id="videos",
+        path=str((roots[1] / "calms").resolve()),
+        entry_pattern=pattern,
+        camera_sets=(("21000001", "21000002"), ("cam-a", "cam-b")),
+        added_at=source.added_at,
+    )
+
+
+@pytest.mark.parametrize(
+    ("extra", "field"),
+    [
+        ({"entry_pattern": "(?P<sequence>a)"}, "entry_pattern"),
+        ({"camera_sets": [["a", "b"]]}, "camera_sets"),
+    ],
+)
+def test_a_media_field_on_a_tracks_source_names_the_field(
+    backend: LocalBackend, extra: dict[str, object], field: str
+) -> None:
+    uuid = _created(backend).dataset
+
+    refused = _call(
+        backend,
+        ErrorEnvelope,
+        action="add_source",
+        dataset=uuid,
+        path="calms",
+        confirm=True,
+        **{**CALMS21, **extra},
+    )
+
+    assert refused.reason == "invalid_source"
+    assert f"{field} does not apply to a tracks source" in refused.message
 
 
 def test_tags_are_defined_by_their_value_set_and_removed(backend: LocalBackend) -> None:

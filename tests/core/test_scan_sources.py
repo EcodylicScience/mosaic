@@ -557,6 +557,46 @@ class TestDeclaration:
         assert dataset.resolve_source_path(source) == dataset.base_dir / "media_raw"
 
 
+class TestDeclaredCameraSets:
+    def test_a_declaration_survives_a_reload(self, tmp_path: Path) -> None:
+        dataset = make_dataset(tmp_path)
+        source = MediaScanSource(
+            id="nas",
+            path="/mnt/nas",
+            entry_pattern=r"^(?P<sequence>[^/]+)/(?P<camera>[^/]+)\.mp4$",
+            camera_sets=(("21000001", "21000002"),),
+        )
+        dataset.add_scan_source(source)
+        dataset.add_scan_source(
+            MediaScanSource(id="more", path="/mnt/more", camera_sets=source.camera_sets)
+        )
+
+        reloaded = Dataset(manifest_path=dataset.manifest_path).load()
+
+        first, second = reloaded.scan_sources("media")
+        assert isinstance(first, MediaScanSource)
+        assert isinstance(second, MediaScanSource)
+        assert first.entry_pattern == source.entry_pattern
+        assert first.camera_sets == second.camera_sets == source.camera_sets
+
+    def test_a_clash_with_a_declared_source_is_refused_and_not_saved(
+        self, tmp_path: Path
+    ) -> None:
+        dataset = make_dataset(tmp_path)
+        dataset.add_scan_source(
+            MediaScanSource(id="nas", path="/a", camera_sets=(("c1", "c2"),))
+        )
+        before = dataset.manifest_path.read_bytes()
+
+        with pytest.raises(ValueError, match="'c1'.*'nas'.*'other'"):
+            dataset.add_scan_source(
+                MediaScanSource(id="other", path="/b", camera_sets=(("c1", "c3"),))
+            )
+
+        assert dataset.manifest_path.read_bytes() == before
+        assert [s.id for s in dataset.scan_sources("media")] == ["nas"]
+
+
 class TestScanClaimUnit:
     def test_a_directory_claim_covers_its_subtree(self) -> None:
         claim = ScanClaim.over_directories([Path("/nas")])

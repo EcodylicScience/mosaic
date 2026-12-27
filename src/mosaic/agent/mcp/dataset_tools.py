@@ -201,6 +201,12 @@ def source_fields_of(args: ManageDatasetInput, path: Path) -> SourceFields:
         divide_frames=args.divide_frames,
         recording_identity=args.recording_by,
         recording_name=args.recording_name,
+        entry_pattern=args.entry_pattern,
+        camera_sets=(
+            None
+            if args.camera_sets is None
+            else tuple(tuple(serials) for serials in args.camera_sets)
+        ),
     )
 
 

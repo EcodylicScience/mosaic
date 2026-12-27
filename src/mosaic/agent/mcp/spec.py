@@ -204,7 +204,7 @@ __all__ = [
 SHARED_TOOL_LIMIT: Final = 16
 """The most tools the shared set may declare. Each tool costs a model context."""
 
-MAX_SCHEMA_BYTES: Final = 8832
+MAX_SCHEMA_BYTES: Final = 9139
 """The most bytes of compact JSON that one tool's input or output schema takes."""
 
 MAX_PAGE_SIZE: Final = 150
@@ -1451,6 +1451,17 @@ class ManageDatasetInput(ToolInput):
     )
     recording_by: RecordingIdentity | None = None
     recording_name: str | None = None
+    entry_pattern: str | None = Field(
+        default=None,
+        description=(
+            "add_source, media: regex on the path below the source; groups "
+            "sequence, group, camera name each video's entry."
+        ),
+    )
+    camera_sets: list[list[str]] | None = Field(
+        default=None,
+        description="add_source, media: serial sets of cameras recording together.",
+    )
     include_partial: bool = Field(
         default=False,
         description="scan: write a divided recording's sequence still recording.",

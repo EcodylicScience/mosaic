@@ -21,6 +21,7 @@ from pydantic import ValidationError
 from mosaic.core.dataset import open_dataset
 from mosaic.core.json_value import JsonValue
 from mosaic.core.manifest import (
+    CAMERA_SOURCES_MANIFEST_VERSION,
     MANAGED_BY_KEY,
     DIVISION_MANIFEST_VERSION,
     GROUP_PATH_MANIFEST_VERSION,
@@ -54,7 +55,9 @@ from mosaic.core.manifest import (
     resolve_manifest_path,
     validate_root_inside,
     write_manifest,
+    written_manifest_version,
 )
+from mosaic.core.media.camera_sets import declared_camera_sets
 from mosaic.core.pipeline.artifact_kinds import LINKED_KINDS, LinkedKind
 from mosaic.core.pipeline.definitions.store import DEFINITIONS_ROOT
 from mosaic.core.pipeline.tracking_roots import TRACKING_ROOT, TRACKING_ROOTS
@@ -1366,8 +1369,8 @@ def _rewrite_at(path: Path, version: int) -> None:
 class TestSourceTracks:
     """The version of a dataset where a conversion leaves a table unstored."""
 
-    def test_it_is_the_newest_version(self) -> None:
-        assert SOURCE_TRACKS_MANIFEST_VERSION == MANIFEST_VERSION == 9
+    def test_it_is_version_nine(self) -> None:
+        assert SOURCE_TRACKS_MANIFEST_VERSION == 9
 
     def test_declaring_raises_the_version_on_disk(self, tmp_path: Path) -> None:
         dataset = make_dataset(tmp_path / "d")
@@ -1495,3 +1498,210 @@ class TestSourceTracks:
         dataset.save()
 
         assert _version_on_disk(path) == UNDIVIDED_MANIFEST_VERSION
+
+
+_ENTRY_PATTERN = r"^(?P<group>[^/]+)/(?P<sequence>[^/]+)/(?P<camera>[^/]+)\.mp4$"
+_CAMERA_SETS = (("21000001", "21000002"), ("cam-a", "cam-b", "cam-c"))
+
+
+def _media_manifest(**fields: object) -> DatasetManifest:
+    source = MediaScanSource.model_validate({"id": "m", "path": "/m", **fields})
+    return DatasetManifest(sources=ScanSources(media=(source,)))
+
+
+class TestCameraSources:
+    """``entry_pattern`` and ``camera_sets`` of a media source, and their version."""
+
+    def test_the_constant_is_the_newest_version(self) -> None:
+        assert CAMERA_SOURCES_MANIFEST_VERSION == MANIFEST_VERSION == 10
+
+    def test_a_source_with_both_fields_round_trips(self, tmp_path: Path) -> None:
+        path = tmp_path / "dataset.yaml"
+        manifest = _media_manifest(
+            entry_pattern=_ENTRY_PATTERN, camera_sets=_CAMERA_SETS
+        )
+
+        write_manifest(path, manifest)
+
+        text = path.read_text()
+        assert "'21000001'" in text
+        written = yaml.safe_load(text)
+        assert written["manifest_version"] == CAMERA_SOURCES_MANIFEST_VERSION
+        entry = written["sources"]["media"][0]
+        assert entry["entry_pattern"] == _ENTRY_PATTERN
+        assert entry["camera_sets"] == [list(serials) for serials in _CAMERA_SETS]
+        back = read_manifest(path)
+        assert back.sources.media == manifest.sources.media
+        assert back.sources.media[0].camera_sets == _CAMERA_SETS
+
+    def test_both_fields_are_valid_beside_a_file_list(self, tmp_path: Path) -> None:
+        path = tmp_path / "dataset.yaml"
+        manifest = _media_manifest(
+            files=("a.mp4",),
+            entry_pattern=_ENTRY_PATTERN,
+            camera_sets=_CAMERA_SETS,
+        )
+
+        write_manifest(path, manifest)
+
+        assert read_manifest(path).sources.media == manifest.sources.media
+
+    def test_a_source_without_them_writes_the_same_text(self) -> None:
+        manifest = _media_manifest()
+
+        text = manifest_text(manifest)
+
+        assert text.split("=\n", 2)[-1] == (
+            "manifest_version: 3\n"
+            "name: unnamed\n"
+            "version: '0.1'\n"
+            "roots:\n"
+            + "".join(f"  {key}: ''\n" for key in default_roots)
+            + "sources:\n"
+            "  media:\n"
+            "    - id: m\n"
+            "      path: /m\n"
+            "      recursive: true\n"
+            "      extensions:\n"
+            "        - .mp4\n"
+            "        - .avi\n"
+            "      layout: stem\n"
+            "      match_mode: exact\n"
+        )
+        dumped = manifest.sources.media[0].model_dump()
+        assert "entry_pattern" not in dumped
+        assert "camera_sets" not in dumped
+
+    @pytest.mark.parametrize(
+        "fields",
+        [{"entry_pattern": _ENTRY_PATTERN}, {"camera_sets": _CAMERA_SETS}],
+    )
+    def test_each_field_alone_writes_the_new_version(
+        self, fields: dict[str, object]
+    ) -> None:
+        manifest = _media_manifest(**fields)
+
+        assert written_manifest_version(manifest) == CAMERA_SOURCES_MANIFEST_VERSION
+
+    @pytest.mark.parametrize(
+        "fields",
+        [{"entry_pattern": _ENTRY_PATTERN}, {"camera_sets": _CAMERA_SETS}],
+    )
+    def test_it_outranks_every_older_reason_for_a_version(
+        self, fields: dict[str, object]
+    ) -> None:
+        manifest = DatasetManifest(
+            links=(DatasetLink(id="src", path="../source"),),
+            sources=ScanSources(
+                media=(
+                    MediaScanSource.model_validate(
+                        {
+                            "id": "m",
+                            "path": "/m",
+                            "division": {"frames": 600},
+                            **fields,
+                        }
+                    ),
+                ),
+                tracks=(
+                    TracksScanSource(
+                        id="t",
+                        path="/t",
+                        group_path_pattern=r"^([^/]+)/([^/]+)/",
+                        sequence_path_pattern=r"/(day[^/]+)/",
+                    ),
+                ),
+            ),
+        )
+
+        assert written_manifest_version(manifest) == CAMERA_SOURCES_MANIFEST_VERSION
+
+    def test_older_code_refuses_the_file(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import mosaic.core.manifest as manifest_module
+
+        path = tmp_path / "dataset.yaml"
+        write_manifest(path, _media_manifest(camera_sets=_CAMERA_SETS))
+        monkeypatch.setattr(
+            manifest_module, "MANIFEST_VERSION", CAMERA_SOURCES_MANIFEST_VERSION - 1
+        )
+        with pytest.raises(
+            ManifestVersionError,
+            match=f"declares version {CAMERA_SOURCES_MANIFEST_VERSION}",
+        ):
+            _ = read_manifest(path)
+
+    @pytest.mark.parametrize(
+        ("fields", "fragment"),
+        [
+            ({"entry_pattern": "(unclosed"}, "not a regular expression"),
+            ({"entry_pattern": r"^(?P<camera>.+)$"}, "no group named 'sequence'"),
+            (
+                {"entry_pattern": r"^(?P<cam>[^/]+)/(?P<sequence>.+)$"},
+                r"named group\(s\) 'cam'",
+            ),
+            (
+                {"entry_pattern": _ENTRY_PATTERN, "layout": "per_sequence"},
+                "beside layout 'per_sequence'",
+            ),
+            ({"camera_sets": [["a"]]}, "at least two serials"),
+            ({"camera_sets": [()]}, "at least two serials"),
+            ({"camera_sets": [["a", ""]]}, "blank or padded"),
+            ({"camera_sets": [["a", "  "]]}, "blank or padded"),
+            ({"camera_sets": [["a", " b"]]}, "blank or padded"),
+            ({"camera_sets": [["a", "a"]]}, "serial 'a' twice"),
+            ({"camera_sets": [["a", "b"], ["a", "c"]]}, "'a' in two camera sets"),
+        ],
+    )
+    def test_an_invalid_declaration_is_refused(
+        self, fields: dict[str, object], fragment: str
+    ) -> None:
+        with pytest.raises(ValidationError, match=fragment):
+            _ = _media_manifest(**fields)
+
+    def test_a_serial_in_different_sets_of_two_sources_is_refused(self) -> None:
+        with pytest.raises(ValidationError, match="'a'.*'one'.*'two'"):
+            _ = ScanSources(
+                media=(
+                    MediaScanSource(id="one", path="/1", camera_sets=(("a", "b"),)),
+                    MediaScanSource(id="two", path="/2", camera_sets=(("a", "c"),)),
+                )
+            )
+
+    def test_equal_sets_of_two_sources_are_accepted(self) -> None:
+        sources = ScanSources(
+            media=(
+                MediaScanSource(id="one", path="/1", camera_sets=(("a", "b"),)),
+                MediaScanSource(
+                    id="two", path="/2", camera_sets=(("b", "a"), ("c", "d"))
+                ),
+            )
+        )
+
+        assert declared_camera_sets(sources.media) == (
+            frozenset({"a", "b"}),
+            frozenset({"c", "d"}),
+        )
+
+    def test_the_stem_layout_written_out_is_accepted(self) -> None:
+        manifest = _media_manifest(entry_pattern=_ENTRY_PATTERN, layout="stem")
+
+        assert manifest.sources.media[0].entry_pattern == _ENTRY_PATTERN
+
+    def test_an_unquoted_serial_is_refused_not_converted(self, tmp_path: Path) -> None:
+        path = tmp_path / "dataset.yaml"
+        _ = path.write_text(
+            f"manifest_version: {CAMERA_SOURCES_MANIFEST_VERSION}\n"
+            "name: d\n"
+            "sources:\n"
+            "  media:\n"
+            "  - id: m\n"
+            "    path: /m\n"
+            "    camera_sets:\n"
+            "    - [21000001, '21000002']\n",
+            encoding="utf-8",
+        )
+
+        with pytest.raises(ValidationError, match="valid string"):
+            _ = read_manifest(path)

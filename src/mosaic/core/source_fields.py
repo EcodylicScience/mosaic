@@ -54,6 +54,8 @@ class SourceFields:
             ``camera`` (``MediaDivision.identity``).
         recording_name: Media only, with *divide_frames*: the recording's name
             (``MediaDivision.name``).
+        entry_pattern: Media only.
+        camera_sets: Media only.
     """
 
     kind: SourceKind
@@ -77,6 +79,8 @@ class SourceFields:
     divide_frames: int | None = None
     recording_identity: RecordingIdentity | None = None
     recording_name: str | None = None
+    entry_pattern: str | None = None
+    camera_sets: tuple[tuple[str, ...], ...] | None = None
 
 
 def scan_source_from_fields(fields: SourceFields) -> AnyScanSource:
@@ -136,6 +140,8 @@ def scan_source_from_fields(fields: SourceFields) -> AnyScanSource:
                 "divide_frames": fields.divide_frames,
                 "recording_identity": fields.recording_identity,
                 "recording_name": fields.recording_name,
+                "entry_pattern": fields.entry_pattern,
+                "camera_sets": fields.camera_sets,
             },
         )
     identifier = fields.id or PurePath(fields.path).name or "source"
@@ -154,6 +160,8 @@ def scan_source_from_fields(fields: SourceFields) -> AnyScanSource:
                         layout=fields.layout,
                         match_mode=fields.match_mode,
                         division=_division(fields),
+                        entry_pattern=fields.entry_pattern,
+                        camera_sets=fields.camera_sets,
                     ),
                 }
             )
