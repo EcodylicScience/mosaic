@@ -734,6 +734,7 @@ ALLOWED: Final = _listing(
     """
     core/dataset.py | Dataset._rowed_entries | pandas | index_path | a stale read is safe here
     core/pipeline/generations.py | _Observer.observe | view_read | self.index | the read the view itself stands on: it takes the file's bytes to match their digest against the generation records, which is what verifies every other read
+    core/pipeline/generations.py | _Fence._published_by_another | view_read | self.index | a writer of the fence itself, under the index lock: it takes the file's bytes only to match their digest against the generation records, and returns no row
     """
 )
 
