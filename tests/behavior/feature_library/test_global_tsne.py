@@ -16,6 +16,12 @@ from mosaic.behavior.feature_library.global_tsne import GlobalTSNE, TSNEMapConfi
 from mosaic.behavior.feature_library.speed_angvel import SpeedAngvel
 from mosaic.core.dataset import Dataset
 from mosaic.core.helpers import make_entry_key
+from mosaic.core.json_value import JsonValue
+from mosaic.core.pipeline.column_contract import (
+    param_values,
+    provides_json,
+    writes_no_rows,
+)
 from mosaic.core.pipeline.index import feature_run_root
 from mosaic.core.pipeline.run import run_feature
 from mosaic.core.pipeline.types import InputStream, Result
@@ -425,11 +431,26 @@ class TestMappingOrder:
         assert {p.name: p.read_bytes() for p in legacy.iterdir()} == before
 
 
+_VARIANT = "trex.0.1-aaaaaaaaaa"
+_SEQUENCES = ("s1", "s2", "s3")
+
+
+def _prepared_dataset(path: Path) -> tuple[Dataset, Result, Result]:
+    """A dataset of moving tracks with speeds and templates computed."""
+    ds = make_dataset(path)
+    add_moving_tracks(ds, _VARIANT, *_SEQUENCES)
+    speeds = run_feature(ds, SpeedAngvel())
+    templates = run_feature(
+        ds,
+        ExtractTemplates(
+            ExtractTemplates.Inputs((speeds,)), params={"n_templates": 100}
+        ),
+    )
+    return ds, speeds, templates
+
+
 class TestRunOrder:
     """Extending a run maps each sequence as a run over all of them does."""
-
-    _VARIANT = "trex.0.1-aaaaaaaaaa"
-    _SEQUENCES = ("s1", "s2", "s3")
 
     def _feature(self, speeds: Result, templates: Result) -> GlobalTSNE:
         return GlobalTSNE(
@@ -445,29 +466,17 @@ class TestRunOrder:
             },
         )
 
-    def _prepared(self, path: Path) -> tuple[Dataset, Result, Result]:
-        ds = make_dataset(path)
-        add_moving_tracks(ds, self._VARIANT, *self._SEQUENCES)
-        speeds = run_feature(ds, SpeedAngvel())
-        templates = run_feature(
-            ds,
-            ExtractTemplates(
-                ExtractTemplates.Inputs((speeds,)), params={"n_templates": 100}
-            ),
-        )
-        return ds, speeds, templates
-
     def _coords(self, ds: Dataset, result: Result) -> dict[str, pd.DataFrame]:
         assert result.run_id is not None
         root = feature_run_root(ds, result.feature, result.run_id)
         return {
             name: pd.read_parquet(root / f"{make_entry_key('', name)}.parquet")
-            for name in self._SEQUENCES
+            for name in _SEQUENCES
         }
 
     def test_a_run_extended_to_all_equals_a_run_over_all(self, tmp_path: Path) -> None:
         """Under 0.6 the second sequence differed by 0.08 units."""
-        extended, speeds, templates = self._prepared(tmp_path / "extended")
+        extended, speeds, templates = _prepared_dataset(tmp_path / "extended")
         whole = copy_dataset(extended, tmp_path / "whole")
 
         _ = run_feature(
@@ -480,11 +489,11 @@ class TestRunOrder:
 
         assert in_two.run_id == at_once.run_id
         first, second = self._coords(extended, in_two), self._coords(whole, at_once)
-        for name in self._SEQUENCES:
+        for name in _SEQUENCES:
             pd.testing.assert_frame_equal(first[name], second[name], check_exact=True)
 
     def test_chunk_size_is_recorded_in_params_json(self, tmp_path: Path) -> None:
-        ds, speeds, templates = self._prepared(tmp_path / "recorded")
+        ds, speeds, templates = _prepared_dataset(tmp_path / "recorded")
         result = run_feature(ds, self._feature(speeds, templates))
 
         assert result.run_id is not None
@@ -522,3 +531,206 @@ class TestChunkSizeIdentity:
         changed = self._digest({field: self._OTHER_MAPPING_VALUES[field]})
 
         assert changed != self._digest({})
+
+
+# --- Fitting without mapping every row ---
+
+_PROVIDES_NAMES = (
+    "attention_target_id chunk_id entity_level fps frame group id id1 id2 "
+    "identity_margin identity_score identity_source_id interaction_id "
+    "interp_run_frames label label_id nn_id perspective sequence split time"
+)
+
+
+class TestUnmappedRun:
+    """``map_rows=False`` fits and saves the embedding and maps no row."""
+
+    def _run(
+        self,
+        ds: Dataset,
+        speeds: Result,
+        params: dict[str, object],
+    ) -> Result:
+        feature = GlobalTSNE(
+            GlobalTSNE.Inputs((speeds,)),
+            params={
+                "perplexity": 10,
+                "n_jobs": 1,
+                "mapping": {"iters": 20},
+                **params,
+            },
+        )
+        return run_feature(ds, feature)
+
+    def _fit_params(self, templates: Result, **extra: object) -> dict[str, object]:
+        return {
+            "templates": ExtractTemplates.TemplatesArtifact().from_result(templates),
+            "fit": {"exaggeration_iters": 50, "iters": 50},
+            **extra,
+        }
+
+    def _root(self, ds: Dataset, result: Result) -> Path:
+        assert result.run_id is not None
+        return feature_run_root(ds, result.feature, result.run_id)
+
+    def _tables(self, ds: Dataset, result: Result) -> list[pd.DataFrame]:
+        root = self._root(ds, result)
+        return [
+            pd.read_parquet(root / f"{make_entry_key('', name)}.parquet")
+            for name in _SEQUENCES
+        ]
+
+    def test_it_saves_the_fit_and_maps_no_row(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        ds, speeds, templates = _prepared_dataset(tmp_path / "ds")
+        mapped = self._run(ds, speeds, self._fit_params(templates))
+
+        def refuse_map(feature: GlobalTSNE, chunk: np.ndarray) -> np.ndarray:
+            raise AssertionError("an unmapped run mapped rows")
+
+        monkeypatch.setattr(GlobalTSNE, "_map_chunk", refuse_map)
+        unmapped = self._run(ds, speeds, self._fit_params(templates, map_rows=False))
+
+        assert unmapped.failed_entries == ()
+        assert [table.shape for table in self._tables(ds, unmapped)] == [(0, 0)] * 3
+        kept, skipped = self._root(ds, mapped), self._root(ds, unmapped)
+        np.testing.assert_array_equal(
+            np.load(skipped / "global_tsne_templates.npz")["Y"],
+            np.load(kept / "global_tsne_templates.npz")["Y"],
+        )
+        bundle = joblib.load(skipped / "embedding.joblib")
+        other = joblib.load(kept / "embedding.joblib")
+        assert bundle["feature_columns"] == other["feature_columns"]
+        np.testing.assert_array_equal(
+            np.asarray(bundle["embedding"]), np.asarray(other["embedding"])
+        )
+
+    def test_a_later_run_maps_through_the_fit_without_refitting(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        ds, speeds, templates = _prepared_dataset(tmp_path / "ds")
+        mapped = self._run(ds, speeds, self._fit_params(templates))
+        unmapped = self._run(ds, speeds, self._fit_params(templates, map_rows=False))
+
+        def refuse_fit(feature: GlobalTSNE, inputs: InputStream) -> None:
+            raise AssertionError("a run given a model fitted")
+
+        monkeypatch.setattr(GlobalTSNE, "fit", refuse_fit)
+        later = self._run(
+            ds, speeds, {"model": GlobalTSNE.ModelArtifact().from_result(unmapped)}
+        )
+
+        assert later.failed_entries == ()
+        for coords, expected in zip(
+            self._tables(ds, later), self._tables(ds, mapped), strict=True
+        ):
+            assert len(coords) > 0
+            pd.testing.assert_frame_equal(coords, expected, check_exact=True)
+
+    def test_a_later_run_takes_its_perplexity_from_its_own_params(
+        self, tmp_path: Path
+    ) -> None:
+        """Perplexity and the mapping settings are all that the later run sets.
+
+        The neighbor search and the seed are those of the fit.
+        """
+        ds, speeds, templates = _prepared_dataset(tmp_path / "ds")
+        mapped = self._run(ds, speeds, self._fit_params(templates))
+        unmapped = self._run(ds, speeds, self._fit_params(templates, map_rows=False))
+        model = GlobalTSNE.ModelArtifact().from_result(unmapped)
+
+        repeated = self._run(
+            ds,
+            speeds,
+            {"model": model, "random_state": 7, "knn_method": "faiss"},
+        )
+        omitted = run_feature(
+            ds,
+            GlobalTSNE(
+                GlobalTSNE.Inputs((speeds,)),
+                params={"model": model, "mapping": {"iters": 20}},
+            ),
+        )
+
+        expected = self._tables(ds, mapped)
+        for coords, same in zip(self._tables(ds, repeated), expected, strict=True):
+            pd.testing.assert_frame_equal(coords, same, check_exact=True)
+        for coords, other in zip(self._tables(ds, omitted), expected, strict=True):
+            moved = coords[["tsne_x", "tsne_y"]] - other[["tsne_x", "tsne_y"]]
+            assert np.nanmax(np.abs(moved.to_numpy())) > 0.1
+
+    def test_a_model_and_no_map_is_refused(self) -> None:
+        model = {"feature": "global-tsne", "run_id": "0.7-aaaaaaaaaa"}
+
+        with pytest.raises(ValueError, match="maps no row"):
+            _ = _make_feature(params={"model": model, "map_rows": False})
+
+    def test_the_default_leaves_the_run_id_alone(self) -> None:
+        unset = _make_feature(params={"templates": _TEMPLATES_REF}).params
+        written = _make_feature(
+            params={"templates": _TEMPLATES_REF, "map_rows": True}
+        ).params
+        off = _make_feature(
+            params={"templates": _TEMPLATES_REF, "map_rows": False}
+        ).params
+
+        assert "map_rows" not in unset.identity_dump()
+        assert run_id_digest(written) == run_id_digest(unset)
+        assert off.identity_dump()["map_rows"] is False
+        assert run_id_digest(off) != run_id_digest(unset)
+
+
+class TestWritesNoRows:
+    """The one answer to whether a feature writes rows under its params."""
+
+    @pytest.mark.parametrize(
+        ("feature", "values", "empty"),
+        [
+            (ExtractTemplates, {}, True),
+            (GlobalTSNE, {"map_rows": False}, True),
+            (GlobalTSNE, {"map_rows": True}, False),
+            (GlobalTSNE, {}, False),
+            (SpeedAngvel, {"map_rows": False}, False),
+        ],
+        ids=["no-columns", "off", "on", "unread", "undeclared"],
+    )
+    def test_it_reads_the_declaration_and_the_params(
+        self, feature: type, values: dict[str, JsonValue], empty: bool
+    ) -> None:
+        assert writes_no_rows(feature, values) is empty
+
+    def test_an_attribute_that_is_no_condition_is_refused(self) -> None:
+        class Mistyped:
+            empty_output_when: ClassVar[str] = "map_rows"
+
+        with pytest.raises(TypeError, match="empty_output_when"):
+            _ = writes_no_rows(Mistyped, {})
+
+    def test_the_built_default_of_global_tsne_maps(self) -> None:
+        params = _make_feature(params={"templates": _TEMPLATES_REF}).params
+
+        assert writes_no_rows(GlobalTSNE, param_values(params, ("map_rows",))) is False
+
+    def test_the_declared_columns_of_global_tsne_are_unchanged(self) -> None:
+        """The condition adds nothing to ``provides``, which sidecars store."""
+        stored = provides_json(GlobalTSNE.provides)
+
+        assert stored == {
+            "passthrough": False,
+            "adds": [
+                {"name": "tsne_x", "kind": "column"},
+                {"name": "tsne_y", "kind": "column"},
+            ],
+            "conditional": [
+                {
+                    "column": {"name": name, "kind": "column"},
+                    "when_param": "",
+                    "when_present": {"name": name, "kind": "column"},
+                }
+                for name in _PROVIDES_NAMES.split()
+            ],
+            "payload_families": False,
+            "symmetric": [],
+            "mirrored": False,
+        }

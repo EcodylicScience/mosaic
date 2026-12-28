@@ -670,6 +670,18 @@ CASES: tuple[Case, ...] = (
     ),
     # --- params-level global fitters: the templates ref is the training set ---
     Case(
+        case_id="global-tsne/templates",
+        feature="global-tsne",
+        inputs=[{"feature": "pair-wavelet"}],
+        params={"templates": _TEMPLATES_REF},
+    ),
+    Case(
+        case_id="global-tsne/templates-unmapped",
+        feature="global-tsne",
+        inputs=[{"feature": "pair-wavelet"}],
+        params={"templates": _TEMPLATES_REF, "map_rows": False},
+    ),
+    Case(
         case_id="global-scaler/templates",
         feature="global-scaler",
         inputs=[{"feature": "pair-wavelet"}],

@@ -8,18 +8,19 @@ from __future__ import annotations
 
 import gc
 from pathlib import Path
-from typing import Annotated, ClassVar, TypedDict, final, override
+from typing import Annotated, ClassVar, Self, TypedDict, final, override
 
 import numpy as np
 import pandas as pd
 from openTSNE import TSNEEmbedding, affinity, initialization, nearest_neighbors
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from mosaic.core.pipeline.feature_levels import RelatesLevel
 from mosaic.core.spaces import TRACK_SPACES, TrackSpace
 from mosaic.core.pipeline.column_contract import (
     NON_PAYLOAD_KEPT,
     Column,
+    ParamIs,
     Payload,
     Provides,
     Requirement,
@@ -287,7 +288,8 @@ class TSNEModelArtifact(JoblibArtifact[TSNEModelBundle]):
 
 _MODEL_DESCRIPTION = (
     "A pre-fitted t-SNE embedding artifact to load, skipping the fit. "
-    "Exactly one of templates and model must be given."
+    "Exactly one of templates and model must be given. Rows are mapped with "
+    "this run's perplexity and mapping settings, not with those of the fit."
 )
 
 _RANDOM_STATE_DESCRIPTION = (
@@ -297,7 +299,8 @@ _RANDOM_STATE_DESCRIPTION = (
 
 _PERPLEXITY_DESCRIPTION = (
     "The t-SNE perplexity, controlling the effective number of nearest "
-    "neighbors each point is compared against."
+    "neighbors each point is compared against. A run given a model maps rows "
+    "with its own value, so repeat the value of the fit."
 )
 
 _KNN_METHOD_DESCRIPTION = (
@@ -309,6 +312,15 @@ _N_JOBS_DESCRIPTION = (
     "How many threads openTSNE uses to optimize the embedding and to map new "
     "points. It sets speed only and is not part of a run's identity. The "
     "Annoy neighbor search always builds with a fixed thread count."
+)
+
+_MAP_ROWS_DESCRIPTION = (
+    "Whether every row is mapped into the fitted embedding. When false, the run "
+    "saves the embedding and the template coordinates and writes an empty table "
+    "for each entry, and a later run maps rows by naming this one as model. "
+    "That run must repeat this perplexity and set the mapping settings meant "
+    "for it, because it takes neither from the fit. It cannot be false with a "
+    "model, which fits nothing."
 )
 
 _FIT_DESCRIPTION = (
@@ -331,7 +343,8 @@ class GlobalTSNE:
     any feature producing templates). Produces an embedding model bundle
     and template coordinates. It is the embedding stage of a behavioral map
     that follows the approach of Berman et al. (2014), MotionMapper, and maps
-    every row into the fitted embedding as a new point.
+    every row into the fitted embedding as a new point. With ``map_rows`` off it
+    fits and saves the embedding, and each entry's table is empty.
 
     The template coordinates in ``global_tsne_templates.npz`` are in the frame
     that rows are mapped into, so the two can be drawn together. Versions before
@@ -367,6 +380,7 @@ class GlobalTSNE:
     provides: ClassVar[Provides] = Provides(
         adds=(Column("tsne_x"), Column("tsne_y")), conditional=NON_PAYLOAD_KEPT
     )
+    empty_output_when: ClassVar[ParamIs] = ParamIs("map_rows", negated=True)
     ModelArtifact = TSNEModelArtifact
     TSNECoordsArtifact = TSNECoordsArtifact
 
@@ -412,6 +426,29 @@ class GlobalTSNE:
                 _MAPPING_DESCRIPTION, descriptive_name="New point mapping settings"
             ),
         ] = Field(default_factory=TSNEMapConfig)
+        map_rows: Annotated[
+            bool,
+            Declared(_MAP_ROWS_DESCRIPTION, descriptive_name="Map every row"),
+        ] = True
+
+        @model_validator(mode="after")
+        def _a_model_maps(self) -> Self:
+            if self.model is not None and not self.map_rows:
+                msg = (
+                    "map_rows=False with a model fits nothing and maps no row. "
+                    "Set map_rows to true, or give templates to fit on."
+                )
+                raise ValueError(msg)
+            return self
+
+        @override
+        def identity_dump(self) -> dict[str, object]:
+            """The fields that enter the run id, ``map_rows`` only when it is off.
+
+            Returns:
+                The fields that enter the run id.
+            """
+            return self.drop_at_default(super().identity_dump(), ("map_rows",))
 
     def __init__(
         self,
@@ -528,6 +565,8 @@ class GlobalTSNE:
         if self._embedding is None or self._feature_columns is None:
             msg = "[global-tsne] Not fitted. Call fit() or load_state() first."
             raise RuntimeError(msg)
+        if not self.params.map_rows:
+            return pd.DataFrame()
 
         ensure_columns(df, self._feature_columns)
         features = df[self._feature_columns].to_numpy(dtype=np.float32, copy=False)

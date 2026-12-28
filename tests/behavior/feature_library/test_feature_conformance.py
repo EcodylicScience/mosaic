@@ -23,7 +23,11 @@ from pydantic import BaseModel
 from mosaic.behavior.feature_library.registry import FEATURES
 from mosaic.core.narrowing import is_object_tuple
 from mosaic.core.pipeline.behavior_reads import BEHAVIOR_ROOT
-from mosaic.core.pipeline.column_contract import Column, declared_provides
+from mosaic.core.pipeline.column_contract import (
+    Column,
+    ParamIs,
+    declared_provides,
+)
 from mosaic.core.pipeline.graph.resolve import builtin_declaration_catalog
 from mosaic.core.pipeline.loading import CROSS_JOIN_FEATURES, reads_multi_label
 from mosaic.core.pipeline.parallelism import process_capable
@@ -585,6 +589,27 @@ def test_every_feature_declares_whether_it_follows_ids(cls: type) -> None:
     declared: object = vars(cls)["follows_ids"]
     assert isinstance(declared, bool), (
         f"{cls.__name__} declares follows_ids = {declared!r}, not a bool."
+    )
+
+
+@pytest.mark.parametrize("cls", FEATURE_CLASSES, ids=FEATURE_IDS)
+def test_an_empty_output_condition_names_a_params_field(cls: type) -> None:
+    """``empty_output_when`` is optional, and names a field of the feature's params.
+
+    A condition on a field that is not there never holds, so a misspelled one
+    would let a step read an empty table.
+    """
+    declared: object = getattr(cls, "empty_output_when", None)
+    if declared is None:
+        return
+    assert isinstance(declared, ParamIs), (
+        f"{cls.__name__} declares empty_output_when = {declared!r}, not a ParamIs."
+    )
+    params: object = getattr(cls, "Params", None)
+    assert isinstance(params, type) and issubclass(params, BaseModel)
+    assert declared.field.split(".")[0] in params.model_fields, (
+        f"{cls.__name__} declares empty_output_when on {declared.field!r}, which "
+        f"its Params do not have."
     )
 
 

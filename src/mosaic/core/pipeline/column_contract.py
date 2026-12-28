@@ -100,6 +100,7 @@ __all__ = [
     "provides_json",
     "requirement_json",
     "resolve_names",
+    "writes_no_rows",
 ]
 
 
@@ -1118,6 +1119,38 @@ def condition_holds(condition: ParamIs, values: ParamValues) -> bool | None:
     else:
         holds = value == condition.equals
     return holds != condition.negated
+
+
+def writes_no_rows(owner: object, values: ParamValues) -> bool:
+    """Whether the feature class *owner* writes an empty table under *values*.
+
+    It does when its ``provides`` is empty (:attr:`Provides.is_empty`), or when
+    the condition of its optional ``empty_output_when`` holds, as for
+    ``global-tsne`` with ``map_rows`` off. A step cannot read such a table. A
+    condition whose field is not in *values* does not hold.
+
+    Args:
+        owner: The feature class.
+        values: The step's params as JSON, the condition's field included.
+
+    Returns:
+        Whether the table of each entry is empty.
+
+    Raises:
+        TypeError: ``provides`` is not a :class:`Provides`, or
+            ``empty_output_when`` is not a :class:`ParamIs`.
+    """
+    provides = declared_provides(owner)
+    if provides is not None and provides.is_empty:
+        return True
+    condition: object = getattr(owner, "empty_output_when", None)
+    if condition is None:
+        return False
+    if not isinstance(condition, ParamIs):
+        name = getattr(owner, "__name__", type(owner).__name__)
+        msg = f"{name}.empty_output_when must be a ParamIs, got {condition!r}"
+        raise TypeError(msg)
+    return condition_holds(condition, values) is True
 
 
 def needs_of(

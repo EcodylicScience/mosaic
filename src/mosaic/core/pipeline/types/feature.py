@@ -148,6 +148,12 @@ class Feature(Protocol):
     only the catalog listing, since the step that reads the tracks is the one checked.
     The declaration enters no run id.
 
+    A feature may also declare ``empty_output_when: ClassVar[ParamIs]``, the
+    condition on its params under which each entry's table is empty, as
+    ``global-tsne`` declares on ``map_rows``. ``writes_no_rows`` in
+    ``column_contract`` reads it. It enters no run id or version, and a feature
+    definition that sets it is planned as if it had not.
+
     A feature may also declare ``keywords: ClassVar[tuple[str, ...]]``, lowercase
     phrases a person may search for that its name and summary lack. The catalog
     search reads them as summary words. They enter no run id or version, and a

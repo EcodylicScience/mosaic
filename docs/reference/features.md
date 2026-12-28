@@ -1848,13 +1848,14 @@ Focus parameters: `perplexity`.
 | Parameter | Name | Type | Default | Constraints | Description |
 | --- | --- | --- | --- | --- | --- |
 | `templates` | Templates to fit on | `TemplatesRef` \| `None` | `null` |  | The templates artifact to fit from. Exactly one of templates and model must be given. |
-| `model` | Trained model to use | `TSNEModelArtifact` \| `None` | `null` |  | A pre-fitted t-SNE embedding artifact to load, skipping the fit. Exactly one of templates and model must be given. |
+| `model` | Trained model to use | `TSNEModelArtifact` \| `None` | `null` |  | A pre-fitted t-SNE embedding artifact to load, skipping the fit. Exactly one of templates and model must be given. Rows are mapped with this run's perplexity and mapping settings, not with those of the fit. |
 | `random_state` | Random seed | `integer` | `42` |  | The random seed for PCA initialization and embedding optimization, and for neighbor search when knn_method is annoy. |
-| `perplexity` | Perplexity of t-SNE | `integer` | `50` | >= `1` | The t-SNE perplexity, controlling the effective number of nearest neighbors each point is compared against. |
+| `perplexity` | Perplexity of t-SNE | `integer` | `50` | >= `1` | The t-SNE perplexity, controlling the effective number of nearest neighbors each point is compared against. A run given a model maps rows with its own value, so repeat the value of the fit. |
 | `knn_method` | Nearest-neighbor search method | `string` | `"annoy"` |  | The nearest-neighbor backend. Known values are annoy, faiss and faiss-gpu. Any other value falls back to annoy. |
 | `n_jobs` | Number of CPU threads | `integer` | `8` | >= `1` | How many threads openTSNE uses to optimize the embedding and to map new points. It sets speed only and is not part of a run's identity. The Annoy neighbor search always builds with a fixed thread count. |
 | `fit` | Embedding fit settings | `TSNEFitConfig` | _constructed_ |  | The embedding-fit parameters: learning rate, exaggeration schedule and momentum. |
 | `mapping` | New point mapping settings | `TSNEMapConfig` | _constructed_ |  | The parameters for mapping new points into the fitted embedding: neighbor count, iterations, learning rate, exaggeration, momentum and chunk size. |
+| `map_rows` | Map every row | `boolean` | `true` |  | Whether every row is mapped into the fitted embedding. When false, the run saves the embedding and the template coordinates and writes an empty table for each entry, and a later run maps rows by naming this one as model. That run must repeat this perplexity and set the mapping settings meant for it, because it takes neither from the fit. It cannot be false with a model, which fits nothing. |
 
 ??? note "`JoblibLoadSpec`"
 
