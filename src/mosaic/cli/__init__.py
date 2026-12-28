@@ -14,6 +14,7 @@ import typer
 
 from mosaic.cli.agent import agent_app
 from mosaic.cli.arenas import arenas_app
+from mosaic.cli.calibration import calibration_app
 from mosaic.cli.cancel import cancel_command
 from mosaic.cli.release import release_command
 from mosaic.cli.convert_labels import convert_labels_command
@@ -123,6 +124,7 @@ app.add_typer(tags_app, name="tags")
 app.add_typer(sequence_tags_app, name="sequence-tags")
 app.add_typer(splits_app, name="splits")
 app.add_typer(arenas_app, name="arenas")
+app.add_typer(calibration_app, name="calibration")
 app.add_typer(links_app, name="links")
 _ = app.command(name="reindex")(reindex_command)
 _ = app.command(name="reconcile")(reconcile_command)

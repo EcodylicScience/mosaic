@@ -39,6 +39,7 @@ from mosaic.core.pipeline.models import model_index_path, model_run_root
 from mosaic.core.pipeline.refusal import REFUSED_EXIT_CODE
 from mosaic.core.pipeline.tracks_index import tracks_index_path
 from mosaic.core.pipeline.visibility import OS_VIEW, VISIBILITY_LIMIT_VARIABLE
+from mosaic.core.recording import RecordingKey
 from mosaic.core.regions import CircleShape, Roi
 from tests.helpers import (
     MediaClip,
@@ -49,6 +50,7 @@ from tests.helpers import (
     make_dataset,
     register_trained_model,
     replace_file,
+    ring_system,
     scored_study,
     speed_recipe,
     speed_recipe_stepping,
@@ -119,6 +121,22 @@ def test_a_display_verb_reads_the_changed_index_at_once(
 
     assert result.exit_code == 0, result.output
     assert result.exception is None
+    assert time.monotonic() - started < FAST
+
+
+def test_calibration_show_reads_the_changed_index_at_once(tmp_path: Path) -> None:
+    ds = make_dataset(tmp_path / "ds")
+    add_tracks_variant(ds, VARIANT, "seq_a", std_format="mosaic_v1")
+    write_media_index(ds, [MediaClip(sequence="seq_a", camera="a")])
+    _ = ds.set_calibration(ring_system("a"), [RecordingKey("", "seq_a")])
+    _commit_and_change(ds)
+    started = time.monotonic()
+
+    result = runner.invoke(
+        app, ["calibration", "show", "--recording", "seq_a", *_manifest(ds)]
+    )
+
+    assert result.exit_code == 0, result.output
     assert time.monotonic() - started < FAST
 
 

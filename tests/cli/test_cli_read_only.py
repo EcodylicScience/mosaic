@@ -174,6 +174,8 @@ from tests.helpers import (
     register_trained_model,
     registered_read_converters,
     replace_file,
+    ring_of_cameras,
+    ring_system,
     rows_build,
     scored_study,
     speed_recipe,
@@ -185,6 +187,7 @@ from tests.helpers import (
     video_store_maker,
     write_calms21_npy,
     write_media_index,
+    write_rig_file,
     write_pre_camera_variant,
     write_rows_file,
     write_tags,
@@ -224,6 +227,8 @@ class ReadDataset:
     """The file the dataset's definition writes when it is imported."""
     tags_csv: Path | None = None
     """A CSV of sequence tags, beside the dataset directory."""
+    rig_file: Path | None = None
+    """A calibration file of one camera, beside the dataset directory."""
 
     @property
     def root(self) -> Path:
@@ -353,6 +358,11 @@ def populated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> ReadDataset:
     _ = dataset.set_arena_layout(
         ArenaLayout.grid(xs=(0, 50, 100), ys=(0, 100)), group="", sequence="seq_a"
     )
+    write_media_index(dataset, [MediaClip(sequence="seq_a")])
+    _ = dataset.set_calibration(ring_system(""), [RecordingKey("", "seq_a")])
+    rig_file = write_rig_file(
+        tmp_path, "anipose", ring_of_cameras(1, image_size=(640, 480))
+    )
     _lose_an_entity(dataset.base_dir)
     _ = define_feature(dataset, CANARY_NAME, CANARY_SOURCE)
     _ = save_selection(dataset, "day1", [("", "seq_a"), ("", "seq_b")])
@@ -370,6 +380,7 @@ def populated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> ReadDataset:
         definition_recipe_path=_definition_recipe_file(tmp_path),
         canary=canary,
         tags_csv=tags_csv,
+        rig_file=rig_file,
         request_id=done.request_id,
         execution_id=done.outcomes[0].execution_id,
         lossy_execution_id=LOSSY_EXECUTION_ID,
@@ -697,6 +708,29 @@ UNSAVED_DIGEST = "f" * 16
 CLI_READS: dict[str, CliArguments] = {
     "arenas show": lambda _: ["arenas", "show"],
     "arenas show --recording": lambda _: ["arenas", "show", "--recording", "seq_a"],
+    "calibration set --dry-run": lambda f: [
+        "calibration",
+        "set",
+        str(f.rig_file),
+        "--format",
+        "anipose",
+        "-r",
+        "seq_a",
+        "--camera",
+        "cam0=",
+        "--axes",
+        "x,z,-y",
+        "--meters-per-unit",
+        "1",
+        "--dry-run",
+    ],
+    "calibration show": lambda _: ["calibration", "show"],
+    "calibration show --recording": lambda _: [
+        "calibration",
+        "show",
+        "--recording",
+        "seq_a",
+    ],
     "describe": lambda _: ["describe"],
     "describe --raw": lambda _: ["describe", "--raw"],
     "features describe": lambda _: ["features", "describe", f"def:{CANARY_NAME}"],
@@ -893,6 +927,7 @@ CLI_READS: dict[str, CliArguments] = {
 
 CLI_READS_OF_NOTHING = (
     "arenas show",
+    "calibration show",
     "describe",
     "describe --raw",
     "features list",

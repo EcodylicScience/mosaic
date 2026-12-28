@@ -3900,7 +3900,7 @@ class Dataset:
                 return found.key
         message = (
             f"no recording of the media or tracks index is named {name!r}. "
-            "'mosaic describe' lists them."
+            "'mosaic describe --json' lists them."
         )
         raise ValueError(message)
 

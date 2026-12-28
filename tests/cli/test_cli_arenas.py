@@ -6,6 +6,8 @@ import json
 from pathlib import Path
 
 import pytest
+from typer.core import TyperCommand, TyperGroup
+from typer.main import get_command
 from typer.testing import CliRunner
 
 from mosaic.cli import app
@@ -32,6 +34,18 @@ def dataset(tmp_path: Path) -> Dataset:
 
 def _manifest(ds: Dataset) -> list[str]:
     return ["--manifest", str(ds.manifest_path)]
+
+
+def test_the_recording_help_names_the_json_of_describe() -> None:
+    root = get_command(app)
+    assert isinstance(root, TyperGroup)
+    group = root.commands["arenas"]
+    assert isinstance(group, TyperGroup)
+    command = group.commands["set"]
+    assert isinstance(command, TyperCommand)
+    (option,) = [p for p in command.params if p.name == "recording"]
+
+    assert "'mosaic describe --json'" in str(getattr(option, "help", ""))
 
 
 def test_a_grid_is_set_for_a_divided_recording(dataset: Dataset) -> None:

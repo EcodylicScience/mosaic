@@ -60,6 +60,8 @@ What lives where:
   at a point and a ring of them. It also makes seeded points and their pixels, and
   compares two triangulations bit for bit. It builds the image-point table of a
   calibration check.
+- ``calibration_files`` writes invented cameras as anipose and ESK calibration
+  files.
 - ``cgroup_cpus`` -- fake cgroup v2 and v1 trees that limit CPU time, a host with a given
   processor count and affinity, and a pod limited to a quota of CPUs.
 - ``clocks`` -- a clock that reads one second every time, for a module's ``datetime``.
@@ -395,6 +397,13 @@ from tests.helpers.cameras import (
     random_points,
     ring_of_cameras,
     ring_system,
+)
+from tests.helpers.calibration_files import (
+    anipose_entry,
+    anipose_tables,
+    esk_entry,
+    toml_text,
+    write_rig_file,
 )
 from tests.helpers.cgroup_cpus import (
     PERIOD as CGROUP_PERIOD,
@@ -2141,6 +2150,11 @@ __all__ = [
     "random_points",
     "ring_of_cameras",
     "ring_system",
+    "anipose_entry",
+    "anipose_tables",
+    "esk_entry",
+    "toml_text",
+    "write_rig_file",
     "CGROUP_PERIOD",
     "limit_cpus_to_quota",
     "show_processors",

@@ -24,10 +24,15 @@ from mosaic.core.cameras import (
 )
 from tests.helpers import (
     RATIONAL_DISTORTION,
+    anipose_entry,
+    anipose_tables,
+    esk_entry,
     image_point_table,
     projected_pixels,
     random_points,
     ring_of_cameras,
+    toml_text,
+    write_rig_file,
 )
 
 _DISTORTION = (-0.2, 0.05, 1e-3, -5e-4, 0.01)
@@ -41,55 +46,13 @@ def _esk_rig() -> dict[str, Camera]:
     return ring_of_cameras(3, distortion=RATIONAL_DISTORTION)
 
 
-def _anipose_entry(camera: Camera) -> dict[str, object]:
-    vector, _ = cv2.Rodrigues(camera.world_to_camera[:3, :3])
-    assert camera.image_size is not None
-    return {
-        "name": camera.name,
-        "size": list(camera.image_size),
-        "matrix": camera.K.tolist(),
-        "distortions": camera.distortion.tolist(),
-        "rotation": vector.reshape(-1).tolist(),
-        "translation": camera.world_to_camera[:3, 3].tolist(),
-    }
-
-
-def _toml(tables: Mapping[str, Mapping[str, object]]) -> str:
-    # JSON writes numbers, strings, booleans and arrays as TOML reads them.
-    lines: list[str] = []
-    for table, entries in tables.items():
-        lines.append(f"[{table}]")
-        lines += [f"{key} = {json.dumps(value)}" for key, value in entries.items()]
-    return "\n".join(lines) + "\n"
-
-
-def _anipose_tables(
-    cameras: Mapping[str, Camera], *, error: float | None = 0.25
-) -> dict[str, dict[str, object]]:
-    tables = {
-        f"cam_{index}": _anipose_entry(camera)
-        for index, camera in enumerate(cameras.values())
-    }
-    if error is not None:
-        tables["metadata"] = {"adjusted": True, "error": error}
-    return tables
-
-
-def _esk_entry(camera: Camera) -> dict[str, object]:
-    return {
-        "word2cam": camera.world_to_camera.tolist(),
-        "K": camera.K.tolist(),
-        "dist": camera.distortion.tolist(),
-    }
-
-
 def _write(path: Path, text: str) -> Path:
     _ = path.write_text(text, encoding="utf-8")
     return path
 
 
 def _anipose_file(tmp_path: Path, cameras: Mapping[str, Camera]) -> Path:
-    return _write(tmp_path / "rig.toml", _toml(_anipose_tables(cameras)))
+    return write_rig_file(tmp_path, "anipose", cameras)
 
 
 def _esk_file(tmp_path: Path, document: object) -> Path:
@@ -103,7 +66,7 @@ def _rig_file(
         rig = _anipose_rig()
         return rig, _anipose_file(tmp_path, rig)
     rig = _esk_rig()
-    document = {name: _esk_entry(camera) for name, camera in rig.items()}
+    document = {name: esk_entry(camera) for name, camera in rig.items()}
     return rig, _esk_file(tmp_path, document)
 
 
@@ -142,8 +105,8 @@ def test_the_rotation_vector_is_that_of_rodrigues(
     tmp_path: Path, vector: tuple[float, float, float]
 ) -> None:
     camera = next(iter(_anipose_rig().values()))
-    entry = _anipose_entry(camera) | {"rotation": list(vector)}
-    path = _write(tmp_path / "rig.toml", _toml({"cam_0": entry}))
+    entry = anipose_entry(camera) | {"rotation": list(vector)}
+    path = _write(tmp_path / "rig.toml", toml_text({"cam_0": entry}))
 
     read = read_calibration(path, "anipose").camera(camera.name)
 
@@ -197,7 +160,7 @@ def test_a_path_given_as_text_reads_as_a_path_does(
 
 def test_anipose_metadata_is_optional_and_is_no_camera(tmp_path: Path) -> None:
     rig = _anipose_rig()
-    path = _write(tmp_path / "rig.toml", _toml(_anipose_tables(rig, error=None)))
+    path = _write(tmp_path / "rig.toml", toml_text(anipose_tables(rig, error=None)))
 
     system = read_calibration(path, "anipose")
 
@@ -208,9 +171,9 @@ def test_anipose_metadata_is_optional_and_is_no_camera(tmp_path: Path) -> None:
 
 def test_an_anipose_camera_without_a_size_or_a_fisheye_is_read(tmp_path: Path) -> None:
     camera = next(iter(_anipose_rig().values()))
-    entry = _anipose_entry(camera) | {"fisheye": False}
+    entry = anipose_entry(camera) | {"fisheye": False}
     del entry["size"]
-    path = _write(tmp_path / "rig.toml", _toml({"cam_0": entry}))
+    path = _write(tmp_path / "rig.toml", toml_text({"cam_0": entry}))
 
     assert read_calibration(path, "anipose").camera(camera.name).image_size is None
 
@@ -236,7 +199,7 @@ def test_an_esk_entry_without_one_pose_is_skipped(
     tmp_path: Path, pose: dict[str, object], reason: str
 ) -> None:
     rig = _esk_rig()
-    document = {name: _esk_entry(camera) for name, camera in rig.items()}
+    document = {name: esk_entry(camera) for name, camera in rig.items()}
     entry: dict[str, object] = {"K": np.eye(3).tolist(), "dist": [0.0] * 8}
     document["moving"] = entry | pose
 
@@ -249,7 +212,7 @@ def test_an_esk_entry_without_one_pose_is_skipped(
 
 def test_other_esk_fields_are_not_read(tmp_path: Path) -> None:
     camera = next(iter(_esk_rig().values()))
-    entry = _esk_entry(camera) | {"note": "unread", "extra": [1]}
+    entry = esk_entry(camera) | {"note": "unread", "extra": [1]}
 
     system = read_calibration(_esk_file(tmp_path, {camera.name: entry}), "esk")
 
@@ -258,8 +221,8 @@ def test_other_esk_fields_are_not_read(tmp_path: Path) -> None:
 
 def _anipose_with(**changes: object) -> str:
     """An anipose file of one camera whose table has *changes*, ``None`` removing."""
-    entry = _anipose_entry(next(iter(_anipose_rig().values()))) | changes
-    return _toml({"cam_0": {k: v for k, v in entry.items() if v is not None}})
+    entry = anipose_entry(next(iter(_anipose_rig().values()))) | changes
+    return toml_text({"cam_0": {k: v for k, v in entry.items() if v is not None}})
 
 
 _IDENTITY = np.eye(3).tolist()
@@ -325,8 +288,8 @@ def test_an_unusable_anipose_file_is_refused(
 
 
 def test_a_camera_name_that_occurs_twice_is_refused(tmp_path: Path) -> None:
-    entry = _anipose_entry(next(iter(_anipose_rig().values())))
-    path = _write(tmp_path / "rig.toml", _toml({"cam_0": entry, "cam_1": entry}))
+    entry = anipose_entry(next(iter(_anipose_rig().values())))
+    path = _write(tmp_path / "rig.toml", toml_text({"cam_0": entry, "cam_1": entry}))
 
     with pytest.raises(ValueError, match="rig.toml.*'cam0'.*twice"):
         _ = read_calibration(path, "anipose")
@@ -334,7 +297,7 @@ def test_a_camera_name_that_occurs_twice_is_refused(tmp_path: Path) -> None:
 
 def _esk_with(**changes: object) -> str:
     """An esk file of one camera whose entry has *changes*, ``None`` removing."""
-    entry = _esk_entry(next(iter(_esk_rig().values()))) | changes
+    entry = esk_entry(next(iter(_esk_rig().values()))) | changes
     return json.dumps({"cam0": {k: v for k, v in entry.items() if v is not None}})
 
 
@@ -441,13 +404,13 @@ def test_an_untransposed_intrinsic_matrix_is_refused_at_reading(
 ) -> None:
     camera = next(iter(_esk_rig().values()))
     if format == "anipose":
-        entry = _anipose_entry(camera) | {
+        entry = anipose_entry(camera) | {
             "matrix": camera.K.T.tolist(),
             "distortions": [0.0] * 5,
         }
-        path = _write(tmp_path / "rig.toml", _toml({"cam_0": entry}))
+        path = _write(tmp_path / "rig.toml", toml_text({"cam_0": entry}))
     else:
-        entry = _esk_entry(camera) | {"K": camera.K.T.tolist()}
+        entry = esk_entry(camera) | {"K": camera.K.T.tolist()}
         path = _esk_file(tmp_path, {camera.name: entry})
 
     with pytest.raises(ValueError, match="rig.*cam0.*transpose"):
@@ -458,7 +421,7 @@ def test_an_untransposed_rotation_is_read_and_the_check_refuses_it(
     tmp_path: Path,
 ) -> None:
     rig = _esk_rig()
-    document = {name: _esk_entry(camera) for name, camera in rig.items()}
+    document = {name: esk_entry(camera) for name, camera in rig.items()}
     wrong = rig["cam1"].world_to_camera.copy()
     wrong[:3, :3] = wrong[:3, :3].T
     document["cam1"]["word2cam"] = wrong.tolist()

@@ -42,7 +42,7 @@ RecordingOption = Annotated[
     typer.Option(
         "--recording",
         "-r",
-        help="The recording, named as 'mosaic describe' lists it. Give it or --tag.",
+        help="The recording, named as 'mosaic describe --json' lists it. Give it or --tag.",
     ),
 ]
 ArenaTagOption = Annotated[

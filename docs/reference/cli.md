@@ -58,6 +58,7 @@ $ mosaic [OPTIONS] COMMAND [ARGS]...
 * `sequence-tags`: Sequence tags: import a CSV, list them.
 * `splits`: Give groups a role in a held-out protocol:...
 * `arenas`: Declare and show the arena layout of each...
+* `calibration`: Set and show the camera calibration of...
 * `links`: Link the datasets whose derived data this...
 
 ## `mosaic run`
@@ -2713,7 +2714,7 @@ $ mosaic arenas set [OPTIONS]
 **Options**:
 
 * `-m, --manifest <path>`: Path to the dataset manifest (dataset.yaml).  [required]
-* `-r, --recording <str>`: The recording, named as 'mosaic describe' lists it. Give it or --tag.
+* `-r, --recording <str>`: The recording, named as 'mosaic describe --json' lists it. Give it or --tag.
 * `--tag <str>`: Declare the layout for each recording that an entry holding a sequence tag belongs to, as NAME=VALUE (repeatable). A value is read by its tag's type. The values of one name are alternatives and different names must all match. NAME alone names a label tag and matches the entries it is assigned to. A divided recording must be selected whole. Each recording keeps the layout when the tag is edited. Give it or --recording.
 * `--layout <path>`: A JSON file holding an ArenaLayout.
 * `--xs <str>`: Grid column edges in pixels, e.g. 0,506,1012.
@@ -2741,6 +2742,76 @@ $ mosaic arenas show [OPTIONS]
 * `-m, --manifest <path>`: Path to the dataset manifest (dataset.yaml).  [required]
 * `-r, --recording <str>`: Show the layout this recording finds; unset lists every layout.
 * `--camera <str>`: The camera the layout applies to; '' for every one.
+* `--json`: Emit JSON.
+* `--help`: Show this message and exit.
+
+## `mosaic calibration`
+
+Set and show the camera calibration of each recording: the intrinsics and poses of a camera rig, not the centimeters per pixel of a video.
+
+**Usage**:
+
+```console
+$ mosaic calibration [OPTIONS] COMMAND [ARGS]...
+```
+
+**Options**:
+
+* `--help`: Show this message and exit.
+
+**Commands**:
+
+* `set`: Import the camera calibration of a rig and...
+* `show`: List the stored camera calibrations, or...
+
+### `mosaic calibration set`
+
+Import the camera calibration of a rig and store it under recordings.
+
+State the world frame in one way: --axes, --up or --world-points. The
+calibration replaces the one that each recording had.
+
+**Usage**:
+
+```console
+$ mosaic calibration set [OPTIONS] {file}...
+```
+
+**Arguments**:
+
+* `file...`: The calibration file.  [required]
+
+**Options**:
+
+* `-m, --manifest <path>`: Path to the dataset manifest (dataset.yaml).  [required]
+* `--format <str>`: The format of FILE: anipose or esk.  [required]
+* `-r, --recording <str>`: A recording to store the calibration under, named as 'mosaic describe --json' lists it. Repeatable.  [required]
+* `--camera <str>`: FILE_NAME=MEDIA_NAME gives a camera of the file its name in the media index; NAME= is the camera without a name. Repeatable.
+* `--skip <str>`: A camera of the file, by its name there, to leave out. Repeatable.
+* `--meters-per-unit <float>`: Meters in one unit of the file's coordinates. Not with --world-points.
+* `--axes <str>`: The axes of the file that become world X, Y and Z, e.g. x,z,-y. World +Z points up.
+* `--up <str>`: The up direction X,Y,Z in the file's frame. The heading of world X and Y then has no meaning.
+* `--world-points <path>`: CSV of at least three points not on one line, with the columns X, Y, Z in the file's frame and X_world, Y_world, Z_world in meters. It gives the scale and the origin.
+* `--origin <str>`: The position X,Y,Z of the file's origin in world meters, with --axes or --up. Default: the world's origin.
+* `--check-points <path>`: CSV of image points to compare the calibration with: the columns point, camera, x, y and optionally X, Y, Z in the file's frame, with cameras named as in the dataset, after --camera. A median error above 5 px is refused.
+* `--dry-run`: Check and report, and write nothing.
+* `--json`: Emit JSON.
+* `--help`: Show this message and exit.
+
+### `mosaic calibration show`
+
+List the stored camera calibrations, or show that of one recording.
+
+**Usage**:
+
+```console
+$ mosaic calibration show [OPTIONS]
+```
+
+**Options**:
+
+* `-m, --manifest <path>`: Path to the dataset manifest (dataset.yaml).  [required]
+* `-r, --recording <str>`: Show the calibration of this recording; unset lists every one.
 * `--json`: Emit JSON.
 * `--help`: Show this message and exit.
 

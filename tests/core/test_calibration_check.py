@@ -367,3 +367,15 @@ def test_a_moving_camera_is_refused() -> None:
     message = _refusal(_with_camera(system, moving), _complete())
 
     assert "'cam1' moves, and a check takes static cameras" in message
+
+
+def test_a_refusal_counts_one_point_in_the_singular() -> None:
+    system = _system(3)
+    table = _table(system, random_points(9))
+    rows = pd.concat(
+        [table[table["camera"] != "cam2"], table[table["camera"] == "cam2"].iloc[:1]]
+    )
+
+    message = _refusal(system, _offset(rows, "cam0", 6.0))
+
+    assert message.endswith("cam2: unchecked with 1 point")

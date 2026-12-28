@@ -47,6 +47,7 @@ from mosaic.core._camera_geometry import (
     rotation_about,
     undistort_normalized,
 )
+from mosaic.core.wording import counted
 
 if TYPE_CHECKING:
     import pandas as pd
@@ -904,13 +905,13 @@ def check_calibration(system: CameraSystem, points: pd.DataFrame) -> CameraSyste
             np.stack([camera.world_to_camera[:3, 3] for camera in cameras]),
         )
 
-    counted = given & (positioned | shared)
+    usable = given & (positioned | shared)
     check_points: dict[str, int] = {}
     medians: dict[str, float | None] = {}
     for index, name in enumerate(names):
         difference = project(targets, system.cameras[name]) - observed[index]
         distances = np.hypot(difference[:, 0], difference[:, 1])
-        errors = np.where(np.isfinite(distances), distances, np.inf)[counted[index]]
+        errors = np.where(np.isfinite(distances), distances, np.inf)[usable[index]]
         check_points[name] = errors.size
         medians[name] = (
             float(np.median(errors)) if errors.size >= _CHECK_MIN_POINTS else None
@@ -918,7 +919,7 @@ def check_calibration(system: CameraSystem, points: pd.DataFrame) -> CameraSyste
 
     if any(m is not None and m > _CHECK_LIMIT_PX for m in medians.values()):
         report = ", ".join(
-            f"{name}: unchecked with {check_points[name]} points"
+            f"{name}: unchecked with {counted(check_points[name], 'point')}"
             if median is None
             else f"{name}: median {median:.2f} px over {check_points[name]} points"
             for name, median in medians.items()

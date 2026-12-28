@@ -246,7 +246,7 @@ def calibration_files(
             the record is infinite or NaN.
     """
     record = CalibrationRecord() if system.record is None else system.record
-    record_model = _record_model(record)
+    model = record_model(record)
     rig = rig_digest(system.cameras)
     files: list[CameraFile] = []
     for name, camera in system.cameras.items():
@@ -260,9 +260,9 @@ def calibration_files(
             distortion=camera.distortion.tolist(),
             world_to_camera=camera.world_to_camera.tolist(),
             image_size=camera.image_size,
-            image_size_source=_size_source(record_model, name),
+            image_size_source=_size_source(model, name),
             rig=rig,
-            record=record_model,
+            record=model,
         )
         text = json.dumps(content.model_dump(), indent=2, allow_nan=False) + "\n"
         files.append(
@@ -271,10 +271,10 @@ def calibration_files(
                 digest=calibration_digest(camera),
                 width=camera.image_size[0],
                 height=camera.image_size[1],
-                provenance=_provenance(record_model),
+                provenance=_provenance(model),
                 rig=rig,
                 text=text,
-                error_px=_error_cell(record_model),
+                error_px=_error_cell(model),
             )
         )
     return tuple(files)
@@ -771,7 +771,8 @@ def _unusable(path: Path, problem: str) -> CameraIndexError:
     return CameraIndexError(message)
 
 
-def _record_model(record: CalibrationRecord) -> CalibrationRecordModel:
+def record_model(record: CalibrationRecord) -> CalibrationRecordModel:
+    """Return *record* as a calibration file states it, with plain lists."""
     transform = record.transform
     return CalibrationRecordModel(
         format=record.format,
