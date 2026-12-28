@@ -1554,7 +1554,7 @@ class _Fence[V](_Observer):
         _remove(linked.record_temporary)
         self.linked = None
 
-    def _pass(self) -> Observation[_Look[V]]:
+    def _pass(self, *, looked_again: bool = False) -> Observation[_Look[V]]:
         accepting = self.on_foreign is not None
         seen = self.observe(check_sidecars=not accepting, clock=self.clock)
         # A generation whose file another writer took is this writer's own, so nothing
@@ -1565,9 +1565,9 @@ class _Fence[V](_Observer):
             return Observation(_Committed(taken.value), True)
         restored = self._restore_kept(seen)
         if restored == "restored":
-            return self._pass()
+            return self._pass(looked_again=looked_again)
         if restored == "stale" and not isinstance(seen, _Observed):
-            return Observation(seen, False)
+            return self._after_stale_view(seen, looked_again=looked_again)
         if isinstance(seen, _Damaged):
             return self._damaged(seen)
         self.since = None
@@ -1577,8 +1577,8 @@ class _Fence[V](_Observer):
             accepted = self._accepted(seen)
             if accepted is None or self.on_foreign is None:
                 return Observation(seen, False)
-            if not accepted.data and not self._still_shown(seen):
-                return Observation(seen, False)
+            if not accepted.data and (looked_again or not self._still_shown(seen)):
+                return self._after_stale_view(seen, looked_again=looked_again)
             self._announce(accepted.latest)
             built = self.on_foreign(
                 index_frame_from_bytes(accepted.data),
@@ -1615,6 +1615,24 @@ class _Fence[V](_Observer):
         if isinstance(made, Observation):
             return made
         return self._write(made, built)
+
+    def _after_stale_view(
+        self, seen: _Behind | _Damaged, *, looked_again: bool
+    ) -> Observation[_Look[V]]:
+        """Look once more when the view that gave *seen* proved out of date.
+
+        This look may be the last of the wait, and another writer may have published
+        the index since *seen*: a refusal that reports *seen* would then be false. A
+        second stale view in one look reports its state as it is, because a host may
+        go on listing a file that is gone. The second look follows at once, within
+        the time for which a host may refuse the open of a replaced file and read it
+        as absent, so it never accepts an empty index.
+        """
+        if looked_again:
+            return Observation(seen, False)
+        self.view.refresh_directory(self.directory)
+        self.view.refresh_directory(self.index.parent)
+        return self._pass(looked_again=True)
 
     def _restore_kept(self, seen: _Observed | _Behind | _Damaged) -> _Restored:
         """Publish a kept temporary file over an index that is absent or empty.

@@ -31,8 +31,10 @@ from tests.helpers import (
     INDEX_NAME,
     WRITER,
     Appending,
+    HostFaults,
     Killed,
     RecordingView,
+    SimulatedShare,
     SteppedClock,
     commit_over,
     index_text,
@@ -368,13 +370,13 @@ def test_a_kept_file_that_its_writer_has_just_published_is_not_restored(
 
 
 def _accept(
-    view: RecordingView, root: Path, index: Path
+    view: RecordingView, root: Path, index: Path, clock: SteppedClock | None = None
 ) -> tuple[SteppedClock, list[int]]:
     """Commit ``c`` as a commit that accepts a foreign file, and count its bases.
 
     The rows of each foreign file that the commit was handed are counted.
     """
-    clock = SteppedClock()
+    clock = clock or SteppedClock()
     accepted: list[int] = []
 
     def on_foreign(base: pd.DataFrame, _finishes: object) -> GenerationBuild[int]:
@@ -451,15 +453,19 @@ def _lose_first_rows(root: Path, index: Path) -> Path:
 
 
 class ListsAGoneFile(RecordingView):
-    """A view that goes on listing one file that is gone."""
+    """A view that goes on listing one file that is gone, *times* times or always."""
 
-    def __init__(self, gone: Path) -> None:
+    def __init__(self, gone: Path, times: float = float("inf")) -> None:
         super().__init__(OsView())
         self.gone = gone
+        self.times = times
 
     def list_directory(self, path: Path) -> tuple[str, ...]:
         names = super().list_directory(path)
-        return (*names, self.gone.name) if path == self.gone.parent else names
+        if path != self.gone.parent or self.times <= 0:
+            return names
+        self.times -= 1
+        return (*names, self.gone.name)
 
 
 def test_a_file_that_stays_listed_after_it_is_gone_does_not_stop_a_repair(
@@ -479,6 +485,136 @@ def test_a_file_that_stays_listed_after_it_is_gone_does_not_stop_a_repair(
     )
 
     assert _keys(index) == ["a", "c"]
+
+
+def test_a_host_that_lists_a_gone_file_is_looked_at_twice_before_the_refusal(
+    tmp_path: Path, index: Path
+) -> None:
+    _ = _seed(tmp_path, index, over_a_file=True)
+    index.unlink()
+    view = ListsAGoneFile(index.with_name(".index-gone.tmp"))
+    clock = SteppedClock()
+
+    with pytest.raises(IndexGenerationStale):
+        _ = commit_over(view, tmp_path, index, Appending("c"), clock)
+
+    looks = len(clock.sleeps) + 1
+    assert view.calls.count(("list_directory", index.parent)) == 2 * looks
+    assert not index.exists()
+
+
+def test_the_last_look_takes_an_index_that_another_host_has_just_repaired(
+    tmp_path: Path, index: Path
+) -> None:
+    _lose_first_rows(tmp_path, index).unlink()
+    share = SimulatedShare(tmp_path)
+    lagging = share.host("lagging")
+    lagging.faults = HostFaults(file_lag=10, listing_lag=10)
+    view = RecordingView(lagging)
+    clock = SteppedClock()
+    repaired: list[float] = []
+
+    def repair_at_the_last_look(operation: str, path: Path) -> None:
+        due = clock.now >= visibility_limit_seconds()
+        if repaired or not due or operation != "read_bytes" or path != index:
+            return
+        repaired.append(clock.now)
+        repairing = SteppedClock()
+        assert repair_generation(
+            share.host("repairing"),
+            tmp_path,
+            index,
+            WRITER,
+            rules=NO_SIDECAR_RULES,
+            clock=repairing,
+            sleep=repairing.sleep,
+            wall_clock=wall_clock_of(repairing),
+        )
+
+    view.hook = repair_at_the_last_look
+
+    _ = commit_over(
+        view,
+        tmp_path,
+        index,
+        Appending("c"),
+        clock,
+        wall_clock=wall_clock_of(clock),
+    )
+
+    assert repaired == [visibility_limit_seconds()]
+    assert _keys(index) == ["a", "c"]
+
+
+def test_an_accepting_commit_takes_an_index_published_during_its_last_look(
+    tmp_path: Path, index: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(VISIBILITY_LIMIT_VARIABLE, "0")
+    keys = _seed(tmp_path, index, over_a_file=True)
+    published = index.read_bytes()
+    index.unlink()
+    view = RecordingView(OsView())
+
+    def publish_at_the_listing(operation: str, path: Path) -> None:
+        if operation == "list_directory" and path == index.parent:
+            _ = index.write_bytes(published)
+
+    view.hook = publish_at_the_listing
+
+    _, accepted = _accept(view, tmp_path, index)
+
+    assert accepted == []
+    assert _keys(index) == [*keys, "c"]
+
+
+def test_an_accepting_commit_does_not_take_an_empty_index_on_its_second_look(
+    tmp_path: Path, index: Path
+) -> None:
+    keys = _seed(tmp_path, index, over_a_file=True)
+    view = ListsAGoneFile(index.with_name(".index-gone.tmp"), times=1)
+    clock = SteppedClock()
+
+    def refuse_until_the_clock_moves(operation: str, path: Path) -> None:
+        if operation == "read_bytes" and path == index and clock.now == 0:
+            raise OSError(errno.EINVAL, "Invalid argument", str(path))
+
+    view.hook = refuse_until_the_clock_moves
+
+    _, accepted = _accept(view, tmp_path, index, clock)
+
+    assert accepted == []
+    assert _keys(index) == [*keys, "c"]
+
+
+def test_the_second_look_refreshes_a_host_that_lags_behind_a_publication(
+    tmp_path: Path, index: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(VISIBILITY_LIMIT_VARIABLE, "0")
+    keys = _seed(tmp_path, index, over_a_file=True)
+    kept = _lose(tmp_path, index, _removed)
+    recorded = kept.read_bytes()
+    share = SimulatedShare(tmp_path)
+    other = share.host("other")
+    lagging = share.host("lagging")
+    lagging.faults = HostFaults(file_lag=10, listing_lag=10)
+    view = RecordingView(lagging)
+    steps: list[str] = []
+
+    def remove_then_publish(operation: str, path: Path) -> None:
+        if not steps and operation == "read_bytes" and path == index:
+            steps.append("removed")
+            other.unlink(kept)
+        elif steps == ["removed"] and operation == "stat" and path == kept:
+            steps.append("published")
+            other.write_bytes(index, recorded)
+            _ = commit_over(other, tmp_path, index, Appending("n"), SteppedClock())
+
+    view.hook = remove_then_publish
+
+    _ = commit_over(view, tmp_path, index, Appending("c"), SteppedClock())
+
+    assert steps == ["removed", "published"]
+    assert _keys(index) == [*keys, "a", "b", "n", "c"]
 
 
 def test_a_repair_that_is_due_does_not_replay_over_a_generation_just_published(
