@@ -293,14 +293,20 @@ def resolved_path(path: Path) -> Path:
         return path
 
 
-def _refused_as_absent(path: Path, error: OSError) -> OSError:
-    """The error that a file absent from this host's view raises, for ``EINVAL``.
+class OpenRefused(FileNotFoundError):
+    """A file whose open or lookup was refused with ``EINVAL``.
 
-    Any other error is returned as it is.
+    The file exists, and nothing is known of its content. A caller that waits for a
+    file it can check by a digest handles it as an absent file. A caller that decides
+    something from the absence catches this error first.
     """
+
+
+def _refused_as_absent(path: Path, error: OSError) -> OSError:
+    """:class:`OpenRefused` for ``EINVAL``, and any other error as it is."""
     if error.errno != errno.EINVAL:
         return error
-    return FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), str(path))
+    return OpenRefused(errno.ENOENT, os.strerror(errno.ENOENT), str(path))
 
 
 def read_visible(view: SharedView, path: Path) -> bytes:
@@ -309,12 +315,13 @@ def read_visible(view: SharedView, path: Path) -> bytes:
     A CIFS client that caches fails the open of a file another host replaced with
     ``EINVAL`` until its cache expires. The caller of this function reads by a
     digest it can check, and waits for the file as it waits for one that is not
-    there yet, so the refusal is raised as :class:`FileNotFoundError`. A shared-mode
+    there yet, so the refusal is raised as a :class:`FileNotFoundError`. A shared-mode
     writer of an untracked index reads it without a digest to check against and
     calls ``read_bytes`` instead, where the refusal stays an error.
 
     Raises:
-        FileNotFoundError: *path* is absent or its open was refused with ``EINVAL``.
+        FileNotFoundError: *path* is absent.
+        OpenRefused: The open of *path* was refused with ``EINVAL``.
     """
     try:
         return view.read_bytes(path)
@@ -328,11 +335,12 @@ def read_visible(view: SharedView, path: Path) -> bytes:
 def stat_visible(view: SharedView, path: Path) -> FileStat:
     """Return the size, link count and modification time of *path* through *view*.
 
-    A lookup that fails with ``EINVAL`` is raised as :class:`FileNotFoundError`, as
+    A lookup that fails with ``EINVAL`` is raised as :class:`OpenRefused`, as
     :func:`read_visible` raises a refused open.
 
     Raises:
-        FileNotFoundError: *path* is absent or its lookup was refused with ``EINVAL``.
+        FileNotFoundError: *path* is absent.
+        OpenRefused: The lookup of *path* was refused with ``EINVAL``.
     """
     try:
         return view.stat(path)

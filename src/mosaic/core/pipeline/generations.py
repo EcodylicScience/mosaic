@@ -14,7 +14,9 @@ the latest generation's result loses the link, observes again and builds again.
 1. **Observe.** Take the highest record listed, raised to the highest number this
    writer has seen exist, and probe the next numbers by name. Read the index and
    digest it. The base is current when the digest equals the latest record's.
-   Otherwise wait with backoff and observe again. Past the visibility limit
+   Otherwise wait with backoff and observe again. An index whose open was refused
+   with ``EINVAL`` has unknown content: the look ends there, and no commit takes the
+   index for an empty one. Past the visibility limit
    (:func:`~mosaic.core.pipeline.visibility.visibility_limit_seconds`) the commit
    raises :class:`IndexGenerationStale` and writes nothing.
 2. **Build.** Call the caller's ``build`` with the verified base and write the
@@ -138,6 +140,7 @@ from .rows_file import (
 from .storage_names import path_component
 from .visibility import (
     Observation,
+    OpenRefused,
     SharedView,
     read_visible,
     stat_visible,
@@ -726,6 +729,16 @@ class _Behind:
 
 
 @dataclass(frozen=True, slots=True)
+class _Refused:
+    """The open of the index was refused, so its content is not known.
+
+    No commit takes it as a base, and no repair or accepting commit judges it.
+    """
+
+    latest: int
+
+
+@dataclass(frozen=True, slots=True)
 class _Lifetimes:
     """The records of one index that retention may delete and those it keeps."""
 
@@ -775,7 +788,7 @@ class _Committed[V]:
     value: V
 
 
-type _Look[V] = _Committed[V] | _Behind | _Damaged | _Lost | _Pending
+type _Look[V] = _Committed[V] | _Behind | _Damaged | _Refused | _Lost | _Pending
 
 
 @dataclass(frozen=True, slots=True)
@@ -871,7 +884,7 @@ class _SidecarBehind:
     number: int
 
 
-type _Reading = VerifiedFrame | _Behind | _Damaged | _TooOld | _SidecarBehind
+type _Reading = VerifiedFrame | _Behind | _Damaged | _Refused | _TooOld | _SidecarBehind
 
 
 @dataclass(slots=True)
@@ -1043,7 +1056,7 @@ class _Observer:
 
     def observe(
         self, *, check_sidecars: bool, clock: Callable[[], float]
-    ) -> _Observed | _Behind | _Damaged:
+    ) -> _Observed | _Behind | _Damaged | _Refused:
         """Step 1: the latest record, the file's digest, and how they relate.
 
         Args:
@@ -1056,6 +1069,8 @@ class _Observer:
         latest = self.latest_record()
         try:
             data = read_visible(self.view, self.index)
+        except OpenRefused:
+            return _Refused(latest)
         except FileNotFoundError:
             data = b""
         digest = content_digest(data)
@@ -1316,6 +1331,12 @@ def _describe(last: object, index: Path, command: str) -> str:
     *command* is the remedy :func:`_remedy_command` gives for the look.
     """
     match last:
+        case _Refused():
+            detail = (
+                "the system refused to open the file (EINVAL), so its content is not "
+                "known. A CIFS client that caches refuses a file that another host "
+                "has just replaced, for about a second. Run the command again"
+            )
         case _Behind(digest=digest, latest=latest, readable=True, data=data):
             held = "is absent or empty" if not data else f"has the digest {digest}"
             detail = (
@@ -1404,18 +1425,20 @@ def _stale(
     rename put it back or the latest rename never reached it, is a regression: the
     repair verb publishes the latest generation over either. *digest* is the digest
     the file held, when *last* does not carry it, and *path* the file waited on, the
-    index when ``None``.
+    index when ``None``. An index that could not be opened has no digest, and no
+    command takes it up.
     """
     regressed = isinstance(last, _Damaged) and last.kind != "sidecars"
     if isinstance(last, (_Behind, _Damaged)):
         digest = last.digest
     command = _remedy_command(relative, regressed=regressed)
+    refused = isinstance(last, _Refused)
     return IndexGenerationStale(
         _describe(last, index, command),
         regressed=regressed,
         path=index if path is None else path,
-        digest=digest,
-        command=command,
+        digest=None if refused else digest,
+        command=None if refused else command,
     )
 
 
@@ -1557,6 +1580,9 @@ class _Fence[V](_Observer):
     def _pass(self, *, looked_again: bool = False) -> Observation[_Look[V]]:
         accepting = self.on_foreign is not None
         seen = self.observe(check_sidecars=not accepting, clock=self.clock)
+        if isinstance(seen, _Refused):
+            self.since = None
+            return Observation(seen, False)
         # A generation whose file another writer took is this writer's own, so nothing
         # is built again: it waits, and repairs, as the next writer would.
         taken = self.linked
@@ -1624,9 +1650,8 @@ class _Fence[V](_Observer):
         This look may be the last of the wait, and another writer may have published
         the index since *seen*: a refusal that reports *seen* would then be false. A
         second stale view in one look reports its state as it is, because a host may
-        go on listing a file that is gone. The second look follows at once, within
-        the time for which a host may refuse the open of a replaced file and read it
-        as absent, so it never accepts an empty index.
+        go on listing a file that is gone. The second look follows at once, over the
+        view that just proved out of date, so it never accepts an empty index.
         """
         if looked_again:
             return Observation(seen, False)
@@ -1710,7 +1735,7 @@ class _Fence[V](_Observer):
         self.view.refresh_directory(self.index.parent)
         again = self.observe(check_sidecars=False, clock=self.clock)
         return (
-            not isinstance(again, _Observed)
+            not isinstance(again, (_Observed, _Refused))
             and again.latest == seen.latest
             and again.digest == seen.digest
         )
@@ -2560,6 +2585,9 @@ class _Reader(_Observer):
 
     def look(self) -> Observation[_Reading]:
         seen = self.observe(check_sidecars=False, clock=self.clock)
+        if isinstance(seen, _Refused):
+            self.digest = None
+            return Observation(seen, False)
         self.digest = seen.digest
         if isinstance(seen, _Behind):
             return Observation(seen, False)
@@ -2858,21 +2886,50 @@ def named_rows_files(
     return frozenset(history.applied) if history.complete else None
 
 
-def index_is_foreign(view: SharedView, base_dir: Path, index: Path) -> bool:
+def index_is_foreign(
+    view: SharedView,
+    base_dir: Path,
+    index: Path,
+    *,
+    clock: Callable[[], float] = boot_seconds,
+    sleep: Callable[[float], None] = time.sleep,
+) -> bool:
     """Whether *index* holds bytes that no generation record vouches for.
 
-    One look, with no wait: the file matches no record, the latest record reads,
-    and the file is not the base or an older result that a repair puts right.
-    A file that is absent or empty counts when the record's digest is not the
-    empty one. Writes nothing.
+    The first look that opens the file decides: the file matches no record, the
+    latest record reads, and the file is not the base or an older result that a
+    repair puts right. A file that is absent or empty counts when the record's
+    digest is not the empty one. An index whose open is refused is looked at again
+    within the visibility limit. Writes nothing.
+
+    Args:
+        view: The file operations of this host's view of the mount.
+        base_dir: The dataset root.
+        index: The index file, under *base_dir*.
+        clock: The boot clock, in seconds.
+        sleep: The pause between looks, in seconds.
 
     Raises:
+        IndexGenerationStale: The open was refused until the visibility limit.
         ValueError: *index* is outside *base_dir*.
     """
     observer = _Observer(view, base_dir, index)
-    view.refresh_directory(observer.directory)
-    view.refresh_directory(index.parent)
-    seen = observer.observe(check_sidecars=False, clock=boot_seconds)
+
+    def look() -> Observation[_Observed | _Behind | _Damaged | _Refused]:
+        seen = observer.observe(check_sidecars=False, clock=clock)
+        return Observation(seen, not isinstance(seen, _Refused))
+
+    seen = wait_until(
+        look,
+        what=f"an open of {index}",
+        progress=None,
+        directories=(observer.directory, index.parent),
+        view=view,
+        clock=clock,
+        sleep=sleep,
+    ).value
+    if isinstance(seen, _Refused):
+        raise _stale(seen, index, observer.relative)
     return isinstance(seen, _Behind) and seen.readable and seen.latest >= 0
 
 

@@ -574,11 +574,11 @@ def test_an_accepting_commit_does_not_take_an_empty_index_on_its_second_look(
     view = ListsAGoneFile(index.with_name(".index-gone.tmp"), times=1)
     clock = SteppedClock()
 
-    def refuse_until_the_clock_moves(operation: str, path: Path) -> None:
+    def miss_until_the_clock_moves(operation: str, path: Path) -> None:
         if operation == "read_bytes" and path == index and clock.now == 0:
-            raise OSError(errno.EINVAL, "Invalid argument", str(path))
+            raise FileNotFoundError(errno.ENOENT, "No such file", str(path))
 
-    view.hook = refuse_until_the_clock_moves
+    view.hook = miss_until_the_clock_moves
 
     _, accepted = _accept(view, tmp_path, index, clock)
 

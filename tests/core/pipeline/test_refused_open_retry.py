@@ -17,24 +17,35 @@ import pandas as pd
 import pytest
 
 from mosaic.core.pipeline.generations import (
+    NO_SIDECAR_RULES,
+    GenerationBuild,
     IndexGenerationStale,
+    commit_generation,
     generation_directory,
+    index_is_foreign,
     verified_index_read,
 )
 from mosaic.core.pipeline.index_commit import IndexBuild, write_index_file
 from mosaic.core.pipeline.visibility import (
     VISIBILITY_LIMIT_VARIABLE,
     OsView,
+    SharedView,
     visibility_limit,
 )
 from tests.helpers import (
     INDEX_NAME,
+    WRITER,
     Appending,
+    RecordingView,
     SimulatedShare,
     SteppedClock,
     commit_over,
     index_text,
+    key_append,
     records_of,
+    rows_build,
+    wall_clock_of,
+    write_rows_file,
 )
 
 
@@ -206,3 +217,204 @@ def test_a_verified_read_reads_a_sidecar_again_after_a_refused_open(
 
     assert frame["key"].tolist() == ["s", "a"]
     assert clock.sleeps == [1.0]
+
+
+def _accept(
+    view: SharedView, root: Path, index: Path, clock: SteppedClock
+) -> list[list[str]]:
+    """Commit ``c`` as a commit that accepts a foreign file.
+
+    Returns the keys of each foreign file that the commit was handed.
+    """
+    accepted: list[list[str]] = []
+
+    def on_foreign(base: pd.DataFrame, _finishes: object) -> GenerationBuild[int]:
+        accepted.append(base["key"].tolist() if len(base) else [])
+        return Appending("c")(base)
+
+    _ = commit_generation(
+        view,
+        root,
+        index,
+        Appending("c"),
+        WRITER,
+        clock=clock,
+        sleep=clock.sleep,
+        rules=NO_SIDECAR_RULES,
+        wall_clock=wall_clock_of(clock),
+        on_foreign=on_foreign,
+    )
+    return accepted
+
+
+def _tracked_over_a_file(root: Path, index: Path) -> None:
+    """An index whose row ``x`` is from before tracking, so that no record holds it."""
+    index.parent.mkdir(parents=True, exist_ok=True)
+    _ = index.write_bytes(index_text("x"))
+    _tracked(root, index, "s")
+
+
+def test_an_accepting_commit_does_not_take_a_refused_index_for_an_empty_one(
+    tmp_path: Path, index: Path
+) -> None:
+    _tracked_over_a_file(tmp_path, index)
+    host = SimulatedShare(tmp_path).host("writer")
+    host.faults.read_outcomes[index] = ["einval"] * 2
+    clock = SteppedClock()
+
+    accepted = _accept(host, tmp_path, index, clock)
+
+    assert accepted == []
+    assert index.read_bytes() == index_text("x", "s", "c")
+
+
+def test_an_accepting_commit_takes_a_foreign_index_whole_after_a_refused_open(
+    tmp_path: Path, index: Path
+) -> None:
+    _tracked_over_a_file(tmp_path, index)
+    _ = index.write_bytes(index_text("x", "hand"))
+    host = SimulatedShare(tmp_path).host("writer")
+    host.faults.read_outcomes[index] = ["einval"] * 2
+    clock = SteppedClock()
+
+    accepted = _accept(host, tmp_path, index, clock)
+
+    assert accepted == [["x", "hand"]]
+    assert index.read_bytes() == index_text("x", "hand", "c")
+
+
+def test_the_first_commit_of_an_untracked_index_waits_after_a_refused_open(
+    tmp_path: Path, index: Path
+) -> None:
+    index.parent.mkdir(parents=True, exist_ok=True)
+    _ = index.write_bytes(index_text("x", "y"))
+    host = SimulatedShare(tmp_path).host("writer")
+    host.faults.read_outcomes[index] = ["einval"]
+    clock = SteppedClock()
+
+    _ = commit_over(host, tmp_path, index, Appending("a"), clock)
+
+    assert index.read_bytes() == index_text("x", "y", "a")
+    assert clock.sleeps == [1.0]
+
+
+def test_a_verified_read_of_an_untracked_index_waits_after_a_refused_open(
+    tmp_path: Path, index: Path
+) -> None:
+    index.parent.mkdir(parents=True, exist_ok=True)
+    _ = index.write_bytes(index_text("x"))
+    host = SimulatedShare(tmp_path).host("reader")
+    host.faults.read_outcomes[index] = ["einval"]
+    clock = SteppedClock()
+
+    frame = verified_index_read(host, tmp_path, index, clock=clock, sleep=clock.sleep)
+
+    assert frame["key"].tolist() == ["x"]
+
+
+@pytest.mark.parametrize("foreign", [False, True])
+def test_a_refused_open_does_not_decide_whether_an_index_is_foreign(
+    tmp_path: Path, index: Path, foreign: bool
+) -> None:
+    _tracked_over_a_file(tmp_path, index)
+    if foreign:
+        _ = index.write_bytes(index_text("x", "hand"))
+    host = SimulatedShare(tmp_path).host("writer")
+    host.faults.read_outcomes[index] = ["einval"] * 2
+    clock = SteppedClock()
+
+    found = index_is_foreign(host, tmp_path, index, clock=clock, sleep=clock.sleep)
+
+    assert found is foreign
+    assert clock.sleeps == [1.0, 2.0]
+
+
+def test_an_index_that_stays_refused_is_not_called_foreign_or_matching(
+    tmp_path: Path, index: Path
+) -> None:
+    _tracked_over_a_file(tmp_path, index)
+    host = SimulatedShare(tmp_path).host("writer")
+    host.faults.read_outcomes[index] = ["einval"] * 100
+    clock = SteppedClock()
+
+    with (
+        visibility_limit(5),
+        pytest.raises(IndexGenerationStale, match="refused to open"),
+    ):
+        _ = index_is_foreign(host, tmp_path, index, clock=clock, sleep=clock.sleep)
+
+
+@pytest.mark.parametrize("damage", ["absent", "empty"])
+def test_an_accepting_commit_takes_an_index_that_is_absent_or_empty_at_once(
+    tmp_path: Path, index: Path, damage: str
+) -> None:
+    _tracked_over_a_file(tmp_path, index)
+    if damage == "absent":
+        index.unlink()
+    else:
+        _ = index.write_bytes(b"")
+    clock = SteppedClock()
+
+    accepted = _accept(OsView(), tmp_path, index, clock)
+
+    assert accepted == [[]]
+    assert index.read_bytes() == index_text("c")
+    assert clock.sleeps == []
+
+
+def test_an_accepting_commit_refused_past_the_limit_writes_nothing_and_names_no_command(
+    tmp_path: Path, index: Path
+) -> None:
+    _tracked_over_a_file(tmp_path, index)
+    host = SimulatedShare(tmp_path).host("writer")
+    host.faults.read_outcomes[index] = ["einval"] * 100
+
+    with (
+        visibility_limit(5),
+        pytest.raises(IndexGenerationStale, match="refused to open") as refused,
+    ):
+        _ = _accept(host, tmp_path, index, SteppedClock())
+
+    assert refused.value.command is None
+    assert refused.value.digest is None
+    assert "--accept-current" not in str(refused.value)
+    assert index.read_bytes() == index_text("x", "s")
+    assert [record["generation"] for record in records_of(tmp_path, index)] == [0, 1]
+
+
+def test_an_accepting_commit_takes_nothing_from_an_open_refused_after_its_repair(
+    tmp_path: Path, index: Path
+) -> None:
+    index.parent.mkdir(parents=True, exist_ok=True)
+    _ = index.write_bytes(index_text("x"))
+    before = index.read_bytes()
+    file = write_rows_file(tmp_path, "1", [key_append(INDEX_NAME, "s")])
+    _ = commit_over(
+        OsView(),
+        tmp_path,
+        index,
+        rows_build(tmp_path, file, 1, 1, INDEX_NAME),
+        SteppedClock(),
+    )
+    published = index.read_bytes()
+    _ = index.write_bytes(before)
+    view = RecordingView(OsView())
+    clock = SteppedClock()
+    repaired_at: list[float] = []
+
+    def refuse_after_the_repair(operation: str, path: Path) -> None:
+        if path != index:
+            return
+        if operation == "rename":
+            repaired_at.append(clock.now)
+        elif operation == "read_bytes" and repaired_at == [clock.now]:
+            raise OSError(errno.EINVAL, "Invalid argument", str(path))
+
+    view.hook = refuse_after_the_repair
+
+    with pytest.raises(IndexGenerationStale, match="refused to open"):
+        _ = _accept(view, tmp_path, index, clock)
+
+    assert len(repaired_at) == 1
+    assert index.read_bytes() == published
+    assert [record["generation"] for record in records_of(tmp_path, index)] == [0, 1]

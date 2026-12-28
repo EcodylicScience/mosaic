@@ -8,6 +8,18 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
+## Unreleased: an index that could not be opened is not taken for an empty one
+
+No run id, recipe hash, op version, feature version, entry name or golden line moves,
+and no file changes its format.
+
+- Fixed: on a CIFS mount that caches, the open of an index that another host has just
+  replaced can fail with `EINVAL` for about a second. `mosaic runs commit
+  --accept-current`, and the first commit to an index with no generation record, could
+  then take the index for an empty one and publish over its rows. Both now wait until
+  the index opens, and refuse at the visibility limit.
+- The refusal after an index stayed unopenable no longer proposes `--accept-current`.
+
 ## Unreleased: label-statistics reads pairs and finds its states
 
 No existing run id, recipe hash, op version, feature version, entry name or golden line

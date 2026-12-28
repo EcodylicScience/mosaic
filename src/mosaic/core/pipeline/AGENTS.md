@@ -119,10 +119,12 @@ are in `graph/AGENTS.md`.
   in the remount only when the mount shows that option
   (`tests/core/pipeline/test_index_lock_caching_mount.py`,
   `test_caching_mount_writers.py`). A CIFS client that caches also fails the open of a
-  replaced file with `EINVAL`, which the fence and the verified readers read as an
-  absent file (`read_visible` and `stat_visible` in `visibility.py`) and retry within
-  the visibility limit. A shared-mode writer of an untracked index reads it without a
-  digest to check against and does not retry it
+  replaced file with `EINVAL`. `read_visible` and `stat_visible` (`visibility.py`) raise
+  that as `OpenRefused`, a `FileNotFoundError`, so the fence and the verified readers
+  retry it within the visibility limit as they do an absent file. Code that decides from
+  an absence catches `OpenRefused` first: the fence takes a refused index for no base, not
+  for an empty one, and `index_is_foreign` looks again. A shared-mode writer of an
+  untracked index reads it without a digest to check against and does not retry it
   (`tests/core/pipeline/test_refused_open_retry.py`).
 - **A record lock belongs to the process.** Closing any descriptor of a lock file drops
   the process's lock, so code never opens a `*.lock` file of an index or of the dataset
