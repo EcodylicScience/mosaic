@@ -11,6 +11,7 @@ through the fence and retries.
 from __future__ import annotations
 
 import errno
+import os
 from pathlib import Path
 
 import pandas as pd
@@ -26,6 +27,7 @@ from mosaic.core.pipeline.generations import (
     verified_index_read,
 )
 from mosaic.core.pipeline.index_commit import IndexBuild, write_index_file
+from mosaic.core.pipeline.index_lock import lock_path_for
 from mosaic.core.pipeline.visibility import (
     VISIBILITY_LIMIT_VARIABLE,
     OsView,
@@ -418,3 +420,47 @@ def test_an_accepting_commit_takes_nothing_from_an_open_refused_after_its_repair
     assert len(repaired_at) == 1
     assert index.read_bytes() == published
     assert [record["generation"] for record in records_of(tmp_path, index)] == [0, 1]
+
+
+def test_an_accepting_commit_takes_no_absence_that_a_refused_second_read_follows(
+    tmp_path: Path, index: Path
+) -> None:
+    _tracked_over_a_file(tmp_path, index)
+    host = SimulatedShare(tmp_path).host("writer")
+    host.faults.read_outcomes[index] = ["enoent", "einval"]
+
+    accepted = _accept(host, tmp_path, index, SteppedClock())
+
+    assert accepted == []
+    assert index.read_bytes() == index_text("x", "s", "c")
+
+
+@pytest.mark.parametrize("refused", ["index", "lock"])
+def test_a_commit_waits_when_its_lock_cannot_open_the_index(
+    tmp_path: Path, index: Path, monkeypatch: pytest.MonkeyPatch, refused: str
+) -> None:
+    _tracked(tmp_path, index, "a")
+    target = index if refused == "index" else lock_path_for(index.resolve())
+    real_open = os.open
+    refusals: list[Path] = []
+
+    def refuse_once(
+        path: str | Path, flags: int, mode: int = 0o777, *, dir_fd: int | None = None
+    ) -> int:
+        if Path(path) == target.resolve() and not refusals:
+            refusals.append(Path(path))
+            raise OSError(errno.EINVAL, "Invalid argument", str(path))
+        return real_open(path, flags, mode, dir_fd=dir_fd)
+
+    monkeypatch.setattr(os, "open", refuse_once)
+    clock = SteppedClock()
+
+    if refused == "index":
+        _ = commit_over(OsView(), tmp_path, index, Appending("b"), clock)
+        assert index.read_bytes() == index_text("a", "b")
+        assert clock.sleeps == [1.0]
+    else:
+        with pytest.raises(OSError, match="Invalid argument"):
+            _ = commit_over(OsView(), tmp_path, index, Appending("b"), clock)
+        assert index.read_bytes() == index_text("a")
+    assert len(refusals) == 1

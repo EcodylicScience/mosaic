@@ -186,7 +186,8 @@ acceptable generation record within the visibility limit: its ``index`` detail n
 the file from the dataset root, ``digest`` the digest of the bytes it held, ``state``
 is ``unmatched`` or ``regressed``, and ``command`` is the
 ``mosaic runs commit --accept-current`` or ``--repair`` command that takes the file
-up. The verb wrote nothing. ``camera_required`` is an entry of several cameras that a
+up. ``digest`` and ``command`` are null for a file that could not be opened. The verb
+wrote nothing. ``camera_required`` is an entry of several cameras that a
 tracker or an ``infer-*`` op reads with no ``camera`` parameter set, and
 ``camera_absent`` an entry that lacks the camera the parameter names, where the run's
 scope names the entry. A step that places coordinates on video refuses an entry of

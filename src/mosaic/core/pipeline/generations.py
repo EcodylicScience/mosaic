@@ -143,6 +143,7 @@ from .visibility import (
     OpenRefused,
     SharedView,
     read_visible,
+    resolved_path,
     stat_visible,
     visibility_limit_seconds,
     wait_until,
@@ -1555,7 +1556,23 @@ class _Fence[V](_Observer):
         return self.seen + self.episodes
 
     def look(self) -> Observation[_Look[V]]:
-        """One pass of steps 1 to 5 under the lock, or the read of a pending link."""
+        """One pass of steps 1 to 5 under the lock, or the read of a pending link.
+
+        Taking the lock opens the index too, and a refusal there is a refused look.
+        """
+        try:
+            return self._locked_look()
+        except OSError as error:
+            if (
+                error.errno != errno.EINVAL
+                or error.filename is None
+                or resolved_path(Path(error.filename)) != resolved_path(self.index)
+            ):
+                raise
+            self.since = None
+            return Observation(_Refused(self.seen), False)
+
+    def _locked_look(self) -> Observation[_Look[V]]:
         absent = not self.index.exists()
         with index_lock(self.index, fenced=True):
             try:
