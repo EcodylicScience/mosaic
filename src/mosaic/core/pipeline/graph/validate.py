@@ -73,11 +73,14 @@ from ..column_contract import (
     NamedColumns,
     PairRead,
     PairRule,
+    ParamIs,
     ParamValues,
     contract_fields,
+    empty_output_condition,
     is_set,
     needs_of,
     param_values,
+    writes_no_rows,
 )
 from ..error_kind import ClassifiedError, ErrorKind
 from ..loading import (
@@ -179,6 +182,7 @@ from mosaic.core.pipeline.types import (
     TEMPLATES_ARTIFACT_NAME,
     ArtifactSpec,
     DefinitionModel,
+    Result,
 )
 from mosaic.core.pipeline.types.feature import (
     BoundsTemplateRows,
@@ -374,6 +378,11 @@ class _Walk:
     broken: set[str] = field(default_factory=set)
     columns: dict[str, ColumnSet] = field(default_factory=dict)
     """The output columns of each feature step that checked out."""
+    unwritten: dict[str, ParamIs | None] = field(
+        default_factory=dict[str, ParamIs | None]
+    )
+    """The steps that checked out and write no rows, by step id: the condition on
+    the params that holds, ``None`` for an empty declared output."""
     values: dict[str, ParamValues] = field(default_factory=dict)
     """The built params of each such step, every field its contract reads."""
     pair_reads: dict[str, PairRead] = field(default_factory=dict[str, PairRead])
@@ -844,6 +853,8 @@ def _check_step(step: Step, recipe: Recipe, walk: _Walk) -> list[Problem]:
             problems.extend(_series_overlap_problems(step, feature))
             problems.extend(_template_rows_problems(step, feature, built, walk))
 
+    _record_unwritten_rows(step, declared, feature, built, walk)
+    problems.extend(_unwritten_reference_problems(step, built, walk))
     walk.record(
         step,
         declared,
@@ -855,6 +866,95 @@ def _check_step(step: Step, recipe: Recipe, walk: _Walk) -> list[Problem]:
         if most is not None:
             walk.template_rows[step.id] = most
     return problems
+
+
+def _record_unwritten_rows(
+    step: Step,
+    declared: Declaration,
+    feature: Feature | None,
+    built: Params,
+    walk: _Walk,
+) -> None:
+    """Record *step* when it writes no rows, and give it no output column.
+
+    The condition of ``empty_output_when`` is read off the registered class. A
+    definition is planned from its record, which does not hold the attribute, and
+    so as if it had not set it.
+    """
+    if declared.provides is not None and declared.provides.is_empty:
+        walk.unwritten[step.id] = None
+        return
+    if feature is None or is_definition_slug(walk.runs[step.id]):
+        return
+    condition = empty_output_condition(type(feature))
+    if condition is None:
+        return
+    if writes_no_rows(type(feature), param_values(built, (condition.field,))):
+        walk.unwritten[step.id] = condition
+        walk.columns[step.id] = ColumnSet()
+
+
+def _unwritten_reference_problems(
+    step: Step, built: Params, walk: _Walk
+) -> list[Problem]:
+    """A problem at each params field that reads the rows of a step that writes none.
+
+    A ``Result`` is read per entry. An ``ArtifactSpec`` and a ``DefinitionModel``
+    read a file of the run, which such a step still writes.
+    """
+    found: list[Problem] = []
+    for field_name, reference in params_step_refs(step.params).items():
+        if reference.step not in walk.unwritten:
+            continue
+        value: object = getattr(built, field_name, None)
+        if not isinstance(value, Result) or isinstance(
+            value, ArtifactSpec | DefinitionModel
+        ):
+            continue
+        condition = walk.unwritten[reference.step]
+        producer = walk.runs[reference.step]
+        if condition is None:
+            message = (
+                f"{reference.step!r} runs {producer}, which writes only its sample "
+                f"and an empty table for each entry, so {field_name!r} has no rows "
+                "to read. Name a step that writes rows"
+            )
+        else:
+            message = (
+                f"{_unwritten_under(reference.step, producer, condition)}, so "
+                f"{field_name!r} has no rows to read. "
+                f"{_unwritten_remedy(reference.step, producer, condition)}"
+            )
+        found.append(Problem(step.id, f"params.{field_name}", message))
+    return found
+
+
+def _unwritten_under(step_id: str, producer: str, condition: ParamIs) -> str:
+    """Why the step *step_id* writes no rows under its params."""
+    value = (
+        "false" if condition.negated and condition.equals is None else "as it is set"
+    )
+    return (
+        f"{step_id!r} runs {producer} with {condition.field} {value}, which writes "
+        "an empty table for each entry"
+    )
+
+
+def _unwritten_remedy(step_id: str, producer: str, condition: ParamIs) -> str:
+    """What to change so that a reader of the step *step_id* has rows.
+
+    A fitted ``global-tsne`` can also be mapped by a second step, which takes
+    ``perplexity`` and ``mapping`` from its own params. The unmapped step's run
+    id holds no ``mapping``, so there is none to repeat.
+    """
+    if producer != "global-tsne":
+        return f"Change {condition.field} of {step_id!r} so that it writes rows"
+    return (
+        f"Set {condition.field} to true on {step_id!r}, or add a {producer} step "
+        f"with model {json.dumps({'step': step_id})}, the perplexity of {step_id!r} "
+        "and the mapping settings meant for the new step, and read that step. A run "
+        "given a model takes neither perplexity nor mapping from the fit"
+    )
 
 
 def _template_rows_problems(
@@ -1239,26 +1339,32 @@ def pair_rules(
 
 
 def _empty_input_problems(step: Step, recipe: Recipe, walk: _Walk) -> list[Problem]:
-    """A problem at *step*'s inputs for each input step with an empty declared output.
+    """A problem at *step*'s inputs for each input step that writes no rows.
 
-    Such a step writes only a sample (``Provides.is_empty``), and its table for
-    each entry is empty. Each problem names the inputs of that step to read
-    instead. It is raised even when another input meets *step*'s requirements.
+    A step with an empty declared output (``Provides.is_empty``) writes only a
+    sample, and its problem names the inputs of that step to read instead. A step
+    whose ``empty_output_when`` holds names the params to change. Either way its
+    table for each entry is empty, and the problem is raised even when another
+    input meets *step*'s requirements.
     """
     problems: list[Problem] = []
     for item in _inputs_of(step):
-        if isinstance(item, str):
+        if isinstance(item, str) or item.step not in walk.unwritten:
             continue
-        declared = walk.declaration_behind(item.step)
-        if declared is None or declared.provides is None:
-            continue
-        if not declared.provides.is_empty:
+        producer = walk.runs[item.step]
+        condition = walk.unwritten[item.step]
+        if condition is not None:
+            message = (
+                f"{_unwritten_under(item.step, producer, condition)}. "
+                f"{_unwritten_remedy(item.step, producer, condition)}"
+            )
+            problems.append(Problem(step.id, "inputs", message))
             continue
         upstream = ", ".join(
             _input_label(each) for each in _inputs_of(recipe.step(item.step))
         )
         message = (
-            f"{item.step!r} runs {declared.produces.name}, which writes only its "
+            f"{item.step!r} runs {producer}, which writes only its "
             "sample and an empty table for each entry. Read its inputs "
             f"({upstream or 'none'}) here, and its sample through a params field"
         )

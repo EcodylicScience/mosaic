@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import importlib
+import json
 import multiprocessing as mp
 import sys
 import tempfile
@@ -35,6 +36,8 @@ from mosaic.runlog import (
 from mosaic.version import installed_version
 from mosaic.core.filter_bounds import TimeWindow, check_one_filter_per_boundary
 from mosaic.core.helpers import UNLABELED, make_entry_key
+from mosaic.core.json_object import JSON_OBJECT
+from mosaic.core.json_value import JsonValue
 from mosaic.core.params import Params
 from mosaic.core.scope import Scope, camera_scope_refusal, empty_selector_refusal
 from mosaic.core.stored_paths import stored_form
@@ -60,7 +63,13 @@ from .atomic_temps import sweep_atomic_temps
 from .storage_names import derive_storage_name, feature_slug_of
 from .cache_disposition import cached_entry_disposition
 from .composition import blank_tracks_parts
-from .column_contract import check_input_columns, declared_provides
+from .column_contract import (
+    ParamIs,
+    check_input_columns,
+    declared_provides,
+    empty_output_condition,
+    writes_no_rows,
+)
 from .converted_table import SourceReadFailed
 from .definitions.fit_run import refuse_unpinned_model, refuse_unusable_fit_run
 from .definitions.loader import applied_definition, definition_ref_of
@@ -203,7 +212,7 @@ from .labels_source import (
     resolve_labels_source,
     resolve_run_labels,
 )
-from .resolve import resolution_payload, resolve_references
+from .resolve import is_reference, resolution_payload, resolve_references
 from .rows_file import FeatureParams
 from .run_tables import RunTablesMissing, check_run_tables, remove_run_tables
 from .sequence_index import SourceRoot, encode_entry_composition
@@ -1387,46 +1396,143 @@ class AllEntriesFailed(RuntimeError):
 
 
 class InputWritesNoColumns(ClassifiedError, ValueError):
-    """An input of the run names a feature with an empty declared output.
+    """The run reads per entry a run whose tables are empty.
 
-    Such a feature writes only a sample (``Provides.is_empty``), and its table
-    for each entry is empty. The loader drops each empty table, and the run is
-    refused before it fits.
+    Such a run writes only a sample (``Provides.is_empty``), or its feature's
+    ``empty_output_when`` holds for the params it recorded. The loader drops each
+    empty table, and the run is refused before it fits.
 
     Attributes:
         feature: The name of the feature that was to run.
-        storage: The storage name of the input.
-        producer: The slug of the feature behind the input.
+        storage: The storage name of the run that is read.
+        producer: The slug of the feature behind it.
+        field: The params field that names the run, ``None`` for an input.
+        condition: The condition that the recorded params meet, ``None`` for an
+            empty declared output.
+        run_id: The run that is read.
     """
 
     error_kind: ClassVar[ErrorKind] = "invalid"
 
-    def __init__(self, feature: str, storage: str, producer: str) -> None:
+    def __init__(
+        self,
+        feature: str,
+        storage: str,
+        producer: str,
+        *,
+        field: str | None = None,
+        condition: ParamIs | None = None,
+        run_id: str | None = None,
+    ) -> None:
         self.feature: str = feature
         self.storage: str = storage
         self.producer: str = producer
-        message = (
-            f"{feature} cannot read {storage!r} through its inputs. {producer} "
-            "writes only its sample and an empty table for each entry. Read the "
-            f"inputs of that {producer} run, and its sample through a params field"
-        )
-        super().__init__(message)
+        self.field: str | None = field
+        self.condition: ParamIs | None = condition
+        self.run_id: str | None = run_id
+        where = "its inputs" if field is None else field
+        lead = f"{feature} cannot read {storage!r} through {where}. "
+        if condition is not None:
+            reason = _unwritten_run_reason(storage, producer, condition, run_id)
+        elif field is None:
+            reason = (
+                f"{producer} writes only its sample and an empty table for each "
+                f"entry. Read the inputs of that {producer} run, and its sample "
+                "through a params field"
+            )
+        else:
+            reason = (
+                f"{producer} writes only its sample and an empty table for each "
+                "entry. Name a run that writes rows"
+            )
+        super().__init__(lead + reason)
 
 
-def _refuse_inputs_without_columns(ds: Dataset, feature: Feature) -> None:
-    """Refuse a run of *feature* when an input names a feature with an empty output.
+def _unwritten_run_reason(
+    storage: str, producer: str, condition: ParamIs, run_id: str | None
+) -> str:
+    """Why the run *run_id* holds no rows, and what to run instead.
+
+    A fitted ``global-tsne`` can also be mapped by a second run, which takes
+    ``perplexity`` and ``mapping`` from its own params. The unmapped run's id
+    holds no ``mapping``, so there is none to repeat.
+    """
+    value = (
+        "false" if condition.negated and condition.equals is None else "as it was set"
+    )
+    reason = (
+        f"Run {run_id} of {producer} was made with {condition.field} {value}, so "
+        "its table for each entry is empty. "
+    )
+    if producer != "global-tsne":
+        return f"{reason}Change {condition.field} and read the new run"
+    model = json.dumps({"feature": storage, "run_id": run_id})
+    return (
+        f"{reason}Run {producer} with {condition.field} true, or with model {model}, "
+        f"the perplexity of run {run_id} and the mapping settings meant for the new "
+        "run, and read the new run. A run given a model takes neither perplexity nor "
+        "mapping from the fit"
+    )
+
+
+def _refuse_reads_of_empty_tables(ds: Dataset, feature: Feature) -> None:
+    """Refuse a run of *feature* that reads per entry a run without rows.
+
+    Each input is read per entry, and so is each params field that holds a
+    ``Result``. An ``ArtifactSpec`` and a ``DefinitionModel`` read a file of the
+    run root instead.
 
     Raises:
-        InputWritesNoColumns: An input's producer declares ``Provides.is_empty``.
+        InputWritesNoColumns: Such a run writes no rows.
+    """
+    for result in feature.inputs.feature_inputs:
+        _refuse_empty_tables(ds, feature.name, result, None)
+    params = feature.params
+    for field_name in type(params).model_fields:
+        value: object = getattr(params, field_name)
+        if not is_reference(value) or not value.feature:
+            continue
+        if isinstance(value, ArtifactSpec | DefinitionModel):
+            continue
+        _refuse_empty_tables(ds, feature.name, value, field_name)
+
+
+def _refuse_empty_tables(
+    ds: Dataset, reader: str, result: Result[str], field_name: str | None
+) -> None:
+    """Refuse *reader* when the run that *result* names wrote no rows.
+
+    The condition of the producer's ``empty_output_when`` is read off the params
+    that the run recorded. A run without readable params is accepted.
+
+    Raises:
+        InputWritesNoColumns: The producer declares ``Provides.is_empty``, or its
+            condition holds for the recorded params.
     """
     from .graph.resolve import feature_class_for_slug
 
-    for result in feature.inputs.feature_inputs:
-        producer = feature_slug_of(result.feature)
-        cls = feature_class_for_slug(producer_version(ds, result, producer))
-        provides = None if cls is None else declared_provides(cls)
-        if provides is not None and provides.is_empty:
-            raise InputWritesNoColumns(feature.name, result.feature, producer)
+    producer = feature_slug_of(result.feature)
+    cls = feature_class_for_slug(producer_version(ds, result, producer))
+    if cls is None:
+        return
+    condition = empty_output_condition(cls)
+    values: dict[str, JsonValue] = {}
+    if condition is not None and result.run_id is not None:
+        recorded = read_linked_run_params(ds, result.feature, result.run_id).params
+        if recorded is not None:
+            values = JSON_OBJECT.validate_python(recorded.params)
+    if not writes_no_rows(cls, values):
+        return
+    provides = declared_provides(cls)
+    static = provides is not None and provides.is_empty
+    raise InputWritesNoColumns(
+        reader,
+        result.feature,
+        producer,
+        field=field_name,
+        condition=None if static else condition,
+        run_id=result.run_id,
+    )
 
 
 def producer_version(ds: Dataset, result: Result[str], producer: str) -> str:
@@ -3852,7 +3958,7 @@ def _run_feature_impl(
     # Rows record them with the run's own digest, and a cached row that
     # recorded others is recomputed.
     fit_states_now = _current_fit_states(ds, feature)
-    _refuse_inputs_without_columns(ds, feature)
+    _refuse_reads_of_empty_tables(ds, feature)
 
     manifest, resolved = input_manifest(
         ds, feature, selector, tracks_run_id=tracks_run_id, join=join

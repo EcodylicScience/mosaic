@@ -163,7 +163,7 @@ def resolve_references(
     params = feature.params
     for field_name in type(params).model_fields:
         value: object = getattr(params, field_name)
-        if _is_reference(value):
+        if is_reference(value):
             record = _pin(ds, value, f"params.{field_name}")
             if record is not None:
                 resolutions.append(record)
@@ -190,7 +190,7 @@ def resolution_payload(
     ]
 
 
-def _is_reference(value: object) -> TypeGuard[Result[str]]:
+def is_reference(value: object) -> TypeGuard[Result[str]]:
     """Is *value* a run reference?
 
     ``isinstance`` alone leaves the type argument unknown, because a bare

@@ -680,6 +680,34 @@ class TestUnmappedRun:
         assert off.identity_dump()["map_rows"] is False
         assert run_id_digest(off) != run_id_digest(unset)
 
+    def test_mapping_settings_name_a_mapped_run_alone(self) -> None:
+        """A run that maps nothing reads no mapping setting, and its fit reads
+        ``perplexity``."""
+
+        def params(**extra: object) -> GlobalTSNE.Params:
+            written = {"templates": _TEMPLATES_REF, **extra}
+            return _make_feature(params=written).params
+
+        other: dict[str, object] = {"iters": 20}
+        unmapped = params(map_rows=False)
+
+        assert "mapping" not in unmapped.identity_dump()
+        assert run_id_digest(params(map_rows=False, mapping=other)) == run_id_digest(
+            unmapped
+        )
+        assert run_id_digest(params(mapping=other)) != run_id_digest(params())
+        assert run_id_digest(params(map_rows=False, perplexity=5)) != run_id_digest(
+            unmapped
+        )
+
+    def test_an_unmapped_run_records_its_mapping_settings(self, tmp_path: Path) -> None:
+        ds, speeds, templates = _prepared_dataset(tmp_path / "ds")
+        unmapped = self._run(ds, speeds, self._fit_params(templates, map_rows=False))
+
+        recorded = json.loads((self._root(ds, unmapped) / "params.json").read_text())
+
+        assert recorded["_params"]["mapping"]["iters"] == 20
+
 
 class TestWritesNoRows:
     """The one answer to whether a feature writes rows under its params."""

@@ -13,6 +13,7 @@ import datetime
 import json
 import os
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import ClassVar, Final
 
@@ -20,7 +21,9 @@ import pandas as pd
 import pytest
 from typer.testing import CliRunner, Result
 
+from mosaic.behavior.feature_library.extract_templates import ExtractTemplates
 from mosaic.behavior.feature_library.global_kmeans import GlobalKMeansClustering
+from mosaic.behavior.feature_library.label_statistics import LabelStatistics
 from mosaic.behavior.feature_library.speed_angvel import SpeedAngvel
 from mosaic.cli import app
 from mosaic.core.dataset import Dataset
@@ -312,6 +315,191 @@ def test_run_feature_refuses_a_template_run_as_an_input(tracked: Dataset) -> Non
         _ = run_feature(tracked, kmeans)
 
     assert not list(Path(tracked.get_root("features")).glob("global-kmeans*"))
+
+
+def _mapping_chain(*, map_rows: bool) -> Recipe:
+    """Templates of the tracks, and a ``global-tsne`` step over both.
+
+    A ``derive-columns`` step passes the tracks' columns on to them, because
+    they read no tracks themselves.
+    """
+    derived: Document = {
+        "id": "derived",
+        "type": "feature",
+        "feature": "derive-columns",
+        "inputs": ["tracks"],
+        "params": {"columns": [{"name": "doubled", "expr": "X * 2"}]},
+    }
+    templates: Document = {
+        "id": "templates",
+        "type": "feature",
+        "feature": "extract-templates",
+        "inputs": [{"step": "derived"}],
+        "params": {"n_templates": 40},
+    }
+    tsne: Document = {
+        "id": "tsne",
+        "type": "feature",
+        "feature": "global-tsne",
+        "inputs": [{"step": "derived"}],
+        "params": {
+            "templates": {"step": "templates"},
+            "perplexity": 5,
+            "map_rows": map_rows,
+        },
+    }
+    return Recipe.model_validate(
+        {"schema_version": 1, "name": "maps", "steps": [derived, templates, tsne]}
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class _Mapped:
+    """The runs of one ``_mapping_chain``."""
+
+    derived: FeatureResult[str]
+    templates: FeatureResult[str]
+    tsne: FeatureResult[str]
+    tsne_root: Path
+
+
+def _run_mapping_chain(dataset: Dataset, *, map_rows: bool) -> _Mapped:
+    done = run_pipeline(dataset, _mapping_chain(map_rows=map_rows))
+    results: list[FeatureResult[str]] = []
+    roots: list[Path] = []
+    for outcome in done.outcomes:
+        assert outcome.run_id is not None
+        (root,) = Path(dataset.get_root("features")).glob(f"*/{outcome.run_id}")
+        roots.append(root)
+        results.append(FeatureResult(feature=root.parent.name, run_id=outcome.run_id))
+    derived, templates, tsne = results
+    return _Mapped(derived, templates, tsne, roots[2])
+
+
+def _clusters(mapped: _Mapped, **params: object) -> GlobalKMeansClustering:
+    return GlobalKMeansClustering(
+        inputs=GlobalKMeansClustering.Inputs((mapped.derived,)),
+        params={
+            "templates": mapped.templates.model_dump(),
+            "k": 1,
+            "n_init": 1,
+            **params,
+        },
+    )
+
+
+def test_run_feature_refuses_an_unmapped_run_as_an_input(tracked: Dataset) -> None:
+    """Refused before the run root is written, and a mapped run is accepted.
+
+    Both runs of ``global-tsne`` share one storage name.
+    """
+    unmapped = _run_mapping_chain(tracked, map_rows=False)
+    mapped = _run_mapping_chain(tracked, map_rows=True)
+    assert unmapped.tsne.feature == mapped.tsne.feature
+    reader = ExtractTemplates(
+        inputs=ExtractTemplates.Inputs((unmapped.tsne,)),
+        params={"n_templates": 4},
+    )
+    features = Path(tracked.get_root("features"))
+    before = sorted(features.glob("extract-templates*/*"))
+
+    with pytest.raises(InputWritesNoColumns, match="map_rows false") as refused:
+        _ = run_feature(tracked, reader)
+
+    assert unmapped.tsne.run_id is not None
+    assert (
+        f"the perplexity of run {unmapped.tsne.run_id} and the mapping settings "
+        "meant for the new run"
+    ) in str(refused.value)
+    assert "takes neither perplexity nor mapping from the fit" in str(refused.value)
+    assert sorted(features.glob("extract-templates*/*")) == before
+    accepted = ExtractTemplates(
+        inputs=ExtractTemplates.Inputs((mapped.tsne,)),
+        params={"n_templates": 4},
+    )
+    assert run_feature(tracked, accepted).run_id is not None
+
+
+@pytest.mark.parametrize("source", ["tsne", "templates"])
+def test_run_feature_refuses_a_params_reference_to_unwritten_rows(
+    tracked: Dataset, source: str
+) -> None:
+    unmapped = _run_mapping_chain(tracked, map_rows=False)
+    named = unmapped.tsne if source == "tsne" else unmapped.templates
+    clusters = _clusters(unmapped, pair_filter=named.model_dump())
+
+    with pytest.raises(InputWritesNoColumns, match="through pair_filter"):
+        _ = run_feature(tracked, clusters)
+
+    assert not list(Path(tracked.get_root("features")).glob("global-kmeans*"))
+
+
+def test_run_feature_refuses_a_column_of_an_unmapped_run(tracked: Dataset) -> None:
+    """A labels field that holds a ``ResultColumn`` reads that run per entry."""
+    unmapped = _run_mapping_chain(tracked, map_rows=False)
+    statistics = LabelStatistics(
+        inputs=LabelStatistics.Inputs((unmapped.derived,)),
+        params={
+            "labels": {**unmapped.tsne.model_dump(), "column": "tsne_x"},
+            "states": [0, 1],
+        },
+    )
+
+    with pytest.raises(InputWritesNoColumns, match="through labels"):
+        _ = run_feature(tracked, statistics)
+
+
+def test_run_feature_accepts_a_run_without_params(tracked: Dataset) -> None:
+    unmapped = _run_mapping_chain(tracked, map_rows=False)
+    (unmapped.tsne_root / "params.json").unlink()
+    clusters = _clusters(unmapped, pair_filter=unmapped.tsne.model_dump())
+
+    assert run_feature(tracked, clusters).run_id is not None
+
+
+def test_a_later_recipe_maps_an_unmapped_fit_through_model(tracked: Dataset) -> None:
+    """The clustering runs beside the unmapped fit, and a step added later maps it.
+
+    The added step names the fit through ``model`` and repeats its perplexity,
+    so the fit is not run again.
+    """
+    fit_recipe = _mapping_chain(map_rows=False).model_dump(mode="json")
+    steps = fit_recipe["steps"]
+    perplexity = steps[-1]["params"]["perplexity"]
+    steps.append(
+        {
+            "id": "clusters",
+            "type": "feature",
+            "feature": "global-kmeans",
+            "inputs": [{"step": "derived"}],
+            "params": {"templates": {"step": "templates"}, "k": 2, "n_init": 1},
+        }
+    )
+    first = run_pipeline(tracked, Recipe.model_validate(fit_recipe))
+    steps.append(
+        {
+            "id": "mapped",
+            "type": "feature",
+            "feature": "global-tsne",
+            "inputs": [{"step": "derived"}],
+            "params": {"model": {"step": "tsne"}, "perplexity": perplexity},
+        }
+    )
+
+    second = run_pipeline(tracked, Recipe.model_validate(fit_recipe))
+
+    assert [outcome.state for outcome in first.outcomes] == ["ran"] * 4
+    assert [outcome.state for outcome in second.outcomes] == ["cached"] * 4 + ["ran"]
+    fit_run, mapped_run = second.outcomes[2].run_id, second.outcomes[4].run_id
+    assert fit_run is not None
+    assert mapped_run is not None
+    for sequence in ("seq_a", "seq_b"):
+        assert _table(tracked, fit_run, f"{sequence}.parquet").empty
+        coords = _table(tracked, mapped_run, f"{sequence}.parquet")
+        assert len(coords) > 0
+        assert coords[["tsne_x", "tsne_y"]].notna().all().all()
+    recorded = json.loads(_recorded_params(tracked, mapped_run))
+    assert recorded["_params"]["perplexity"] == perplexity
 
 
 NAMED_MEASUREMENTS: Document = {

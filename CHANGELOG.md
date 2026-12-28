@@ -32,6 +32,17 @@ No op version, entry name or other golden line moves.
   `mosaic reconcile` reports a run of 0.6 as one whose recorded recipe does not
   reproduce its id, and the runs that read it as needing a recompute. It moves and
   deletes nothing.
+- Added: `global-tsne` takes `map_rows`, true by default. False fits and saves the
+  embedding and the template coordinates and writes an empty table for each entry. A
+  later step maps the rows by naming that run as `model`, with its own `perplexity` and
+  `mapping`. `map_rows` enters the run id only when false, and `mapping` then leaves it,
+  because such a run reads no mapping setting.
+- Changed: a recipe or a `run_feature` call that reads the rows of an unmapped run, or
+  that gives `map_rows` false with a `model`, is refused. A params field that reads the
+  table of each entry, such as `pair_filter` or a column named as `labels`, is now also
+  refused when it names a template step (`extract-templates`,
+  `extract-labeled-templates`). A stored recipe whose `pair_filter` names a template
+  step is refused now. Before, the filter was silently ignored and every row was kept.
 
 ## Unreleased: a refused rename on a network mount no longer deletes a file
 

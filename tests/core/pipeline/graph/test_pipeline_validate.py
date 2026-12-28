@@ -24,6 +24,7 @@ from mosaic.core.pipeline.graph import (
     RecipeInvalid,
     check_recipe,
     reject_unless_valid,
+    resolved_columns,
     validation_report,
 )
 from mosaic.core.pipeline.graph import validate as validate_module
@@ -836,6 +837,129 @@ def test_a_reader_of_the_template_step_s_inputs_validates() -> None:
     }
 
     assert _problems(_labels_recipe(TEMPLATE_STEPS["extract-templates"], kmeans)) == ()
+
+
+def _tsne_step(params: Document, *, step_id: str = "tsne") -> Document:
+    return {
+        "id": step_id,
+        "type": "feature",
+        "feature": "global-tsne",
+        "inputs": [{"step": "speed"}],
+        "params": params,
+    }
+
+
+def _unmapped_recipe(reader: Document, *, map_rows: bool = False) -> Document:
+    """A template step, a ``global-tsne`` step over it, and one reader."""
+    params: Document = {
+        "templates": {"step": "templates"},
+        "perplexity": 5,
+        "map_rows": map_rows,
+    }
+    return _labels_recipe(
+        TEMPLATE_STEPS["extract-templates"], _tsne_step(params), reader
+    )
+
+
+def _reading_tsne(inputs: list[Document]) -> Document:
+    return {
+        "id": "reader",
+        "type": "feature",
+        "feature": "extract-templates",
+        "inputs": inputs,
+        "params": {"n_templates": 4, "columns": ["tsne_x"]},
+    }
+
+
+@pytest.mark.parametrize(
+    "inputs",
+    [[{"step": "tsne"}], [{"step": "tsne"}, {"step": "speed"}]],
+    ids=["alone", "beside-another-input"],
+)
+def test_reading_an_unmapped_step_through_inputs_is_refused(
+    inputs: list[Document],
+) -> None:
+    """One problem names both remedies, and none restates it as a missing column.
+
+    The step's params hold a step reference, which no dataset resolves here, and
+    ``map_rows`` is read as the step writes it.
+    """
+    problems = _problems(_unmapped_recipe(_reading_tsne(inputs)))
+
+    (refused,) = problems
+    assert (refused.step, refused.where) == ("reader", "inputs")
+    assert "'tsne' runs global-tsne with map_rows false" in refused.message
+    assert "Set map_rows to true on 'tsne'" in refused.message
+    assert '{"step": "tsne"}' in refused.message
+    assert (
+        "the perplexity of 'tsne' and the mapping settings meant for the new step"
+    ) in refused.message
+    assert "takes neither perplexity nor mapping from the fit" in refused.message
+
+
+def test_a_reader_of_a_mapped_step_validates() -> None:
+    reader = _reading_tsne([{"step": "tsne"}])
+
+    assert _problems(_unmapped_recipe(reader, map_rows=True)) == ()
+
+
+def test_an_unmapped_step_provides_no_column() -> None:
+    reader = _reading_tsne([{"step": "speed"}])
+    reader["params"] = {"n_templates": 4}
+
+    columns = resolved_columns(Recipe.model_validate(_unmapped_recipe(reader)))
+
+    assert columns["tsne"].guaranteed == frozenset()
+    assert columns["tsne"].possible == frozenset()
+
+
+@pytest.mark.parametrize(
+    ("source", "named"),
+    [
+        ("tsne", "'tsne' runs global-tsne with map_rows false"),
+        ("templates", "'templates' runs extract-templates"),
+    ],
+)
+def test_a_params_field_read_per_entry_is_refused(source: str, named: str) -> None:
+    kmeans: Document = {
+        "id": "kmeans",
+        "type": "feature",
+        "feature": "global-kmeans",
+        "inputs": [{"step": "speed"}],
+        "params": {
+            "templates": {"step": "templates"},
+            "pair_filter": {"step": source},
+            "k": 2,
+        },
+    }
+
+    (refused,) = _problems(_unmapped_recipe(kmeans))
+
+    assert (refused.step, refused.where) == ("kmeans", "params.pair_filter")
+    assert named in refused.message
+
+
+def test_a_params_field_read_per_entry_of_a_mapped_step_validates() -> None:
+    kmeans: Document = {
+        "id": "kmeans",
+        "type": "feature",
+        "feature": "global-kmeans",
+        "inputs": [{"step": "speed"}],
+        "params": {
+            "templates": {"step": "templates"},
+            "pair_filter": {"step": "tsne"},
+            "k": 2,
+        },
+    }
+
+    assert _problems(_unmapped_recipe(kmeans, map_rows=True)) == ()
+
+
+def test_a_model_reference_to_an_unmapped_step_validates() -> None:
+    """``model`` and ``templates`` read a file of the run, not its rows."""
+    mapper = _tsne_step({"model": {"step": "tsne"}, "perplexity": 5}, step_id="map")
+
+    assert _problems(_unmapped_recipe(mapper)) == ()
 
 
 def test_one_step_may_reference_one_labels_step(

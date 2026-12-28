@@ -311,7 +311,8 @@ _KNN_METHOD_DESCRIPTION = (
 _N_JOBS_DESCRIPTION = (
     "How many threads openTSNE uses to optimize the embedding and to map new "
     "points. It sets speed only and is not part of a run's identity. The "
-    "Annoy neighbor search always builds with a fixed thread count."
+    "Annoy neighbor search always builds with a fixed thread count. A run given "
+    "a model maps with the thread count of the fit."
 )
 
 _MAP_ROWS_DESCRIPTION = (
@@ -443,12 +444,18 @@ class GlobalTSNE:
 
         @override
         def identity_dump(self) -> dict[str, object]:
-            """The fields that enter the run id, ``map_rows`` only when it is off.
+            """The hashed params, less the settings a run leaves unused.
+
+            ``map_rows`` enters only when it is off. A run that maps no row reads
+            no ``mapping`` setting, so those are left out of its run id.
 
             Returns:
                 The fields that enter the run id.
             """
-            return self.drop_at_default(super().identity_dump(), ("map_rows",))
+            dumped = self.drop_at_default(super().identity_dump(), ("map_rows",))
+            if not self.map_rows:
+                del dumped["mapping"]
+            return dumped
 
     def __init__(
         self,

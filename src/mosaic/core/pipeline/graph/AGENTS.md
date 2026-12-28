@@ -1180,9 +1180,15 @@ request, and `drivers/<rid>.log` the output of that driver and its steps
   entry (`MissingInputColumns`). Each registered feature declares both
   (`tests/behavior/feature_library/test_column_contract_conformance.py`). An empty
   `Provides()` (`Provides.is_empty`) declares a feature that writes only a sample, and
-  its table for each entry is empty. Validation refuses it as an input
-  (`_empty_input_problems`, `test_pipeline_validate.py`), and so does `run_feature`
-  before the fit (`InputWritesNoColumns`, `test_pipeline_run.py`).
+  its table for each entry is empty. A class that sets `empty_output_when` writes empty
+  tables under the params that meet its condition (`writes_no_rows`), and a definition
+  is planned as if it had not set it, because its record does not hold the attribute.
+  Validation refuses such a step as an input (`_empty_input_problems`), and refuses a
+  params reference to it in a field that holds a `Result`
+  (`_unwritten_reference_problems`, `test_pipeline_validate.py`). `run_feature` applies
+  the same test to the recorded params of each run it reads per entry, before it writes
+  a run root (`InputWritesNoColumns`, `test_pipeline_run.py`). An `ArtifactSpec` and a
+  `DefinitionModel` read a file of the run root, and are accepted.
 - `_tag_key_problems` (`validate.py`) checks a step that reads tags (`ReadsTags`)
   against its merged input: a field whose output column is one that `provides` copies
   (`copied_columns`, the `kept` entries) and outside `TagRead.writes` is a problem where

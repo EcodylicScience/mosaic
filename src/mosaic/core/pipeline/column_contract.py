@@ -91,6 +91,7 @@ __all__ = [
     "contract_fields",
     "declared_names",
     "declared_provides",
+    "empty_output_condition",
     "declared_requires",
     "family_references_outside_provides",
     "is_set",
@@ -1143,14 +1144,28 @@ def writes_no_rows(owner: object, values: ParamValues) -> bool:
     provides = declared_provides(owner)
     if provides is not None and provides.is_empty:
         return True
+    condition = empty_output_condition(owner)
+    return condition is not None and condition_holds(condition, values) is True
+
+
+def empty_output_condition(owner: object) -> ParamIs | None:
+    """The ``empty_output_when`` that *owner* declares, or ``None``.
+
+    Args:
+        owner: The feature class.
+
+    Returns:
+        The condition on the params under which the class writes no rows.
+
+    Raises:
+        TypeError: The attribute is present and is not a :class:`ParamIs`.
+    """
     condition: object = getattr(owner, "empty_output_when", None)
-    if condition is None:
-        return False
-    if not isinstance(condition, ParamIs):
-        name = getattr(owner, "__name__", type(owner).__name__)
-        msg = f"{name}.empty_output_when must be a ParamIs, got {condition!r}"
-        raise TypeError(msg)
-    return condition_holds(condition, values) is True
+    if condition is None or isinstance(condition, ParamIs):
+        return condition
+    name = getattr(owner, "__name__", type(owner).__name__)
+    msg = f"{name}.empty_output_when must be a ParamIs, got {condition!r}"
+    raise TypeError(msg)
 
 
 def needs_of(

@@ -62,6 +62,37 @@ your own data.
 `global-tsne` 0.6 or earlier saved them in a shifted frame, also when a `model` names
 it. Refit before drawing its templates and rows together.
 
+**Fit now, map later.** Set `map_rows` to `false` to fit without mapping the rows. The
+run saves the embedding and the template coordinates, and writes an empty table for each
+entry. A step that reads those rows is refused: through `inputs`, or through a params
+field that reads the table of each entry, such as `pair_filter` or a column named as
+`labels`. The model and the template coordinates stay readable.
+
+To map later, add a `global-tsne` step that names the fit as its `model`. The fit does
+not run again:
+
+```json
+{"id": "tsne-fit", "type": "feature", "feature": "global-tsne",
+ "inputs": [{"step": "scaler"}],
+ "params": {"templates": {"step": "scaled-templates"},
+            "perplexity": 30, "map_rows": false}},
+{"id": "tsne", "type": "feature", "feature": "global-tsne",
+ "inputs": [{"step": "scaler"}],
+ "params": {"model": {"step": "tsne-fit"},
+            "perplexity": 30, "mapping": {"iters": 200}}}
+```
+
+From Python, `GlobalTSNE.ModelArtifact().from_result(result)` turns the fit's result
+into `model`.
+
+**Repeat `perplexity`, and set `mapping`.** A run given a `model` takes neither from the
+fit. Give it the fit's `perplexity` and the `mapping` settings meant for it. An omitted
+`perplexity` is 50, whatever the fit used, and a value other than the fit's moves the
+points. The neighbor index, `knn_method` and the thread count come from the fit. An
+unmapped fit reads no `mapping` setting and its run id holds none, so there is none to
+copy from it. After a fit that mapped its rows, repeat its `mapping` as well to get the
+same coordinates.
+
 **Why templates.** Fitting an embedding on every frame of every sequence is neither
 affordable nor more informative than fitting on a representative sample.
 `strategy="random"` takes a plain subsample; `"farthest_first"` spreads the picks to

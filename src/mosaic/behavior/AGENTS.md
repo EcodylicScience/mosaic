@@ -68,6 +68,10 @@ own environments.
   and keep the tuple short. They enter no run id or version, and a feature
   definition's keywords are not read (its sidecar has no such field).
   `test_declared_keywords_are_distinct_lowercase_stripped_phrases` pins the shape.
+- **A feature that writes no rows under some params declares `empty_output_when`**, a
+  `ClassVar[ParamIs]` outside the protocol (`global-tsne` with `map_rows` off).
+  Validation and `run_feature` both check it through `writes_no_rows`
+  (`core/pipeline/column_contract.py`) and refuse a step that reads those rows.
 - **A feature that reads labels as multi-label bouts declares `multi_label_reader =
   True`**, a class attribute outside the protocol (`multi-head-classifier`).
   `reads_multi_label` (`core/pipeline/loading.py`) answers it, `True` for a declared

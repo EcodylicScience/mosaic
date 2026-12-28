@@ -1202,6 +1202,10 @@ The rules are in https://ecodylicscience.github.io/mosaic/concepts/tracks/.
   sample, and each entry's table is empty. A consumer reads the template step's inputs
   and takes the sample through `templates`. A labeled run records each entry's `split`
   in `template_provenance.parquet`.
+- `global-tsne` with `map_rows: false` fits and writes no rows, so a step reading its
+  rows is refused. Map them with a second `global-tsne` step whose `model` is
+  `{"step": "<fit id>"}`. Give it the fit's `perplexity` and the `mapping` settings
+  meant for it: it takes neither from the fit, and an omitted `perplexity` is 50.
 - `global-kmeans` needs a template row for each cluster. Validation refuses a `k`,
   100 by default, above the rows that its `extract-templates` step can write. That is
   `n_templates`, except that a set `pool.size` decides under the `random` strategy and

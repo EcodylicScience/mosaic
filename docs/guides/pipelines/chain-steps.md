@@ -272,6 +272,30 @@ to entries.
 A request without step scopes is written as before, and older mosaic reads it. A
 request with them is read by this version and later.
 
+### Fit a t-SNE map and map the rows later
+
+`global-tsne` with `"map_rows": false` fits and saves the embedding and the template
+coordinates, and writes an empty table for each entry. A step beside it, such as a
+`global-kmeans` that reads the same inputs and templates, runs as usual. A step that
+reads the unmapped rows is refused, through `inputs` or through a params field that
+reads the table of each entry, such as `pair_filter`. `validate` reports it.
+
+To map the rows, add a `global-tsne` step that names the fit through `model` and run the
+recipe again. The finished steps are cached:
+
+```json
+{"id": "mapped", "type": "feature", "feature": "global-tsne",
+ "inputs": [{"step": "speed"}],
+ "params": {"model": {"step": "tsne"}, "perplexity": 50}}
+```
+
+Here `tsne` is the fit, the step of the recipe above with `"map_rows": false` added to
+its params. A run given a `model` takes neither `perplexity` nor `mapping` from the fit,
+so repeat the fit's `perplexity` and set the `mapping` settings meant for this step. An
+omitted `perplexity` is 50, and a value other than the fit's moves the points. The
+neighbor index, `knn_method` and the thread count come from the fit. See
+[Find behaviors without labels](../analysis/discover-behaviors.md#embed-then-cluster).
+
 ### Reuse a fit over other sequences
 
 A step that fits, such as `extract-templates`, is fitted on the entries a request
