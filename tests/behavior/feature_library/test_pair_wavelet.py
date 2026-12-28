@@ -23,7 +23,12 @@ import pytest
 import pywt
 
 from mosaic.behavior.feature_library.pair_wavelet import PairWavelet
-from mosaic.behavior.feature_library.wavelet import morlet_band, morlet_log_amplitude
+from mosaic.behavior.feature_library.wavelet import (
+    half_support,
+    morlet_band,
+    morlet_log_amplitude,
+    wavelet_spectra,
+)
 from mosaic.core.pipeline.column_contract import (
     MissingInputColumns,
     check_input_columns,
@@ -86,20 +91,21 @@ def _pairs(
     *,
     seed: int = 7,
     fps: float = FPS,
+    n_frames: int = N_FRAMES,
 ) -> pd.DataFrame:
     """Two pairs times two perspectives, in a shuffled row order.
 
     The rows are shuffled so that the sort by pair, perspective and frame is the
     feature's and not the input's. ``payload`` maps a column name to an array of
-    ``N_FRAMES`` values, drawn once and repeated for every series.
+    ``n_frames`` values, drawn once and repeated for every series.
     """
     rng = np.random.default_rng(seed)
     blocks: list[pd.DataFrame] = []
     for id1, id2 in PAIRS:
         for perspective in PERSPECTIVES:
             columns: dict[str, object] = {
-                "frame": np.arange(N_FRAMES, dtype=np.int64),
-                "time": np.arange(N_FRAMES) / fps,
+                "frame": np.arange(n_frames, dtype=np.int64),
+                "time": np.arange(n_frames) / fps,
                 "perspective": perspective,
                 "id1": id1,
                 "id2": id2,
@@ -108,7 +114,7 @@ def _pairs(
             }
             names = ["PC0", "PC1"] if payload is None else list(payload)
             for name in names:
-                columns[name] = rng.normal(size=N_FRAMES) + rng.normal() * 3.0
+                columns[name] = rng.normal(size=n_frames) + rng.normal() * 3.0
             blocks.append(pd.DataFrame(columns))
     table = pd.concat(blocks, ignore_index=True)
     order = np.random.default_rng(seed + 1).permutation(len(table))
@@ -589,3 +595,235 @@ def test_one_series_above_the_floor_keeps_its_column_from_the_warning(
         _ = _feature().apply(table)
 
     assert _floor_warnings(caplog) == []
+
+
+N_LONG = 600
+NARROW_BAND: dict[str, object] = {"f_min": 2.0, "f_max": 10.0, "n_freq": 5}
+METHODS = [
+    pytest.param({}, 1e-6, id="pywt"),
+    pytest.param({"method": "motionmapper", "omega0": 5.0}, 1e-9, id="motionmapper"),
+]
+SERIES_KEYS = ["id1", "id2", "perspective"]
+# The frames each series lacks, none of them its first or last one.
+ABSENT: dict[tuple[int, int, int], range] = {
+    (0, 1, 0): range(300, 307),
+    (0, 1, 1): range(150, 151),
+    (0, 2, 0): range(400, 450),
+    (0, 2, 1): range(0, 0),
+}
+
+
+def _without_absent_rows(table: pd.DataFrame) -> pd.DataFrame:
+    keep = np.ones(len(table), dtype=bool)
+    for (id1, id2, perspective), frames in ABSENT.items():
+        series = (
+            table["id1"].eq(id1)
+            & table["id2"].eq(id2)
+            & table["perspective"].eq(perspective)
+        )
+        keep &= ~(series & table["frame"].isin(list(frames))).to_numpy()
+    return table[keep].reset_index(drop=True)
+
+
+@pytest.mark.parametrize(("method", "tolerance"), METHODS)
+def test_a_value_beside_absent_frames_is_that_of_the_full_table_or_blank(
+    method: dict[str, object], tolerance: float
+) -> None:
+    table = _pairs(n_frames=N_LONG)
+    gapped = _without_absent_rows(table)
+    params = {**NARROW_BAND, **method}
+    feature = _feature(params)
+    reach = half_support(feature.params, FPS)
+
+    full = feature.apply(table)
+    out = feature.apply(gapped)
+
+    assert len(out) == len(gapped)
+    assert out.attrs["fps"] == pytest.approx(FPS)
+    w_columns = [c for c in out.columns if c.startswith("W_")]
+    keys = [*SERIES_KEYS, "frame"]
+    matched = out[keys].merge(full[[*keys, *w_columns]], on=keys, how="left")
+    values = out[w_columns].to_numpy(dtype=float)
+    expected = matched[w_columns].to_numpy(dtype=float)
+    written = ~np.isnan(values)
+    np.testing.assert_allclose(
+        values[written], expected[written], rtol=0, atol=tolerance
+    )
+    for (id1, id2, perspective), absent in ABSENT.items():
+        series = (
+            out["id1"].eq(id1) & out["id2"].eq(id2) & out["perspective"].eq(perspective)
+        ).to_numpy()
+        series_values = values[series]
+        if not absent:
+            assert not np.isnan(series_values).any()
+            continue
+        frames = out["frame"].to_numpy(dtype=np.int64)[series]
+        distance = np.maximum(absent[0] - frames, frames - absent[-1])
+        assert np.isnan(series_values[distance == 1]).all()
+        beyond = series_values[distance > reach]
+        assert len(beyond) > 0
+        assert not np.isnan(beyond).any()
+
+
+@pytest.mark.parametrize(("method", "tolerance"), METHODS)
+def test_a_series_without_gaps_is_the_transform_of_its_rows_bit_for_bit(
+    method: dict[str, object], tolerance: float
+) -> None:
+    del tolerance
+    table = _pairs(n_frames=N_LONG)
+    table["frame"] += 1000
+    params = {**NARROW_BAND, **method}
+    feature = _feature(params)
+
+    out = feature.apply(table)
+
+    ordered = table.sort_values([*SERIES_KEYS, "frame"])
+    fps = out.attrs["fps"]
+    assert isinstance(fps, float)
+    expected = np.concatenate(
+        [
+            wavelet_spectra(
+                series[["PC0", "PC1"]].to_numpy(dtype=float), feature.params, fps
+            )
+            for _, series in ordered.groupby(SERIES_KEYS)
+        ]
+    )
+    w_columns = [c for c in out.columns if c.startswith("W_")]
+    np.testing.assert_array_equal(out[w_columns].to_numpy(), expected)
+
+
+def test_without_frame_consecutive_rows_are_consecutive_samples() -> None:
+    table = _without_absent_rows(_pairs(n_frames=N_LONG)).drop(columns="frame")
+    feature = _feature(NARROW_BAND)
+
+    out = feature.apply(table)
+
+    ordered = table.sort_values([*SERIES_KEYS, "time"])
+    fps = out.attrs["fps"]
+    assert isinstance(fps, float)
+    expected = np.concatenate(
+        [
+            wavelet_spectra(
+                series[["PC0", "PC1"]].to_numpy(dtype=float), feature.params, fps
+            )
+            for _, series in ordered.groupby(SERIES_KEYS)
+        ]
+    )
+    w_columns = [c for c in out.columns if c.startswith("W_")]
+    assert not out[w_columns].isna().any().any()
+    np.testing.assert_array_equal(out[w_columns].to_numpy(), expected)
+
+
+def test_two_rows_of_one_series_at_one_frame_are_refused() -> None:
+    table = _pairs()
+    again = table[
+        table["id1"].eq(0)
+        & table["id2"].eq(2)
+        & table["perspective"].eq(1)
+        & table["frame"].isin([40, 41])
+    ]
+    table = pd.concat([table, again], ignore_index=True)
+
+    match = (
+        r"pair-wavelet: pair \(0, 2\), perspective 1 has 2 repeated frames, "
+        r"the first at frame 40\."
+    )
+    with pytest.raises(ValueError, match=match):
+        _ = _feature().apply(table)
+
+
+def test_a_repeated_frame_without_pair_ids_is_refused_by_perspective() -> None:
+    table = _pairs()
+    table = table[table["id2"].eq(1)].drop(columns=["id1", "id2"])
+    again = table[table["perspective"].eq(0) & table["frame"].eq(5)]
+    table = pd.concat([table, again], ignore_index=True)
+
+    match = r"pair-wavelet: perspective 0 has 1 repeated frame, the first at frame 5\."
+    with pytest.raises(ValueError, match=match):
+        _ = _feature().apply(table)
+
+
+def test_a_frame_in_two_interaction_segments_is_refused_with_its_remedy() -> None:
+    table = _pairs().assign(interaction_id=0)
+    again = table[
+        table["id1"].eq(0)
+        & table["id2"].eq(1)
+        & table["perspective"].eq(0)
+        & table["frame"].isin([40, 41])
+    ].assign(interaction_id=1)
+    table = pd.concat([table, again], ignore_index=True)
+
+    match = (
+        r"the first at frame 40\..*pair-interaction-filter.*"
+        r"morphological_structure_size to at least twice its frame_padding"
+    )
+    with pytest.raises(ValueError, match=match):
+        _ = _feature().apply(table)
+
+
+@pytest.mark.parametrize("value", [2.5, np.nan])
+def test_a_frame_that_is_not_a_whole_number_is_refused(value: float) -> None:
+    table = _pairs()
+    table["frame"] = table["frame"].astype(float)
+    table.loc[0, "frame"] = value
+
+    with pytest.raises(ValueError, match="pair-wavelet: the 'frame' column"):
+        _ = _feature().apply(table)
+
+
+def _spacing_warnings(caplog: pytest.LogCaptureFixture) -> list[str]:
+    return [
+        record.getMessage()
+        for record in caplog.records
+        if "the frames of each series lie" in record.getMessage()
+    ]
+
+
+@pytest.mark.parametrize(
+    "params",
+    [{}, {"method": "motionmapper", "omega0": 5.0}],
+    ids=["pywt", "motionmapper"],
+)
+@pytest.mark.parametrize("step", [2, 3, 6])
+def test_every_nth_frame_blanks_the_output_and_warns_once(
+    params: dict[str, object], step: int, caplog: pytest.LogCaptureFixture
+) -> None:
+    table = _pairs(n_frames=N_LONG)
+    table = table[table["frame"] % step == 0].reset_index(drop=True)
+
+    with caplog.at_level(logging.WARNING):
+        out = _feature({**NARROW_BAND, **params}).apply(table)
+
+    spectra = out.filter(regex="^W_")
+    assert spectra.isna().to_numpy().all()
+    [message] = _spacing_warnings(caplog)
+    assert message.startswith(
+        f"[pair-wavelet] the frames of each series lie {step} apart, "
+        "so the output is blank"
+    )
+    assert "run resample-tracks on the tracks first" in message
+    assert "\n" not in message
+
+
+def _unspaced_tables() -> list[object]:
+    """Tables whose frames are not regularly more than one apart."""
+    table = _pairs(n_frames=N_LONG)
+    frame = table["frame"]
+    tables: dict[str, pd.DataFrame] = {
+        "every-frame": table,
+        "one-gap": table[frame != 200],
+        "one-perspective-spaced": table[(table["perspective"] == 0) | (frame % 2 == 0)],
+        "one-row-per-series": table[frame == 7 + 2 * table["perspective"]],
+        "time-only": table.drop(columns="frame"),
+    }
+    return [pytest.param(t.reset_index(drop=True), id=k) for k, t in tables.items()]
+
+
+@pytest.mark.parametrize("table", _unspaced_tables())
+def test_a_table_not_regularly_spaced_is_not_warned_about(
+    table: pd.DataFrame, caplog: pytest.LogCaptureFixture
+) -> None:
+    with caplog.at_level(logging.WARNING):
+        _ = _feature(NARROW_BAND).apply(table)
+
+    assert _spacing_warnings(caplog) == []

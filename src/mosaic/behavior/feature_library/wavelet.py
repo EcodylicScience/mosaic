@@ -42,7 +42,8 @@ of such a band then depends on the whole series and on its length.
 **Methods.** ``method`` chooses between them. ``pywt``, the default, is the
 transform above. ``motionmapper`` is the second transform. :func:`wavelet_spectra`,
 :func:`wavelet_dtype` and :func:`wavelet_attrs` are the one place the choice is
-made, and both wavelet features call them and no transform function directly.
+made. Both wavelet features call them, or :func:`spectra_on_frames`, which
+places the rows of a series on their frames, and no transform function directly.
 
 ``who`` in the functions below is the name of the feature that opens each error
 message.
@@ -52,7 +53,7 @@ from __future__ import annotations
 
 import logging
 import math
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from functools import lru_cache
 from typing import Annotated, ClassVar, Literal, Self, override
@@ -65,6 +66,7 @@ from pydantic import Field, model_validator
 from scipy.signal import fftconvolve
 
 from mosaic.core.params import Declared, Params, has_fields
+from mosaic.core.timebase import frame_step
 
 from .helpers import feature_columns
 
@@ -80,6 +82,8 @@ __all__ = [
     "log_power",
     "morlet_band",
     "morlet_log_amplitude",
+    "spectra_on_frames",
+    "warn_if_every_nth_frame",
     "warn_if_mostly_clamped",
     "wavelet_attrs",
     "wavelet_band",
@@ -443,6 +447,34 @@ def wavelet_spectra(
     )
 
 
+def spectra_on_frames(
+    signal: Float64Array,
+    at: npt.NDArray[np.int64],
+    n_frames: int,
+    params: WaveletParams,
+    fps: float,
+) -> Float32Array | Float64Array:
+    """Return the spectra of a series whose rows lie at frames of a longer axis.
+
+    The rows are placed on *n_frames* consecutive frames, the frames without a
+    row reading as NaN, and :func:`wavelet_spectra` runs on that axis.
+
+    Args:
+        signal: The series, one column each, shape ``(n_rows, n_columns)``.
+        at: The position of each row on the axis, without repeats.
+        n_frames: The length of the axis.
+        params: The feature's wavelet params.
+        fps: The frame rate in frames per second.
+
+    Returns:
+        The spectra at the rows of *signal*, shape
+        ``(n_rows, n_columns * n_freq)``.
+    """
+    placed = np.full((n_frames, signal.shape[1]), np.nan)
+    placed[at] = signal
+    return wavelet_spectra(placed, params, fps)[at]
+
+
 def half_support(params: WaveletParams, fps: float) -> int:
     """Return the samples on each side of a row that its wavelet support covers.
 
@@ -713,6 +745,55 @@ def _fourier_coefficients(
 def wavelet_columns(in_cols: list[str], n_freq: int) -> list[str]:
     """Return the ``W_{col}_f{fi}`` names, input column major, then frequency."""
     return [f"W_{col}_f{fi}" for col in in_cols for fi in range(n_freq)]
+
+
+def warn_if_every_nth_frame(
+    series_frames: Iterable[npt.NDArray[np.int64]], who: str, warned: set[int]
+) -> None:
+    """Log one warning if every series holds only every *n*-th frame, *n* above 1.
+
+    Such a table lacks the frames between, so no wavelet support is free of a
+    missing frame and every coefficient is NaN. The step *n* is the smallest gap
+    between consecutive frames of any one series. The warning is logged when *n*
+    is above 1, every gap of every series is a multiple of *n*, and at least two
+    gaps equal *n*. A series on every frame, a series with one row and a table
+    without rows give no warning.
+
+    The remedy named is ``resample-tracks``, which reads one frame step for all
+    individuals together (:func:`~mosaic.core.timebase.frame_step`). Where the
+    frames of different series lie closer than *n*, such as two series on
+    alternating frames, that step is below *n* and ``resample-tracks`` leaves the
+    frames between missing, so the message says so instead.
+
+    Args:
+        series_frames: The frames of each series, ascending and without repeats.
+        who: The message prefix, such as ``[individual-wavelet]``.
+        warned: The steps already warned about, which gains the step logged here.
+    """
+    series = [frames for frames in series_frames if len(frames) > 0]
+    if not series:
+        return
+    gaps = np.concatenate([np.diff(frames) for frames in series])
+    if gaps.size == 0:
+        return
+    step = int(gaps.min())
+    regular = step > 1 and not (gaps % step).any()
+    if not regular or np.count_nonzero(gaps == step) < 2 or step in warned:
+        return
+    warned.add(step)
+    remedy = "run resample-tracks on the tracks first and compute from that variant"
+    if frame_step(np.concatenate(series).astype(np.float64)) < step:
+        remedy = (
+            "the frames of different series lie closer than that, so "
+            "resample-tracks, which reads one frame step for all individuals, "
+            "does not fill them"
+        )
+    log.warning(
+        "%s the frames of each series lie %d apart, so the output is blank; %s",
+        who,
+        step,
+        remedy,
+    )
 
 
 def warn_if_mostly_clamped(

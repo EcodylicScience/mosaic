@@ -33,6 +33,7 @@ from mosaic.core.pipeline.column_contract import (
     check_input_columns,
 )
 from mosaic.core.pipeline.index import feature_run_root
+from mosaic.core.pipeline.resample_tracks import resample_entry_table
 from mosaic.core.pipeline.run import run_feature
 from mosaic.core.pipeline.series_context import SeriesPartRefused
 from mosaic.core.pipeline.types import Result, SeriesContext, SeriesWindow
@@ -40,6 +41,7 @@ from tests.helpers import (
     add_tracks_table,
     blank_signal,
     divided_recording,
+    drop_individual_rows,
     make_dataset,
     result_outputs,
     world_track_table,
@@ -1070,3 +1072,195 @@ def test_the_fourier_kernel_transforms_each_individual_and_names_itself() -> Non
         _individual(out, 0)[_w_columns(out)].to_numpy(), expected
     )
     assert out.attrs["kernel"] == "fourier"
+
+
+def _spacing_warnings(caplog: pytest.LogCaptureFixture) -> list[str]:
+    return [
+        record.getMessage()
+        for record in caplog.records
+        if "the frames of each series lie" in record.getMessage()
+    ]
+
+
+def _every(table: pd.DataFrame, step: int) -> pd.DataFrame:
+    """The rows of *table* on every *step*-th frame."""
+    return table[table["frame"] % step == 0].reset_index(drop=True)
+
+
+@pytest.mark.parametrize("method", METHODS)
+@pytest.mark.parametrize("step", [2, 3, 6])
+def test_every_nth_frame_blanks_the_output_and_warns_once(
+    method: dict[str, object], step: int, caplog: pytest.LogCaptureFixture
+) -> None:
+    table = _every(_tracks(N_LONG), step)
+
+    with caplog.at_level(logging.WARNING):
+        out = _feature({**NARROW_BAND, **method}).apply(table)
+
+    assert out[_w_columns(out)].isna().to_numpy().all()
+    [message] = _spacing_warnings(caplog)
+    assert message.startswith(
+        f"[individual-wavelet] the frames of each series lie {step} apart, "
+        "so the output is blank"
+    )
+    assert "run resample-tracks on the tracks first" in message
+    assert "\n" not in message
+
+
+def test_series_on_interleaved_frames_warn_without_the_resample_remedy(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    table = _tracks(N_LONG)
+    table = table[table["frame"] % 2 == table["id"]].reset_index(drop=True)
+
+    with caplog.at_level(logging.WARNING):
+        out = _feature(NARROW_BAND).apply(table)
+
+    assert out[_w_columns(out)].isna().to_numpy().all()
+    [message] = _spacing_warnings(caplog)
+    assert "2 apart" in message
+    assert "run resample-tracks" not in message
+
+
+def test_series_apart_in_time_on_offset_frames_warn_with_the_resample_remedy(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    table = _every(_tracks(N_LONG), 2)
+    later = table["id"] == 1
+    table.loc[later, "frame"] += N_LONG + 1
+    table.loc[later, "time"] += (N_LONG + 1) / FPS
+
+    with caplog.at_level(logging.WARNING):
+        out = _feature(NARROW_BAND).apply(table)
+
+    assert out[_w_columns(out)].isna().to_numpy().all()
+    [message] = _spacing_warnings(caplog)
+    assert "run resample-tracks on the tracks first" in message
+    filled = _feature(NARROW_BAND).apply(resample_entry_table(table, FPS))
+    for identity in IDENTITIES:
+        own = _individual(filled, identity)
+        assert np.isfinite(own[_w_columns(own)].to_numpy()).any()
+
+
+def test_a_step_broken_by_longer_gaps_warns(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    table = _every(_tracks(N_LONG), 3)
+    table = table[~table["frame"].between(90, 150)].reset_index(drop=True)
+
+    with caplog.at_level(logging.WARNING):
+        _ = _feature(NARROW_BAND).apply(table)
+
+    [message] = _spacing_warnings(caplog)
+    assert "3 apart" in message
+
+
+def _sparse_tables() -> list[object]:
+    """Tables whose frames are not regularly more than one apart."""
+    table = _tracks(N_LONG)
+    frame, identity = table["frame"], table["id"]
+    rng = np.random.default_rng(3)
+    tables: dict[str, pd.DataFrame] = {
+        "every-frame": table,
+        "one-gap": table[frame != 200],
+        "many-gaps": table[rng.random(len(table)) < 0.6],
+        "one-individual-spaced": table[(identity == 0) | (frame % 2 == 0)],
+        "irregular": table[(frame % 5).isin([0, 2])],
+        "one-row-per-series": table[frame == 7 + 2 * identity],
+        "one-step-in-all": table[((identity == 0) & frame.isin([0, 95]))],
+        "time-only": table.drop(columns="frame"),
+        "empty": table.iloc[:0],
+    }
+    return [pytest.param(t.reset_index(drop=True), id=k) for k, t in tables.items()]
+
+
+@pytest.mark.parametrize("table", _sparse_tables())
+def test_a_table_not_regularly_spaced_is_not_warned_about(
+    table: pd.DataFrame, caplog: pytest.LogCaptureFixture
+) -> None:
+    with caplog.at_level(logging.WARNING):
+        _ = _feature(NARROW_BAND).apply(table)
+
+    assert _spacing_warnings(caplog) == []
+
+
+def test_an_individual_on_every_frame_keeps_its_values_beside_a_spaced_one() -> None:
+    table = _tracks(N_LONG)
+    mixed = table[(table["id"] == 0) | (table["frame"] % 2 == 0)]
+    feature = _feature(NARROW_BAND)
+
+    out = feature.apply(mixed.reset_index(drop=True))
+    alone = feature.apply(table[table["id"] == 0].reset_index(drop=True))
+
+    pd.testing.assert_frame_equal(
+        _individual(out, 0).reset_index(drop=True),
+        alone.reset_index(drop=True),
+    )
+
+
+@pytest.mark.parametrize("method", METHODS)
+def test_the_windows_of_a_spaced_part_warn_once_between_them(
+    method: dict[str, object], caplog: pytest.LogCaptureFixture
+) -> None:
+    table = _every(_part_table(), 2)
+    feature = _recording({**RECORDING_BAND, **method})
+
+    with caplog.at_level(logging.WARNING):
+        for entry in [(0, 99), (100, 199), (200, 299)]:
+            rows, window = _window_of(table, feature, entry)
+            out = feature.apply_window(rows, window)
+            assert out[_w_columns(out)].isna().to_numpy().all()
+
+    [message] = _spacing_warnings(caplog)
+    assert "2 apart" in message
+
+
+def test_each_whole_recording_table_given_to_apply_is_warned_about(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    table = _every(_part_table(), 2)
+    feature = _recording(RECORDING_BAND)
+
+    with caplog.at_level(logging.WARNING):
+        _ = feature.apply(table)
+        _ = feature.apply(table)
+
+    assert len(_spacing_warnings(caplog)) == 2
+
+
+def test_a_spaced_recording_is_warned_about_once_through_run_feature(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    recording = divided_recording(
+        tmp_path, monkeypatch, members=4, total_rows=PART_FRAMES, n_ids=2
+    )
+    write_signal_tracks(recording)
+    for identity in IDENTITIES:
+        drop_individual_rows(recording, identity, range(1, PART_FRAMES, 2))
+    feature = IndividualWavelet(
+        IndividualWavelet.Inputs(("tracks",)),
+        params={"series": "recording", "cols": ["X", "Y"], **RECORDING_BAND},
+    )
+
+    with caplog.at_level(logging.WARNING):
+        result = run_feature(recording.ds, feature, execution_id="spaced")
+
+    assert len(result_outputs(recording.ds, result)) == 4
+    [message] = _spacing_warnings(caplog)
+    assert "2 apart" in message
+
+
+@pytest.mark.parametrize("method", METHODS)
+def test_a_table_on_every_second_frame_is_filled_by_resample_tracks(
+    method: dict[str, object], caplog: pytest.LogCaptureFixture
+) -> None:
+    table = _every(_tracks(N_LONG), 2)
+    regridded = resample_entry_table(table, FPS)
+
+    with caplog.at_level(logging.WARNING):
+        out = _feature({**NARROW_BAND, **method}).apply(regridded)
+
+    assert np.isfinite(out[_w_columns(out)].to_numpy()).any()
+    assert _spacing_warnings(caplog) == []

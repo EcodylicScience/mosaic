@@ -9,6 +9,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import ClassVar, final
 
+import numpy as np
 import pandas as pd
 
 from mosaic.core.pipeline.feature_levels import RelatesLevel
@@ -36,10 +37,13 @@ from mosaic.core.pipeline.types import (
 from mosaic.core.spaces import TRACK_SPACES, TrackSpace
 from mosaic.core.timebase import uniform_grid_rate
 
+from .derivatives import IntArray, find_repeated_frames, whole_frames
 from .helpers import ensure_columns
 from .registry import register_feature
 from .wavelet import (
     WaveletParams,
+    spectra_on_frames,
+    warn_if_every_nth_frame,
     warn_if_mostly_clamped,
     wavelet_attrs,
     wavelet_columns,
@@ -47,7 +51,8 @@ from .wavelet import (
     wavelet_spectra,
 )
 
-_WHO = "[pair-wavelet]"
+_NAME = "pair-wavelet"
+_WHO = f"[{_NAME}]"
 
 
 @final
@@ -65,7 +70,8 @@ class PairWavelet:
       - the payload columns to transform: ``cols``, else the ``pc_prefix``
         columns PC0..PC{k-1}, else every numeric feature column
 
-    Returns a DataFrame with columns:
+    Returns a DataFrame with one row per input row whose ``id1``, ``id2`` and
+    ``perspective`` are set, with columns:
       - frame (or time if that was the order col)
       - perspective
       - id1, id2 when the input has both
@@ -91,9 +97,17 @@ class PairWavelet:
     restores a column whose values are small. A column that does not vary
     carries nothing at any floor.
 
-    Consecutive rows are read as consecutive samples, and missing frames are not
-    filled. A NaN in a series makes every coefficient whose wavelet support
-    covers it NaN.
+    **Gaps.** With a ``frame`` column, each series (one pair and perspective) is
+    placed on the contiguous frames from its first to its last, the frames it
+    lacks reading as NaN, and the transform runs on that range. No row is added
+    for an absent frame. A coefficient is NaN where its wavelet support covers
+    an absent frame or a NaN of the column, so the low frequencies stay blank
+    longer than the high ones. A series with two rows at one frame is refused,
+    and so is a frame that is not a whole number. With only a ``time`` column,
+    consecutive rows are read as consecutive samples. A table that holds only
+    every *n*-th frame, as a tracker's ``frame_step`` or a decimated media
+    variant leaves it, lacks the frames between, so every coefficient is NaN and
+    the run warns; run ``resample-tracks`` on the tracks first.
 
     **Method.** ``method`` chooses the transform. ``pywt``, the default, is the
     PyWavelets transform above, with float32 output. ``motionmapper`` is the
@@ -108,11 +122,12 @@ class PairWavelet:
     default, is the linear convolution of a finite series, and ``reflect``
     mirrors the series about its end samples. The rule changes only rows within 8
     scales of an end, except under ``fourier`` in a band near the Nyquist
-    frequency. A NaN blanks the rows within 8 scales of it in the columns it
-    touches, and no others. Under ``fourier``, rows outside those can still
-    depend on the missing value. A ``wavelet`` other than its default is refused
-    under ``motionmapper``, and so are an ``edge`` other than ``zero`` and a
-    ``kernel`` other than ``sampled`` under ``pywt``.
+    frequency. A NaN, or a frame the table lacks, blanks the rows within 8
+    scales of it in the columns it touches, and no others. Under ``fourier``,
+    rows outside those can still depend on the missing value. A ``wavelet``
+    other than its default is refused under ``motionmapper``, and so are an
+    ``edge`` other than ``zero`` and a ``kernel`` other than ``sampled`` under
+    ``pywt``.
 
     Differences from Berman et al. (2014):
 
@@ -133,11 +148,13 @@ class PairWavelet:
     """
 
     category = "per-frame"
-    name = "pair-wavelet"
+    name = _NAME
     # 0.4: ``label_id``, ``chunk_id`` and ``interaction_id``, label and counter
     # columns, are no longer transformed when ``cols`` is unset
     # (``BOOKKEEPING_COLS``).
-    version = "0.4"
+    # 0.5: absent frames are no longer joined. A coefficient whose wavelet
+    # support covers one is NaN.
+    version = "0.5"
     parallelizable = True
     scope_dependent = False
     relates: RelatesLevel = "arena-aware"
@@ -222,11 +239,18 @@ class PairWavelet:
         group_keys = ["id1", "id2", "perspective"] if has_pair_ids else ["perspective"]
 
         out_blocks: list[pd.DataFrame] = []
+        series_frames: list[IntArray] = []
         for _, g in df.groupby(group_keys):
             g = g.sort_values(order_col)
             persp = int(g["perspective"].iloc[0])
             signal = g[in_cols].to_numpy(dtype=float)  # (T, k)
-            flat = wavelet_spectra(signal, p, fps)
+            if order_col == C.frame_col:
+                frames = _series_frames(g)
+                series_frames.append(frames)
+                at = frames - frames[0]
+                flat = spectra_on_frames(signal, at, int(at[-1]) + 1, p, fps)
+            else:
+                flat = wavelet_spectra(signal, p, fps)
             block = pd.DataFrame(flat, columns=colnames)
             block[order_col] = g[order_col].to_numpy()
             if C.time_col in g.columns:
@@ -248,6 +272,7 @@ class PairWavelet:
             return pd.DataFrame(columns=[order_col, "perspective"])
 
         out = pd.concat(out_blocks, ignore_index=True)
+        warn_if_every_nth_frame(series_frames, _WHO, set())
         warn_if_mostly_clamped(out[colnames].to_numpy(), in_cols, p, _WHO)
         sort_keys: list[str] = []
         if "id1" in out.columns:
@@ -257,3 +282,33 @@ class PairWavelet:
 
         out.attrs.update(wavelet_attrs(p, fps, in_cols))
         return out
+
+
+def _series_frames(series: pd.DataFrame) -> IntArray:
+    """Return the frames of one series' rows, which are sorted by frame.
+
+    Raises:
+        ValueError: If a frame is not a whole number, or two rows share a frame.
+    """
+    frames = whole_frames(series, _NAME)
+    repeated, hint = find_repeated_frames(series, frames, np.zeros_like(frames))
+    if repeated.size == 0:
+        return frames
+    who = f"perspective {int(series['perspective'].iloc[0])}"
+    if "id1" in series.columns and "id2" in series.columns:
+        who = f"pair ({series['id1'].iloc[0]}, {series['id2'].iloc[0]}), {who}"
+    noun = "frame" if repeated.size == 1 else "frames"
+    if "interaction_id" in series.columns:
+        segments = series["interaction_id"].to_numpy()
+        if (segments[repeated] != segments[repeated + 1]).any():
+            hint += (
+                " pair-interaction-filter writes a frame twice where two of its "
+                "padded segments overlap; set its morphological_structure_size "
+                "to at least twice its frame_padding, or frame_padding to 0."
+            )
+    msg = (
+        f"{_NAME}: {who} has {repeated.size} repeated {noun}, the first at frame "
+        f"{frames[repeated[0]]}. One value per frame is needed, so one row per "
+        f"(frame, id1, id2, perspective).{hint}"
+    )
+    raise ValueError(msg)

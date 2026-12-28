@@ -401,7 +401,7 @@ The advice follows from what the setting does. As examples, Klibaite et al. used
 
 Basis: a starting point to check, not a published recommendation.
 
-**How to check.** Look at how many rows are blank in the f0 columns, which hold the lowest frequency. If much of the recording is blank there, raise f_min or fill short gaps first. For pairs, also look for missing frames in the table itself: pair-wavelet joins the rows on both sides of them, so nothing is blank there.
+**How to check.** Look at how many rows are blank in the f0 columns, which hold the lowest frequency. If much of the recording is blank there, raise f_min or fill short gaps first. A frame that is absent from the table blanks the rows around it as a missing value does.
 
 **Common mistake.** Keeping a low f_min with tracks that have gaps. With the default wavelet, one missing value blanks about 40 s on each side at 0.2 Hz, the default, and about 1.6 s at 5 Hz. Steps that need complete rows then lose that time.
 

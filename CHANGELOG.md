@@ -8,6 +8,40 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
+## Unreleased: pair-wavelet no longer joins across absent frames
+
+`pair-wavelet` moves from `0.4` to `0.5`. Its run ids move, and so do those of
+everything computed from its runs. Four golden lines move, all `pair-wavelet/*`. No
+other feature version, recipe hash, op version, entry name or file format moves, and
+`individual-wavelet` writes what it wrote.
+
+- Fixed: where a table lacked frames of a pair, `pair-wavelet` read the rows on both
+  sides as consecutive samples and wrote values computed from that jump. With a `frame`
+  column it now treats an absent frame as `individual-wavelet` does: each coefficient
+  whose wavelet support covers one is NaN. No row is added. With only a `time` column,
+  consecutive rows are still consecutive samples.
+- Rows near absent frames are now blank. With the default wavelet, the default band and
+  30 frames per second, that is about 40 s on each side at 0.2 Hz and 1.6 s at 5 Hz.
+  Under `motionmapper` with `omega0` 5 it is about 32 s and 1.3 s.
+- A table that holds only every n-th frame, as a tracker's `frame_step` or a decimated
+  media variant leaves it, now gives only blanks, because the frames between are absent.
+  Under `0.4` its values were at frequencies off by a factor of n: the frame rate is
+  measured per source frame, while the rows were read as consecutive. Run
+  `resample-tracks` on the tracks first, and compute the inputs of `pair-wavelet` from
+  that variant.
+- Added: `pair-wavelet` and `individual-wavelet` log one warning for such a table, naming
+  the step and the remedy. `individual-wavelet` gave only blanks for it already, without
+  a message; its values do not change.
+- Changed: a table with two rows of one pair and perspective at one frame, such as one
+  row per camera, is refused, and so is a `frame` that is not a whole number. Both ran
+  before. `pair-interaction-filter` writes such rows where two padded segments of a pair
+  overlap, which needs segments fewer than `2 * frame_padding` frames apart. Set its
+  `morphological_structure_size`, which closes gaps shorter than itself, to at least
+  twice `frame_padding`, as the defaults 25 and 10 are, or set `frame_padding` to 0.
+- Recompute every `pair-wavelet` run, and everything fitted on or computed from one.
+  This holds for tables without absent frames too, because the version moves. Values
+  differ only where frames are absent, which on a table of every n-th frame is every row.
+
 ## Unreleased: heading_source auto warns about rows without an ANGLE
 
 No run id, recipe hash, op version, feature version, entry name or golden line moves,

@@ -1351,9 +1351,11 @@ The rules are in https://ecodylicscience.github.io/mosaic/concepts/tracks/.
   such as a keypoint the tracker lost) blanks each frequency for half its wavelet's
   support on each side: about 40 s at 0.2 Hz and 1.6 s at 5 Hz with the default wavelet.
   Raising `f_min` shortens it. `method: motionmapper` with `omega0` (5 in MotionMapper)
-  computes MotionMapper's Morlet log amplitude for either wavelet feature, and a NaN, or
-  in `individual-wavelet` a missing frame, then blanks about 32 s at 0.2 Hz and 1.3 s at
-  5 Hz on each side. `edge: reflect` mirrors each series at its ends instead of
+  computes MotionMapper's Morlet log amplitude for either wavelet feature, and a NaN or a
+  missing frame then blanks about 32 s at 0.2 Hz and 1.3 s at 5 Hz on each side. A table
+  that holds only every n-th frame (a tracker's `frame_step`, a decimated media variant) is
+  all NaN in either wavelet feature, which logs a warning: run `resample-tracks` first and
+  compute the features from that variant. `edge: reflect` mirrors each series at its ends instead of
   padding with zeros and changes only rows within that reach of an end. Set
   `kernel: fourier` only to match results made with the Fourier form of the transform
   (mosaic before 0.29.0); near half the frame rate its values read the whole series,

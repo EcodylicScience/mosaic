@@ -569,7 +569,7 @@ Egocentric and kinematic features of every pair, from position and heading.
 
 ### `pair-wavelet`
 
-Version `0.4` &middot; `mosaic.behavior.feature_library.pair_wavelet.PairWavelet` &middot; Track spaces `body_lengths`, `image_px`, `plane_cm`, `world_m`
+Version `0.5` &middot; `mosaic.behavior.feature_library.pair_wavelet.PairWavelet` &middot; Track spaces `body_lengths`, `image_px`, `plane_cm`, `world_m`
 
 CWT spectrograms of numeric columns of pair rows. The columns are those ``cols`` names, else the ``pc_prefix`` columns, else every numeric feature column. It is the spectral stage of a behavioral map that follows the approach of Berman et al. (2014), MotionMapper.
 

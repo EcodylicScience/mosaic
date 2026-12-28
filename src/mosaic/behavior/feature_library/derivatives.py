@@ -62,6 +62,7 @@ __all__ = [
     "SavgolKernel",
     "check_keypoint_names",
     "check_savgol_window",
+    "find_repeated_frames",
     "frame_axis",
     "frame_rate",
     "keypoint_columns",
@@ -69,6 +70,7 @@ __all__ = [
     "row_norm",
     "savgol_derivatives",
     "savgol_filter_finite_runs",
+    "whole_frames",
 ]
 
 type FloatArray = npt.NDArray[np.float64]
@@ -309,6 +311,55 @@ class FrameAxis:
     codes: IntArray
 
 
+def whole_frames(df: pd.DataFrame, who: str) -> IntArray:
+    """Return the ``frame`` column of *df* as integers, in row order.
+
+    Args:
+        df: A table with a ``frame`` column.
+        who: The feature name that opens the error message.
+
+    Returns:
+        The frame of each row.
+
+    Raises:
+        ValueError: If a frame is not a whole number.
+    """
+    raw: FloatArray = df[C.frame_col].to_numpy(dtype=np.float64)
+    if not np.isfinite(raw).all() or (raw != np.floor(raw)).any():
+        raise ValueError(
+            f"{who}: the '{C.frame_col}' column holds values that are "
+            "not whole frame numbers, so there is no frame axis to place rows "
+            "on."
+        )
+    return raw.astype(np.int64)
+
+
+def find_repeated_frames(
+    df: pd.DataFrame, frames: IntArray, codes: IntArray
+) -> tuple[IntArray, str]:
+    """Find the rows of a sorted frame axis whose successor has the same frame.
+
+    Args:
+        df: The table that the rows come from.
+        frames: The frame of each row, ordered by series and then frame.
+        codes: The series each row belongs to, in that order.
+
+    Returns:
+        The position of each row that the next row of its series repeats, and
+        the sentence that a refusal of them adds for a table with a camera
+        column, which is empty without one.
+    """
+    repeated = np.flatnonzero((np.diff(codes) == 0) & (np.diff(frames) == 0))
+    camera_hint = (
+        " This table has a camera column; a table holding one row per "
+        "camera measures each camera's view apart, and this feature "
+        "does not."
+        if "camera" in df.columns
+        else ""
+    )
+    return repeated, camera_hint
+
+
 def frame_axis(df: pd.DataFrame, who: str) -> FrameAxis:
     """Order the rows by individual, then frame, and find each one's rows.
 
@@ -328,35 +379,21 @@ def frame_axis(df: pd.DataFrame, who: str) -> FrameAxis:
             rows at one frame.
     """
     keys = [c for c in (C.group_col, C.seq_col) if c in df.columns] + [C.id_col]
-    raw: FloatArray = df[C.frame_col].to_numpy(dtype=np.float64)
-    if not np.isfinite(raw).all() or (raw != np.floor(raw)).any():
-        raise ValueError(
-            f"{who}: the '{C.frame_col}' column holds values that are "
-            "not whole frame numbers, so there is no frame axis to place rows "
-            "on."
-        )
-    frames = raw.astype(np.int64)
+    frames = whole_frames(df, who)
     codes = df.groupby(keys, sort=True, dropna=False).ngroup().to_numpy(dtype=np.int64)
     order = np.lexsort((frames, codes)).astype(np.int64)
-    frames, codes = frames[order], codes[order]
-    same = np.diff(codes) == 0
-    repeated = np.flatnonzero(same & (np.diff(frames) == 0))
+    frames = frames[order]
+    codes = codes[order].astype(np.int64)
+    repeated, hint = find_repeated_frames(df, frames, codes)
     if repeated.size:
         first = int(order[repeated[0]])
-        hint = (
-            " This table has a camera column; a table holding one row per "
-            "camera measures each camera's view apart, and this feature "
-            "does not."
-            if "camera" in df.columns
-            else ""
-        )
         raise ValueError(
             f"{who}: id {df[C.id_col].iloc[first]!r} has "
             f"{repeated.size} repeated frames, the first at frame "
             f"{df[C.frame_col].iloc[first]}. One position per frame is needed, "
             f"so one row per (frame, id).{hint}"
         )
-    boundaries = np.flatnonzero(~same) + 1
+    boundaries = np.flatnonzero(np.diff(codes) != 0) + 1
     starts = np.concatenate(([0], boundaries)).astype(np.int64)
     ends = np.concatenate((boundaries, [frames.size])).astype(np.int64)
     return FrameAxis(

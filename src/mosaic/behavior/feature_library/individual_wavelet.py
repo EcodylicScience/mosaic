@@ -51,6 +51,8 @@ from .registry import register_feature
 from .wavelet import (
     WaveletParams,
     half_support,
+    spectra_on_frames,
+    warn_if_every_nth_frame,
     warn_if_mostly_clamped,
     wavelet_attrs,
     wavelet_columns,
@@ -152,7 +154,9 @@ class IndividualWavelet:
     its wavelet support covers a missing frame or a NaN of the column, and finite
     otherwise. The high frequencies recover close to a gap, and the low ones stay
     blank longer: a dropout blanks each frequency for half its wavelet's support
-    on each side.
+    on each side. A table that holds only every *n*-th frame, as a tracker's
+    ``frame_step`` or a decimated media variant leaves it, is all NaN and the
+    run warns; run ``resample-tracks`` on the tracks first.
 
     **Series.** ``series: "recording"`` reads each individual's series on the
     frame axis of the whole recording part that holds the entry, from the part's
@@ -250,6 +254,9 @@ class IndividualWavelet:
     ):
         self.inputs = inputs
         self.params = self.Params.from_overrides(params)
+        # The frame steps apply_window has warned about, so that the windows of
+        # one run give one warning and not one each.
+        self._warned_steps: set[int] = set()
 
     @staticmethod
     def temporal_reach(params: IndividualWavelet.Params) -> int | None:
@@ -295,7 +302,7 @@ class IndividualWavelet:
             frames = df[C.frame_col]
             first, last = int(frames.min()), int(frames.max())
             window = SeriesWindow(context, first, last, first, last, True, True)
-            return self.apply_window(df, window)
+            return self._transform_window(df, window, set())
         ensure_columns(df, [C.id_col])
         fps = uniform_grid_rate(df, self.name)
         in_cols = wavelet_input_columns(df, p, _WHO)
@@ -308,6 +315,8 @@ class IndividualWavelet:
                 axis.starts,
                 axis.ends,
             )
+            series = (frames[start:end] for start, end in zip(starts, ends))
+            warn_if_every_nth_frame(series, _WHO, set())
         else:
             order, starts, ends = _rows_by_order(df, order_col)
             frames = None
@@ -319,9 +328,9 @@ class IndividualWavelet:
                 values[start:end] = wavelet_spectra(signal[start:end], p, fps)
                 continue
             at = frames[start:end] - frames[start]
-            placed = np.full((int(at[-1]) + 1, len(in_cols)), np.nan)
-            placed[at] = signal[start:end]
-            values[start:end] = wavelet_spectra(placed, p, fps)[at]
+            values[start:end] = spectra_on_frames(
+                signal[start:end], at, int(at[-1]) + 1, p, fps
+            )
 
         return self._output(df, order_col, order, values, in_cols, fps)
 
@@ -374,6 +383,12 @@ class IndividualWavelet:
             ValueError: If the window's context carries no width or no rate, or
                 a row of *df* lies outside the window's frames.
         """
+        return self._transform_window(df, window, self._warned_steps)
+
+    def _transform_window(
+        self, df: pd.DataFrame, window: SeriesWindow, warned: set[int]
+    ) -> pd.DataFrame:
+        """:meth:`apply_window`, warning about a frame step that *warned* lacks."""
         p = self.params
         require_frame(df, self.name)
         if df.empty:
@@ -389,6 +404,8 @@ class IndividualWavelet:
             raise ValueError(msg)
         in_cols = wavelet_input_columns(df, p, _WHO)
         axis = _frame_axis(df)
+        series = (axis.frames[s:e] for s, e in zip(axis.starts, axis.ends))
+        warn_if_every_nth_frame(series, _WHO, warned)
         signal = df[in_cols].to_numpy(dtype=float)[axis.order]
         values = np.empty((len(df), len(in_cols) * p.n_freq), dtype=wavelet_dtype(p))
         lead = 0 if window.first_at_part_end else reach
@@ -402,9 +419,9 @@ class IndividualWavelet:
                     f"{window.window_first} to {window.window_last}"
                 )
                 raise ValueError(msg)
-            placed = np.full((lead + span + trail, len(in_cols)), np.nan)
-            placed[lead + at] = signal[start:end]
-            values[start:end] = wavelet_spectra(placed, p, fps)[lead + at]
+            values[start:end] = spectra_on_frames(
+                signal[start:end], lead + at, lead + span + trail, p, fps
+            )
         return self._output(df, C.frame_col, axis.order, values, in_cols, fps)
 
     def _output(
