@@ -1558,6 +1558,8 @@ type LibraryRead = Callable[[ReadDataset], object]
 LIBRARY_READS: dict[str, LibraryRead] = {
     "arena_layout": lambda f: f.reopened().arena_layout("", "seq_a"),
     "arena_layouts": lambda f: f.reopened().arena_layouts(),
+    "calibration": lambda f: f.reopened().calibration("", "seq_a"),
+    "calibrations": lambda f: f.reopened().calibrations(),
     "dataset_inventory": _dataset_inventory,
     "dataset_summary": lambda f: dataset_summary(f.reopened()),
     "discover_datasets": lambda f: discover_datasets(f.root),

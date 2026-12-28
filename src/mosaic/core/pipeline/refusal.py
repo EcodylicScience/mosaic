@@ -200,7 +200,12 @@ other two.
 
 ``calibration_mismatch`` is a camera calibration that does not fit what it is used
 with: its image size differs from that of the media, or the cameras of one entry
-come from more than one calibration.
+come from more than one calibration. The ``detail`` of a size difference has
+``group`` and ``sequence``, those of the recording, ``camera``,
+``calibration_size`` and ``media_size``, each size as ``[width, height]``. That of
+mixed calibrations has ``group`` and ``sequence``, those of the entry, and
+``keys``, which maps each camera to the ``[group, sequence]`` that its calibration
+is stored under.
 
 Not every error that declines work is a :class:`Refusal`. The rest exit 1 and
 name no reason: among them a tracker's refusal of an entry's media before its

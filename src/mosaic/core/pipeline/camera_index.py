@@ -674,11 +674,12 @@ def unmatched_camera_rows(
 def sequences_with_own_rows(
     ds: Dataset,
     recording: RecordingKey,
-    rows: Mapping[CameraKey, IndexedCameraFile],
+    keys: Collection[CameraKey],
 ) -> tuple[str, ...]:
-    """Return the sequences of the continuous recording *recording* that have rows.
+    """Return the sequences of the continuous recording *recording* among *keys*.
 
-    Empty for a key with a sequence, and for a group that is not continuous.
+    Those are the sequences with a file of their own. Empty for a key with a
+    sequence, and for a group that is not continuous.
     """
     if recording.sequence or ds.recording_kind(recording.group) != "divided":
         return ()
@@ -686,7 +687,7 @@ def sequences_with_own_rows(
         sorted(
             {
                 key.sequence
-                for key in rows
+                for key in keys
                 if key.group == recording.group and key.sequence
             }
         )

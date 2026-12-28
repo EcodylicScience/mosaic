@@ -352,6 +352,13 @@ from .pipeline.arena_index import (
     read_declared_layout,
     write_arena_layouts,
 )
+from .pipeline.calibration_index import (
+    CalibrationReport,
+    StoredCalibration,
+    read_calibrations,
+    read_entry_calibration,
+    store_calibration,
+)
 from .pipeline.entry_keys import (
     entries_kept_beside,
     entries_of_rows,
@@ -499,6 +506,7 @@ if TYPE_CHECKING:
     from .media.prune import DeclineReason as TranscodeDeclineReason
     from .media.prune_exports import PruneExportsReport
     from .media.prune_joined import JoinedPruneReport
+    from .cameras import CameraSystem
     from .media.pattern_rows import PatternRows
     from .pipeline.sweep import SweepClass, SweepReport
 
@@ -1624,6 +1632,14 @@ def open_dataset(path: str | Path, *, ensure_roots: bool = True) -> Dataset:
 # --------------------------
 # Dataset manifest + manager
 # --------------------------
+
+
+def _check_camera_name(camera: str) -> None:
+    """Raise ``ValueError`` unless *camera* can name a stored file."""
+    if camera != camera.strip():
+        message = f"camera may not be padded: {camera!r}"
+        raise ValueError(message)
+    _ = validate_entry_name(camera, "camera")
 
 
 def _entry_mask(df: "pd.DataFrame", entries: Iterable[Entry]) -> "pd.Series":
@@ -3962,31 +3978,36 @@ class Dataset:
 
     def _check_arena_key(self, key: ArenaKey, recordings: set[RecordingKey]) -> None:
         """Raise ``ValueError`` unless *key* names a recording among *recordings*."""
-        for value, column in ((key.group, "group"), (key.sequence, "sequence")):
-            _ = validate_entry_name(value, column)
-        if key.camera != key.camera.strip():
-            message = f"camera may not be padded: {key.camera!r}"
-            raise ValueError(message)
-        _ = validate_entry_name(key.camera, "camera")
-        divided = self.recording_kind(key.group) == "divided"
-        if not key.sequence and not divided:
-            message = (
-                f"group {key.group!r} is not a continuous group, so it names no "
-                "divided recording. Name an undivided recording by its "
-                "sequence too."
-            )
-            raise ValueError(message)
-        if key.sequence and divided:
+        _check_camera_name(key.camera)
+        if key.sequence and self.recording_kind(key.group) == "divided":
             message = (
                 f"({key.group!r}, {key.sequence!r}) is a sequence of the divided "
                 f"recording {key.group!r}. A layout is declared once per recording: "
                 "set it with an empty sequence."
             )
             raise ValueError(message)
-        if key.recording not in recordings:
+        self._check_recording_key(key.recording, recordings)
+
+    def _check_recording_key(
+        self, key: RecordingKey, known: Collection[RecordingKey]
+    ) -> None:
+        """Raise ``ValueError`` unless *key* is one of *known*.
+
+        A key without a sequence names a continuous recording.
+        """
+        for value, column in ((key.group, "group"), (key.sequence, "sequence")):
+            _ = validate_entry_name(value, column)
+        if not key.sequence and self.recording_kind(key.group) != "divided":
+            message = (
+                f"group {key.group!r} is not a continuous group, so it names no "
+                "divided recording. Name an undivided recording by its "
+                "sequence too."
+            )
+            raise ValueError(message)
+        if key not in known:
             message = (
                 f"no entry of the media or tracks index belongs to the recording "
-                f"{recording_name(key.recording)!r}. Index its media first."
+                f"{recording_name(key)!r}. Index its media first."
             )
             raise ValueError(message)
 
@@ -4021,6 +4042,88 @@ class Dataset:
         rows = read_arena_index_rows(self)
         row = entry_arena_row(self, (group, sequence), {camera}, rows)
         return None if row is None else read_declared_layout(self, row)
+
+    def set_calibration(
+        self,
+        system: CameraSystem,
+        recordings: Iterable[RecordingKey],
+        *,
+        dry_run: bool = False,
+    ) -> tuple[CalibrationReport, ...]:
+        """Store the camera calibration *system* under each of *recordings*.
+
+        This is the calibration of a camera rig, its intrinsics and poses, not
+        the centimeters per pixel of :meth:`set_media_calibration`. Each
+        recording takes one file per camera. It replaces the calibration that
+        the recording had, and a camera that the new system lacks is removed.
+
+        A recording is named by its key: a continuous group with an empty
+        sequence, an undivided entry, or a sequence of a continuous recording,
+        whose calibration that sequence then uses instead of the recording's.
+        Each camera takes the image size of its videos, which the calibration
+        file must match when it states one. Every check runs, over all
+        recordings, before the first write.
+
+        Args:
+            system: The cameras in ``mosaic_world_v1``, with the names that they
+                have in the media index.
+            recordings: The recordings, none named twice.
+            dry_run: Check and report, and write nothing.
+
+        Returns:
+            One report per recording, in the order of *recordings*.
+
+        Raises:
+            ValueError: No recording or one twice, a system that is not in
+                ``mosaic_world_v1``, a moving camera, an unusable camera name,
+                a key that names no indexed recording or sequence, a camera
+                that the recording's media lack, or videos without one measured
+                size per camera.
+            CalibrationMismatch: A camera's image size differs from that of its
+                videos.
+            CameraIndexError: Two keys have one file name.
+        """
+        keys = tuple(recordings)
+        for camera in system.cameras:
+            _check_camera_name(camera)
+        entries = self.recording_entries()
+        # An entry of a continuous group is a key too, beside its recording's.
+        known = {self.recording_of(*entry) for entry in entries}
+        known.update(RecordingKey(*entry) for entry in entries)
+        for key in keys:
+            self._check_recording_key(key, known)
+        return store_calibration(self, system, keys, dry_run=dry_run)
+
+    def calibration(self, group: str, sequence: str) -> CameraSystem | None:
+        """Return the calibrated cameras of one entry, ``None`` without one.
+
+        The cameras are those stored under the entry, and those stored under its
+        continuous recording that the entry's media have. An entry without media
+        rows and without a calibration of its own takes all of the recording's.
+        Writes nothing.
+
+        Args:
+            group: The entry's group.
+            sequence: The entry's sequence.
+
+        Returns:
+            The cameras in ``mosaic_world_v1`` with their record.
+
+        Raises:
+            CameraIndexError: A file is missing, unreadable or differs from its
+                row, or the stored rig is incomplete. Set the calibration again.
+            CalibrationMismatch: The cameras belong to more than one rig.
+        """
+        return read_entry_calibration(self, group, sequence)
+
+    def calibrations(self) -> tuple[StoredCalibration, ...]:
+        """Return every stored camera calibration by key and camera. Writes nothing.
+
+        Raises:
+            CameraIndexError: A file is missing, unreadable or differs from its
+                row.
+        """
+        return read_calibrations(self)
 
     def _indexed_entries(self) -> set[Entry]:
         """Return every entry of the media, tracks_raw, tracks and labels indexes."""

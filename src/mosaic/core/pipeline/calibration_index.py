@@ -13,15 +13,21 @@ included.
 
 A camera's ``digest`` covers its ``K``, ``distortion`` and ``world_to_camera``,
 and ``rig`` those of every camera of a system with its name.
+
+:func:`store_calibration` checks a system against the media of its recordings and
+writes it. :func:`read_entry_calibration` reads the system of one entry and
+:func:`read_calibrations` lists the stored cameras. Neither read takes a lock or
+writes.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
+from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import ClassVar, Literal, NamedTuple
+from typing import TYPE_CHECKING, ClassVar, Final, Literal, NamedTuple
 
 import numpy as np
 from pydantic import ConfigDict
@@ -34,19 +40,33 @@ from mosaic.core.cameras import (
     CameraSystem,
     WorldTransform,
 )
+from mosaic.core.entry import Entry
 from mosaic.core.json_value import JsonValue
+from mosaic.core.media.facts_columns import displayed_size, row_facts_or_none
+from mosaic.core.pipeline.arena_index import media_cameras
 from mosaic.core.pipeline.camera_index import (
     CameraFile,
+    CameraFileKind,
     CameraIndexError,
     CameraKey,
     IndexedCameraFile,
+    camera_row,
+    cameras_served,
+    read_camera_rows,
     rounded_digest,
+    sequences_with_own_rows,
+    write_camera_files,
 )
 from mosaic.core.pipeline.refusal import Refusal
-from mosaic.core.recording import RecordingKey
+from mosaic.core.recording import RecordingKey, recording_name
 from mosaic.core.strict_model import StrictModel, located
 
-__all__ = ["CalibrationMismatch"]
+if TYPE_CHECKING:
+    from mosaic.core.dataset import Dataset
+
+__all__ = ["CalibrationMismatch", "CalibrationReport", "StoredCalibration"]
+
+_KIND: Final[CameraFileKind] = "calibration"
 
 type _SizeSource = Literal["file", "media"]
 """Where the image size of a camera comes from."""
@@ -108,6 +128,68 @@ class CalibrationFile(NamedTuple):
     camera: Camera
     record: CalibrationRecord
     image_size_source: _SizeSource
+
+
+@dataclass(frozen=True, slots=True)
+class StoredCalibration:
+    """One stored camera of a calibration, as its row and file state it.
+
+    Attributes:
+        group: The group of the key that the camera is stored under.
+        sequence: The key's sequence, ``""`` for a continuous recording.
+        camera: The camera, ``""`` for a camera without a name.
+        digest: The digest of the camera's ``K``, ``distortion`` and pose.
+        rig: The digest of all cameras that were written together.
+        image_size: ``(width, height)`` in pixels.
+        image_size_source: ``file`` when the calibration file stated the size,
+            ``media`` when it came from the video.
+        provenance: ``imported`` from a file of another tool, ``declared``
+            otherwise.
+        error_px: The error that the calibration file states, ``None`` without
+            one.
+        path: The camera's file.
+        camera_indexed: Whether the media of the key still have the camera.
+    """
+
+    group: str
+    sequence: str
+    camera: str
+    digest: str
+    rig: str
+    image_size: tuple[int, int]
+    image_size_source: _SizeSource
+    provenance: Literal["imported", "declared"]
+    error_px: float | None
+    path: Path
+    camera_indexed: bool
+
+
+@dataclass(frozen=True, slots=True)
+class CalibrationReport:
+    """What a calibration write did to one recording, or in a dry run would do.
+
+    Attributes:
+        recording: The recording.
+        rig: The digest of the cameras written.
+        files: The file of each camera written.
+        image_sizes: The image size of each camera written.
+        replaced: The cameras that had a calibration under the recording before.
+        removed: The cameras whose calibration was removed, because the new
+            system lacks them.
+        uncalibrated: The cameras of the recording's media that the system
+            lacks.
+        own_sequences: The sequences of a continuous recording that have a
+            calibration of their own, which they use instead of this one.
+    """
+
+    recording: RecordingKey
+    rig: str
+    files: Mapping[str, Path]
+    image_sizes: Mapping[str, tuple[int, int]]
+    replaced: tuple[str, ...]
+    removed: tuple[str, ...]
+    uncalibrated: tuple[str, ...]
+    own_sequences: tuple[str, ...]
 
 
 class CalibrationMismatch(Refusal, ValueError):
@@ -258,6 +340,325 @@ def calibration_system(files: Sequence[CalibrationFile]) -> CameraSystem:
     )
 
 
+def store_calibration(
+    ds: Dataset,
+    system: CameraSystem,
+    recordings: Sequence[RecordingKey],
+    *,
+    dry_run: bool,
+) -> tuple[CalibrationReport, ...]:
+    """Store *system* under each of *recordings*, checking all before any write.
+
+    The caller checks that each key names an indexed recording or sequence, and
+    that each camera name can be a path component. The other checks are those of
+    :meth:`~mosaic.core.dataset.Dataset.set_calibration`.
+    """
+    if not recordings:
+        message = "name at least one recording to store the calibration under."
+        raise ValueError(message)
+    repeated = sorted({key for key in recordings if recordings.count(key) > 1})
+    if repeated:
+        message = f"the recordings {repeated} are named twice."
+        raise ValueError(message)
+    _check_storable(system)
+
+    cameras = media_cameras(ds)
+    media_rows = ds.read_media_index()
+    planned: list[tuple[RecordingKey, CameraSystem, set[str]]] = []
+    files: list[CameraFile] = []
+    for recording in recordings:
+        served = cameras_served(ds, recording, cameras)
+        if not served:
+            message = (
+                f"no media are indexed under group {recording.group!r} and "
+                f"sequence {recording.sequence!r}. A calibration needs indexed "
+                "media with a sequence name."
+            )
+            raise ValueError(message)
+        if not set(system.cameras) <= served:
+            message = (
+                f"the calibration has the cameras {sorted(system.cameras)} and the "
+                f"media of the recording {recording_name(recording)!r} have "
+                f"{sorted(served)}. Rename or skip the others."
+            )
+            raise ValueError(message)
+        sized = _with_media_sizes(system, recording, media_rows)
+        planned.append((recording, sized, served))
+        files.extend(calibration_files(sized, recording))
+
+    stored = read_camera_rows(ds, _KIND)
+    written = write_camera_files(
+        ds, _KIND, files, replace_recordings=True, dry_run=dry_run
+    )
+    rig = rig_digest(system.cameras)
+    # A write removes no row of a sequence that the batch does not name, so the
+    # sequences with rows after it are those of the stored rows and of the batch.
+    keys = [*stored, *(file.key for file in files)]
+    return tuple(
+        CalibrationReport(
+            recording=recording,
+            rig=rig,
+            files={
+                key.camera: path
+                for key, path in written.files.items()
+                if key.recording == recording
+            },
+            image_sizes={
+                file.key.camera: (file.width, file.height)
+                for file in files
+                if file.key.recording == recording
+            },
+            replaced=tuple(
+                k.camera for k in written.replaced if k.recording == recording
+            ),
+            removed=tuple(
+                k.camera for k in written.removed if k.recording == recording
+            ),
+            uncalibrated=tuple(sorted(served - set(sized.cameras))),
+            own_sequences=sequences_with_own_rows(ds, recording, keys),
+        )
+        for recording, sized, served in planned
+    )
+
+
+def read_entry_calibration(
+    ds: Dataset, group: str, sequence: str
+) -> CameraSystem | None:
+    """Return the cameras calibrated for the entry ``(group, sequence)``.
+
+    Returns ``None`` without one. The rules are those of
+    :meth:`~mosaic.core.dataset.Dataset.calibration`.
+
+    Raises:
+        CameraIndexError: As :meth:`~mosaic.core.dataset.Dataset.calibration`.
+        CalibrationMismatch: The cameras found belong to more than one rig.
+    """
+    rows = read_camera_rows(ds, _KIND)
+    candidates = sorted(
+        {
+            key.camera
+            for key in rows
+            if key.group == group and key.sequence in (sequence, "")
+        }
+    )
+    if not candidates:
+        return None
+    entry: Entry = (group, sequence)
+    of_media = media_cameras(ds).get(entry, set())
+    has_own = any(key.recording == RecordingKey(*entry) for key in rows)
+    found: dict[str, IndexedCameraFile] = {}
+    for camera in candidates:
+        row = camera_row(ds, entry, camera, rows)
+        if row is None:
+            continue
+        # A camera that only the recording's calibration has serves an entry
+        # whose media have it, or an entry without media and its own rows.
+        if row.sequence == sequence or camera in of_media or not (of_media or has_own):
+            found[camera] = row
+    if not found:
+        return None
+
+    files: dict[CameraKey, CalibrationFile] = {}
+    for recording in sorted({row.key.recording for row in found.values()}):
+        files.update(_read_whole_rig(ds, recording, rows))
+    if len({row.rig for row in found.values()}) > 1:
+        keys = ", ".join(
+            f"camera {camera!r} from ({row.group!r}, {row.sequence!r})"
+            for camera, row in found.items()
+        )
+        message = (
+            f"the cameras of ({group!r}, {sequence!r}) belong to more than one "
+            f"calibration: {keys}. Set one calibration for all of them."
+        )
+        detail: dict[str, JsonValue] = {
+            "group": group,
+            "sequence": sequence,
+            "keys": {
+                camera: [row.group, row.sequence] for camera, row in found.items()
+            },
+        }
+        raise CalibrationMismatch(message, detail)
+    return calibration_system([files[row.key] for row in found.values()])
+
+
+def read_calibrations(ds: Dataset) -> tuple[StoredCalibration, ...]:
+    """Return every stored camera, sorted by key, each checked against its file.
+
+    Raises:
+        CameraIndexError: As :func:`read_calibration_file`.
+    """
+    rows = read_camera_rows(ds, _KIND)
+    if not rows:
+        return ()
+    cameras = media_cameras(ds)
+    stored: list[StoredCalibration] = []
+    for key, row in sorted(rows.items()):
+        path = ds.resolve_path(row.stored_path)
+        file = read_calibration_file(path, row)
+        stored.append(
+            StoredCalibration(
+                group=row.group,
+                sequence=row.sequence,
+                camera=row.camera,
+                digest=row.digest,
+                rig=row.rig,
+                image_size=(row.width, row.height),
+                image_size_source=file.image_size_source,
+                provenance=_provenance(file.record),
+                error_px=file.record.stated_error_px,
+                path=path,
+                camera_indexed=key.camera in cameras_served(ds, key.recording, cameras),
+            )
+        )
+    return tuple(stored)
+
+
+def _check_storable(system: CameraSystem) -> None:
+    """Raise unless *system* is in the world frame and its cameras are static."""
+    if system.world_frame != "mosaic_world_v1":
+        missing = "a transform into the world frame"
+        if system.meters_per_unit is None:
+            missing += " and the meters in one unit of the file's coordinates"
+        message = (
+            "the camera system is in the frame of its file, not in "
+            "mosaic_world_v1. Move it with mosaic.core.cameras.to_world, which "
+            f"needs {missing}."
+        )
+        raise ValueError(message)
+    moving = sorted(n for n, camera in system.cameras.items() if camera.is_moving)
+    if moving:
+        message = (
+            f"camera {', '.join(map(repr, moving))} moves; only static cameras "
+            "are stored."
+        )
+        raise ValueError(message)
+
+
+def _with_media_sizes(
+    system: CameraSystem,
+    recording: RecordingKey,
+    media_rows: Sequence[Mapping[str, str]],
+) -> CameraSystem:
+    """Return *system* with each camera's image size that of the recording's media.
+
+    A camera without a size takes it and is listed in ``sizes_from_media``.
+
+    Raises:
+        ValueError: A video of a camera has no measured size, or the videos of
+            one camera have several sizes.
+        CalibrationMismatch: A camera's size differs from that of its media.
+    """
+    record = CalibrationRecord() if system.record is None else system.record
+    cameras: dict[str, Camera] = {}
+    from_media: set[str] = set(record.sizes_from_media)
+    for name, camera in system.cameras.items():
+        size = _media_size(recording, name, media_rows)
+        if camera.image_size is None:
+            from_media.add(name)
+        elif camera.image_size != size:
+            message = (
+                f"camera {name!r} is calibrated for {_shown(camera.image_size)} "
+                f"pixels and the videos of the recording "
+                f"{recording_name(recording)!r} are {_shown(size)}. A resized or "
+                "cropped video needs a calibration of its own."
+            )
+            detail: dict[str, JsonValue] = {
+                "group": recording.group,
+                "sequence": recording.sequence,
+                "camera": name,
+                "calibration_size": list(camera.image_size),
+                "media_size": list(size),
+            }
+            raise CalibrationMismatch(message, detail)
+        cameras[name] = replace(camera, image_size=size)
+    record = replace(record, sizes_from_media=tuple(sorted(from_media)))
+    return replace(system, cameras=cameras, record=record)
+
+
+def _media_size(
+    recording: RecordingKey, camera: str, media_rows: Sequence[Mapping[str, str]]
+) -> tuple[int, int]:
+    """Return the one displayed size of *camera*'s videos in *recording*.
+
+    A key without a sequence is a continuous recording, whose videos are those of
+    every sequence of its group.
+    """
+    sizes: dict[tuple[int, int], set[str]] = {}
+    for row in media_rows:
+        if (
+            row.get("group", "") != recording.group
+            or (recording.sequence and row.get("sequence", "") != recording.sequence)
+            or row.get("camera", "") != camera
+        ):
+            continue
+        facts = row_facts_or_none(row)
+        if facts is None:
+            message = (
+                f"camera {camera!r} of the recording {recording_name(recording)!r} "
+                f"has a video without a measured size: {row.get('name', '')!r}. "
+                "Probe the media again with 'mosaic reprobe-media'."
+            )
+            raise ValueError(message)
+        sizes.setdefault(displayed_size(facts), set()).add(row.get("sequence", ""))
+    if len(sizes) != 1:
+        raise ValueError(_several_sizes(recording, camera, sizes))
+    return next(iter(sizes))
+
+
+def _several_sizes(
+    recording: RecordingKey,
+    camera: str,
+    sizes: Mapping[tuple[int, int], Collection[str]],
+) -> str:
+    listed = "; ".join(
+        f"{_shown(size)} in {', '.join(sorted(sequences))}"
+        for size, sequences in sorted(sizes.items(), reverse=True)
+    )
+    message = (
+        f"camera {camera!r} has videos of several sizes in the recording "
+        f"{recording_name(recording)!r}: {listed}."
+    )
+    names = [name for sequences in sizes.values() for name in sequences]
+    if not recording.sequence and len(names) == len(set(names)):
+        message += (
+            " Calibrate each sequence under its own key, "
+            f"RecordingKey({recording.group!r}, sequence)."
+        )
+    return message
+
+
+def _shown(size: tuple[int, int]) -> str:
+    return f"{size[0]}x{size[1]}"
+
+
+def _read_whole_rig(
+    ds: Dataset,
+    recording: RecordingKey,
+    rows: Mapping[CameraKey, IndexedCameraFile],
+) -> dict[CameraKey, CalibrationFile]:
+    """Read the files of every row under *recording* and check that they are one rig.
+
+    Raises:
+        CameraIndexError: A file is unusable, or the files are not those of the
+            rig that the rows name, as when a row was dropped.
+    """
+    of_key = {key: row for key, row in rows.items() if key.recording == recording}
+    files = {
+        key: read_calibration_file(ds.resolve_path(row.stored_path), row)
+        for key, row in of_key.items()
+    }
+    rig = rig_digest({key.camera: file.camera for key, file in files.items()})
+    if any(row.rig != rig for row in of_key.values()):
+        names = sorted(key.camera for key in of_key)
+        message = (
+            f"the calibration of {recording_name(recording)!r} is incomplete: the "
+            f"cameras {names} are not all of the rig that their rows name. Set the "
+            "calibration again."
+        )
+        raise CameraIndexError(message)
+    return files
+
+
 def _coordinates(camera: Camera) -> JsonValue:
     """The numbers of *camera* that change a coordinate."""
     return {
@@ -271,7 +672,9 @@ def _size_source(record: CalibrationRecordModel, camera: str) -> _SizeSource:
     return "media" if camera in record.sizes_from_media else "file"
 
 
-def _provenance(record: CalibrationRecordModel) -> Literal["imported", "declared"]:
+def _provenance(
+    record: CalibrationRecord | CalibrationRecordModel,
+) -> Literal["imported", "declared"]:
     return "declared" if record.format is None else "imported"
 
 
