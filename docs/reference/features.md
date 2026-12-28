@@ -1839,7 +1839,7 @@ Fit a StandardScaler on templates and scale per-sequence data.
 
 ### `global-tsne`
 
-Version `0.6` &middot; `mosaic.behavior.feature_library.global_tsne.GlobalTSNE` &middot; Track spaces `body_lengths`, `image_px`, `plane_cm`, `world_m`
+Version `0.7` &middot; `mosaic.behavior.feature_library.global_tsne.GlobalTSNE` &middot; Track spaces `body_lengths`, `image_px`, `plane_cm`, `world_m`
 
 Fit an openTSNE embedding on templates and map per-sequence data.
 
@@ -1894,7 +1894,7 @@ Focus parameters: `perplexity`.
     | `learning_rate` | Learning rate | `number` | `1.0` | > `0` | The learning rate used when mapping a new point into the fitted embedding. |
     | `exaggeration` | Exaggeration factor | `number` | `2.0` | > `0` | The exaggeration factor used when mapping a new point into the fitted embedding. |
     | `momentum` | Optimizer momentum | `number` | `0.0` | >= `0` | The momentum used when mapping a new point into the fitted embedding. |
-    | `chunk_size` | Rows mapped at once | `integer` | `50000` | >= `1` | How many rows apply() maps into the fitted embedding in one prepare_partial call. |
+    | `chunk_size` | Rows mapped at once | `integer` | `50000` | >= `1` | How many rows apply() maps into the fitted embedding in one prepare_partial call. It sets memory use. With knn_method annoy it does not change the result. With faiss or faiss-gpu, a different chunk size can change coordinates slightly, and the run id does not record it. |
 
 ??? note "`TSNEModelArtifact`"
 

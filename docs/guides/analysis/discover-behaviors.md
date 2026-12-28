@@ -57,6 +57,11 @@ The values above are examples. The [help cards](../../reference/help-cards.md) s
 choose the number of templates, the sampling strategy, the t-SNE perplexity and `k` for
 your own data.
 
+**Drawing templates over the map.** The fit saves the template coordinates in
+`global_tsne_templates.npz`, in the frame that rows are mapped into. A fit made by
+`global-tsne` 0.6 or earlier saved them in a shifted frame, also when a `model` names
+it. Refit before drawing its templates and rows together.
+
 **Why templates.** Fitting an embedding on every frame of every sequence is neither
 affordable nor more informative than fitting on a representative sample.
 `strategy="random"` takes a plain subsample; `"farthest_first"` spreads the picks to

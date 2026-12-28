@@ -155,6 +155,10 @@ CI_SLEAP_IO_MODULES = ("sleap_io",)
 # tests and sets MOSAIC_CI_NWB=1.
 CI_NWB_MODULES = ("pynwb", "ndx_pose")
 
+# And for the same job, which installs the `faiss` extra for the faiss neighbor
+# search of `global-tsne` and sets MOSAIC_CI_FAISS=1.
+CI_FAISS_MODULES = ("faiss",)
+
 
 def missing_ffmpeg_tools() -> tuple[str, ...]:
     """Which of the ffmpeg toolchain's binaries are not on ``PATH``."""

@@ -113,7 +113,7 @@ pip does not read that table.
   read through it. They import it only when they convert, through
   `sleap_io_prerequisite()` (`core/track_library/sleap_slp.py`). It adds no `cv2` or
   `av` wheel, and `imageio-ffmpeg` runs its ffmpeg as a separate program. The `test`
-  CI job installs `.[mcp,sleap-io,nwb]`.
+  CI job installs `.[mcp,sleap-io,nwb,faiss]`.
 - `nwb` (`pynwb>=4.1`, `ndx-pose>=0.3`, both BSD-3-Clause) is outside `all`, and only
   the NWB track converters read through it. They import both only when they convert,
   through `nwb_prerequisites()` (`core/track_library/nwb.py`). The extra declares both

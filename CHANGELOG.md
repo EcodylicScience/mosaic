@@ -8,6 +8,31 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
+## Unreleased: global-tsne maps rows into one frame
+
+`global-tsne` moves to 0.7. Its run ids, and those of the steps that read it, move.
+No op version, entry name or other golden line moves.
+
+- Fixed: the coordinates of a row depended on what the process had mapped before it.
+  openTSNE centers the fitted embedding when it first prepares its interpolation grid,
+  after the first chunk that a process maps is already placed. That chunk therefore
+  differed from the same rows mapped later, by up to 7 units on maps 50 to 90 units
+  wide, and a run over some sequences that was extended to the rest differed from a run
+  over all of them. The saved `global_tsne_templates.npz` was off the mapping frame by
+  1 to 4 units.
+- Changed: every chunk is mapped into the centered frame, and the saved template
+  coordinates are in it. Rows are given the coordinates that 0.6 gave to every chunk
+  after the first. An existing map is fitted again when its recipe runs. Older runs stay
+  readable and their files are not rewritten, so the templates of a 0.6 fit that a
+  `model` names stay off the frame its rows are mapped into. Refit before drawing the
+  two together.
+- Changed: `mapping.chunk_size` is no longer part of the run id. It sets memory use.
+  With `knn_method` `faiss` or `faiss-gpu`, a different chunk size can change
+  coordinates slightly, because faiss picks its search by the number of rows.
+  `mosaic reconcile` reports a run of 0.6 as one whose recorded recipe does not
+  reproduce its id, and the runs that read it as needing a recompute. It moves and
+  deletes nothing.
+
 ## Unreleased: a refused rename on a network mount no longer deletes a file
 
 No run id, recipe hash, op version, feature version, entry name or golden line moves,

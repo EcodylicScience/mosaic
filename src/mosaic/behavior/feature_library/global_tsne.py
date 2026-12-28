@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import gc
 from pathlib import Path
-from typing import Annotated, ClassVar, TypedDict, final
+from typing import Annotated, ClassVar, TypedDict, final, override
 
 import numpy as np
 import pandas as pd
@@ -37,7 +37,7 @@ from mosaic.core.pipeline.types import (
     Result,
 )
 from mosaic.core.pipeline.feature_levels import EmitsLevel
-from mosaic.core.params import HASH_EXCLUDE, Declared, DeclaredModel
+from mosaic.core.params import HASH_EXCLUDE, Declared, DeclaredModel, NestedParams
 from mosaic.optional_dependency import require
 
 from .helpers import ensure_columns, finite_rows, write_bundle
@@ -210,12 +210,18 @@ _MAP_MOMENTUM_DESCRIPTION = (
 )
 
 _MAP_CHUNK_SIZE_DESCRIPTION = (
-    "How many rows apply() maps into the fitted embedding in one prepare_partial call."
+    "How many rows apply() maps into the fitted embedding in one prepare_partial "
+    "call. It sets memory use. With knn_method annoy it does not change the "
+    "result. With faiss or faiss-gpu, a different chunk size can change "
+    "coordinates slightly, and the run id does not record it."
 )
 
 
-class TSNEMapConfig(DeclaredModel):
-    """Parameters for mapping new points into the fitted embedding."""
+class TSNEMapConfig(NestedParams):
+    """Parameters for mapping new points into the fitted embedding.
+
+    ``chunk_size`` sets memory use and is left out of a run's identity.
+    """
 
     k: Annotated[
         int,
@@ -241,11 +247,34 @@ class TSNEMapConfig(DeclaredModel):
         Declared(_MAP_CHUNK_SIZE_DESCRIPTION, descriptive_name="Rows mapped at once"),
     ] = Field(default=50_000, ge=1)
 
+    @override
+    def identity_dump(self) -> dict[str, object]:
+        """The ``model_dump()`` without ``chunk_size``.
+
+        Returns:
+            The fields that enter the run id.
+        """
+        dumped = self.model_dump()
+        del dumped["chunk_size"]
+        return dumped
+
 
 class TSNEModelBundle(TypedDict):
     embedding: TSNEEmbedding
     feature_columns: list[str]
     version: str
+
+
+def _prepare_grid(embedding: TSNEEmbedding) -> None:
+    """Give *embedding* the interpolation grid that mapping uses, if it has none.
+
+    openTSNE centers an embedding when it prepares the grid, and its optimizer
+    prepares a missing one during the first map, after ``prepare_partial`` has
+    placed that chunk. Preparing it first puts every chunk and the saved template
+    coordinates in one frame.
+    """
+    if embedding.interp_coeffs is None:
+        embedding.prepare_interpolation_grid()
 
 
 class TSNEModelArtifact(JoblibArtifact[TSNEModelBundle]):
@@ -304,6 +333,10 @@ class GlobalTSNE:
     that follows the approach of Berman et al. (2014), MotionMapper, and maps
     every row into the fitted embedding as a new point.
 
+    The template coordinates in ``global_tsne_templates.npz`` are in the frame
+    that rows are mapped into, so the two can be drawn together. Versions before
+    0.7 saved them in a frame shifted from it.
+
     Field documentation is on
     :class:`~mosaic.behavior.feature_library.global_tsne.GlobalTSNE.Params`.
     """
@@ -312,10 +345,13 @@ class GlobalTSNE:
     costly_fit = True  # a superseded-run cleanup keeps its runs
     fits = True  # learns from its inputs, so a held-out group must stay out of its fit
     name: str = "global-tsne"
+    # 0.7: every chunk is mapped into one frame, and the saved template
+    # coordinates are in it. Under 0.6 the first chunk that an object mapped was
+    # placed before openTSNE centered the embedding.
     # 0.6: ``n_jobs`` sets the optimization threads only and is no longer part
     # of the run id. The Annoy neighbor search builds with a fixed thread count,
     # where under 0.5 it took ``n_jobs`` and so mapped each count differently.
-    version: str = "0.6"
+    version: str = "0.7"
     parallelizable = False
     scope_dependent = False
     relates: RelatesLevel = "none"
@@ -405,6 +441,7 @@ class GlobalTSNE:
         if cached_path.exists():
             bundle: TSNEModelBundle = TSNEModelArtifact().from_path(cached_path)
             self._embedding = bundle["embedding"]
+            _prepare_grid(self._embedding)
             self._feature_columns = bundle["feature_columns"]
             return True
 
@@ -413,6 +450,7 @@ class GlobalTSNE:
             path = named_model_file(self.name, self.params.model, artifact_paths)
             bundle = self.params.model.from_path(path)
             self._embedding = bundle["embedding"]
+            _prepare_grid(self._embedding)
             self._feature_columns = bundle["feature_columns"]
             return True
 
@@ -481,6 +519,7 @@ class GlobalTSNE:
             inplace=True,
             verbose=False,
         )
+        _prepare_grid(embedding)
 
         self._embedding = embedding
         self._templates = None  # free memory

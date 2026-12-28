@@ -42,6 +42,7 @@ from tests.helpers import (
     CI_MCP_MODULES,
     CI_REQUIRED_MODULES,
     CI_NWB_MODULES,
+    CI_FAISS_MODULES,
     CI_SLEAP_IO_MODULES,
     REPO_ROOT,
     TESTS_ROOT,
@@ -142,6 +143,7 @@ def _ci_modules() -> set[str]:
         | set(CI_MCP_MODULES)
         | set(CI_SLEAP_IO_MODULES)
         | set(CI_NWB_MODULES)
+        | set(CI_FAISS_MODULES)
     )
 
 

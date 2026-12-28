@@ -67,6 +67,7 @@ from tests.helpers import (
     CI_MCP_MODULES,
     CI_REQUIRED_MODULES,
     CI_NWB_MODULES,
+    CI_FAISS_MODULES,
     CI_SLEAP_IO_MODULES,
     FFMPEG_TOOLCHAIN,
     SEPARATED_TOOLS,
@@ -229,6 +230,8 @@ def pytest_configure() -> None:
         required += CI_SLEAP_IO_MODULES
     if os.environ.get("MOSAIC_CI_NWB"):
         required += CI_NWB_MODULES
+    if os.environ.get("MOSAIC_CI_FAISS"):
+        required += CI_FAISS_MODULES
     missing = [name for name in required if importlib.util.find_spec(name) is None]
     if missing:
         raise pytest.UsageError(
