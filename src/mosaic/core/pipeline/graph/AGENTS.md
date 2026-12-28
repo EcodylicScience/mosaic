@@ -636,9 +636,11 @@ request, and `drivers/<rid>.log` the output of that driver and its steps
   of (`_reported_above`, carried by `rowless_reports`). A queued step runs in a process
   of its own and knows only what its own attempt reported, so it stalls. A run whose
   every entry was so reported holds no row: `run_pipeline` reads it as holding no entry
-  (`manifest.runs_without_rows`), and any other reader meets `RunHoldsNoRows`, which
-  `execute_step` raises as `CoverageShortfall` before the attempt
-  (`_refuse_unread_runs`). That reader cannot tell it from a run that lost every entry
+  (`manifest.runs_without_rows`), and any other reader of its rows meets
+  `RunHoldsNoRows`. `execute_step` refuses such a reader with `upstream_empty` before
+  the attempt (`_refuse_unread_runs`), and a params lookup by entry, such as a pair
+  filter, in `run_pipeline` too. A model or an artifact reference reads no rows and is
+  not refused. A reader of rows cannot tell it from a run that lost every entry
   or has not written yet, since each recorded `params.json` and holds nothing
   (`test_pipeline_rowless.py`).
 - A feature step reading `complete-but-drifted` with drifted entries in its target has

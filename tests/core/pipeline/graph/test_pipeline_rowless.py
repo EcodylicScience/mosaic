@@ -27,6 +27,7 @@ from mosaic.core.pipeline.graph import (
     CoverageShortfall,
     PipelineRun,
     Recipe,
+    StepRefused,
     execute_step,
     plan_pipeline,
     run_pipeline,
@@ -885,16 +886,82 @@ def test_a_step_below_a_pair_filter_that_leaves_no_entry_goes_on(
         assert (outcomes["g"].state, outcomes["g"].covered) == ("ran", 0)
 
 
-@pytest.mark.parametrize("last", ["test-rowless-passes", "test-rowless-fit"])
-def test_a_queued_step_below_an_emptied_step_is_refused_for_coverage(
-    tmp_path: Path, last: str
+def test_a_queued_step_below_an_emptied_step_is_refused_as_reading_nothing(
+    tmp_path: Path,
 ) -> None:
     ds = _dataset(tmp_path)
-    request = submit_request(ds, _below_a_window(last)).request
+    request = submit_request(ds, _below_a_window("test-rowless-passes")).request
+    _ = execute_step(ds, request, "w")
+    for _attempt in range(2):
+        with pytest.raises(StepRefused, match="step 'w'.*seq_0") as raised:
+            _ = execute_step(ds, request, "g")
+        assert raised.value.reason == "upstream_empty"
+        assert "allow_partial" not in str(raised.value)
+
+
+def test_a_queued_scope_dependent_step_below_an_emptied_step_is_refused_for_coverage(
+    tmp_path: Path,
+) -> None:
+    ds = _dataset(tmp_path)
+    request = submit_request(ds, _below_a_window("test-rowless-fit")).request
     _ = execute_step(ds, request, "w")
     for _attempt in range(2):
         with pytest.raises(CoverageShortfall, match="seq_0"):
             _ = execute_step(ds, request, "g")
+
+
+def _applies_an_emptied_fit() -> Recipe:
+    """A step that applies the model of a fit whose apply a window emptied."""
+    templates = _step("t", "extract-templates", "s")
+    templates["params"] = {"n_templates": 10}
+    fit = _step("k", "global-kmeans", "s")
+    fit["params"] = {"templates": {"step": "t"}, "k": 1}
+    fit["run"] = WINDOW
+    applies = _step("m", "global-kmeans", "s")
+    applies["params"] = {"model": {"step": "k"}}
+    return _recipe(_step("s", "speed-angvel"), templates, fit, applies)
+
+
+@pytest.mark.parametrize("allow_partial", [False, True])
+def test_a_step_that_takes_only_the_model_of_an_emptied_step_runs(
+    tmp_path: Path, allow_partial: bool
+) -> None:
+    ds = _dataset(tmp_path)
+    recipe = _applies_an_emptied_fit()
+    request = submit_request(ds, recipe, allow_partial=allow_partial).request
+
+    queued = {each: execute_step(ds, request, each) for each in ("s", "t", "k", "m")}
+
+    assert (queued["k"].covered, queued["m"].state, queued["m"].covered) == (
+        0,
+        "ran",
+        6,
+    )
+    outcomes = run_pipeline(ds, recipe, allow_partial=allow_partial).outcomes
+    assert {o.step_id: o.covered for o in outcomes} == {"s": 6, "t": 6, "k": 0, "m": 6}
+
+
+@pytest.mark.parametrize("queued", [True, False])
+def test_a_step_whose_pair_filter_reads_an_emptied_step_is_refused(
+    tmp_path: Path, queued: bool
+) -> None:
+    ds = make_dataset(tmp_path / "ds")
+    add_pair_tracks(ds, ("s1", "s2"))
+    neighbors = _step("nn", "nearest-neighbor")
+    neighbors["run"] = {"filter_start_frame": 100_000}
+    filtered = _step("f", "test-filtered-echo", "pairs")
+    filtered["params"] = {"pair_filter": {"step": "nn"}}
+    recipe = _recipe(_step("pairs", "test-pair-rows"), neighbors, filtered)
+
+    with pytest.raises(StepRefused, match="step 'nn'") as raised:
+        if queued:
+            request = submit_request(ds, recipe).request
+            for each in ("pairs", "nn", "f"):
+                _ = execute_step(ds, request, each)
+        else:
+            _ = run_pipeline(ds, recipe)
+
+    assert raised.value.reason == "upstream_empty"
 
 
 def test_a_direct_run_below_an_emptied_run_names_the_entries(tmp_path: Path) -> None:

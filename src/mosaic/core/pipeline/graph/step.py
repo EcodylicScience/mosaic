@@ -86,6 +86,7 @@ from ..parallelism import (
 from ..definitions.scope import definition_scope
 from ..definitions.store import is_definition_slug
 from ..refusal import Refusal, RefusalReason, StepRefused
+from ..types import ArtifactSpec, DefinitionModel, Result
 from ..run import ApplyPhase, build_output_path, run_feature
 from ..visibility import directory_changes_allowed
 from .cameras import RecordedExpansionUnreadable, request_recipe
@@ -107,7 +108,6 @@ from .plan import (
 )
 from .step_ids import id_is_named
 from .step_preflight import (
-    CoverageShortfall,
     EarlierResultKept,
     named_entries,
     refuse_emptied_parent,
@@ -672,34 +672,66 @@ def _reported_runs_without_rows(
     return found
 
 
+def _runs_looked_up_by_entry(
+    ds: Dataset, planned: PlannedStep
+) -> set[tuple[str, str | None]]:
+    """The runs whose rows a params reference of *planned* reads entry by entry.
+
+    A pair filter and a plain :class:`~..types.Result` look their run up by
+    entry. An artifact and a fitted model are read from the run root, whatever
+    rows the run holds.
+    """
+    with definition_scope(ds, load=is_definition_slug(planned.spec.feature)):
+        params = build_step_feature(planned.spec).params
+    found: set[tuple[str, str | None]] = set()
+    for name in type(params).model_fields:
+        match getattr(params, name):
+            case ArtifactSpec() | DefinitionModel():
+                continue
+            case Result(feature=str(feature), run_id=run_id):
+                found.add((feature, run_id))
+            case _:
+                pass
+    return found
+
+
 def _refuse_unread_runs(ds: Dataset, plan: Plan, planned: PlannedStep) -> None:
-    """Refuse a step that reads a run which holds nothing to read.
+    """Refuse a step that reads the rows of a run which holds nothing to read.
 
     A step over the whole scope is refused by :func:`~.step_preflight.preflight`.
-    One that computes each entry from itself alone is refused here, unless the
-    attempts of this process reported that the run has no rows.
+    One that computes each entry from itself alone is refused here. An input whose
+    run the attempts of this process reported without rows is not, since it reads
+    as holding no entry. A params lookup has no such reading.
 
     Raises:
-        CoverageShortfall: An input of the step ran and holds no row and no
-            output (:func:`~..manifest.run_without_rows`).
+        StepRefused: ``upstream_empty``. A run whose rows the step reads ran and
+            holds no row and no output (:func:`~..manifest.run_without_rows`).
     """
     if planned.kind != "feature":
         return
     reported = _reported_runs_without_rows(ds, plan, planned, _rowless_reports.get())
+    inputs = {
+        (str(read.get("feature", "")), str(read.get("run_id", "")))
+        for read in planned.spec.inputs
+        if isinstance(read, dict)
+    }
     for parent_id in planned.data_parents:
         parent = plan.step(parent_id)
         if parent.kind != "feature" or parent.run_id is None:
             continue
-        if (parent.storage_name, parent.run_id) in reported:
-            continue
+        run = (parent.storage_name, parent.run_id)
         refusal = run_without_rows(ds, parent.storage_name, parent.run_id)
-        if refusal is not None:
-            raise CoverageShortfall(
+        if refusal is None:
+            continue
+        if (run in inputs and run not in reported) or (
+            run in _runs_looked_up_by_entry(ds, planned)
+        ):
+            raise StepRefused(
+                "upstream_empty",
                 planned.step_id,
-                0,
-                len(step_target(planned, plan)),
-                f"step {parent_id!r} holds nothing to read, since {refusal}",
-                entry_scoped=not planned.scope_dependent,
+                f"step {parent_id!r} holds nothing for step {planned.step_id!r} "
+                f"to read: {refusal}.",
+                {"parent": parent_id, "target": len(step_target(parent, plan))},
             )
 
 

@@ -40,8 +40,12 @@ moves. Some run ids move:
 - Changed: when a filter leaves a run without any entry, a step below it no longer ends
   in `FileNotFoundError: No entries for run_id`. In the same run, a step that computes
   each entry from itself alone goes on and holds no entry, and a step whose identity
-  covers its entries is refused with `coverage_shortfall`. A queued step of either kind
-  is refused with `coverage_shortfall`. `run_feature` over such a run still raises a
+  covers its entries is refused with `coverage_shortfall`. A queued step that reads the
+  rows of such a run, as an input or a pair filter, is refused with `upstream_empty`, or
+  with `coverage_shortfall` when its identity covers its entries and the request does not
+  allow partial coverage. A step that pair-filters by such a run is refused with
+  `upstream_empty` in the same run too. A step that takes only its fitted model or an
+  artifact runs. `run_feature` over such a run still raises a
   `FileNotFoundError`, which now says that the run holds no row and names its entries. A
   run that was deleted or lost its index raises as before.
 - A queued or batch run no longer lists such an entry in `entries_dropped`, and writes no
