@@ -1,7 +1,14 @@
 from __future__ import annotations
 
 import dataclasses
-from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from collections.abc import (
+    Callable,
+    Collection,
+    Hashable,
+    Iterable,
+    Mapping,
+    Sequence,
+)
 from pathlib import Path
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Final, Generic, TypeVar
@@ -12,6 +19,7 @@ from ..entry import Entry
 from ..helpers import text_cell
 from ..scope import Scope
 from ..stored_paths import path_map_from_environment, remap_single_path
+from ..strict_model import terse
 from ._utils import now_iso
 from .index_commit import (
     IndexBuild,
@@ -1026,6 +1034,53 @@ def family_index[R: SchemaRowBase](path: Path, family: RowFamily[R]) -> IndexCSV
     )
     index.family = family
     return index
+
+
+def read_declared_rows[S: SchemaRowBase, K: Hashable, R](
+    index: IndexCSV[S],
+    parse: Callable[[Mapping[str, str]], R | None],
+    key_of: Callable[[R], K],
+    *,
+    error: type[ValueError],
+    noun: str,
+) -> dict[K, R]:
+    """The one row of each key of an index of declared files, without the lock.
+
+    An absent index declares none.
+
+    Args:
+        index: The index.
+        parse: The row of one record, or ``None`` for a record to pass over.
+        key_of: The key a row declares.
+        error: The exception of a refusal.
+        noun: What the rows declare, in the plural, for the messages.
+
+    Raises:
+        ValueError: As *error*, if the index cannot be read or two rows declare
+            one key.
+    """
+    path = index.path
+    if not index_present(path):
+        return {}
+    try:
+        built = [
+            row
+            for record in index_records(index.read())
+            if (row := parse(record)) is not None
+        ]
+    except (OSError, ValueError) as exc:
+        message = (
+            f"{path} cannot be read: {terse(exc)}. Remove it and set the {noun} again."
+        )
+        raise error(message) from exc
+    rows: dict[K, R] = {}
+    for row in built:
+        key = key_of(row)
+        if key in rows:
+            message = f"{path} declares two {noun} of {key}. Set it again."
+            raise error(message)
+        rows[key] = row
+    return rows
 
 
 def index_records(frame: pd.DataFrame) -> list[dict[str, str]]:

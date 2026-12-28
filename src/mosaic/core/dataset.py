@@ -9,7 +9,6 @@ import multiprocessing
 import os
 import re
 import sys
-import unicodedata
 import warnings
 from collections import Counter
 from collections.abc import Collection, Hashable, Iterator, Sequence
@@ -173,6 +172,7 @@ from .entry import (
     entry_token,
     validate_entry_name,
 )
+from .file_names import file_identity, folded_name
 from .arenas import ArenaKey, ArenaLayout
 from .recording import (
     OrderFacts,
@@ -3004,26 +3004,12 @@ _REPLACED_TABLES_STAY: Final = (
 """What a line about replaced tables that stay says of removing them."""
 
 
-def _file_identity(path: Path) -> tuple[int, int] | None:
-    """The device and inode of the file at *path*, ``None`` when there is none."""
-    try:
-        status = path.stat()
-    except FileNotFoundError:
-        return None
-    return status.st_dev, status.st_ino
-
-
-def _folded_name(name: str) -> str:
-    """*name* as a file system that ignores letter case and normalization reads it."""
-    return unicodedata.normalize("NFD", name).casefold()
-
-
 def _symlink_names(directory: Path) -> frozenset[str] | None:
     """The folded names of the symlinks in *directory*, ``None`` if it has no list."""
     try:
         with os.scandir(directory) as entries:
             return frozenset(
-                _folded_name(entry.name) for entry in entries if entry.is_symlink()
+                folded_name(entry.name) for entry in entries if entry.is_symlink()
             )
     except (FileNotFoundError, NotADirectoryError):
         return frozenset()
@@ -6752,10 +6738,10 @@ class Dataset:
         cell, output_digest = recorded
         try:
             path = self.resolve_path(cell)
-            identity = _file_identity(path)
+            identity = file_identity(path)
             if identity is None:
                 return None
-            if identity != _file_identity(out_path):
+            if identity != file_identity(out_path):
                 notes.append(
                     f"[WARN] kept the stored table {path}: the row names it, and "
                     f"the conversion would write {out_path}, which is another file"
@@ -7233,7 +7219,7 @@ class Dataset:
         hard_linked: set[Path] = set()
         for path, status in doomed.items():
             for name in (path.name, path.resolve().name):
-                by_name.setdefault(_folded_name(name), set()).add(path)
+                by_name.setdefault(folded_name(name), set()).add(path)
             by_identity.setdefault((status.st_dev, status.st_ino), set()).add(path)
             if status.st_nlink > 1:
                 hard_linked.add(path)
@@ -7245,7 +7231,7 @@ class Dataset:
         base = self.base_dir
         for cell in _tracks_row_cells(remaining):
             path = self._placed_file(base, cell)
-            name = _folded_name(path.name)
+            name = folded_name(path.name)
             if not hard_linked and name not in by_name:
                 if path.parent not in symlinks:
                     symlinks[path.parent] = _symlink_names(path.parent)
@@ -7253,7 +7239,7 @@ class Dataset:
                 if links is not None and name not in links:
                     continue
             try:
-                identity = _file_identity(path)
+                identity = file_identity(path)
             except OSError as error:
                 for kept in by_name.get(name, set()) | hard_linked:
                     unexamined.setdefault(kept, (path, error))
@@ -7341,7 +7327,7 @@ class Dataset:
             return
         try:
             rows = index_records(read_committed_tracks_index(self))
-            held = {_file_identity(path) for path in self._tracks_row_files(rows)}
+            held = {file_identity(path) for path in self._tracks_row_files(rows)}
             converted_on_read = {
                 (row["run_id"], row["group"], row["sequence"])
                 for row in rows
@@ -7357,7 +7343,7 @@ class Dataset:
             if (table.variant, *table.entry) not in converted_on_read:
                 continue
             try:
-                identity = _file_identity(table.path)
+                identity = file_identity(table.path)
                 if identity is None or identity in held:
                     continue
                 if file_digest(table.path) != table.output_digest:

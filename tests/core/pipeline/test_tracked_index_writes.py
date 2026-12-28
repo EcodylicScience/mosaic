@@ -27,6 +27,12 @@ from mosaic.core.entry import Entry, EntryKeyCollisionError
 from mosaic.core.pipeline import entry_keys, index_commit
 from mosaic.core.pipeline._utils import atomic_write
 from mosaic.core.pipeline.arena_index import arena_index_path
+from mosaic.core.pipeline.camera_index import (
+    CameraFile,
+    CameraKey,
+    camera_index_path,
+    write_camera_files,
+)
 from mosaic.core.pipeline.entry_keys import append_refusing_key_collision
 from mosaic.core.pipeline.generations import (
     GenerationBuild,
@@ -958,6 +964,36 @@ def test_an_arena_layout_is_refused_or_written_over_the_rows_a_concurrent_genera
     _ = ds.set_arena_layout(layout, group="", sequence="third")
 
     assert len(path.read_text().splitlines()[1:]) == 3
+
+
+def test_a_camera_file_is_written_over_the_rows_a_concurrent_generation_added(
+    tmp_path: Path, fence: Fence
+) -> None:
+    ds = make_dataset(tmp_path / "ds")
+
+    def write(sequence: str) -> object:
+        camera_file = CameraFile(
+            key=CameraKey("", sequence, ""),
+            digest="d",
+            width=640,
+            height=480,
+            provenance="declared",
+            rig="r",
+            text="{}",
+        )
+        return write_camera_files(
+            ds, "calibration", [camera_file], replace_recordings=True
+        )
+
+    _ = write("solo")
+    path = camera_index_path(ds)
+    track_index(ds.base_dir, path)
+    fence.before.append(lambda: write("other"))
+
+    _ = write("third")
+
+    assert len(path.read_text().splitlines()[1:]) == 3
+    assert len(list(ds.get_root("cameras").glob("*.calibration.json"))) == 3
 
 
 # --- Every writer of a dataset ---------------------------------------------------

@@ -42,11 +42,12 @@ from mosaic.core.pipeline.index_csv import (
     IndexRowBase,
     index_records,
     project_to_schema,
+    read_declared_rows,
 )
 from mosaic.core.pipeline.row_families import register_row_family
 from mosaic.core.pipeline.index_lock import index_lock
 from mosaic.core.pipeline.index_stamp import FileStamp, file_stamp
-from mosaic.core.pipeline.verified_view import ReadMode, index_present, read_mode
+from mosaic.core.pipeline.verified_view import ReadMode, read_mode
 from mosaic.core.pipeline.sequence_index import (
     compositions_within,
     read_entry_compositions,
@@ -297,34 +298,24 @@ def read_arena_index_rows(ds: Dataset) -> dict[ArenaKey, IndexedLayout]:
     """
     if not ds.has_root(ARENAS_ROOT):
         return {}
-    path = arena_index_path(ds)
-    if not index_present(path):
-        return {}
-    try:
-        records = index_records(arena_index(path).read())
-        built = [
-            IndexedLayout(
-                group=record.get("group", ""),
-                sequence=record.get("sequence", ""),
-                camera=record.get("camera", ""),
-                stored_path=record.get("abs_path", ""),
-                digest=record.get("digest", ""),
-                n_arenas=int(record.get("n_arenas", "0")),
-            )
-            for record in records
-        ]
-    except (OSError, ValueError) as exc:
-        message = (
-            f"{path} cannot be read: {terse(exc)}. Remove it and set the layouts again."
+
+    def parse(record: Mapping[str, str]) -> IndexedLayout:
+        return IndexedLayout(
+            group=record.get("group", ""),
+            sequence=record.get("sequence", ""),
+            camera=record.get("camera", ""),
+            stored_path=record.get("abs_path", ""),
+            digest=record.get("digest", ""),
+            n_arenas=int(record.get("n_arenas", "0")),
         )
-        raise ArenaIndexError(message) from exc
-    rows: dict[ArenaKey, IndexedLayout] = {}
-    for row in built:
-        if row.key in rows:
-            message = f"{path} declares two layouts of {row.key}. Set it again."
-            raise ArenaIndexError(message)
-        rows[row.key] = row
-    return rows
+
+    return read_declared_rows(
+        arena_index(arena_index_path(ds)),
+        parse,
+        lambda row: row.key,
+        error=ArenaIndexError,
+        noun="layouts",
+    )
 
 
 def media_cameras(ds: Dataset) -> dict[Entry, set[str]]:

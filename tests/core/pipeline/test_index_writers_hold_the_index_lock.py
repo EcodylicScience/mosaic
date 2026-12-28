@@ -19,6 +19,12 @@ from mosaic.core.dataset import Dataset
 from mosaic.core.entry import Entry, EntryKeyCollisionError
 from mosaic.core.pipeline import entry_keys
 from mosaic.core.pipeline.arena_index import arena_index_path
+from mosaic.core.pipeline.camera_index import (
+    CameraFile,
+    CameraKey,
+    camera_index_path,
+    write_camera_files,
+)
 from mosaic.core.pipeline.entry_keys import append_refusing_key_collision
 from mosaic.core.pipeline.index_csv import IndexCSV, SchemaRowBase
 from mosaic.core.pipeline.index_lock import index_lock, lock_path_for
@@ -160,6 +166,32 @@ def test_an_arena_layout_waits_for_the_lock_of_the_arenas_index(tmp_path: Path) 
 
     rows = arena_index_path(ds).read_text().splitlines()[1:]
     assert len(rows) == 2
+
+
+def test_a_camera_file_waits_for_the_lock_of_the_cameras_index(
+    tmp_path: Path,
+) -> None:
+    ds = make_dataset(tmp_path / "ds")
+
+    def write(sequence: str) -> object:
+        camera_file = CameraFile(
+            key=CameraKey("", sequence, ""),
+            digest="d",
+            width=640,
+            height=480,
+            provenance="declared",
+            rig="r",
+            text="{}",
+        )
+        return write_camera_files(
+            ds, "calibration", [camera_file], replace_recordings=True
+        )
+
+    _ = write("solo")
+
+    _waits_for_the_lock(camera_index_path(ds), lambda: write("other"))
+
+    assert len(camera_index_path(ds).read_text().splitlines()[1:]) == 2
 
 
 def test_a_series_revision_waits_for_the_lock_of_the_series_index(

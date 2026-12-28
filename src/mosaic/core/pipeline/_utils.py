@@ -460,6 +460,43 @@ def _savez_writer(arrays: dict[str, object]) -> Callable[[Path], None]:
     return write
 
 
+def fill_temporary(
+    final_path: Path,
+    write_fn: Callable[[Path], object],
+    *,
+    create_parent: bool = True,
+    on_staged: Callable[[Path], object] | None = None,
+) -> Path:
+    """Fill a temporary file beside *final_path* and return its path.
+
+    The first half of :func:`atomic_write`, with its arguments, for a writer that
+    publishes the file later. The caller moves the file over *final_path* or
+    removes it. A write that fails or is interrupted removes it.
+
+    Raises:
+        FileNotFoundError: When *create_parent* is ``False`` and the parent
+            directory does not exist. Nothing is created.
+    """
+    if create_parent:
+        final_path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(
+        dir=final_path.parent,
+        prefix=atomic_temp_prefix(final_path.stem),
+        suffix=ATOMIC_TEMP_SUFFIX,
+    )
+    os.close(fd)  # mkstemp returns an open fd; the writer reopens tmp by path
+    tmp_path = Path(tmp)
+    try:
+        os.chmod(tmp_path, 0o666 & ~_UMASK)  # mkstemp is 0600; restore umask perms
+        write_fn(tmp_path)
+        if on_staged is not None:
+            on_staged(tmp_path)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
+    return tmp_path
+
+
 def atomic_write(
     final_path: Path,
     write_fn: Callable[[Path], object],
@@ -503,24 +540,10 @@ def atomic_write(
             directory does not exist. Nothing is created.
         OSError: The rename failed.
     """
-    if create_parent:
-        final_path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(
-        dir=final_path.parent,
-        prefix=atomic_temp_prefix(final_path.stem),
-        suffix=ATOMIC_TEMP_SUFFIX,
+    temporary = fill_temporary(
+        final_path, write_fn, create_parent=create_parent, on_staged=on_staged
     )
-    os.close(fd)  # mkstemp returns an open fd; the writer reopens tmp by path
-    tmp_path = Path(tmp)
-    try:
-        os.chmod(tmp_path, 0o666 & ~_UMASK)  # mkstemp is 0600; restore umask perms
-        write_fn(tmp_path)
-        if on_staged is not None:
-            on_staged(tmp_path)
-    except BaseException:
-        tmp_path.unlink(missing_ok=True)
-        raise
-    move_into_place(tmp_path, final_path)
+    move_into_place(temporary, final_path)
 
 
 def atomic_write_digested(

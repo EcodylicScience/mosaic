@@ -472,6 +472,7 @@ from tests.helpers.cli import exited_with, failed_entries, invoke_json, invoke_o
 from tests.helpers.datasets import (
     add_tracks_row,
     copy_dataset,
+    files_under,
     make_dataset,
     tracks_index_rows,
     tree_bytes,
@@ -1545,6 +1546,7 @@ from tests.helpers.sleap import (
     write_stub_sleap_io,
     write_stub_slp,
 )
+from tests.helpers.sweep_entries import SWEEP_NOW, tracker_row, tracking_entry
 from tests.helpers.tracker_runs import TRACKER_RUNS, tracker_run_dataset
 from tests.helpers.trex import FakeTrex, install_fake_trex, write_pv_header
 from tests.helpers.ultralytics import (
@@ -1728,6 +1730,7 @@ __all__ = [
     "shown_after_change",
     "written_unseen",
     "copy_dataset",
+    "files_under",
     "tracks_index_rows",
     "tree_bytes",
     "HEADING_STORAGE",
@@ -2475,6 +2478,9 @@ __all__ = [
     "tag_table",
     "CONVERTED_ENTRIES",
     "SOURCE_ENTRIES",
+    "SWEEP_NOW",
+    "tracker_row",
+    "tracking_entry",
     "SUPERSEDED_RECIPE",
     "TIMED_FRAMES",
     "TIMED_RATE",

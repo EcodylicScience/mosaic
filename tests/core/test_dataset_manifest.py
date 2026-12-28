@@ -142,6 +142,7 @@ class TestMigration:
             "labels_raw",
             "frame_predictions",
             "selections",
+            "cameras",
             "arenas",
             DEFINITIONS_ROOT,
         )
@@ -150,6 +151,7 @@ class TestMigration:
         assert manifest.roots["frame_predictions"] == "frame_predictions"
         assert manifest.roots["selections"] == "selections"
         assert manifest.roots["arenas"] == "arenas"
+        assert manifest.roots["cameras"] == "cameras"
 
     def test_a_manifest_written_before_the_definitions_root_gains_it_in_memory(
         self, tmp_path: Path

@@ -94,6 +94,18 @@ def tree_bytes(root: Path) -> dict[str, bytes]:
     }
 
 
+def files_under(root: Path) -> dict[str, bytes | None]:
+    """Every path under *root* by its relative name, with a file's bytes.
+
+    A directory's own state is left out, since a writer that tries a file and
+    removes it moves the modification time of the directory it tried it in.
+    """
+    return {
+        path.relative_to(root).as_posix(): path.read_bytes() if path.is_file() else None
+        for path in sorted(root.rglob("*"))
+    }
+
+
 def tracks_index_rows(ds: Dataset) -> list[tuple[str, ...]]:
     """The tracks index in file order, without the columns that record when."""
     index = read_tracks_index(ds).drop(columns=["started_at", "finished_at"])

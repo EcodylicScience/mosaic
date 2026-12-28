@@ -3,9 +3,9 @@
 A CIFS client that caches reads a file another machine replaced as its old version,
 and a writer that reads and replaces a file under a lock then loses that machine's
 edit. The index write, the manifest, the selections, the definitions store, a
-pipeline submission, a driver lease takeover, the select-frames params and an arena
-layout file are all such writers, so each refuses with ``IndexLockUnsupported`` and
-creates nothing. The generation fence's own lock is exempt, because its reads are
+pipeline submission, a driver lease takeover, the select-frames params, an arena
+layout file and a camera file, written or deleted, are all such writers. Each refuses
+with ``IndexLockUnsupported`` and creates nothing. The generation fence's own lock is exempt, because its reads are
 checked by digest. ``MOSAIC_ALLOW_CACHING_MOUNT=1`` lets a write go ahead and warn once
 for each mount.
 """
@@ -24,6 +24,14 @@ from mosaic.core.dataset import Dataset
 from mosaic.core.pipeline import index_lock as lock_module
 from mosaic.core.arenas import ArenaKey
 from mosaic.core.pipeline.arena_index import arena_index, write_layout_file
+from mosaic.core.pipeline.camera_index import (
+    CameraFile,
+    CameraKey,
+    camera_index,
+    camera_index_path,
+    delete_camera_file,
+    write_camera_files,
+)
 from mosaic.core.pipeline.definitions.define import define_feature
 from mosaic.core.pipeline.graph import submission_lock, take_driver_lease
 from mosaic.core.pipeline.graph.driver_lease import release_driver_lease
@@ -57,6 +65,7 @@ from tests.helpers import (
     commit,
     entry_append,
     execution_id,
+    files_under,
     make_dataset,
     write_attempt,
     write_driver_lease,
@@ -68,18 +77,6 @@ REQUEST: Final = "01J00000000000000000000001"
 
 type Action = Callable[[], object]
 type Writer = Callable[[Dataset], Action]
-
-
-def files_under(root: Path) -> dict[str, bytes | None]:
-    """Every path under *root* by its relative name, with a file's bytes.
-
-    A directory's own state is left out, since a writer that tries a file and
-    removes it moves the modification time of the directory it tried it in.
-    """
-    return {
-        path.relative_to(root).as_posix(): path.read_bytes() if path.is_file() else None
-        for path in sorted(root.rglob("*"))
-    }
 
 
 def share_line(mount_point: Path, options: str, number: int = 512) -> str:
@@ -129,7 +126,7 @@ def caching(ds: Dataset, monkeypatch: pytest.MonkeyPatch) -> Callable[[], None]:
     return activate
 
 
-# --- The seven writers --------------------------------------------------------------------
+# --- The writers --------------------------------------------------------------------
 
 
 def manifest(ds: Dataset) -> Action:
@@ -182,6 +179,28 @@ def writing_an_arena_layout(ds: Dataset) -> Action:
     return lambda: write_layout_file(index, key, target, "sha256:x", "{}")
 
 
+def writing_a_camera_file(ds: Dataset) -> Action:
+    ds.get_root("cameras").rmdir()
+    camera_file = CameraFile(
+        key=CameraKey("g", "s1", ""),
+        digest="d",
+        width=640,
+        height=480,
+        provenance="declared",
+        rig="r",
+        text="{}",
+    )
+    return lambda: write_camera_files(
+        ds, "calibration", [camera_file], replace_recordings=True
+    )
+
+
+def deleting_a_camera_file(ds: Dataset) -> Action:
+    index = camera_index(camera_index_path(ds))
+    target = ds.get_root("cameras") / "rec.calibration.json"
+    return lambda: delete_camera_file(ds, index, target)
+
+
 def writing_an_index(ds: Dataset) -> Action:
     return lambda: write_index_file(
         ds.base_dir / "features" / "x" / "index.csv",
@@ -199,6 +218,8 @@ WRITERS: Final[dict[str, Writer]] = {
     "lease-release": releasing_a_lease,
     "select-frames-params": rebuilding_params,
     "arena-layout": writing_an_arena_layout,
+    "camera-file": writing_a_camera_file,
+    "camera-file-deletion": deleting_a_camera_file,
     "index": writing_an_index,
 }
 

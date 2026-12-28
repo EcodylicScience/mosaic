@@ -288,6 +288,11 @@ _FILE_SITES: Final = _listing(
     core/pipeline/_utils.py | atomic_write | move_into_place | final_path | the file that atomic_write publishes
     core/pipeline/arena_index.py | write_layout_file | atomic_write | target | an arena layout file
     core/pipeline/arena_index.py | write_layout_file | index_lock | target | a lock on an arena layout file
+    core/pipeline/camera_index.py | _stage | .write_bytes | temporary | the temporary file of a camera file
+    core/pipeline/camera_index.py | delete_camera_file | index_lock | file | a lock on a removed camera file
+    core/pipeline/camera_index.py | publish_camera_file | index_lock | target | a lock on a camera file
+    core/pipeline/camera_index.py | publish_camera_file | move_into_place | target | a camera file
+    core/pipeline/camera_index.py | respell | os.rename | target | the present spelling of a camera file
     core/pipeline/dataset_lock.py | _holder_record | os.replace | record | the dataset lock's holder record
     core/pipeline/definitions/declare.py | declare_source | .write_bytes | path | a definition's source file
     core/pipeline/definitions/define.py | _declare_in_child | .write_bytes | path | a definition's source file

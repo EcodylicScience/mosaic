@@ -235,6 +235,7 @@ _MODULES_AND_FAMILIES = [
     ("mosaic.core.pipeline.sequence_index", "SequenceIndexRow"),
     ("mosaic.core.pipeline.sequence_index", "SequenceLabelRow"),
     ("mosaic.core.pipeline.arena_index", "ArenaLayoutRow"),
+    ("mosaic.core.pipeline.camera_index", "CameraFileRow"),
 ]
 
 
@@ -259,6 +260,7 @@ _CORE_JUDGING = [
     ("SequenceIndexRow", False, False),
     ("SequenceLabelRow", False, False),
     ("ArenaLayoutRow", False, False),
+    ("CameraFileRow", False, False),
     ("TracksRawRow", False, False),
 ]
 

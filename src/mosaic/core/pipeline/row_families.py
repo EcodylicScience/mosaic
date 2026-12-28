@@ -517,6 +517,7 @@ def family_of[R](row_cls: type[R]) -> RowFamily[R]:
 
 CORE_ROW_MODULES: Final = (
     "mosaic.core.pipeline.arena_index",
+    "mosaic.core.pipeline.camera_index",
     "mosaic.core.pipeline.index",
     "mosaic.core.pipeline.label_series_index",
     "mosaic.core.pipeline.labels_index",

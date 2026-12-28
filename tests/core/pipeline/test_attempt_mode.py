@@ -22,6 +22,11 @@ import pytest
 from mosaic.core.arenas import Arena, ArenaLayout, Rect
 from mosaic.core.dataset import Dataset
 from mosaic.core.pipeline import index_lock as lock_module
+from mosaic.core.pipeline.camera_index import (
+    CameraFile,
+    CameraKey,
+    write_camera_files,
+)
 from mosaic.core.pipeline.index import FeatureIndexRow, feature_index
 from mosaic.core.pipeline.index_commit import (
     ROWS_BATCH_VARIABLE,
@@ -408,6 +413,11 @@ import sys
 from pathlib import Path
 
 from mosaic.core.dataset import Dataset
+from mosaic.core.pipeline.camera_index import (
+    CameraFile,
+    CameraKey,
+    write_camera_files,
+)
 from mosaic.core.pipeline.index import FeatureIndexRow, feature_index
 from mosaic.core.pipeline.index_commit import DirectIndexWriteRefused
 from mosaic.core.pipeline.job import job_context
@@ -550,6 +560,30 @@ def test_an_arena_layout_is_refused_and_writes_no_layout_file(
             _ = ds.set_arena_layout(layout, group="", sequence="solo")
 
     assert not list(ds.get_root("arenas").glob("*.json"))
+
+
+def test_a_camera_file_is_refused_and_writes_no_file(
+    tmp_path: Path, batch: str
+) -> None:
+    ds = make_dataset(tmp_path)
+    add_track_sequences(ds, ("", "solo"))
+    camera_file = CameraFile(
+        key=CameraKey("", "solo", "left"),
+        digest="d",
+        width=640,
+        height=480,
+        provenance="declared",
+        rig="r",
+        text="{}",
+    )
+
+    with job_context(ds, kind="feature", target="speed"):
+        with pytest.raises(DirectIndexWriteRefused):
+            _ = write_camera_files(
+                ds, "calibration", [camera_file], replace_recordings=True
+            )
+
+    assert not [path for path in ds.get_root("cameras").rglob("*") if path.is_file()]
 
 
 def test_a_write_outside_the_job_context_is_refused_and_says_who_writes(
