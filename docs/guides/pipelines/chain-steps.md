@@ -371,6 +371,14 @@ short one and a class absent from one sequence does not count as 0, as it would 
 mean of the entries' scores. Its macro F1 averages over the same classes as the run's
 report, so a class that the whole group lacks scores 0 in it.
 
+- The held-out files have to be new to the study. The command refuses a held-out tracks
+  file that the study's raw tracks index names, or one of a sequence that the study had
+  already converted. It also refuses a held-out sequence whose labels are from a file
+  outside the held-out labels, such as the study's labels of a sequence with the same
+  group and sequence name, and a group and sequence that two label files hold. A warning
+  names the held-out entries without labels, and held-out labels without held-out tracks.
+  Neither is scored. The conversion in the copy also converts the study's own raw files
+  that have no tracks table yet, and those entries are not scored.
 - The held-out file is declared as a source, so give the raw format's source options
   (`--src-format`, `--multi-sequences-per-file`, `--group-from`, `--patterns`,
   `--labels-path`) and the evaluation protocol (`--perspective`, `--average-over`) as the

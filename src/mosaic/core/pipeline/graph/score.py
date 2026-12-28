@@ -27,8 +27,15 @@ nothing is added, and plans the study in place.
    variant a step names derives from them and a default would mint another. A
    convert *step* is not used for this: the plan counts converted entries as its
    target and would report itself complete without converting the new file.
+   The conversion converts every raw file of the format that has no table, the
+   study's own included, so the held-out entries are the new entries of the
+   variant whose raw files the held-out tracks source holds. A sequence whose
+   files are partly held out, or are both held out and the study's, is refused,
+   and so is a held-out entry whose labels are from a file outside the held-out
+   labels source.
 3. Append one ``evaluate-labels`` step per answer step, scored over the held-out
-   entries only, and plan the recipe again.
+   entries only, and plan the recipe again. The scope names a group only when
+   every entry of the group is held out.
 4. Compare the run ids of the recipe's own steps with step 1.
 5. Submit the scoring recipe and run it. Every step that is scope-free computes
    the held-out entries it is missing and nothing else.
@@ -66,7 +73,7 @@ from typing import TYPE_CHECKING, ClassVar, Final, Literal
 
 from pydantic import Field, field_validator
 
-from mosaic.core.entry import Entry
+from mosaic.core.entry import Entry, entry_token
 from mosaic.core.evaluation import SequenceBootstrap
 from mosaic.core.json_value import JsonValue
 from mosaic.core.scope import Scope
@@ -81,7 +88,10 @@ from ..dataset_lock import dataset_lock_holders_path
 from ..error_kind import ClassifiedError, ErrorKind
 from ..index_lock import LOCK_SUFFIX
 from ..inventory.scan import narrow_target, tracked_entries
+from ..entry_keys import media_index_entries
+from ..labels_index import labels_rows, select_label_variant_rows
 from .digest import recipe_digest
+from .heldout import listed
 from .model import FeatureStepSpec, OpStepSpec, Recipe, StepRef, UnknownCameraWire
 from .plan import MISSING_SAMPLE, Plan, PlannedStep, plan_pipeline
 from .cameras import request_recipe
@@ -99,6 +109,7 @@ if TYPE_CHECKING:
     import pandas as pd
 
     from mosaic.core.dataset import Dataset
+    from mosaic.core.pipeline.scan_claim import ScanClaim
     from mosaic.core.evaluation import EvaluationReport
     from mosaic.core.pipeline.job import CancelToken
     from mosaic.core.pipeline.parallelism import ParallelSettings
@@ -426,6 +437,10 @@ class _State(StrictModel):
     was converted, which a rerun after a partly failed conversion cannot read off
     the copy, since the first attempt converted some. ``inputs`` names the held-out
     data and the step scopes the copy was started with.
+
+    ``heldout`` and ``entries`` are written once the held-out data is converted, and
+    a rerun that finds ``heldout`` converts nothing. The scope that it scores is
+    worked out again from the copy's indexes.
     """
 
     recipe: str
@@ -689,12 +704,265 @@ def _declare_sources(
         ) from error
 
 
-def _tracks_entries(ds: Dataset, variant: str) -> set[tuple[str, str]]:
+def _variant_sources(ds: Dataset, variant: str) -> dict[Entry, str]:
+    """Each entry of the tracks variant *variant*, and the source its row records."""
     from ..tracks_index import tracks_rows
 
     index = tracks_rows(ds)
     rows = index[index["run_id"] == variant]
-    return set(zip(rows["group"], rows["sequence"], strict=True))
+    return {
+        (str(group), str(sequence)): str(source)
+        for group, sequence, source in zip(
+            rows["group"], rows["sequence"], rows["source_abs_path"], strict=True
+        )
+    }
+
+
+def _raw_tracks_rows(ds: Dataset) -> list[dict[str, str]]:
+    """The raw tracks files that *ds* itself indexes."""
+    from ..tracks_raw_index import read_tracks_raw_index
+
+    return read_tracks_raw_index(ds.get_root("tracks_raw") / "index.csv")
+
+
+def _study_files(study: Dataset, ds: Dataset) -> frozenset[str]:
+    """The raw tracks files that *study* indexes, as *ds*, its copy, names them.
+
+    Each file is there as the index stores it and as the file it names, in the study
+    and in the copy, which holds its own copy of a file inside the study.
+    """
+    cells = [row["abs_path"] for row in _raw_tracks_rows(study) if row["abs_path"]]
+    return frozenset(cells).union(
+        str(dataset.resolved_stored_path(cell))
+        for dataset in (study, ds)
+        for cell in cells
+    )
+
+
+def _heldout_claim(ds: Dataset, kind: Literal["tracks", "labels"]) -> ScanClaim:
+    """The files that the held-out source of *kind* holds."""
+    if not _declared(ds, kind):
+        raise ScoreRefused(
+            f"the copy no longer declares the {HELDOUT_SOURCE_ID!r} {kind} source, "
+            "so the held-out entries cannot be told. Remove --reuse and --out, and "
+            "start again"
+        )
+    [source] = ds.scan_sources(kind, only=[HELDOUT_SOURCE_ID])
+    return ds.source_claim(source)
+
+
+def _entry_files(
+    ds: Dataset, tracks_step: OpStepSpec, tracks_variant: str
+) -> dict[Entry, set[str]]:
+    """The raw files of each entry that the copy knows of, as the indexes store them.
+
+    Those are the source that the entry's row of *tracks_variant* records, and every
+    raw file of the recipe's format that the copy indexes under its name, which a
+    format that merges files per sequence reads together. An entry that is indexed
+    but not yet converted has its raw files alone.
+    """
+    from ..convert_ops import ConvertTracksParams
+
+    src_format = ConvertTracksParams.model_validate(tracks_step.params).source_format
+    files: dict[Entry, set[str]] = {}
+    for entry, cell in _variant_sources(ds, tracks_variant).items():
+        files[entry] = {cell} if cell else set()
+    for row in _raw_tracks_rows(ds):
+        if row["src_format"] == src_format and row["sequence"]:
+            entry = (row["group"], row["sequence"])
+            files.setdefault(entry, set()).add(row["abs_path"])
+    return files
+
+
+def _refuse_held_out_study_entries(
+    ds: Dataset,
+    files: Mapping[Entry, set[str]],
+    before: set[Entry],
+    claim: ScanClaim,
+) -> None:
+    """Refuse an entry of *before* that has a file in the held-out source."""
+    for entry in sorted(before):
+        claimed = sorted(
+            str(path)
+            for cell in files.get(entry, ())
+            if claim.claims(path := ds.resolved_stored_path(cell))
+        )
+        if claimed:
+            raise ScoreRefused(
+                f"entry {entry_token(*entry)!r} is already in the study's tracks "
+                f"variant, and {listed(claimed, MISSING_SAMPLE)} of the held-out "
+                "source is made into it, so it is not new data. Leave the file out "
+                "of --heldout, or give a different recording a name of its own, "
+                "delete --out and score again"
+            )
+
+
+def _indexed_refusal(study: Dataset, entry: Entry, indexed: Sequence[Path]) -> str:
+    """Why *entry* is not held out: the study's raw tracks index names *indexed*."""
+    named = listed(sorted(map(str, indexed)), MISSING_SAMPLE)
+    options = f"--manifest {study.manifest_path} --kind tracks --id leftover"
+    return (
+        f"entry {entry_token(*entry)!r} is made from {named}, which the study's raw "
+        "tracks index names, so it is not new data. A file of training data does not "
+        "belong in --heldout: take it out, delete --out and score again. If instead "
+        "its row is left over from a source that the study no longer declares, and "
+        "the study is not to train on the file, drop the row with "
+        f"'mosaic sources add {options} --path <held-out folder> "
+        "--src-format <format>' and then "
+        f"'mosaic sources remove {options} --drop-rows'. When --heldout is one file, "
+        "--path is its folder and the add takes --file <name> too. For a folder of "
+        "files other than .npy, .h5 and .csv, it takes --patterns. The removal drops "
+        "the rows of the files that the new source claims and no other source does. "
+        "Then "
+        "delete --out and score again"
+    )
+
+
+def _heldout_entries(
+    study: Dataset,
+    ds: Dataset,
+    tracks_step: OpStepSpec,
+    tracks_variant: str,
+    before: set[Entry],
+) -> list[Entry]:
+    """The held-out entries of the converted copy.
+
+    An entry is held out when it is not in *before* and the held-out tracks source
+    holds its raw files. A new entry made of the study's own raw files is not held
+    out.
+
+    Raises:
+        ScoreRefused: An entry of *before* has a file in the held-out source. A new
+            entry's raw files cannot be told, lie partly in the held-out source, or
+            lie in it and are indexed by the study too. Or no entry is held out.
+    """
+    claim = _heldout_claim(ds, "tracks")
+    files = _entry_files(ds, tracks_step, tracks_variant)
+    _refuse_held_out_study_entries(ds, files, before, claim)
+    study_files = _study_files(study, ds)
+    held: list[Entry] = []
+    for entry in sorted(_variant_sources(ds, tracks_variant).keys() - before):
+        paths = {cell: ds.resolved_stored_path(cell) for cell in files[entry]}
+        claimed = {cell for cell, path in paths.items() if claim.claims(path)}
+        known = {
+            cell
+            for cell, path in paths.items()
+            if cell in study_files or str(path) in study_files
+        }
+        if not claimed:
+            if paths and len(known) == len(paths):
+                continue
+            unknown = sorted(str(paths[cell]) for cell in paths.keys() - known)
+            made_from = (
+                f"is made from {listed(unknown, MISSING_SAMPLE)}"
+                if unknown
+                else "records no raw file"
+            )
+            raise ScoreRefused(
+                f"entry {entry_token(*entry)!r} {made_from}, which neither the "
+                "held-out source nor the study holds, so it cannot be told whether "
+                "it is held out. Restore the held-out files, or delete --out and "
+                "score again"
+            )
+        others = sorted(str(paths[cell]) for cell in paths.keys() - claimed)
+        if others:
+            raise ScoreRefused(
+                f"entry {entry_token(*entry)!r} is made from files of the held-out "
+                f"source and from {listed(others, MISSING_SAMPLE)}, which is not in "
+                "it. Name the held-out sequences apart from the study's, delete "
+                "--out and score again"
+            )
+        if known:
+            indexed = [paths[cell] for cell in known]
+            raise ScoreRefused(_indexed_refusal(study, entry, indexed))
+        held.append(entry)
+    if not held:
+        raise ScoreRefused(
+            "the held-out source added no entry to the tracks variant "
+            f"{tracks_variant}. Check its path, patterns and format"
+        )
+    return held
+
+
+def _heldout_scope(ds: Dataset, held: Sequence[Entry]) -> Scope:
+    """*held* as a scope that selects nothing else.
+
+    A group selector takes every entry of the group, whatever holds it, so it stands
+    only for groups whose entries, of any tracks variant or of the media, are all
+    held out.
+    """
+    groups = sorted({group for group, _ in held})
+    others = (tracked_entries(ds) | media_index_entries(ds)) - set(held)
+    if any(group in groups for group, _ in others):
+        return Scope(entries=list(held))
+    return Scope(groups=groups)
+
+
+def _check_heldout_labels(
+    ds: Dataset,
+    labels_step: OpStepSpec,
+    labels_variant: str,
+    held: Sequence[Entry],
+) -> list[str]:
+    """Refuse a held-out entry with labels of another file, and warn of gaps.
+
+    The labels are those of *labels_variant*, which the evaluations read. A held-out
+    entry without a label is scored on nothing, and a label of the held-out source
+    for an entry that is not held out is not scored: each is a warning.
+
+    Raises:
+        ScoreRefused: The labels of a held-out entry are from a file that the
+            held-out labels source does not hold.
+    """
+    from ..convert_ops import ConvertLabelsParams
+
+    kind = ConvertLabelsParams.model_validate(labels_step.params).kind
+    claim = _heldout_claim(ds, "labels")
+    rows = select_label_variant_rows(labels_rows(ds, kind), labels_variant, kind=kind)
+    sources = {
+        (str(group), str(sequence)): str(source)
+        for group, sequence, source in zip(
+            rows["group"], rows["sequence"], rows["source_abs_path"], strict=True
+        )
+    }
+    claimed = {
+        entry
+        for entry, source in sources.items()
+        if source and claim.claims(ds.resolved_stored_path(source))
+    }
+    for entry in sorted(held):
+        if entry in sources and entry not in claimed:
+            source = sources[entry]
+            made_from = (
+                str(ds.resolved_stored_path(source)) if source else "no recorded file"
+            )
+            raise ScoreRefused(
+                f"the labels of the held-out entry {entry_token(*entry)!r} are from "
+                f"{made_from}, which the held-out labels source does not hold, so "
+                "they may be the study's own. If the held-out recording is another "
+                "one, give it a name of its own. If it is the same, and it is not "
+                "training data, take its labels out of the study, and give them in the "
+                "held-out labels (--labels-path). Then delete --out and score again"
+            )
+    warnings: list[str] = []
+    unlabeled = [entry_token(*entry) for entry in sorted(set(held) - sources.keys())]
+    if unlabeled:
+        warnings.append(
+            "no labels were converted for the held-out entries "
+            f"{listed(unlabeled, MISSING_SAMPLE)}, so no evaluation counts them. Give "
+            "their labels in the held-out labels, delete --out and score again"
+        )
+    unscored = [entry_token(*entry) for entry in sorted(claimed - set(held))]
+    if unscored:
+        warnings.append(
+            f"the held-out labels name {listed(unscored, MISSING_SAMPLE)}, not among "
+            "the held-out entries and not scored: no held-out tracks were converted "
+            "under that name. Either the held-out tracks lack it, or a raw file of "
+            "the study with the same group and sequence took the name. Add its tracks "
+            "to the held-out files, or give the held-out sequence a name of its own, "
+            "then delete --out and score again"
+        )
+    return warnings
 
 
 def _add_heldout(
@@ -703,14 +971,13 @@ def _add_heldout(
     tracks_step: OpStepSpec,
     labels_step: OpStepSpec,
     tracks_variant: str,
-    before: set[tuple[str, str]],
+    before: set[Entry],
     say: Callable[[str], None],
-) -> tuple[Scope, int]:
-    """Declare, scan and convert the held-out data, and say which entries are new.
+) -> None:
+    """Declare, scan and convert the held-out data.
 
-    *before* is the variant's entries from before the first attempt to convert,
-    so that a rerun after a partial failure still counts what that attempt
-    converted as new.
+    A held-out file whose sequence is named as one of *before* is refused before
+    anything is converted.
     """
     from ..convert_ops import ConvertLabelsParams, ConvertTracksParams
 
@@ -730,6 +997,12 @@ def _add_heldout(
     say(f"scan the held-out source {HELDOUT_SOURCE_ID!r}")
     _ = ds.scan_tracks(only=[HELDOUT_SOURCE_ID])
     _ = ds.scan_labels(only=[HELDOUT_SOURCE_ID])
+    _refuse_held_out_study_entries(
+        ds,
+        _entry_files(ds, tracks_step, tracks_variant),
+        before,
+        _heldout_claim(ds, "tracks"),
+    )
     say("convert it with the recipe's own convert-tracks and convert-labels params")
     try:
         converted = ds.convert_all_tracks(
@@ -755,24 +1028,20 @@ def _add_heldout(
             "Fix the files and run again with --reuse. To change a source option "
             "(--patterns, --group-from, ...), delete --out and start again"
         )
-    _ = ds.convert_all_labels(
-        kind=labels.kind,
-        params=dict(labels.params),
-        source_format=labels.source_format,
-    )
-    after = _tracks_entries(ds, tracks_variant)
-    new = sorted(after - before)
-    if not new:
-        raise ScoreRefused(
-            "the held-out source added no entry to the tracks variant "
-            f"{tracks_variant}. Check its path, patterns and format"
+    try:
+        _ = ds.convert_all_labels(
+            kind=labels.kind,
+            params=dict(labels.params),
+            source_format=labels.source_format,
         )
-    groups = sorted({group for group, _ in new})
-    added, named = set(new), set(groups)
-    whole = all(entry in added for entry in after if entry[0] in named)
-    if whole:
-        return Scope(groups=groups), len(new)
-    return Scope(entries=new), len(new)
+    except ClassifiedError:
+        raise
+    except ValueError as error:
+        msg = (
+            f"the labels cannot be converted: {str(error).removesuffix('.')}. "
+            "Then delete --out and score again"
+        )
+        raise ScoreRefused(msg) from error
 
 
 def _evaluation_steps(
@@ -785,7 +1054,7 @@ def _evaluation_steps(
     steps: list[FeatureStepSpec] = []
     scored: dict[str, str] = {}
     for answer in dict.fromkeys(
-        step for listed in answers.models.values() for step in listed
+        step for steps in answers.models.values() for step in steps
     ):
         identifier = f"{EVALUATION_PREFIX}{answer}"
         if identifier in recipe.ids:
@@ -1380,31 +1649,50 @@ def score_heldout(
         # Again on the copy, which a reused directory may have changed.
         _check_heldout_role(ds, heldout)
         scope = Scope(groups=[heldout])
-    elif state.heldout is not None:
-        say("the held-out data is already converted in the copy")
-        scope = Scope.model_validate(state.heldout)
-        entries = state.entries
     else:
         if tracks_step is None or not state.tracks_variant:
             raise ScoreRefused(
                 "the recipe's convert-tracks step names no tracks variant, so the "
                 "held-out data cannot be located after it is converted"
             )
+        converted = state.heldout is not None
         recorded = state.entries_before
-        if recorded is None:
-            # Recorded before the conversion, so that a rerun after some of the
-            # files failed still counts the ones that converted as new.
-            recorded = [
-                list(entry)
-                for entry in sorted(_tracks_entries(ds, state.tracks_variant))
-            ]
-            state = state.model_copy(update={"entries_before": recorded})
-            if work is not None:
-                _write_state(work, state)
-        known = {(group, sequence) for group, sequence in recorded}
-        scope, entries = _add_heldout(
-            ds, heldout, tracks_step, labels_step, state.tracks_variant, known, say
+        if converted:
+            say("the held-out data is already converted in the copy")
+        else:
+            if recorded is None:
+                # Recorded before the conversion, so that a rerun after some of the
+                # files failed still counts the ones that converted as new.
+                recorded = [
+                    list(entry)
+                    for entry in sorted(_variant_sources(ds, state.tracks_variant))
+                ]
+                state = state.model_copy(update={"entries_before": recorded})
+                if work is not None:
+                    _write_state(work, state)
+        before_conversion = {(group, sequence) for group, sequence in recorded or []}
+        if not converted:
+            _add_heldout(
+                ds,
+                heldout,
+                tracks_step,
+                labels_step,
+                state.tracks_variant,
+                before_conversion,
+                say,
+            )
+        held = _heldout_entries(
+            study, ds, tracks_step, state.tracks_variant, before_conversion
         )
+        scope = _heldout_scope(ds, held)
+        entries = len(held)
+        labels_variant = state.before[labels_step.id].run_id
+        if not labels_variant:
+            raise ScoreRefused(
+                "the recipe's convert-labels step names no labels variant, so the "
+                "held-out labels cannot be checked"
+            )
+        warnings += _check_heldout_labels(ds, labels_step, labels_variant, held)
         if work is not None:
             state = state.model_copy(
                 update={

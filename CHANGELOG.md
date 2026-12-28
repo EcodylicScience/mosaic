@@ -8,6 +8,45 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
+## Unreleased: a scoring no longer counts unconverted training files as held out
+
+No run id, recipe hash, op version, feature version, entry name, schema or golden line
+moves. Where a group of the held-out entries holds other entries too, the evaluations are
+now scoped by entry, so the plan fingerprint of such a scoring differs.
+
+- Fixed: `mosaic pipeline score` with held-out files took every entry that its conversion
+  in the copy added as held out. That conversion also converts the study's own raw files
+  that had no table, so a study whose `convert-tracks` had not run, or had run in part,
+  was scored on training entries too. The held-out entries are now those made from files
+  of the held-out source. Make a score again if it was made from such a study.
+- Fixed: the evaluations took every entry of a held-out entry's group, such as a training
+  entry that has a tracker's tracks. A group is now named only when all its entries, of
+  any tracks variant and of the media, are held out.
+- `--reuse` works out the held-out entries again from the copy, so a copy that recorded
+  training entries is scored on the held-out ones alone. It converts nothing again.
+
+A scoring with held-out files is now refused in these cases:
+
+- An entry that the study had already converted has a file in the held-out source: the
+  held-out folder adds a file to a training sequence, or holds a file that the study
+  converted before. Before, the file was merged into the training sequence or left
+  unscored.
+- One new sequence is merged from held-out files and other files.
+- A held-out file is one that the study's raw tracks index names. This includes a row
+  left over from a source that the study no longer declares, which was scored before. The
+  refusal says how to drop such a row, by declaring a source over the held-out folder and
+  removing it with `mosaic sources remove --drop-rows`.
+- The labels of a held-out entry are from a file that the held-out labels source does not
+  hold, such as the study's labels of a training sequence whose name a held-out tracks
+  file repeats. Before, the entry was scored against those labels.
+- The raw files of a new entry are neither in the held-out source nor all the study's, or
+  the entry records none, such as a held-out link whose target is gone at `--reuse`.
+
+A label conversion that fails, such as two files that hold one group and sequence, is now
+a scoring refusal. A warning names the held-out entries that have no label, which no
+evaluation counts, and another the held-out labels of an entry that is not held out,
+because the held-out tracks lack it or a study file took its name.
+
 ## Unreleased: an index that could not be opened is not taken for an empty one
 
 No run id, recipe hash, op version, feature version, entry name or golden line moves,

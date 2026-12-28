@@ -752,7 +752,17 @@ request, and `drivers/<rid>.log` the output of that driver and its steps
   name the other entries (`score._plan`, `test_pipeline_score_new_videos.py`). The
   train-only plan, the entries before the conversion and a digest of the held-out data
   and step scopes are saved in `scoring/state.json`, so a `reuse` still compares with
-  it, counts what a failed first attempt converted, and refuses other inputs. A held-out
+  it, counts what a failed first attempt converted, and refuses other inputs. The
+  conversion also converts the study's own raw files without a table, so a new entry is
+  held out only when the held-out tracks source claims its raw files
+  (`_heldout_entries`), which a `reuse` works out again. It refuses an entry that the
+  study had converted with a claimed file, one merged from claimed and other files, one
+  made from a file that the study indexes, and one whose source cannot be told, and
+  `_check_heldout_labels` refuses a held-out entry whose labels are from a file that the
+  held-out labels source does not claim. A group
+  selector takes entries of every variant, so `_heldout_scope` names a group only when
+  all its tracked and media entries are held out
+  (`test_pipeline_score_heldout_entries.py`). A held-out
   file is declared as a directory source matching its exact name, because the raw scans
   do not walk a `files` source. The module imports nothing from `behavior` and reads the
   report through `read_run_report` (`tests/cli/test_cli_pipeline_score.py`).
