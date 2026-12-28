@@ -33,6 +33,8 @@ from __future__ import annotations
 
 import socket
 import warnings
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Final, Literal
@@ -55,7 +57,7 @@ from mosaic.runlog import (
 )
 
 from ..entry_claim import RunRootHeld
-from ..index import feature_run_roots
+from ..index import DriftReads, feature_run_roots
 from ..input_size import by_rows
 from ..inventory.cache import InventoryCache
 from ..convert_ops import ConvertTracksOp
@@ -137,7 +139,7 @@ from .subset import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Collection, Iterable, Mapping, Sequence
+    from collections.abc import Collection, Generator, Iterable, Mapping, Sequence
     from collections.abc import Set as AbstractSet
 
     from mosaic.core.dataset import Dataset
@@ -146,6 +148,7 @@ if TYPE_CHECKING:
 
     from ..job import CancelToken
     from ..label_series import LabelRevisionRef
+    from ..inventory.params import InputSource
     from ..types.feature import Feature
     from .compatibility import DeclarationCatalog
     from .failures import Exclusions, FailureStore
@@ -571,6 +574,11 @@ def _execute(
         else len(step_target(ready.planned, ready.plan)),
         rowless=rowless,
     )
+    reports = _rowless_reports.get()
+    if reports is not None:
+        if not ready.planned.scope_dependent:
+            rowless |= _reported_above(ds, ready, reports)
+        reports[step_id] = frozenset(rowless)
     outcome = replace(
         outcome,
         subset="" if ready.probe is None else ready.probe.kind,
@@ -580,6 +588,60 @@ def _execute(
     if measured.stale_entries and subset is None:
         _warn_earlier_results(step_id, measured.stale_entries)
     return measured
+
+
+_rowless_reports: ContextVar[dict[str, frozenset[Entry]] | None] = ContextVar(
+    "rowless_reports", default=None
+)
+"""Per step id, the entries its attempt reported as having no rows to compute."""
+
+
+@contextmanager
+def rowless_reports() -> Generator[None]:
+    """Carry what each step reports as rowless to the steps run after it.
+
+    A step that a process runs alone, as a queued one is, knows only its own.
+    """
+    token = _rowless_reports.set({})
+    try:
+        yield
+    finally:
+        _rowless_reports.reset(token)
+
+
+def _reported_above(
+    ds: Dataset, ready: _Ready, reports: Mapping[str, frozenset[Entry]]
+) -> set[Entry]:
+    """The entries that the steps above leave this one no rows of.
+
+    Each input that the step reads entry by entry has either reported the entry
+    or holds zero rows of it, and at least one reported it. Such an entry is
+    missing from the step for the reason it is missing above.
+    """
+    spec = ready.planned.spec
+    reads = DriftReads(ds)
+    variants = {spec.tracks_run_id} if spec.tracks_run_id else set[str]()
+    parents = [ready.plan.step(parent) for parent in ready.planned.data_parents]
+    sources: list[tuple[set[Entry], InputSource]] = []
+    for read in spec.inputs:
+        if not isinstance(read, dict):
+            sources.append((set(), "tracks"))
+            continue
+        storage, run_id = str(read.get("feature", "")), str(read.get("run_id", ""))
+        reported: set[Entry] = set()
+        for parent in parents:
+            if (parent.storage_name, parent.run_id) == (storage, run_id):
+                reported |= reports.get(parent.step_id, frozenset())
+        sources.append((reported, (storage, run_id)))
+    return {
+        entry
+        for entry in step_target(ready.planned, ready.plan)
+        if any(entry in reported for reported, _ in sources)
+        and all(
+            entry in reported or reads.inputs_hold_no_rows([source], variants, entry)
+            for reported, source in sources
+        )
+    }
 
 
 def _warn_earlier_results(step_id: str, kept: Sequence[Entry]) -> None:

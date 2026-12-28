@@ -106,7 +106,7 @@ from .plan import plan_pipeline
 from .cameras import RecordedExpansionUnreadable, request_recipe
 from .request import load_recipe_for_request, step_argv, submit_request
 from .rollup import blocked_by, request_rollup
-from .step import StepOutcome, execute_step, record_step_ended
+from .step import StepOutcome, execute_step, record_step_ended, rowless_reports
 from .step_preflight import CoverageShortfall, recipe_invalid_refusal
 from .store import load_computes
 from .topo import ancestors_of, topological_order, unread_steps
@@ -389,69 +389,74 @@ def run_pipeline(
         report_error = on_step_error or _unreported
         driving_ended = False
         try:
-            for step_id in order:
-                if step_id in below_failure or step_id in unrecorded:
-                    continue
-                keeper.ensure_held()
-                keeper.record_step(step_id, os.getpid())
-                before = _run_record(ds, submitted, step_id)
-                try:
-                    # Checked once the lease names the step. A cancel that reads the
-                    # lease from then on signals this process instead of recording
-                    # the step. Only a cancel already under way can record it
-                    # behind this check.
-                    if (
-                        token.is_cancelled()
-                        or _recorded_status(ds, submitted, step_id) == "cancelled"
-                    ):
-                        raise Cancelled()
-                    outcome = _execute_or_error(
-                        ds,
-                        submitted,
-                        step_id,
-                        store=store,
-                        inventory=inventory,
-                        catalog=catalog,
-                        owner=owner,
-                        cancel_token=token,
-                        parallel=parallel,
-                    )
-                finally:
-                    # Cleared however the step ended. A lease left naming a step
-                    # with this pid would read that step as running for as long as
-                    # this process lives, as a notebook kernel does after a step
-                    # raised before writing its run-log.
-                    keeper.record_step("", 0)
-                if isinstance(outcome, Exception):
-                    first_error = first_error or outcome
-                    # A record left by an earlier call is not this call's failure.
-                    after = _run_record(ds, submitted, step_id)
-                    if after is None or after == before or after["status"] != "failed":
+            with rowless_reports():
+                for step_id in order:
+                    if step_id in below_failure or step_id in unrecorded:
+                        continue
+                    keeper.ensure_held()
+                    keeper.record_step(step_id, os.getpid())
+                    before = _run_record(ds, submitted, step_id)
+                    try:
+                        # Checked once the lease names the step. A cancel that reads the
+                        # lease from then on signals this process instead of recording
+                        # the step. Only a cancel already under way can record it
+                        # behind this check.
+                        if (
+                            token.is_cancelled()
+                            or _recorded_status(ds, submitted, step_id) == "cancelled"
+                        ):
+                            raise Cancelled()
+                        outcome = _execute_or_error(
+                            ds,
+                            submitted,
+                            step_id,
+                            store=store,
+                            inventory=inventory,
+                            catalog=catalog,
+                            owner=owner,
+                            cancel_token=token,
+                            parallel=parallel,
+                        )
+                    finally:
+                        # Cleared however the step ended. A lease left naming a step
+                        # with this pid would read that step as running for as long as
+                        # this process lives, as a notebook kernel does after a step
+                        # raised before writing its run-log.
+                        keeper.record_step("", 0)
+                    if isinstance(outcome, Exception):
+                        first_error = first_error or outcome
+                        # A record left by an earlier call is not this call's failure.
+                        after = _run_record(ds, submitted, step_id)
+                        if (
+                            after is None
+                            or after == before
+                            or after["status"] != "failed"
+                        ):
+                            unrecorded |= blocked_by(driven, submitted, step_id)
+                        elif _refuses_every_step(after):
+                            first_error = outcome
+                            break
+                        else:
+                            _ = _record_blocked(ds, submitted, driven, step_id)
+                            below_failure |= blocked_by(driven, submitted, step_id)
+                        report_error(step_id, outcome)
+                        continue
+                    outcomes.append(outcome)
+                    if outcome.state == "stalled" and not submitted.allow_partial:
+                        # Its branch stops after one stall rather than after K attempts.
+                        # A feature legitimately producing fewer outputs than inputs never
+                        # reads as complete and would be resubmitted forever; an attempt
+                        # counter renders a *correct* pipeline red and invites a retry
+                        # that cannot succeed.
+                        stall = CoverageShortfall(
+                            step_id,
+                            outcome.covered,
+                            outcome.target,
+                            "the attempt exited clean and coverage did not move",
+                        )
+                        first_error = first_error or stall
+                        report_error(step_id, stall)
                         unrecorded |= blocked_by(driven, submitted, step_id)
-                    elif _refuses_every_step(after):
-                        first_error = outcome
-                        break
-                    else:
-                        _ = _record_blocked(ds, submitted, driven, step_id)
-                        below_failure |= blocked_by(driven, submitted, step_id)
-                    report_error(step_id, outcome)
-                    continue
-                outcomes.append(outcome)
-                if outcome.state == "stalled" and not submitted.allow_partial:
-                    # Its branch stops after one stall rather than after K attempts.
-                    # A feature legitimately producing fewer outputs than inputs never
-                    # reads as complete and would be resubmitted forever; an attempt
-                    # counter renders a *correct* pipeline red and invites a retry
-                    # that cannot succeed.
-                    stall = CoverageShortfall(
-                        step_id,
-                        outcome.covered,
-                        outcome.target,
-                        "the attempt exited clean and coverage did not move",
-                    )
-                    first_error = first_error or stall
-                    report_error(step_id, stall)
-                    unrecorded |= blocked_by(driven, submitted, step_id)
             if _cleanup_due(ds, submitted):
                 keeper.ensure_held()
                 cleanup_status = run_cleanup(

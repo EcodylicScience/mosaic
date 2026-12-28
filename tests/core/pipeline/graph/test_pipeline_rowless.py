@@ -141,6 +141,16 @@ class Renames(Echo):
         return super().apply(df).rename(columns={"X": "Y"})
 
 
+class Passes(Echo):
+    """Writes the table it reads, whatever its columns."""
+
+    name = "test-rowless-passes"
+
+    @override
+    def apply(self, df: pd.DataFrame) -> pd.DataFrame:
+        return df.reset_index(drop=True)
+
+
 class Stacks(Fits):
     """A global step that reads its inputs as runs over disjoint entries."""
 
@@ -161,6 +171,7 @@ def registered(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
         Fits,
         Raises,
         Renames,
+        Passes,
         Stacks,
         PairRowsFeature,
         FilteredEcho,
@@ -544,9 +555,7 @@ def _read_of(result: Result) -> Result:
     return Result(feature=result.feature, run_id=result.run_id)
 
 
-def _direct(
-    ds: Dataset, feature: type[Echo], *upstream: Result
-) -> Result:
+def _direct(ds: Dataset, feature: type[Echo], *upstream: Result) -> Result:
     """Run *feature* over *upstream*, or over the tracks, as ``run_feature`` does."""
     if not upstream:
         return run_feature(ds, feature())
@@ -573,7 +582,11 @@ def test_a_direct_run_mints_the_planned_id(tmp_path: Path, first: type[Echo]) ->
     c = _direct(ds, Fits, b)
 
     assert {"a": a.run_id, "b": b.run_id, "c": c.run_id} == planned
-    assert _states(run_pipeline(ds, recipe)) == {"a": "cached", "b": "cached", "c": "cached"}
+    assert _states(run_pipeline(ds, recipe)) == {
+        "a": "cached",
+        "b": "cached",
+        "c": "cached",
+    }
 
 
 HALVES: Final = {
@@ -612,7 +625,7 @@ def test_an_entry_that_no_stacked_input_holds_is_not_settled(tmp_path: Path) -> 
     ds = _dataset(tmp_path, empty_tables=("seq_0", DROPPED))
     run = run_feature(ds, Echo(), scope=Scope(entries=[("", DROPPED)]))
     reads = DriftReads(ds)
-    sources = [(run.feature, run.run_id)]
+    sources = [(run.feature, str(run.run_id))]
 
     assert reads.inputs_hold_no_rows(sources, set(), ("", DROPPED), stacked=True)
     assert not reads.inputs_hold_no_rows(sources, set(), ("", "seq_0"), stacked=True)
@@ -636,6 +649,70 @@ def _ids_over(ds: Dataset) -> dict[str, str | None]:
 
 def test_a_run_over_no_empty_entry_keeps_its_id(tmp_path: Path) -> None:
     assert _ids_over(_dataset(tmp_path)) == IDS_WITHOUT_EMPTY_ENTRIES
+
+
+# --- A step below a filtered step ----------------------------------------------
+
+
+def _below_a_window(last: str, *sources: str) -> Recipe:
+    return _recipe(
+        {**_step("w", "test-rowless-echo"), "run": WINDOW},
+        {**_step("x", "test-rowless-renames"), "run": WINDOW},
+        _step("g", last, *(sources or ("w",))),
+        _step("h", "test-rowless-echo", "g"),
+    )
+
+
+@pytest.mark.parametrize("sources", [("w",), ("w", "x")])
+def test_a_per_entry_step_below_a_filtered_step_goes_on(
+    tmp_path: Path, sources: tuple[str, ...]
+) -> None:
+    ds = _windowed(tmp_path, "seq_long")
+    recipe = _below_a_window("test-rowless-passes", *sources)
+    for _attempt in range(3):
+        outcomes = {o.step_id: o for o in run_pipeline(ds, recipe).outcomes}
+        assert {(outcomes[s].state, outcomes[s].covered) for s in "gh"} == {("ran", 1)}
+    statuses = _statuses(ds, recipe)
+    assert (statuses["g"], statuses["h"]) == ("partial", "partial")
+
+
+def test_a_step_below_a_pair_filter_goes_on(tmp_path: Path) -> None:
+    ds = make_dataset(tmp_path / "ds")
+    add_pair_tracks(ds, ("s1", "s2"))
+    _ = run_pipeline(ds, _recipe(*PAIRS))
+    neighbors = plan_pipeline(ds, _pair_recipe(), refuse=False).step("nn")
+    table = (
+        feature_run_root(ds, neighbors.storage_name, neighbors.run_id or "")
+        / "g__s2.parquet"
+    )
+    frame = pd.read_parquet(table)
+    frame["nn_id"] = 99
+    frame.to_parquet(table)
+    filtered = _step("f", "test-filtered-echo", "pairs")
+    filtered["params"] = {"pair_filter": {"step": "nn"}}
+    recipe = _recipe(*PAIRS, filtered, _step("g", "test-rowless-passes", "f"))
+
+    for _attempt in range(3):
+        outcomes = {o.step_id: o for o in run_pipeline(ds, recipe).outcomes}
+        assert (outcomes["g"].state, outcomes["g"].covered) == ("ran", 1)
+
+
+def test_one_input_with_rows_keeps_the_refusal(tmp_path: Path) -> None:
+    ds = _windowed(tmp_path, "seq_long")
+    recipe = _below_a_window("test-rowless-passes", "w", "tracks")
+    with pytest.raises(CoverageShortfall, match="coverage did not move"):
+        for _attempt in range(2):
+            _ = run_pipeline(ds, recipe)
+
+
+def test_a_scope_dependent_step_below_a_filtered_step_is_refused(
+    tmp_path: Path,
+) -> None:
+    ds = _windowed(tmp_path, "seq_long")
+    recipe = _below_a_window("test-rowless-fit")
+    for _attempt in range(3):
+        with pytest.raises(CoverageShortfall):
+            _ = run_pipeline(ds, recipe)
 
 
 # --- In a batch ----------------------------------------------------------------

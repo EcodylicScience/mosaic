@@ -627,7 +627,10 @@ request, and `drivers/<rid>.log` the output of that driver and its steps
   frame window or a pair filter empties is not
   settled, because no index shows it: `_measured` does not call the attempt stalled when
   every entry still missing is one it reported as having no rows, and the step stays
-  `partial`. A step below does not see such an entry reported
+  `partial`. In `run_pipeline`, a step below that is not `scope_dependent` also takes
+  as reported an entry that every input it reads either reported so or holds zero rows
+  of (`_reported_above`, carried by `rowless_reports`). A queued step runs in a process
+  of its own and knows only what its own attempt reported, so it stalls
   (`test_pipeline_rowless.py`).
 - A feature step reading `complete-but-drifted` with drifted entries in its target has
   drift work (`PlannedStep.drift_work`). It is not `is_complete`: it is pending,

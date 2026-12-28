@@ -30,7 +30,10 @@ moves. Some run ids move:
   row or file is written for such an entry, and coverage counts it as held.
 - Fixed: a step is no longer refused when a frame window or a pair filter removes every
   row of each entry it could not compute. It stays `partial` and tries those entries
-  again each time. A step below it is refused as before.
+  again each time. A step below it that computes each entry from itself alone goes on
+  too, and stays `partial`, when every input it lacks the entry in reported it as having
+  no rows in the same run. A step below it whose identity covers its entries is refused.
+  A queued run, whose steps run in separate processes, refuses both as before.
 - A queued or batch run no longer lists such an entry in `entries_dropped`, and writes no
   `EntryDropped` error for it. The entry ends with `no_row` `no_input`.
 
