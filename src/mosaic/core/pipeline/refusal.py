@@ -90,6 +90,7 @@ type RefusalReason = Literal[
     "camera_required",
     "camera_absent",
     "camera_unknown",
+    "calibration_mismatch",
 ]
 """The reasons a :class:`Refusal` can name. A closed set on purpose.
 
@@ -196,6 +197,10 @@ Each of the three is one entry's failure, not the run's: its ``group``, ``sequen
 ``cameras`` (sorted) and ``camera`` details name the entry, its cameras and, for
 ``camera_absent``, the camera that the entry lacks. ``camera`` is ``""`` for the
 other two.
+
+``calibration_mismatch`` is a camera calibration that does not fit what it is used
+with: its image size differs from that of the media, or the cameras of one entry
+come from more than one calibration.
 
 Not every error that declines work is a :class:`Refusal`. The rest exit 1 and
 name no reason: among them a tracker's refusal of an entry's media before its

@@ -16,6 +16,7 @@ import pytest
 
 from mosaic.core.dataset import LinkUnreachableError, ResolvedMedia, ResolvedScopeEntry
 from mosaic.core.manifest import DatasetLink
+from mosaic.core.pipeline.calibration_index import CalibrationMismatch
 from mosaic.core.pipeline.entry_claim import RunRootHeld
 from mosaic.core.pipeline.entry_cameras import (
     CameraAbsent,
@@ -108,6 +109,20 @@ def test_a_linked_fit_drift_is_a_refusal_that_survives_pickle() -> None:
     )
     assert str(restored) == str(error)
     assert restored.error_json("fit") == error.error_json("fit")
+
+
+def test_a_calibration_mismatch_survives_pickle_with_its_detail() -> None:
+    error = CalibrationMismatch("sizes differ", {"camera": "left"})
+
+    restored = _round_trip(error)
+
+    assert type(restored) is CalibrationMismatch
+    assert (restored.reason, restored.detail) == (
+        "calibration_mismatch",
+        {"camera": "left"},
+    )
+    assert str(restored) == "sizes differ"
+    assert restored.error_json("draw") == error.error_json("draw")
 
 
 def test_a_step_refusal_survives_pickle_with_its_step_and_detail() -> None:

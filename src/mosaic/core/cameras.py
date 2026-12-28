@@ -13,7 +13,8 @@ A ``CameraSystem`` contains the cameras of one calibration by name, in the frame
 its file or in ``mosaic_world_v1``. ``to_world`` moves it from the first to the
 second by a ``WorldTransform``, ``X_world = s Q X_file + o``.
 
-``read_calibration`` makes a system from the file of another tool, and
+``read_calibration`` makes a system from the file of another tool,
+``rename_cameras`` gives its cameras their names in the media index, and
 ``check_calibration`` compares it with image points. A file that was misread can
 pass every test on its matrices.
 
@@ -24,7 +25,8 @@ from __future__ import annotations
 
 import hashlib
 import math
-from collections.abc import Callable, Mapping, Sequence
+from collections import Counter
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, NamedTuple, Self, TypeAlias
@@ -59,6 +61,7 @@ __all__ = [
     "check_calibration",
     "project",
     "read_calibration",
+    "rename_cameras",
     "to_world",
     "undistort",
 ]
@@ -464,6 +467,10 @@ class CalibrationRecord:
             without a check.
         check_median_px: The median error per camera of a check in pixels,
             ``None`` for a camera that it left unchecked.
+        renamed: The file's name of each camera that has another name, by its
+            present name.
+        sizes_from_media: The cameras whose image size was taken from the
+            media, because the file did not state it.
     """
 
     format: CalibrationFormat | None = None
@@ -473,9 +480,13 @@ class CalibrationRecord:
     transform: WorldTransform | None = None
     check_points: Mapping[str, int] | None = None
     check_median_px: Mapping[str, float | None] | None = None
+    renamed: Mapping[str, str] = field(default_factory=dict[str, str])
+    sizes_from_media: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "files", tuple(self.files))
+        object.__setattr__(self, "renamed", dict(self.renamed))
+        object.__setattr__(self, "sizes_from_media", tuple(self.sizes_from_media))
         object.__setattr__(self, "skipped", dict(self.skipped))
         if self.check_points is not None:
             object.__setattr__(self, "check_points", dict(self.check_points))
@@ -754,6 +765,85 @@ def read_calibration(
         skipped=content.skipped,
     )
     return CameraSystem(cameras, record=record)
+
+
+def rename_cameras(
+    system: CameraSystem, names: Mapping[str, str], *, skip: Collection[str] = ()
+) -> CameraSystem:
+    """Return *system* with its cameras renamed and those of *skip* left out.
+
+    All renames apply at once, which lets two cameras swap their names. The
+    record keeps the file's name of each renamed camera, also through a second
+    rename, and names each skipped camera by the file's name. Its check and its
+    ``sizes_from_media`` take the new names.
+
+    Args:
+        system: The cameras.
+        names: The new name of each camera that changes, by its present name.
+            ``""`` is the name of a camera without one.
+        skip: The present names of the cameras to leave out.
+
+    Raises:
+        ValueError: *names* or *skip* name a camera that *system* lacks or both
+            name one, two cameras would have one name, or no camera is left.
+    """
+    record = CalibrationRecord() if system.record is None else system.record
+    subject = _subject(record)
+    unknown = sorted((set(names) | set(skip)) - set(system.cameras))
+    if unknown:
+        message = (
+            f"{subject} has no camera {', '.join(map(repr, unknown))}; it has "
+            f"{', '.join(map(repr, sorted(system.cameras)))}"
+        )
+        raise ValueError(message)
+    both = sorted(set(names) & set(skip))
+    if both:
+        message = (
+            f"{subject}: {', '.join(map(repr, both))} cannot be both renamed "
+            "and skipped"
+        )
+        raise ValueError(message)
+    new_names = {old: names.get(old, old) for old in system.cameras if old not in skip}
+    if not new_names:
+        message = f"{subject} would be left without a camera"
+        raise ValueError(message)
+    shared = sorted(n for n, count in Counter(new_names.values()).items() if count > 1)
+    if shared:
+        message = (
+            f"{subject}: two cameras would have the name {', '.join(map(repr, shared))}"
+        )
+        raise ValueError(message)
+
+    def file_name(name: str) -> str:
+        return record.renamed.get(name, name)
+
+    def renamed_keys[T](values: Mapping[str, T] | None) -> dict[str, T] | None:
+        if values is None:
+            return None
+        return {new: values[old] for old, new in new_names.items() if old in values}
+
+    skipped = {file_name(n): "left out by name" for n in system.cameras if n in skip}
+    return replace(
+        system,
+        cameras={
+            new: replace(system.cameras[old], name=new)
+            for old, new in new_names.items()
+        },
+        record=replace(
+            record,
+            skipped={**record.skipped, **skipped},
+            renamed={
+                new: file_name(old)
+                for old, new in new_names.items()
+                if new != file_name(old)
+            },
+            check_points=renamed_keys(record.check_points),
+            check_median_px=renamed_keys(record.check_median_px),
+            sizes_from_media=tuple(
+                new_names[n] for n in record.sizes_from_media if n in new_names
+            ),
+        ),
+    )
 
 
 def check_calibration(system: CameraSystem, points: pd.DataFrame) -> CameraSystem:
