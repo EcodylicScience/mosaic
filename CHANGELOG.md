@@ -8,6 +8,22 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
+## Unreleased: an entry whose inputs hold no rows
+
+No run id, recipe hash, op version, feature version, entry name, index column or golden
+line moves.
+
+- Fixed: a second run of an unchanged recipe was refused with `coverage_shortfall` when
+  an input held no rows for an entry, and a global step below such a step was refused on
+  the first run. A step whose only missing entries have no rows in any input now reads
+  `complete`, is served from the cache, and is computed once the input gains rows. No
+  row or file is written for such an entry, and coverage counts it as held.
+- Fixed: a step is no longer refused when a frame window or a pair filter removes every
+  row of each entry it could not compute. It stays `partial` and tries those entries
+  again each time. A step below it is refused as before.
+- A queued or batch run no longer lists such an entry in `entries_dropped`, and writes no
+  `EntryDropped` error for it. The entry ends with `no_row` `no_input`.
+
 ## Unreleased: global-tsne maps rows into one frame
 
 `global-tsne` moves to 0.7. Its run ids, and those of the steps that read it, move.

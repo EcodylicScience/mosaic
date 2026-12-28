@@ -317,6 +317,7 @@ from .refusal import ToolUnavailable
 from .writers import default_check_output
 
 if TYPE_CHECKING:
+    from .inventory.params import InputSource
     from mosaic.core.dataset import Dataset
 
     from .plan_reads import PlanReads
@@ -4830,6 +4831,16 @@ def _run_feature_impl(
                 )
                 ctx.heartbeat(done)
 
+            def _end_without_rows(key: str) -> None:
+                """End the entry *key*, whose load gave no rows.
+
+                It owes no row, which a batch's commit accepts. An entry that
+                already ended as an error ends once.
+                """
+                without_rows.add(key)
+                if ctx.rows_batch and key not in ctx.failed_keys:
+                    _report_done(key, None, rowed=False, no_row="no_input")
+
             def _record_served(entry: Entry) -> None:
                 """Count *entry* done, served by a linked output that writes no row."""
                 nonlocal _total_written
@@ -5375,7 +5386,7 @@ def _run_feature_impl(
                     # recorded.
                     _ = state.in_flight.leave(key)
                     _ = outcome_set.pop(key, None)
-                    without_rows.add(key)
+                    _end_without_rows(key)
                     return
                 if in_processes:
                     # The worker reports the seconds from the end of its apply to
@@ -5512,7 +5523,7 @@ def _run_feature_impl(
                 while unhanded:
                     key = unhanded.pop()
                     _ = state.in_flight.leave(key)
-                    without_rows.add(key)
+                    _end_without_rows(key)
 
             def _hold_back() -> None:
                 """Wait for one entry in flight, counted as a wait of the gate."""
@@ -6038,6 +6049,21 @@ def _run_feature_impl(
     all_entries = {
         resolve_sequence_identity(entry_key, entry_map) for entry_key in manifest
     }
+    empty = {resolve_sequence_identity(key, entry_map) for key in without_rows}
+    # An entry whose inputs all hold no rows owes the run no row and no output,
+    # so the run finishes without it. One that a filter emptied still does.
+    # Asked of the inputs the run resolved, not of its ``params.json``, which an
+    # attempt in a batch has recorded and not yet written.
+    reads = DriftReads(ds)
+    sources: list[InputSource] = list(resolved.feature_inputs)
+    if "tracks" in feature.inputs.root:
+        sources.append("tracks")
+    settled = {
+        entry
+        for entry in empty
+        if not build_output_path(*entry, run_root).exists()
+        and reads.inputs_hold_no_rows(sources, set(resolved.tracks_variants), entry)
+    }
     if attempt_mode_active():
         # An attempt that records its rows decides nothing from the disk it sees:
         # its entries may be completed by another attempt of the batch, and the
@@ -6046,18 +6072,18 @@ def _run_feature_impl(
         # row of the run. A shard that owes no entry, because its scope resolved to
         # nothing or a linked dataset served all of it, finishes nothing: a finish
         # of the whole run would stamp the rows of the other attempts.
-        owed = sorted(all_entries - served_linked)
+        owed = sorted(all_entries - served_linked - settled)
         idx.mark_finished(
             run_id, entries=None if feature.inputs.is_empty and not manifest else owed
         )
     elif all(
         (group, sequence) in served_linked
+        or (group, sequence) in settled
         or build_output_path(group, sequence, run_root).exists()
         for group, sequence in all_entries
     ):
         idx.mark_finished(run_id)
     failed_entries = tuple(ctx.failed_keys)
-    empty = {resolve_sequence_identity(key, entry_map) for key in without_rows}
     # Before the raise below: a run that computed nothing may still have nothing to
     # fail for, when every entry it lost keeps an earlier result.
     all_kept = report_empty_loads(

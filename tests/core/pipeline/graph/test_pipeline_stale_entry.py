@@ -638,14 +638,15 @@ def test_the_refused_attempt_counts_only_the_entries_that_failed(
     assert store.step_record((second.storage_name, second.run_id)).attempts == 0
 
 
-def test_an_entry_that_never_held_a_result_stalls_as_before(ds: Dataset) -> None:
+def test_an_entry_that_never_held_a_result_owes_nothing(ds: Dataset) -> None:
     _rewrite(ds, EMPTIED, _emptying)
-
-    with pytest.raises(CoverageShortfall, match="coverage did not move") as stopped:
-        for _attempt in range(2):
-            _ = run_pipeline(ds, CHAIN)
-
-    assert stopped.value.step_id == "second"
+    for _attempt in range(3):
+        _ = run_pipeline(ds, CHAIN)
+    assert _statuses(ds) == {
+        "first": "complete",
+        "second": "complete",
+        "third": "complete",
+    }
 
 
 def test_an_entry_another_request_computed_meanwhile_is_not_stale(

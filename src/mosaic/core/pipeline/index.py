@@ -49,7 +49,7 @@ if TYPE_CHECKING:
     from mosaic.core.dataset import Dataset
     from mosaic.core.pipeline.arena_index import ArenaLookup
     from mosaic.core.pipeline.fit_scope import FitScope
-    from mosaic.core.pipeline.inventory.params import RunParams
+    from mosaic.core.pipeline.inventory.params import InputSource, RunParams
     from mosaic.core.pipeline.tracks_index import TracksCameras
 
 
@@ -900,6 +900,10 @@ class DriftReads:
         self._camera_reader: TracksCameras | None = None
         self._listed: dict[Entry, set[str]] | None = None
         self._series: tuple[RunParams, SeriesNow] | None = None
+        self._entry_rows: dict[tuple[str, str], dict[Entry, tuple[str, str]]] = {}
+        self._run_roots: dict[tuple[str, str], tuple[Path, ...]] = {}
+        self._table_rows: dict[Entry, list[Mapping[str, object]]] | None = None
+        self._settled: dict[tuple[str, str, Entry], bool] = {}
 
     @property
     def dataset(self) -> Dataset:
@@ -1367,6 +1371,123 @@ class DriftReads:
                 by_key,
             )
         return cells
+
+    def owes_nothing(self, storage: str, run_id: str, entry: Entry) -> bool:
+        """Is *entry* settled for the run: no input of the run holds a row of it?
+
+        A run writes no index row and no output for an entry whose inputs hold no
+        rows, so such an entry is not missing. It is settled when the run holds
+        neither a row nor an output of it and every input the run's
+        ``params.json`` names holds zero rows of it: a tracks table whose row
+        records a count of zero and exists, an upstream run's row that records a
+        count of zero beside its output, or an upstream run that *entry* is
+        settled for in turn. Anything unknown settles nothing: an unreadable
+        ``params.json``, a run without per-entry inputs, a blank count, a missing
+        row or a missing file.
+
+        Args:
+            storage: The run's feature storage directory.
+            run_id: The run.
+            entry: The ``(group, sequence)`` entry.
+        """
+        key = (storage, run_id, entry)
+        known = self._settled.get(key)
+        if known is None:
+            known = self._settled[key] = self._owes_nothing(storage, run_id, entry)
+        return known
+
+    def _owes_nothing(self, storage: str, run_id: str, entry: Entry) -> bool:
+        if entry in self._rows_by_entry(storage, run_id):
+            return False
+        params = self.upstream_params(storage, run_id)
+        if params is None:
+            return False
+        if not self.inputs_hold_no_rows(
+            params.input_sources(), params.consumed_tracks_variants(), entry
+        ):
+            return False
+        name = f"{make_entry_key(*entry)}.parquet"
+        return not any(
+            (root / name).exists() for root in self._roots_of(storage, run_id)
+        )
+
+    def inputs_hold_no_rows(
+        self,
+        sources: Sequence[InputSource],
+        variants: AbstractSet[str],
+        entry: Entry,
+    ) -> bool:
+        """Does every one of *sources* hold zero rows of *entry*, as far as is known?
+
+        The rule :meth:`owes_nothing` applies to a run's recorded inputs, for a
+        run that has no record yet.
+
+        Args:
+            sources: A run's inputs in order, ``"tracks"`` or the ``(storage,
+                run_id)`` of an upstream run.
+            variants: The tracks variants a ``"tracks"`` input reads.
+            entry: The ``(group, sequence)`` entry.
+
+        Returns:
+            ``False`` for no input, and for any input of unknown rows.
+        """
+        return bool(sources) and all(
+            self._table_holds_no_rows(variants, entry)
+            if source == "tracks"
+            else self._input_holds_no_rows(*source, entry)
+            for source in sources
+        )
+
+    def _input_holds_no_rows(self, storage: str, run_id: str, entry: Entry) -> bool:
+        row = self._rows_by_entry(storage, run_id).get(entry)
+        if row is None:
+            return self.owes_nothing(storage, run_id, entry)
+        from .tracks_index import count_cell
+
+        n_rows, abs_path = row
+        return count_cell(n_rows) == 0 and self._ds.resolve_path(abs_path).exists()
+
+    def _table_holds_no_rows(self, variants: AbstractSet[str], entry: Entry) -> bool:
+        """Does the tracks table of *entry* that a run over *variants* reads hold no rows?
+
+        The tables are those of *variants*, else the unlabeled one.
+        """
+        from .tracks_index import tables_hold_no_rows, tracks_rows
+
+        if self._table_rows is None:
+            self._table_rows = {}
+            for record in tracks_rows(self._ds).to_dict("records"):
+                held = (str(record.get("group", "")), str(record.get("sequence", "")))
+                self._table_rows.setdefault(held, []).append(
+                    {str(column): value for column, value in record.items()}
+                )
+        rows = self._table_rows.get(entry, [])
+        read = [row for row in rows if str(row.get("run_id", "")) in variants] or [
+            row for row in rows if str(row.get("run_id", "")) == ""
+        ]
+        return tables_hold_no_rows(self._ds, read)
+
+    def _rows_by_entry(self, storage: str, run_id: str) -> dict[Entry, tuple[str, str]]:
+        """The ``n_rows`` and ``abs_path`` cells of each entry's row of a run."""
+        held = self._entry_rows.get((storage, run_id))
+        if held is None:
+            rows = self._rows(storage, run_id)
+            held = self._entry_rows[storage, run_id] = {
+                (str(row.get("group", "")), str(row.get("sequence", ""))): (
+                    str(row.get("n_rows", "")),
+                    str(row.get("abs_path", "")),
+                )
+                for row in rows.to_dict("records")
+            }
+        return held
+
+    def _roots_of(self, storage: str, run_id: str) -> tuple[Path, ...]:
+        roots = self._run_roots.get((storage, run_id))
+        if roots is None:
+            roots = self._run_roots[storage, run_id] = feature_run_roots(
+                self._ds, storage, run_id
+            )
+        return roots
 
     def tracks_entries(self, variants: Sequence[str]) -> frozenset[Entry]:
         """The entries the tracks index holds a row for under *variants*.

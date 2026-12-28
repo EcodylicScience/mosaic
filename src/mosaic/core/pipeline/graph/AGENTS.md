@@ -607,6 +607,21 @@ request, and `drivers/<rid>.log` the output of that driver and its steps
   `linked_training_complete` also opens the models links again, so a link that goes
   offline after the step's plan raises `LinkUnreachableError` and the step records
   `link_unreachable`.
+- An entry that every input of a feature run holds zero rows of is settled: the run
+  writes no row and no output for it and owes none (`DriftReads.owes_nothing`,
+  `index.py`). Zero rows is a tracks row that records a count of 0 beside its table, an
+  upstream row that records 0 beside its output, or an upstream run the entry is settled
+  for. A missing row, a blank count or a missing file settles nothing. The inventory and
+  `run_coverage` count a settled entry as present, so the plan, `_measured` and the
+  preflight read one answer, and `run_feature` finishes the run without it.
+  `build_manifest` keeps such an entry in the scope of the run below
+  (`_rowless_entries`), so its run id is the one planned. A run whose entries are all
+  settled has no index row, and the inventory lists it from its `params.json`
+  (`_rowless_runs`). An entry that a frame window or a pair filter empties is not
+  settled, because no index shows it: `_measured` does not call the attempt stalled when
+  every entry still missing is one it reported as having no rows, and the step stays
+  `partial`. A step below does not see such an entry reported
+  (`test_pipeline_rowless.py`).
 - A feature step reading `complete-but-drifted` with drifted entries in its target has
   drift work (`PlannedStep.drift_work`). It is not `is_complete`: it is pending,
   computed and asked for those entries (`_entries_for`), and `execute_step` calls

@@ -138,6 +138,7 @@ from .subset import (
 
 if TYPE_CHECKING:
     from collections.abc import Collection, Iterable, Mapping, Sequence
+    from collections.abc import Set as AbstractSet
 
     from mosaic.core.dataset import Dataset
     from mosaic.core.entry import Entry
@@ -538,6 +539,8 @@ def _execute(
     if isinstance(ready, StepOutcome):
         return ready
     is_probe = isinstance(subset, ProbeSubset)
+    # The entries whose load the attempt reports gave no rows.
+    rowless: set[Entry] = set()
     outcome = _run(
         ds,
         ready.planned,
@@ -566,13 +569,14 @@ def _execute(
         refuse_kept_over=None
         if subset is not None or request.allow_partial
         else len(step_target(ready.planned, ready.plan)),
+        rowless=rowless,
     )
     outcome = replace(
         outcome,
         subset="" if ready.probe is None else ready.probe.kind,
         entries_asked=ready.asked,
     )
-    measured = _measured(ds, ready, outcome)
+    measured = _measured(ds, ready, outcome, rowless)
     if measured.stale_entries and subset is None:
         _warn_earlier_results(step_id, measured.stale_entries)
     return measured
@@ -1212,7 +1216,9 @@ def _cameras_held(
     )
 
 
-def _measured(ds: Dataset, ready: _Ready, outcome: StepOutcome) -> StepOutcome:
+def _measured(
+    ds: Dataset, ready: _Ready, outcome: StepOutcome, rowless: AbstractSet[Entry]
+) -> StepOutcome:
     """The outcome with what the attempt actually achieved measured onto it.
 
     Measured off the artifact rather than by re-planning the graph, because the
@@ -1226,6 +1232,11 @@ def _measured(ds: Dataset, ready: _Ready, outcome: StepOutcome) -> StepOutcome:
 
     A media variant's attempt that wrote a camera made progress, though the entry
     stays short of another one, so it is compared by cameras (:func:`_cameras_held`).
+
+    An attempt has not stalled when every entry still missing is one of *rowless*,
+    the entries it reports to have no rows to compute, as after a frame window or
+    a pair filter removed them all. The step stays partial, and the next attempt
+    tries them again.
     """
     plan, planned, inventory = ready.plan, ready.planned, ready.held
     _ = inventory.revalidate()
@@ -1253,8 +1264,14 @@ def _measured(ds: Dataset, ready: _Ready, outcome: StepOutcome) -> StepOutcome:
     before, after = len(planned.coverage.covered), view.held
     if isinstance(produced, MediaVariantRef):
         before, after = ready.cameras_held, _cameras_held(inv, produced, target)
-    if view.status not in COMPLETE_STATUSES and is_stalled(
-        exited_clean=True, terminal=True, covered_before=before, covered_after=after
+    missing = view.coverage.missing
+    only_rowless = bool(missing) and missing <= rowless
+    if (
+        view.status not in COMPLETE_STATUSES
+        and not only_rowless
+        and is_stalled(
+            exited_clean=True, terminal=True, covered_before=before, covered_after=after
+        )
     ):
         return replace(measured, state="stalled")
     return measured
@@ -1354,6 +1371,7 @@ def _run(
     parents_dropped: Sequence[DroppedEntry] = (),
     entries_excluded: Sequence[ExcludedEntry] = (),
     refuse_kept_over: int | None = None,
+    rowless: set[Entry],
 ) -> StepOutcome:
     """Do the work, and record what it lost.
 
@@ -1428,6 +1446,7 @@ def _run(
         # Such an entry wrote nothing, so an output that an earlier run of this id
         # wrote for it is still in place, here or behind a link.
         roots = feature_run_roots(ds, planned.storage_name, run_id)
+        rowless.update(entry for entry in empty if make_entry_key(*entry) not in failed)
         kept = tuple(entry for entry in empty if _holds_rows(entry, roots))
         kept_entries.extend(kept)
         all_kept = set(failed) <= {make_entry_key(*entry) for entry in kept}

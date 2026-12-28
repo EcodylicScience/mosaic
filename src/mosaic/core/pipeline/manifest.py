@@ -39,6 +39,7 @@ from .composition import input_part, join_input_cells
 from .storage_names import feature_slug_of
 from ._utils import InputTracksPart, ResolvedScope
 from .index import (
+    DriftReads,
     feature_run_rows,
     has_feature_index,
     missing_outputs_error,
@@ -94,6 +95,7 @@ from .pacing import PacedCollector
 from .parquet_reader import release_arrow_memory
 
 if TYPE_CHECKING:
+    from .inventory.params import InputSource
     from mosaic.core.dataset import Dataset
 
 
@@ -482,6 +484,16 @@ def build_manifest(
             first_full_order = input_result.full_order
         stacked_full_order.update(input_result.full_order)
 
+    # Read for the identity and the record, and for no input: an entry that
+    # every input holds no rows of has nothing to load, and stays in the scope.
+    rowless = (
+        set[Entry]()
+        if stack
+        else _rowless_entries(
+            ds, per_input_entries, per_input_sources, variants, selector
+        )
+    )
+
     shared_entries: set[tuple[str, str]] = set()
     if stack:
         _refuse_stacked_overlap(per_input_entries)
@@ -492,6 +504,7 @@ def build_manifest(
     elif per_input_entries:
         # Intersect entries across all inputs
         shared_entries = per_input_entries[0].intersection(*per_input_entries[1:])
+    shared_entries |= rowless
     # A stack keeps the union and a declaration input 0's entries, so only the
     # intersection leaves entries out.
     entries_left_out = (
@@ -613,7 +626,9 @@ def build_manifest(
         key = make_entry_key(group, sequence)
         specs: FileSpecs = []
         missing_inputs: list[int] = []
-        for position, path_map in enumerate(per_input_paths):
+        # A rowless entry has no table to load, so it loads none.
+        maps = [] if (group, sequence) in rowless else per_input_paths
+        for position, path_map in enumerate(maps):
             if (group, sequence) in path_map:
                 specs.append(path_map[(group, sequence)])
             else:
@@ -1252,6 +1267,53 @@ def _tables_on_disk(
             )
         )
     return tables, missing
+
+
+def _rowless_entries(
+    ds: Dataset,
+    per_input_entries: Sequence[set[Entry]],
+    per_input_sources: Sequence[tuple[str, str] | None],
+    variants: Sequence[str],
+    selector: Scope,
+) -> set[Entry]:
+    """The selected entries that every input holds no rows of, though one lacks them.
+
+    A feature input writes nothing for an entry whose own inputs hold no rows, so
+    the intersection of the inputs would drop it, and the run's scope and
+    identifier with it. Such an entry is one that an upstream run was asked for
+    and owes nothing (:meth:`~.index.DriftReads.owes_nothing`), while each other
+    input holds zero rows of it too.
+
+    Args:
+        ds: The dataset.
+        per_input_entries: The selected entries each input holds, in input order.
+        per_input_sources: The ``(storage, run_id)`` of each feature input, and
+            ``None`` for ``tracks``.
+        variants: The tracks variants a ``tracks`` input reads.
+        selector: The run's scope.
+    """
+    reads = DriftReads(ds)
+    asked: set[Entry] = set()
+    for source in per_input_sources:
+        if source is None:
+            continue
+        params = reads.upstream_params(*source)
+        if params is not None:
+            asked |= params.asked_scope()
+    if not asked:
+        return set()
+    held = set[Entry]().union(*per_input_entries)
+    selected = _entry_selected(selector)
+    sources: list[InputSource] = [
+        "tracks" if source is None else source for source in per_input_sources
+    ]
+    return {
+        entry
+        for entry in asked | held
+        if selected(entry)
+        and not all(entry in entries for entries in per_input_entries)
+        and reads.inputs_hold_no_rows(sources, set(variants), entry)
+    }
 
 
 def _entry_selected(selector: Scope) -> Callable[[tuple[str, str]], bool]:

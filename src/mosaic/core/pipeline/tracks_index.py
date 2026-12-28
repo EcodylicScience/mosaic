@@ -1956,6 +1956,22 @@ def row_table(ds: Dataset, row: Mapping[str, str]) -> TableReference | None:
     return table if table.is_file() else None
 
 
+def tables_hold_no_rows(ds: Dataset, rows: Sequence[Mapping[str, object]]) -> bool:
+    """Do the tracks *rows* of one entry all record a table of zero rows that exists?
+
+    ``False`` for no row, for a blank or unreadable count and for a stored table
+    that is absent.
+    """
+    return bool(rows) and all(
+        count_cell(row.get("n_rows")) == 0
+        and row_table(
+            ds, {column: text_cell(row.get(column)) for column in ROW_TABLE_COLUMNS}
+        )
+        is not None
+        for row in rows
+    )
+
+
 def located_row_table(ds: Dataset, variant: str, entry: Entry) -> TableReference | None:
     """The table that the merged row of *variant* and *entry* names.
 

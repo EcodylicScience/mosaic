@@ -377,7 +377,8 @@ ALLOWED: Final[tuple[Group, ...]] = (
     ),
     Group(
         "Judges a feature result, which is always a stored file.",
-        _in(
+        _in("core/pipeline/index.py", "DriftReads._input_holds_no_rows: exists")
+        + _in(
             "core/pipeline/track_universe.py",
             "carries_z: read_parquet_column_names",
             "is_track_shaped: read_parquet_column_names",

@@ -16,6 +16,7 @@ filter, so its displayed count could exceed what its own cache gate accepted.
 from __future__ import annotations
 
 import contextlib
+from dataclasses import replace
 from functools import cache
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -41,6 +42,7 @@ from mosaic.core.pipeline.index import (
 from mosaic.core.pipeline.labels_index import labels_index_path, read_labels_index
 from mosaic.core.pipeline.index_csv import index_records
 from mosaic.core.pipeline.parquet_reader import ParquetFooterMemo
+from mosaic.core.pipeline.run_params_document import RUN_PARAMS_NAME
 from mosaic.core.pipeline.verified_view import ReadNotYetVerified
 from mosaic.core.pipeline.tracks_identity import converted_format
 from mosaic.core.pipeline.tracks_index import (
@@ -357,7 +359,8 @@ def run_coverage(
     Each run root of :func:`~mosaic.core.pipeline.index.feature_run_roots` is
     measured by :func:`run_covers`, and the measures are joined against *target*
     by :func:`~.model.merged_coverage`. An entry is held when any root holds its
-    output.
+    output, and also when it is settled and owes the run none
+    (:meth:`~mosaic.core.pipeline.index.DriftReads.owes_nothing`).
 
     Args:
         ds: The reading dataset.
@@ -373,13 +376,20 @@ def run_coverage(
         The joined coverage. It holds nothing when no root exists.
     """
     memo = ParquetFooterMemo() if footers is None else footers
-    return merged_coverage(
+    held = merged_coverage(
         (
             run_covers(root, target, known, memo)
             for root in feature_run_roots(ds, storage, run_id)
         ),
         target,
     )
+    reads = DriftReads(ds)
+    settled = frozenset(
+        entry
+        for entry in target - held.present
+        if reads.owes_nothing(storage, run_id, entry)
+    )
+    return replace(held, present=held.present | settled)
 
 
 def _orphan_rows(
@@ -577,9 +587,9 @@ def _feature_runs(
     for name in feature_storages(ds):
         index_path = feature_index_path(ds, name)
         frame = reader.frame(index_path, lambda p=index_path: feature_index(p).read())
-        if frame.empty or "run_id" not in frame.columns:
-            continue
-        for run_id, run_rows in run_records(frame).items():
+        indexed = run_records(frame)
+        rowless = _rowless_runs(ds, name, indexed, target, drift_reads)
+        for run_id, run_rows in sorted((indexed | rowless).items()):
             run_root = feature_run_root(ds, name, run_id)
             rows = _entries_of(run_rows)
             read = read_run_params(run_root)
@@ -587,9 +597,14 @@ def _feature_runs(
             # when the target cannot name them -- see ``run_covers``.
             on_disk = run_covers(run_root, target, known=rows, footers=reader.footers)
             files = on_disk.present
+            settled = frozenset(
+                entry
+                for entry in target - rows - files
+                if drift_reads.owes_nothing(name, run_id, entry)
+            )
             coverage = Coverage[Entry](
                 target=feature_run_target(target, read.params, rows),
-                present=on_disk.present,
+                present=files | settled,
                 covers_all=on_disk.covers_all,
             )
             started, finished_at, finished = finish_state(run_rows)
@@ -635,6 +650,33 @@ def _feature_runs(
                 )
             )
     return records
+
+
+def _rowless_runs(
+    ds: Dataset,
+    storage: str,
+    indexed: Collection[str],
+    target: frozenset[Entry],
+    drift_reads: DriftReads,
+) -> dict[str, list[dict[str, str]]]:
+    """The runs of *storage* without a row because every entry they owe is settled.
+
+    A run writes a row per entry it computes, so one whose entries all have inputs
+    of no rows writes none. It is listed, with no rows, when each entry of its
+    target owes it nothing. Any other run without a row holds nothing to list.
+    """
+    found: dict[str, list[dict[str, str]]] = {}
+    for sidecar in (ds.get_root("features") / storage).glob(f"*/{RUN_PARAMS_NAME}"):
+        run_id = sidecar.parent.name
+        if run_id in indexed:
+            continue
+        params = read_run_params(sidecar.parent).params
+        wanted = feature_run_target(target, params, frozenset())
+        if wanted and all(
+            drift_reads.owes_nothing(storage, run_id, entry) for entry in wanted
+        ):
+            found[run_id] = []
+    return found
 
 
 def _variant_records(
