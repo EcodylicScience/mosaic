@@ -885,7 +885,8 @@ class _Linked[V]:
     sidecars: Mapping[str, bytes]
     value: V
     taken: bool = False
-    """Whether another writer published this generation, so this one renames nothing."""
+    """Whether this writer renames nothing any more: its temporary file is gone, which
+    another writer published as a rule, or later generations exist."""
 
 
 class _NotYetVisible(Exception):
@@ -1442,10 +1443,11 @@ def _reached(seen: _Observed | _Behind | _Damaged, record: GenerationRecord) -> 
     """Whether the index holds the generation of *record* or one built over it."""
     if isinstance(seen, _Observed) or seen.digest == record.digest:
         return True
-    return (
-        isinstance(seen, _Damaged)
-        and seen.matched is not None
-        and seen.matched.generation >= record.generation
+    if not isinstance(seen, _Damaged):
+        return False
+    # Over a differing sidecar the index itself matches the latest record.
+    return seen.kind == "sidecars" or (
+        seen.matched is not None and seen.matched.generation >= record.generation
     )
 
 
@@ -1564,11 +1566,13 @@ class _Fence[V](_Observer):
         restored = self._restore_kept(seen)
         if restored == "restored":
             return self._pass()
+        if restored == "stale" and not isinstance(seen, _Observed):
+            return Observation(seen, False)
         if isinstance(seen, _Damaged):
             return self._damaged(seen)
         self.since = None
         if isinstance(seen, _Behind):
-            if taken is not None or restored == "stale":
+            if taken is not None:
                 return Observation(seen, False)
             accepted = self._accepted(seen)
             if accepted is None or self.on_foreign is None:
@@ -1843,7 +1847,8 @@ class _Fence[V](_Observer):
         limit by its own boot clock, and, unless the file holds an older
         generation, when the record's writer is not live. A replay of an older
         generation has no writer to wait for: whoever renamed it late is done. A
-        fence made with ``regression_waits_writer`` waits for it there too.
+        fence made with ``regression_waits_writer`` waits for it there too. No fence
+        waits for itself: over its own record it has no file left to rename.
         """
         now = self.clock()
         signature = (seen.kind, seen.latest, seen.digest, seen.sidecars)
@@ -2280,8 +2285,9 @@ class _Fence[V](_Observer):
 
         A writer that waited outside the lock for its record to read (*read_back*) can
         find its temporary file gone, because another writer published it over a lost
-        index (:meth:`_restore_kept`). *linked* is then marked ``taken``, and
-        :meth:`_pass` decides when this host shows the generation.
+        index (:meth:`_restore_kept`), or find later generations. *linked* is then
+        marked ``taken``, and :meth:`_pass` decides when this host shows the
+        generation or a later one.
 
         Returns:
             Whether the generation is published and finished.

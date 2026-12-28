@@ -413,6 +413,68 @@ def test_an_accepting_commit_does_not_take_an_index_that_was_just_restored_for_e
     assert _keys(index) == [*keys, "a", "b", "c"]
 
 
+def test_an_accepting_commit_waits_when_a_listed_kept_file_is_gone(
+    tmp_path: Path, index: Path
+) -> None:
+    keys = _seed(tmp_path, index, over_a_file=True)
+    kept = _lose(tmp_path, index, _removed)
+    view = RecordingView(OsView())
+
+    def publish_after_the_listing(operation: str, path: Path) -> None:
+        if operation == "stat" and path == kept and kept.exists():
+            _ = kept.replace(index)
+
+    view.hook = publish_after_the_listing
+
+    _, accepted = _accept(view, tmp_path, index)
+
+    assert accepted == []
+    assert _keys(index) == [*keys, "a", "b", "c"]
+
+
+def test_a_kept_file_is_not_restored_over_a_generation_that_a_fresh_look_shows(
+    tmp_path: Path, index: Path
+) -> None:
+    keys = _seed(tmp_path, index, over_a_file=True)
+    kept = _lose(tmp_path, index, _removed)
+    view = RecordingView(OsView())
+    added: list[int] = []
+
+    def replay_and_add(operation: str, path: Path) -> None:
+        read = ("read_bytes", kept) in view.calls
+        if operation == "refresh_directory" and read and not added:
+            added.append(1)
+            _ = index.write_bytes(kept.read_bytes())
+            _ = commit_over(OsView(), tmp_path, index, Appending("n"), SteppedClock())
+
+    view.hook = replay_and_add
+
+    _ = commit_over(view, tmp_path, index, Appending("c"), SteppedClock())
+
+    assert added == [1]
+    assert _keys(index) == [*keys, "a", "b", "n", "c"]
+
+
+def test_a_pending_writer_commits_under_a_later_generation_whose_sidecar_was_edited(
+    tmp_path: Path, index: Path
+) -> None:
+    keys = _seed(tmp_path, index, over_a_file=True)
+    name = "features/speed/params.json"
+
+    def add_and_edit() -> None:
+        [pending] = _temporaries(index)
+        _ = pending.replace(index)
+        newer = Appending("c", sidecars={name: b"new"})
+        _ = commit_over(OsView(), tmp_path, index, newer, SteppedClock())
+        _ = (tmp_path / name).write_bytes(b"edited")
+
+    clock = _commit_while_pending(tmp_path, index, add_and_edit)
+
+    assert len(clock.sleeps) == 1
+    assert _keys(index) == [*keys, "a", "c"]
+    assert (tmp_path / name).read_bytes() == b"edited"
+
+
 def test_an_accepting_commit_looks_again_before_it_takes_an_empty_index(
     tmp_path: Path, index: Path
 ) -> None:
