@@ -1435,10 +1435,12 @@ class DriftReads:
             stacked=params.scope.stacks_inputs is True,
         ):
             return False
+        return not self.holds_output(storage, run_id, entry)
+
+    def holds_output(self, storage: str, run_id: str, entry: Entry) -> bool:
+        """Is there an output of *entry* for the run, here or behind a link?"""
         name = f"{make_entry_key(*entry)}.parquet"
-        return not any(
-            (root / name).exists() for root in self._roots_of(storage, run_id)
-        )
+        return any((root / name).exists() for root in self._roots_of(storage, run_id))
 
     def inputs_hold_no_rows(
         self,

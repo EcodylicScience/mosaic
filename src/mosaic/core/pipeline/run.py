@@ -6053,13 +6053,11 @@ def _run_feature_impl(
     # them counted. A run that lost every entry it computed has nothing to size.
     # An entry whose load gave no rows, and did not fail, had nothing to compute. One
     # that still holds the output of an earlier attempt is not lost, and counts.
-    roots = feature_run_roots(ds, storage_feature_name, run_id)
     nothing_to_compute = {
         key
         for key in without_rows - set(ctx.failed_keys)
-        if not any(
-            build_output_path(*resolve_sequence_identity(key, entry_map), root).exists()
-            for root in roots
+        if not reads.holds_output(
+            storage_feature_name, run_id, resolve_sequence_identity(key, entry_map)
         )
     }
     computed = sum(outcome.computed for outcome in applied) - len(nothing_to_compute)
