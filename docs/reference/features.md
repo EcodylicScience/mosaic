@@ -1881,7 +1881,7 @@ Focus parameters: `perplexity`.
     | --- | --- | --- | --- | --- | --- |
     | `learning_rate` | Learning rate | `number` \| `string` | `"auto"` |  | The learning rate for the t-SNE embedding, forwarded to both optimization phases. The value auto makes openTSNE compute one from the template count and the exaggeration factor. |
     | `exaggeration_iters` | Early exaggeration iterations | `integer` | `250` | >= `1` | The number of iterations in the early exaggeration phase. |
-    | `exaggeration` | Exaggeration factor | `number` | `12` | > `0` | The exaggeration factor during the early exaggeration phase, increasing the attractive force between nearby points to form more compact clusters. |
+    | `exaggeration` | Exaggeration factor | `number` | `12.0` | > `0` | The exaggeration factor during the early exaggeration phase, increasing the attractive force between nearby points to form more compact clusters. |
     | `exaggeration_momentum` | Early exaggeration momentum | `number` | `0.5` | >= `0` | The momentum during the early exaggeration phase. |
     | `iters` | Number of iterations | `integer` | `750` | >= `1` | The number of iterations in the refinement phase that follows early exaggeration. |
     | `momentum` | Optimizer momentum | `number` | `0.8` | >= `0` | The momentum during the refinement phase. |

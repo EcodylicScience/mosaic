@@ -37,6 +37,7 @@ No op version, entry name or other golden line moves.
   later step maps the rows by naming that run as `model`, with its own `perplexity` and
   `mapping`. `map_rows` enters the run id only when false, and `mapping` then leaves it,
   because such a run reads no mapping setting.
+- Fixed: a run that omits `fit` and a run that writes out its defaults now share a run id.
 - Changed: a recipe or a `run_feature` call that reads the rows of an unmapped run, or
   that gives `map_rows` false with a `model`, is refused. A params field that reads the
   table of each entry, such as `pair_filter` or a column named as `labels`, is now also

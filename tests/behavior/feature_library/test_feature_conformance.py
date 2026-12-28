@@ -16,9 +16,12 @@ import ast
 import sys
 import inspect
 import textwrap
+from collections.abc import Iterator
+from types import UnionType
+from typing import Annotated, Union, get_args, get_origin
 
 import pytest
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from mosaic.behavior.feature_library.registry import FEATURES
 from mosaic.core.narrowing import is_object_tuple
@@ -965,3 +968,74 @@ def test_no_built_in_name_collides_with_the_definition_syntax() -> None:
         or cls.name.startswith("def")
     )
     assert offenders == []
+
+
+def _admits_float_alone(annotation: object) -> bool:
+    """Whether validation turns an int given for *annotation* into a float."""
+    origin: object = get_origin(annotation)
+    members: tuple[object, ...] = get_args(annotation)
+    if origin is Annotated:
+        return _admits_float_alone(members[0])
+    if isinstance(annotation, UnionType) or origin == Union:
+        return int not in members and any(map(_admits_float_alone, members))
+    return annotation is float
+
+
+def _model_classes(annotation: object) -> Iterator[type[BaseModel]]:
+    """Every model class named anywhere in *annotation*."""
+    if isinstance(annotation, type) and issubclass(annotation, BaseModel):
+        yield annotation
+    members: tuple[object, ...] = get_args(annotation)
+    for member in members:
+        yield from _model_classes(member)
+
+
+def _int_defaults_for_float(
+    model: type[BaseModel], seen: set[type[BaseModel]]
+) -> list[str]:
+    """The float fields of *model* and its nested models with an int default.
+
+    A default is not validated, so it is hashed as the int it is written as,
+    while the same value given by a caller is hashed as a float.
+    """
+    if model in seen:
+        return []
+    seen.add(model)
+    found: list[str] = []
+    for name, field in model.model_fields.items():
+        default: object = (
+            None
+            if field.is_required()
+            else field.get_default(call_default_factory=True)
+        )
+        if type(default) is int and _admits_float_alone(field.annotation):
+            found.append(f"{model.__name__}.{name} = {default}")
+        for nested in _model_classes(field.annotation):
+            found.extend(_int_defaults_for_float(nested, seen))
+    return found
+
+
+@pytest.mark.parametrize("cls", FEATURE_CLASSES)
+def test_no_float_param_has_an_int_default(cls: type) -> None:
+    params: object = getattr(cls, "Params", None)
+    assert isinstance(params, type) and issubclass(params, BaseModel)
+
+    assert _int_defaults_for_float(params, set()) == []
+
+
+def test_a_stub_with_an_int_default_for_a_float_fails_the_rule() -> None:
+    class Nested(BaseModel):
+        scale: float = 1
+
+    class Stub(BaseModel):
+        optional: float | None = 2
+        named: float | str = 3
+        either: float | int = 4
+        counted: int = 5
+        nested: Nested = Field(default_factory=Nested)
+
+    assert _int_defaults_for_float(Stub, set()) == [
+        "Stub.optional = 2",
+        "Stub.named = 3",
+        "Nested.scale = 1",
+    ]

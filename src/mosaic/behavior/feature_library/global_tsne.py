@@ -171,7 +171,7 @@ class TSNEFitConfig(DeclaredModel):
     exaggeration: Annotated[
         float,
         Declared(_FIT_EXAGGERATION_DESCRIPTION, descriptive_name="Exaggeration factor"),
-    ] = Field(default=12, gt=0)
+    ] = Field(default=12.0, gt=0)
     exaggeration_momentum: Annotated[
         float,
         Declared(

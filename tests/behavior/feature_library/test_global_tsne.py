@@ -762,3 +762,41 @@ class TestWritesNoRows:
             "symmetric": [],
             "mirrored": False,
         }
+
+
+class TestFitDefaults:
+    """A fit setting written out at its default names the run that omits it."""
+
+    def test_a_written_fit_default_leaves_the_run_id(self) -> None:
+        absent = _make_feature(params={"templates": _TEMPLATES_REF}).params
+        empty = _make_feature(params={"templates": _TEMPLATES_REF, "fit": {}}).params
+        written = _make_feature(
+            params={"templates": _TEMPLATES_REF, "fit": {"exaggeration": 12}}
+        ).params
+        rebuilt = GlobalTSNE.Params.from_overrides(json.loads(absent.model_dump_json()))
+
+        digests = [run_id_digest(each) for each in (absent, empty, written, rebuilt)]
+
+        assert digests == [digests[0]] * 4
+
+    def test_a_run_without_fit_reconciles_ok(self, tmp_path: Path) -> None:
+        ds, speeds, templates = _prepared_dataset(tmp_path / "ds")
+        result = run_feature(
+            ds,
+            GlobalTSNE(
+                GlobalTSNE.Inputs((speeds,)),
+                params={
+                    "templates": ExtractTemplates.TemplatesArtifact().from_result(
+                        templates
+                    ),
+                    "perplexity": 5,
+                },
+            ),
+        )
+
+        report = ds.reconcile(only=("features",))
+
+        assert result.run_id is not None
+        verdicts = {found.old_address: found.verdict for found in report.findings}
+        assert verdicts[result.run_id] == "ok", report.findings
+        assert set(verdicts.values()) == {"ok"}
