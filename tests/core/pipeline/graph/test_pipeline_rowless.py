@@ -28,7 +28,11 @@ from mosaic.core.pipeline.graph import (
     plan_pipeline,
     run_pipeline,
 )
-from mosaic.core.pipeline.index import feature_run_root, feature_run_rows
+from mosaic.core.pipeline.index import (
+    DriftReads,
+    feature_run_root,
+    feature_run_rows,
+)
 from mosaic.core.pipeline.index_commit import forget_pending
 from mosaic.core.pipeline.inventory.scan import run_coverage
 from mosaic.core.pipeline.run import AllEntriesFailed, run_feature
@@ -142,6 +146,10 @@ class Stacks(Fits):
 
     name = "test-rowless-stacks"
     stacks_inputs: ClassVar[bool] = True
+
+    @override
+    def apply(self, df: pd.DataFrame) -> pd.DataFrame:
+        return df.reset_index(drop=True)
 
 
 @pytest.fixture(autouse=True)
@@ -566,6 +574,48 @@ def test_a_direct_run_mints_the_planned_id(tmp_path: Path, first: type[Echo]) ->
 
     assert {"a": a.run_id, "b": b.run_id, "c": c.run_id} == planned
     assert _states(run_pipeline(ds, recipe)) == {"a": "cached", "b": "cached", "c": "cached"}
+
+
+HALVES: Final = {
+    "a": Scope(entries=[("", name) for name in NAMES[:3]]),
+    "b": Scope(entries=[("", name) for name in NAMES[3:]]),
+}
+
+
+def _stacked_recipe(*sources: str) -> Recipe:
+    return _recipe(
+        _step("a", "test-rowless-echo"),
+        _step("b", "test-rowless-renames"),
+        _step("c", "test-rowless-stacks", *sources),
+    )
+
+
+@pytest.mark.parametrize("sources", [("b",), ("a", "b")])
+def test_a_step_that_stacks_its_inputs_is_cached(
+    tmp_path: Path, sources: tuple[str, ...]
+) -> None:
+    ds = _dataset(tmp_path, empty_tables=(DROPPED,))
+    recipe = _stacked_recipe(*sources)
+    scopes = HALVES if len(sources) > 1 else None
+    first = run_pipeline(ds, recipe, step_scopes=scopes)
+    assert _states(first) == {"a": "ran", "b": "ran", "c": "ran"}
+    [minted] = [each.run_id for each in first.outcomes if each.step_id == "c"]
+
+    for _attempt in range(2):
+        again = run_pipeline(ds, recipe, step_scopes=scopes)
+        assert _states(again) == {"a": "cached", "b": "cached", "c": "cached"}
+        [planned] = [each.run_id for each in again.outcomes if each.step_id == "c"]
+        assert planned == minted
+
+
+def test_an_entry_that_no_stacked_input_holds_is_not_settled(tmp_path: Path) -> None:
+    ds = _dataset(tmp_path, empty_tables=("seq_0", DROPPED))
+    run = run_feature(ds, Echo(), scope=Scope(entries=[("", DROPPED)]))
+    reads = DriftReads(ds)
+    sources = [(run.feature, run.run_id)]
+
+    assert reads.inputs_hold_no_rows(sources, set(), ("", DROPPED), stacked=True)
+    assert not reads.inputs_hold_no_rows(sources, set(), ("", "seq_0"), stacked=True)
 
 
 def _ids_over(ds: Dataset) -> dict[str, str | None]:

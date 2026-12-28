@@ -1429,7 +1429,10 @@ class DriftReads:
         if params is None:
             return False
         if not self.inputs_hold_no_rows(
-            params.input_sources(), params.consumed_tracks_variants(), entry
+            params.input_sources(),
+            params.consumed_tracks_variants(),
+            entry,
+            stacked=params.scope.stacks_inputs is True,
         ):
             return False
         name = f"{make_entry_key(*entry)}.parquet"
@@ -1442,6 +1445,8 @@ class DriftReads:
         sources: Sequence[InputSource],
         variants: AbstractSet[str],
         entry: Entry,
+        *,
+        stacked: bool = False,
     ) -> bool:
         """Does every one of *sources* hold zero rows of *entry*, as far as is known?
 
@@ -1453,16 +1458,34 @@ class DriftReads:
                 run_id)`` of an upstream run.
             variants: The tracks variants a ``"tracks"`` input reads.
             entry: The ``(group, sequence)`` entry.
+            stacked: Whether the run reads its inputs as runs over disjoint
+                entries. Only the inputs that hold *entry* are then asked: those
+                with a row or a table of it, or asked for it.
 
         Returns:
             ``False`` for no input, and for any input of unknown rows.
         """
+        if stacked:
+            sources = [
+                source for source in sources if self._holds(source, variants, entry)
+            ]
         return bool(sources) and all(
             self._table_holds_no_rows(variants, entry)
             if source == "tracks"
             else self._input_holds_no_rows(*source, entry)
             for source in sources
         )
+
+    def _holds(
+        self, source: InputSource, variants: AbstractSet[str], entry: Entry
+    ) -> bool:
+        """Is *entry* one of the entries that *source* answers for?"""
+        if source == "tracks":
+            return bool(self._tables_read(variants, entry))
+        if entry in self._rows_by_entry(*source):
+            return True
+        params = self.upstream_params(*source)
+        return params is not None and entry in params.asked_scope()
 
     def _input_holds_no_rows(self, storage: str, run_id: str, entry: Entry) -> bool:
         row = self._rows_by_entry(storage, run_id).get(entry)
@@ -1474,11 +1497,19 @@ class DriftReads:
         return count_cell(n_rows) == 0 and self._ds.resolve_path(abs_path).exists()
 
     def _table_holds_no_rows(self, variants: AbstractSet[str], entry: Entry) -> bool:
-        """Does the tracks table of *entry* that a run over *variants* reads hold no rows?
+        """Does the tracks table of *entry* that a run over *variants* reads hold no rows?"""
+        from .tracks_index import tables_hold_no_rows
 
-        The tables are those of *variants*, else the unlabeled one.
+        return tables_hold_no_rows(self._ds, self._tables_read(variants, entry))
+
+    def _tables_read(
+        self, variants: AbstractSet[str], entry: Entry
+    ) -> list[Mapping[str, object]]:
+        """The tracks rows of *entry* that a run over *variants* reads.
+
+        The rows are those of *variants*, else the unlabeled one.
         """
-        from .tracks_index import tables_hold_no_rows, tracks_rows
+        from .tracks_index import tracks_rows
 
         if self._table_rows is None:
             self._table_rows = {}
@@ -1488,10 +1519,9 @@ class DriftReads:
                     {str(column): value for column, value in record.items()}
                 )
         rows = self._table_rows.get(entry, [])
-        read = [row for row in rows if str(row.get("run_id", "")) in variants] or [
+        return [row for row in rows if str(row.get("run_id", "")) in variants] or [
             row for row in rows if str(row.get("run_id", "")) == ""
         ]
-        return tables_hold_no_rows(self._ds, read)
 
     def _rows_by_entry(self, storage: str, run_id: str) -> dict[Entry, tuple[str, str]]:
         """The ``n_rows`` and ``abs_path`` cells of each entry's row of a run."""

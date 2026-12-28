@@ -486,12 +486,8 @@ def build_manifest(
 
     # Read for the identity and the record, and for no input: an entry that
     # every input holds no rows of has nothing to load, and stays in the scope.
-    rowless = (
-        set[Entry]()
-        if stack
-        else _rowless_entries(
-            ds, per_input_entries, per_input_sources, variants, selector
-        )
+    rowless = _rowless_entries(
+        ds, per_input_entries, per_input_sources, variants, selector, stack=stack
     )
 
     shared_entries: set[tuple[str, str]] = set()
@@ -1275,6 +1271,8 @@ def _rowless_entries(
     per_input_sources: Sequence[tuple[str, str] | None],
     variants: Sequence[str],
     selector: Scope,
+    *,
+    stack: bool,
 ) -> set[Entry]:
     """The selected entries that every input holds no rows of, though one lacks them.
 
@@ -1284,6 +1282,9 @@ def _rowless_entries(
     and owes nothing (:meth:`~.index.DriftReads.owes_nothing`), while each other
     input holds zero rows of it too.
 
+    Under *stack* each input answers for its own entries, so the entries here are
+    those no input holds a table of, and that each input asked for one owes nothing.
+
     Args:
         ds: The dataset.
         per_input_entries: The selected entries each input holds, in input order.
@@ -1291,6 +1292,7 @@ def _rowless_entries(
             ``None`` for ``tracks``.
         variants: The tracks variants a ``tracks`` input reads.
         selector: The run's scope.
+        stack: Whether the inputs are runs over disjoint entries.
     """
     reads = DriftReads(ds)
     asked: set[Entry] = set()
@@ -1311,8 +1313,12 @@ def _rowless_entries(
         entry
         for entry in asked | held
         if selected(entry)
-        and not all(entry in entries for entries in per_input_entries)
-        and reads.inputs_hold_no_rows(sources, set(variants), entry)
+        and (
+            entry not in held
+            if stack
+            else not all(entry in entries for entries in per_input_entries)
+        )
+        and reads.inputs_hold_no_rows(sources, set(variants), entry, stacked=stack)
     }
 
 

@@ -5983,7 +5983,10 @@ def _run_feature_impl(
             return not build_output_path(
                 *entry, run_root
             ).exists() and reads.inputs_hold_no_rows(
-                sources, set(resolved.tracks_variants), entry
+                sources,
+                set(resolved.tracks_variants),
+                entry,
+                stacked=stacks_inputs(feature),
             )
 
         applied: list[_PhaseOutcome] = []

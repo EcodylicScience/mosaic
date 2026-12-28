@@ -20,6 +20,9 @@ moves. Some run ids move:
   one entry fewer. It gets a new run id and is fitted again once. The old run stays on
   disk, and a step that pins its id keeps serving it. A recipe without `allow_partial`
   was refused before it could make such a run. A run with no such entry keeps its id.
+- Fixed: a step that stacks its inputs, such as `evaluate-labels`, was never cached when
+  one input held no rows for an entry. It was named over one entry fewer than planned.
+  It now keeps the entry, so it moves as above.
 - Fixed: a second run of an unchanged recipe was refused with `coverage_shortfall` when
   an input held no rows for an entry, and a global step below such a step was refused on
   the first run. A step whose only missing entries have no rows in any input now reads

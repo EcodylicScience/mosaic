@@ -615,7 +615,9 @@ request, and `drivers/<rid>.log` the output of that driver and its steps
   `run_coverage` count a settled entry as present, so the plan, `_measured` and the
   preflight read one answer, and `run_feature` finishes the run without it.
   `build_manifest` keeps such an entry in the scope of the run below
-  (`_rowless_entries`), so its run id is the one planned. A run whose entries are all
+  (`_rowless_entries`), so its run id is the one planned. For a step that stacks its
+  inputs, only the inputs that hold the entry are asked, and an entry that none holds
+  is not settled. A run whose entries are all
   settled has no index row, and the inventory lists it from its `params.json`
   (`_rowless_runs`). A step that reads such a run reads no entry of it
   (`DriftReads.wrote_no_row_by_rule`). Which entries are settled is measured over the
