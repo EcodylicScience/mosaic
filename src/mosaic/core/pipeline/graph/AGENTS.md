@@ -617,7 +617,12 @@ request, and `drivers/<rid>.log` the output of that driver and its steps
   `build_manifest` keeps such an entry in the scope of the run below
   (`_rowless_entries`), so its run id is the one planned. A run whose entries are all
   settled has no index row, and the inventory lists it from its `params.json`
-  (`_rowless_runs`). An entry that a frame window or a pair filter empties is not
+  (`_rowless_runs`). A step that reads such a run reads no entry of it
+  (`DriftReads.wrote_no_row_by_rule`). Which entries are settled is measured over the
+  inputs of the reading dataset: a linked dataset's record joins the inventory without
+  its settled entries. An entry whose load gave no rows, and did not fail, is not one
+  the run computed, so it does not spare a run from `AllEntriesFailed`. An entry that a
+  frame window or a pair filter empties is not
   settled, because no index shows it: `_measured` does not call the attempt stalled when
   every entry still missing is one it reported as having no rows, and the step stays
   `partial`. A step below does not see such an entry reported

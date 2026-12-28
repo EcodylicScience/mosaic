@@ -1662,6 +1662,10 @@ def _resolve_feature(
     """
     selector = scope if scope is not None else Scope()
     if not feature_name or not has_feature_index(ds, feature_name):
+        if run_id is not None and DriftReads(ds).wrote_no_row_by_rule(
+            feature_name, run_id
+        ):
+            return ResolvedInput(set(), {}, [], {}, run_id=run_id)
         if on_missing_run == "raise":
             raise unrun_feature_input(ds, feature_name)
         return ResolvedInput(set(), {}, [], {})
@@ -1688,6 +1692,8 @@ def _resolve_feature(
     try:
         df_all = feature_run_rows(ds, feature_name, run_id, filter_ext=".parquet")
     except FileNotFoundError:
+        if DriftReads(ds).wrote_no_row_by_rule(feature_name, run_id):
+            return ResolvedInput(set(), {}, [], {}, run_id=run_id)
         if on_missing_run == "raise":
             raise
         # The scoped read below filters on the same run_id, so it would fail

@@ -29,8 +29,9 @@ from mosaic.core.pipeline.graph import (
     run_pipeline,
 )
 from mosaic.core.pipeline.index import feature_run_root, feature_run_rows
+from mosaic.core.pipeline.index_commit import forget_pending
 from mosaic.core.pipeline.inventory.scan import run_coverage
-from mosaic.core.pipeline.run import run_feature
+from mosaic.core.pipeline.run import AllEntriesFailed, run_feature
 from mosaic.core.pipeline.run_matrix import load_run_matrix
 from mosaic.core.pipeline.tracks_identity import tracks_variant_root
 from mosaic.core.pipeline.tracks_index import write_tracks_row
@@ -48,6 +49,7 @@ from tests.helpers import (
     add_pair_tracks,
     add_tracks_variant,
     all_logged_events,
+    copy_of,
     ended_entries_of,
     execution_id,
     in_a_batch,
@@ -114,10 +116,23 @@ class Fits(Echo):
         _ = (run_root / "state.json").write_text(json.dumps({"n": self.fitted}))
 
 
+class Raises(Echo):
+    """Fails every entry that it loads rows of."""
+
+    name = "test-rowless-raises"
+
+    @override
+    def apply(self, df: pd.DataFrame) -> pd.DataFrame:
+        msg = "apply failed on purpose"
+        raise RuntimeError(msg)
+
+
 @pytest.fixture(autouse=True)
 def registered(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setattr(Echo, "failing", "")
-    with registered_features(Echo, DropsOne, Fits, PairRowsFeature, FilteredEcho):
+    with registered_features(
+        Echo, DropsOne, Fits, Raises, PairRowsFeature, FilteredEcho
+    ):
         yield
 
 
@@ -316,6 +331,83 @@ def test_a_missing_upstream_output_settles_nothing(tmp_path: Path) -> None:
     assert _statuses(ds, recipe)["b"] == "partial"
 
 
+@pytest.mark.parametrize("last", ["test-rowless-echo", "test-rowless-fit"])
+def test_a_chain_over_only_rowless_entries_is_complete(
+    tmp_path: Path, last: str
+) -> None:
+    ds = _dataset(tmp_path, empty_tables=NAMES)
+    recipe = _recipe(
+        _step("a", "test-rowless-echo"),
+        _step("b", "test-rowless-echo", "a"),
+        _step("c", last, "b"),
+    )
+    every = ("a", "b", "c")
+    assert _states(run_pipeline(ds, recipe)) == dict.fromkeys(every, "ran")
+    for _attempt in range(2):
+        assert _states(run_pipeline(ds, recipe)) == dict.fromkeys(every, "cached")
+    assert _statuses(ds, recipe) == dict.fromkeys(every, "complete")
+
+
+def test_a_repeated_run_over_a_settled_entry_is_a_cache_hit(tmp_path: Path) -> None:
+    ds = _dataset(tmp_path)
+    reader = _upstream(ds)
+
+    assert not run_feature(ds, reader).cache_hit
+    assert run_feature(ds, reader).cache_hit
+
+
+def test_a_run_that_loses_every_entry_with_rows_raises(tmp_path: Path) -> None:
+    ds = _dataset(tmp_path, empty_tables=(DROPPED,))
+    first = run_feature(ds, Echo())
+    reader = Raises(
+        inputs=Raises.Inputs((Result(feature=first.feature, run_id=first.run_id),))
+    )
+
+    with pytest.raises(AllEntriesFailed, match="every one of 5 attempted"):
+        _ = run_feature(ds, reader)
+
+
+def test_an_entry_of_an_empty_load_is_no_computed_entry(tmp_path: Path) -> None:
+    ds = _windowed(tmp_path, "seq_long")
+
+    with pytest.raises(AllEntriesFailed, match="every one of 1 attempted"):
+        _ = run_feature(ds, Raises(), filter_start_frame=400)
+
+
+# --- A linked dataset ----------------------------------------------------------
+
+
+def _linked_recipe() -> Recipe:
+    return _recipe(
+        _step("a", "test-rowless-echo"), _step("b", "test-rowless-echo", "a")
+    )
+
+
+def test_a_reader_computes_an_entry_that_only_a_link_settled(tmp_path: Path) -> None:
+    source = _dataset(tmp_path, empty_tables=(DROPPED,))
+    recipe = _linked_recipe()
+    _ = run_pipeline(source, recipe)
+    reading = copy_of(source, tmp_path / "copy")
+
+    add_tracks_variant(reading, VARIANT, DROPPED, std_format="mosaic_v1")
+
+    assert _statuses(reading, recipe) == {"a": "partial", "b": "partial"}
+    _ = run_pipeline(reading, recipe)
+    assert _statuses(reading, recipe) == {"a": "complete", "b": "complete"}
+    assert _outputs(reading, recipe, "a") == {DROPPED}
+    assert _outputs(reading, recipe, "b") == {DROPPED}
+
+
+def test_a_reader_of_a_linked_run_counts_its_settled_entry(tmp_path: Path) -> None:
+    source = _dataset(tmp_path, empty_tables=(DROPPED,))
+    recipe = _linked_recipe()
+    _ = run_pipeline(source, recipe)
+    reading = copy_of(source, tmp_path / "copy")
+
+    assert _statuses(reading, recipe) == {"a": "complete", "b": "complete"}
+    assert _states(run_pipeline(reading, recipe)) == {"a": "cached", "b": "cached"}
+
+
 # --- Entries that are not settled ----------------------------------------------
 
 
@@ -480,3 +572,37 @@ def test_a_split_batch_drops_nothing(
     for attempt, shard in shards.items():
         names = tuple(sequence for _group, sequence in shard)
         assert _ends(ds, attempt) == _expected_ends(names)
+
+
+@pytest.mark.parametrize("empty", [(DROPPED,), NAMES])
+def test_a_step_below_an_uncommitted_batch_has_nothing_to_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, empty: tuple[str, ...]
+) -> None:
+    ds = _dataset(tmp_path, empty_tables=empty)
+    in_a_batch(monkeypatch, "batch-1")
+    first = run_feature(ds, Echo(), execution_id=execution_id(71))
+    # A step in another process holds none of the records that this one does.
+    forget_pending()
+    reader = Echo(
+        inputs=Echo.Inputs((Result(feature=first.feature, run_id=first.run_id),))
+    )
+
+    with pytest.raises(FileNotFoundError):
+        _ = run_feature(ds, reader, execution_id=execution_id(72))
+
+
+def test_a_batch_chain_over_only_rowless_entries_finishes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = _dataset(tmp_path, empty_tables=NAMES)
+    entries = [["", name] for name in NAMES]
+    reader = Echo()
+    for batch, number in (("batch-1", 71), ("batch-2", 72)):
+        in_a_batch(monkeypatch, batch)
+        _ = write_expected_entries(ds.base_dir, batch, {"": entries}, written_by="test")
+        result = run_feature(ds, reader, execution_id=execution_id(number))
+        assert commit_batch(ds, batch, [execution_id(number)]).status == "finished"
+        assert _ends(ds, execution_id(number)) == [(name, "no_input") for name in NAMES]
+        reader = Echo(
+            inputs=Echo.Inputs((Result(feature=result.feature, run_id=result.run_id),))
+        )

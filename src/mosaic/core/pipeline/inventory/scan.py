@@ -19,7 +19,7 @@ import contextlib
 from dataclasses import replace
 from functools import cache
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 from mosaic.core.entry import CameraEntry, Entry
 from mosaic.core.helpers import make_entry_key
@@ -87,6 +87,7 @@ from .model import (
     TracksVariantRef,
     classify,
     merged_coverage,
+    reclassify,
     shared_camera,
 )
 from .params import RunParams, linked_run_root, read_run_params
@@ -383,12 +384,7 @@ def run_coverage(
         ),
         target,
     )
-    reads = DriftReads(ds)
-    settled = frozenset(
-        entry
-        for entry in target - held.present
-        if reads.owes_nothing(storage, run_id, entry)
-    )
+    settled = _settled_entries(DriftReads(ds), storage, run_id, target - held.present)
     return replace(held, present=held.present | settled)
 
 
@@ -526,8 +522,22 @@ def run_covered_entries(
     return covered & within
 
 
+def _with_settled(
+    record: ArtifactRecord[Entry], drift_reads: DriftReads
+) -> ArtifactRecord[Entry]:
+    """*record* with the entries that owe its run nothing counted as present."""
+    present = record.coverage.present
+    settled = _settled_entries(
+        drift_reads, record.name, record.run_id, record.coverage.target - present
+    )
+    if not settled:
+        return record
+    coverage = replace(record.coverage, present=present | settled)
+    return replace(record, coverage=coverage, status=reclassify(record, coverage))
+
+
 def _feature_records(
-    ds: Dataset, scope: InventoryScope, reader: IndexReader
+    ds: Dataset, scope: InventoryScope, reader: IndexReader, *, settles: bool = True
 ) -> list[ArtifactRecord[Entry]]:
     """Every feature run under ``features/<name>/<run_id>/``.
 
@@ -537,7 +547,7 @@ def _feature_records(
     cut.
     """
     target = narrow_target(reportable_universe(ds, scope.tracks_run_id), scope.selector)
-    return _feature_runs(ds, reader, target, _drift_reads(ds, reader))
+    return _feature_runs(ds, reader, target, _drift_reads(ds, reader), settles=settles)
 
 
 def _drift_reads(ds: Dataset, reader: IndexReader) -> DriftReads:
@@ -581,8 +591,15 @@ def _feature_runs(
     reader: IndexReader,
     target: frozenset[Entry],
     drift_reads: DriftReads,
+    *,
+    settles: bool = True,
 ) -> list[ArtifactRecord[Entry]]:
-    """Every feature run of *ds*, measured over *target*, with one *drift_reads*."""
+    """Every feature run of *ds*, measured over *target*, with one *drift_reads*.
+
+    With *settles*, an entry that owes a run nothing counts as present. A record
+    that another dataset joins into its own is measured without it, since which
+    entries owe nothing is the reading dataset's to say.
+    """
     records: list[ArtifactRecord[Entry]] = []
     for name in feature_storages(ds):
         index_path = feature_index_path(ds, name)
@@ -597,10 +614,10 @@ def _feature_runs(
             # when the target cannot name them -- see ``run_covers``.
             on_disk = run_covers(run_root, target, known=rows, footers=reader.footers)
             files = on_disk.present
-            settled = frozenset(
-                entry
-                for entry in target - rows - files
-                if drift_reads.owes_nothing(name, run_id, entry)
+            settled = (
+                _settled_entries(drift_reads, name, run_id, target - rows - files)
+                if settles
+                else frozenset[Entry]()
             )
             coverage = Coverage[Entry](
                 target=feature_run_target(target, read.params, rows),
@@ -652,6 +669,15 @@ def _feature_runs(
     return records
 
 
+def _settled_entries(
+    drift_reads: DriftReads, storage: str, run_id: str, entries: frozenset[Entry]
+) -> frozenset[Entry]:
+    """The *entries* that owe the run nothing (:meth:`DriftReads.owes_nothing`)."""
+    return frozenset(
+        entry for entry in entries if drift_reads.owes_nothing(storage, run_id, entry)
+    )
+
+
 def _rowless_runs(
     ds: Dataset,
     storage: str,
@@ -672,9 +698,7 @@ def _rowless_runs(
             continue
         params = read_run_params(sidecar.parent).params
         wanted = feature_run_target(target, params, frozenset())
-        if wanted and all(
-            drift_reads.owes_nothing(storage, run_id, entry) for entry in wanted
-        ):
+        if drift_reads.owes_nothing_throughout(storage, run_id, wanted):
             found[run_id] = []
     return found
 
@@ -1153,7 +1177,9 @@ def _merged_feature_records(
     (:func:`feature_run_target`) with the parameters the lookup reads
     (:func:`~.params.linked_run_root`), and its drift is computed on *ds*, so an
     entry whose tracks *ds* converted again reads as drifted. The own runs share
-    that target and one :class:`DriftReads`.
+    that target and one :class:`DriftReads`. A joined run counts as present the
+    entries that owe it nothing over the inputs *ds* reads, whatever its link
+    reads.
     """
     target = narrow_target(reportable_universe(ds, asked.tracks_run_id), asked.selector)
     drift_reads = _drift_reads(ds, reader)
@@ -1161,7 +1187,7 @@ def _merged_feature_records(
         ("", _feature_runs(ds, reader, target, drift_reads))
     ]
     held.extend(
-        (link_id, _feature_records(linked, asked, reader))
+        (link_id, _feature_records(linked, asked, reader, settles=False))
         for link_id, linked in links.of("feature")
     )
     if len(held) == 1:
@@ -1198,7 +1224,9 @@ def _merged_feature_records(
                 refit=refit,
                 params=read,
             )
+        joined = merged_record(group, fills_linked_only=True, remeasure=remeasure)
+        # Every part of a feature run is keyed by entry.
         records.append(
-            merged_record(group, fills_linked_only=True, remeasure=remeasure)
+            _with_settled(cast("ArtifactRecord[Entry]", joined), drift_reads)
         )
     return records

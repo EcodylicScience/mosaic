@@ -887,7 +887,14 @@ def _resolve_dependencies(
     # ``_input_<position>`` key. Every input here has already resolved in
     # build_manifest, which refuses one naming no stored run.
     for idx, result in enumerate(feature.inputs.feature_inputs):
-        lookup = _build_result_lookup(ds, result.feature, result.run_id)
+        try:
+            lookup = _build_result_lookup(ds, result.feature, result.run_id)
+        except FileNotFoundError:
+            if result.run_id is None or not DriftReads(ds).wrote_no_row_by_rule(
+                result.feature, result.run_id
+            ):
+                raise
+            continue
         if lookup:  # an empty lookup adds no key
             dependency_lookups[f"_input_{idx}"] = lookup
 
@@ -5281,13 +5288,18 @@ def _run_feature_impl(
                     }
                 )
 
-            # A full cache hit: state needed no fit and every manifest entry was already
-            # valid on disk. Surfaced on Result (does not alter the run's flow).
+            # A full cache hit: state needed no fit, and every manifest entry was
+            # already valid on disk or owes the run nothing. Surfaced on Result (does
+            # not alter the run's flow).
             cache_hit = (
                 state_ready
                 and not overwrite
-                and len(entries) > 0
-                and len(skip_keys) == len(entries)
+                and len(skip_keys) > 0
+                and all(
+                    _settled(resolve_sequence_identity(key, entry_map))
+                    for key in entries
+                    if key not in skip_keys
+                )
             )
             apply_overlap: int | None = overlap_frames if overlap_frames > 0 else None
 
@@ -5959,6 +5971,20 @@ def _run_feature_impl(
 
         # The entry keys that wrote nothing because an input holds no rows for them.
         without_rows: set[str] = set()
+        # An entry whose inputs all hold no rows owes the run no row and no output.
+        # Asked of the inputs the run resolved, not of its ``params.json``, which an
+        # attempt in a batch has recorded and not yet written.
+        reads = DriftReads(ds)
+        sources: list[InputSource] = list(resolved.feature_inputs)
+        if "tracks" in feature.inputs.root:
+            sources.append("tracks")
+
+        def _settled(entry: Entry) -> bool:
+            return not build_output_path(
+                *entry, run_root
+            ).exists() and reads.inputs_hold_no_rows(
+                sources, set(resolved.tracks_variants), entry
+            )
 
         applied: list[_PhaseOutcome] = []
         for index, (phase_settings, phase_entries) in enumerate(phase_plan):
@@ -6022,7 +6048,10 @@ def _run_feature_impl(
     ctx.entries_written(_total_written)
     # After the outputs are recorded, so a worker that takes the pod down leaves
     # them counted. A run that lost every entry it computed has nothing to size.
-    computed = sum(outcome.computed for outcome in applied)
+    # An entry whose load gave no rows, and did not fail, had nothing to compute.
+    computed = sum(outcome.computed for outcome in applied) - len(
+        without_rows - set(ctx.failed_keys)
+    )
     every_entry_failed = bool(computed) and len(ctx.failed_keys) == computed
     if (
         cost.phase.settings.measure_worker_base
@@ -6050,20 +6079,9 @@ def _run_feature_impl(
         resolve_sequence_identity(entry_key, entry_map) for entry_key in manifest
     }
     empty = {resolve_sequence_identity(key, entry_map) for key in without_rows}
-    # An entry whose inputs all hold no rows owes the run no row and no output,
-    # so the run finishes without it. One that a filter emptied still does.
-    # Asked of the inputs the run resolved, not of its ``params.json``, which an
-    # attempt in a batch has recorded and not yet written.
-    reads = DriftReads(ds)
-    sources: list[InputSource] = list(resolved.feature_inputs)
-    if "tracks" in feature.inputs.root:
-        sources.append("tracks")
-    settled = {
-        entry
-        for entry in empty
-        if not build_output_path(*entry, run_root).exists()
-        and reads.inputs_hold_no_rows(sources, set(resolved.tracks_variants), entry)
-    }
+    # A settled entry owes nothing, so the run finishes without it. One that a
+    # filter emptied still does.
+    settled = {entry for entry in empty if _settled(entry)}
     if attempt_mode_active():
         # An attempt that records its rows decides nothing from the disk it sees:
         # its entries may be completed by another attempt of the batch, and the

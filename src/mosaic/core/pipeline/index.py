@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field, fields
 from pathlib import Path
@@ -1395,6 +1395,32 @@ class DriftReads:
         if known is None:
             known = self._settled[key] = self._owes_nothing(storage, run_id, entry)
         return known
+
+    def owes_nothing_throughout(
+        self, storage: str, run_id: str, entries: Collection[Entry]
+    ) -> bool:
+        """Is each of *entries* settled for the run (:meth:`owes_nothing`)?
+
+        Returns:
+            ``False`` for no entry, since that says nothing about the run.
+        """
+        return bool(entries) and all(
+            self.owes_nothing(storage, run_id, entry) for entry in entries
+        )
+
+    def wrote_no_row_by_rule(self, storage: str, run_id: str) -> bool:
+        """Does the run hold no row because every entry it was asked for is settled?
+
+        A run writes a row per entry it computes, so one whose every entry is
+        settled writes none. It ran, and an input that names it holds no entry. A
+        run without a readable ``params.json`` is not one.
+        """
+        if self._rows_by_entry(storage, run_id):
+            return False
+        params = self.upstream_params(storage, run_id)
+        return params is not None and self.owes_nothing_throughout(
+            storage, run_id, params.asked_scope()
+        )
 
     def _owes_nothing(self, storage: str, run_id: str, entry: Entry) -> bool:
         if entry in self._rows_by_entry(storage, run_id):
