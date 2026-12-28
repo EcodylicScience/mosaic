@@ -1558,30 +1558,31 @@ class _Fence[V](_Observer):
     def look(self) -> Observation[_Look[V]]:
         """One pass of steps 1 to 5 under the lock, or the read of a pending link.
 
-        Taking the lock opens the index too, and a refusal there is a refused look.
+        Taking the lock opens the index too, and a refusal there is a refused look. An
+        error under the lock is raised, because the pass may have committed by then.
         """
+        locked = False
+        absent = not self.index.exists()
         try:
-            return self._locked_look()
+            with index_lock(self.index, fenced=True):
+                locked = True
+                try:
+                    if self.linked is not None and not self.linked.taken:
+                        return self._read_winner(self.linked)
+                    return self._pass()
+                finally:
+                    if absent:
+                        remove_empty_index(self.index)
         except OSError as error:
             if (
-                error.errno != errno.EINVAL
+                locked
+                or error.errno != errno.EINVAL
                 or error.filename is None
                 or resolved_path(Path(error.filename)) != resolved_path(self.index)
             ):
                 raise
             self.since = None
             return Observation(_Refused(self.seen), False)
-
-    def _locked_look(self) -> Observation[_Look[V]]:
-        absent = not self.index.exists()
-        with index_lock(self.index, fenced=True):
-            try:
-                if self.linked is not None and not self.linked.taken:
-                    return self._read_winner(self.linked)
-                return self._pass()
-            finally:
-                if absent:
-                    remove_empty_index(self.index)
 
     def discard(self) -> None:
         """Remove the files of a link that is still pending."""

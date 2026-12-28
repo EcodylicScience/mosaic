@@ -17,6 +17,7 @@ from pathlib import Path
 import pandas as pd
 import pytest
 
+from mosaic.core.pipeline import generations
 from mosaic.core.pipeline.generations import (
     NO_SIDECAR_RULES,
     GenerationBuild,
@@ -435,32 +436,61 @@ def test_an_accepting_commit_takes_no_absence_that_a_refused_second_read_follows
     assert index.read_bytes() == index_text("x", "s", "c")
 
 
-@pytest.mark.parametrize("refused", ["index", "lock"])
-def test_a_commit_waits_when_its_lock_cannot_open_the_index(
-    tmp_path: Path, index: Path, monkeypatch: pytest.MonkeyPatch, refused: str
-) -> None:
-    _tracked(tmp_path, index, "a")
-    target = index if refused == "index" else lock_path_for(index.resolve())
+def _refuse_one_os_open(monkeypatch: pytest.MonkeyPatch, target: Path) -> list[Path]:
+    """Refuse the next ``os.open`` of *target*, and return the refusals."""
     real_open = os.open
     refusals: list[Path] = []
 
     def refuse_once(
         path: str | Path, flags: int, mode: int = 0o777, *, dir_fd: int | None = None
     ) -> int:
-        if Path(path) == target.resolve() and not refusals:
-            refusals.append(Path(path))
+        if Path(path) == target and not refusals:
+            refusals.append(target)
             raise OSError(errno.EINVAL, "Invalid argument", str(path))
         return real_open(path, flags, mode, dir_fd=dir_fd)
 
     monkeypatch.setattr(os, "open", refuse_once)
+    return refusals
+
+
+def test_a_commit_waits_when_its_lock_cannot_open_the_index(
+    tmp_path: Path, index: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _tracked(tmp_path, index, "a")
+    refusals = _refuse_one_os_open(monkeypatch, index.resolve())
     clock = SteppedClock()
 
-    if refused == "index":
-        _ = commit_over(OsView(), tmp_path, index, Appending("b"), clock)
-        assert index.read_bytes() == index_text("a", "b")
-        assert clock.sleeps == [1.0]
-    else:
-        with pytest.raises(OSError, match="Invalid argument"):
-            _ = commit_over(OsView(), tmp_path, index, Appending("b"), clock)
-        assert index.read_bytes() == index_text("a")
+    _ = commit_over(OsView(), tmp_path, index, Appending("b"), clock)
+
     assert len(refusals) == 1
+    assert index.read_bytes() == index_text("a", "b")
+    assert clock.sleeps == [1.0]
+
+
+def test_a_commit_raises_when_its_lock_file_cannot_be_opened(
+    tmp_path: Path, index: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _tracked(tmp_path, index, "a")
+    refusals = _refuse_one_os_open(monkeypatch, lock_path_for(index.resolve()))
+
+    with pytest.raises(OSError, match="Invalid argument"):
+        _ = commit_over(OsView(), tmp_path, index, Appending("b"), SteppedClock())
+
+    assert len(refusals) == 1
+    assert index.read_bytes() == index_text("a")
+
+
+def test_an_error_after_the_commit_is_raised_and_the_build_does_not_run_again(
+    tmp_path: Path, index: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refuse(path: Path) -> None:
+        raise OSError(errno.EINVAL, "Invalid argument", str(path))
+
+    monkeypatch.setattr(generations, "remove_empty_index", refuse)
+    build = Appending("a")
+
+    with pytest.raises(OSError, match="Invalid argument"):
+        _ = commit_over(OsView(), tmp_path, index, build, SteppedClock())
+
+    assert len(build.bases) == 1
+    assert index.read_bytes() == index_text("a")
