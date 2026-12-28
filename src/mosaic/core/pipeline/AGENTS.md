@@ -751,7 +751,11 @@ are in `graph/AGENTS.md`.
   the temporary file from the call on: a caller does not remove it, and it stays when
   the target is left absent or empty. A kept index temporary is published by the next
   writer (`_Fence._restore_kept`), chosen by the latest record's size and digest, with
-  `target_lost=True`, so no failure of that publish removes it. A kept sidecar
+  `target_lost=True`, so no failure of that publish removes it. A pending writer can so
+  find its generation published by another writer (`_Linked.taken`). It then builds and
+  renames nothing, and waits until the index holds its generation or a later one. A look
+  that finds a listed temporary gone, or an empty index that a refreshed look does not
+  confirm, is not taken as a base, by `accept_current` either. A kept sidecar
   temporary is not published. A caller that decides from an index's absence asks
   `index_present` (`verified_view.py`), and not `Path.exists`. It looks again for a
   tracked index that is absent while its latest record has bytes, counted from the

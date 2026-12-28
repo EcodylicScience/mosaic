@@ -51,7 +51,8 @@ latest record's writer is not live either.
 
 A refused rename can leave the index absent or empty beside a temporary file that
 holds the latest record's bytes, the first rows of a new index included. A writer
-publishes that file at once, under the lock it holds, and needs no wait and no verb.
+publishes that file at once, under the lock it holds, and needs no wait and no verb,
+unless its host's view of the folder is out of date.
 It takes the file whose size and digest the record holds, whatever its name, and a
 publish that fails leaves the file where it is.
 
@@ -733,6 +734,7 @@ class _Lifetimes:
 
 
 type _Kind = Literal["incomplete", "regressed", "sidecars"]
+type _Restored = Literal["restored", "stale", "none"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -883,7 +885,7 @@ class _Linked[V]:
     sidecars: Mapping[str, bytes]
     value: V
     taken: bool = False
-    """Whether another writer published the file of this generation."""
+    """Whether another writer published this generation, so this one renames nothing."""
 
 
 class _NotYetVisible(Exception):
@@ -1436,6 +1438,17 @@ class _TakenUp:
         return tuple(sorted({*self.taken, *self.rebuilt, *self.restored}))
 
 
+def _reached(seen: _Observed | _Behind | _Damaged, record: GenerationRecord) -> bool:
+    """Whether the index holds the generation of *record* or one built over it."""
+    if isinstance(seen, _Observed) or seen.digest == record.digest:
+        return True
+    return (
+        isinstance(seen, _Damaged)
+        and seen.matched is not None
+        and seen.matched.generation >= record.generation
+    )
+
+
 def _chosen_for(
     name: str,
     chain: Sequence[tuple[GenerationRecord, list[IndexMutation]]],
@@ -1542,24 +1555,25 @@ class _Fence[V](_Observer):
     def _pass(self) -> Observation[_Look[V]]:
         accepting = self.on_foreign is not None
         seen = self.observe(check_sidecars=not accepting, clock=self.clock)
-        # A generation that another writer published is this writer's own, so nothing
+        # A generation whose file another writer took is this writer's own, so nothing
         # is built again: it waits, and repairs, as the next writer would.
         taken = self.linked
-        if taken is not None and (
-            isinstance(seen, _Observed) or seen.digest == taken.record.digest
-        ):
+        if taken is not None and _reached(seen, taken.record):
             self._finish(taken)
             return Observation(_Committed(taken.value), True)
-        if self._restore_kept(seen):
+        restored = self._restore_kept(seen)
+        if restored == "restored":
             return self._pass()
         if isinstance(seen, _Damaged):
             return self._damaged(seen)
         self.since = None
         if isinstance(seen, _Behind):
-            if taken is not None:
+            if taken is not None or restored == "stale":
                 return Observation(seen, False)
             accepted = self._accepted(seen)
             if accepted is None or self.on_foreign is None:
+                return Observation(seen, False)
+            if not accepted.data and not self._still_shown(seen):
                 return Observation(seen, False)
             self._announce(accepted.latest)
             built = self.on_foreign(
@@ -1598,7 +1612,7 @@ class _Fence[V](_Observer):
             return made
         return self._write(made, built)
 
-    def _restore_kept(self, seen: _Observed | _Behind | _Damaged) -> bool:
+    def _restore_kept(self, seen: _Observed | _Behind | _Damaged) -> _Restored:
         """Publish a kept temporary file over an index that is absent or empty.
 
         A rename that a mount refused, or a writer killed during it, can remove the
@@ -1607,37 +1621,43 @@ class _Fence[V](_Observer):
         holds the index lock, under which a writer renames. The file is the only
         copy, so a publish that fails for any reason keeps it.
 
-        A host with a stale view can still list a file that its writer has renamed
-        over the index. Nothing is restored then, and the caller waits as it does for
-        any index that has not reached this host.
-
         Returns:
-            Whether a file was published, which the caller looks at again.
+            ``"restored"`` when a file was published, and the caller looks again.
+            ``"stale"`` when this host's view of the folder is out of date: it lists
+            a file that is gone, or a fresh look shows another state. The index may
+            then hold rows that *seen* does not show, so the caller does not take
+            *seen* as a base. ``"none"`` when there is nothing to restore.
         """
         if isinstance(seen, _Behind) and seen.readable:
             record = self.read_record(seen.latest)
         elif isinstance(seen, _Damaged) and seen.kind in ("incomplete", "regressed"):
             record = seen.record
         else:
-            return False
+            return "none"
         if seen.data or record is None or record.size == 0:
-            return False
-        kept = self._kept_temporary(record)
+            return "none"
+        kept, listed_gone = self._kept_temporary(record)
         if kept is None:
-            return False
+            return "stale" if listed_gone else "none"
+        if not self._still_shown(seen):
+            return "stale"
         try:
             self._move_into_place(kept, self.index, target_lost=True)
         except FileNotFoundError:
-            return False
+            return "stale"
         self.view.fsync_directory(self.index.parent)
         _LOGGER.warning("restored %s from %s, which a writer kept", self.index, kept)
         self.since = None
         self.repaired = True
-        return True
+        return "restored"
 
-    def _kept_temporary(self, record: GenerationRecord) -> Path | None:
-        """The temporary file beside the index that holds the bytes of *record*."""
+    def _kept_temporary(self, record: GenerationRecord) -> tuple[Path | None, bool]:
+        """The temporary file beside the index that holds the bytes of *record*.
+
+        The second value says whether a listed temporary file was gone when read.
+        """
         prefix = f"{ATOMIC_TEMP_PREFIX}{self.index.stem}-"
+        listed_gone = False
         for name in self.view.list_directory(self.index.parent):
             if not (name.startswith(prefix) and name.endswith(ATOMIC_TEMP_SUFFIX)):
                 continue
@@ -1647,10 +1667,26 @@ class _Fence[V](_Observer):
                     continue
                 data = self.view.read_bytes(candidate)
             except FileNotFoundError:
+                listed_gone = True
                 continue
             if content_digest(data) == record.digest:
-                return candidate
-        return None
+                return candidate, listed_gone
+        return None, listed_gone
+
+    def _still_shown(self, seen: _Behind | _Damaged) -> bool:
+        """Whether a look over refreshed directories shows the state of *seen*.
+
+        A wait for the index lock can follow the refresh of a look, and another
+        writer can publish the index during it.
+        """
+        self.view.refresh_directory(self.directory)
+        self.view.refresh_directory(self.index.parent)
+        again = self.observe(check_sidecars=False, clock=self.clock)
+        return (
+            not isinstance(again, _Observed)
+            and again.latest == seen.latest
+            and again.digest == seen.digest
+        )
 
     def _move_into_place(
         self, temporary: Path, final: Path, *, target_lost: bool = False
@@ -1820,6 +1856,9 @@ class _Fence[V](_Observer):
         if now - self.since[1] < visibility_limit_seconds():
             return Observation(seen, False)
         waits_writer = seen.kind != "regressed" or self.regression_waits_writer
+        if self.linked is not None and seen.record.token == self.linked.record.token:
+            # This writer's own file is gone, so it renames nothing any more.
+            waits_writer = False
         if waits_writer and self._writer_is_live(seen.record):
             return Observation(seen, False)
         if not self._repair(seen):
@@ -2248,7 +2287,8 @@ class _Fence[V](_Observer):
             Whether the generation is published and finished.
         """
         # A writer that read its record back may have waited outside the lock while
-        # later generations wrote their sidecars.
+        # later generations were committed. They were built over this one, or accepted
+        # the file in its place, and a rename now would put it back over them.
         latest = self.latest_record() if read_back else linked.number
         for name, body in sorted(linked.sidecars.items()):
             if latest > linked.number and self._named_after(
@@ -2257,6 +2297,11 @@ class _Fence[V](_Observer):
                 continue
             _ = self._write_sidecar(name, body)
         temporary = linked.index_temporary
+        if temporary is not None and latest > linked.number:
+            _remove(temporary)
+            linked.index_temporary = None
+            linked.taken = True
+            return False
         if temporary is not None:
             # The move owns the file from here, and ``_drop`` must not remove one
             # that it keeps.

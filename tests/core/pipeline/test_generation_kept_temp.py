@@ -17,6 +17,7 @@ import pytest
 
 from mosaic.core.pipeline.generations import (
     NO_SIDECAR_RULES,
+    GenerationBuild,
     IndexGenerationStale,
     commit_generation,
     repair_generation,
@@ -30,11 +31,15 @@ from tests.helpers import (
     INDEX_NAME,
     WRITER,
     Appending,
+    Killed,
     RecordingView,
     SteppedClock,
     commit_over,
     index_text,
+    key_append,
     record_numbers,
+    rows_build,
+    write_rows_file,
 )
 
 
@@ -244,8 +249,23 @@ def _commit_while_pending(
     index: Path,
     meanwhile: Callable[[], None],
     sidecars: Mapping[str, bytes] | None = None,
-) -> None:
-    """Commit ``a`` with a lost link reply, running *meanwhile* at its first wait."""
+) -> SteppedClock:
+    """Commit ``a`` as :func:`_build_while_pending` does."""
+    return _build_while_pending(
+        root, index, Appending("a", sidecars=sidecars), meanwhile
+    )
+
+
+def _build_while_pending[V](
+    root: Path,
+    index: Path,
+    build: Callable[[pd.DataFrame], GenerationBuild[V]],
+    meanwhile: Callable[[], None],
+) -> SteppedClock:
+    """Commit *build* with a lost link reply, running *meanwhile* at its first wait.
+
+    The clock of the commit is returned.
+    """
     view = LostLinkReply()
     clock = SteppedClock()
 
@@ -259,12 +279,13 @@ def _commit_while_pending(
         view,
         root,
         index,
-        Appending("a", sidecars=sidecars),
+        build,
         WRITER,
         clock=clock,
         sleep=sleep,
         rules=NO_SIDECAR_RULES,
     )
+    return clock
 
 
 def test_a_pending_link_whose_file_another_writer_published_commits_once(
@@ -285,7 +306,7 @@ def test_a_pending_link_whose_file_another_writer_published_commits_once(
             sleep=clock.sleep,
         )
 
-    _commit_while_pending(tmp_path, index, restore)
+    _ = _commit_while_pending(tmp_path, index, restore)
 
     assert _keys(index) == [*keys, "a"]
     assert record_numbers(tmp_path, index) == [0, 1, 2]
@@ -345,6 +366,147 @@ def test_a_kept_file_that_its_writer_has_just_published_is_not_restored(
     assert record_numbers(tmp_path, index) == [0, 1, 2, 3]
 
 
+def _accept(
+    view: RecordingView, root: Path, index: Path
+) -> tuple[SteppedClock, list[int]]:
+    """Commit ``c`` as a commit that accepts a foreign file, and count its bases.
+
+    The rows of each foreign file that the commit was handed are counted.
+    """
+    clock = SteppedClock()
+    accepted: list[int] = []
+
+    def on_foreign(base: pd.DataFrame, _finishes: object) -> GenerationBuild[int]:
+        accepted.append(len(base))
+        return Appending("c")(base)
+
+    _ = commit_generation(
+        view,
+        root,
+        index,
+        Appending("c"),
+        WRITER,
+        clock=clock,
+        sleep=clock.sleep,
+        rules=NO_SIDECAR_RULES,
+        on_foreign=on_foreign,
+    )
+    return clock, accepted
+
+
+def test_an_accepting_commit_does_not_take_an_index_that_was_just_restored_for_empty(
+    tmp_path: Path, index: Path
+) -> None:
+    keys = _seed(tmp_path, index, over_a_file=True)
+    kept = _lose(tmp_path, index, _removed)
+    view = RecordingView(OsView())
+
+    def publish_first(operation: str, path: Path) -> None:
+        if operation == "rename" and path == index and kept.exists():
+            _ = kept.replace(index)
+
+    view.hook = publish_first
+
+    _, accepted = _accept(view, tmp_path, index)
+
+    assert accepted == []
+    assert _keys(index) == [*keys, "a", "b", "c"]
+
+
+def test_an_accepting_commit_looks_again_before_it_takes_an_empty_index(
+    tmp_path: Path, index: Path
+) -> None:
+    keys = _seed(tmp_path, index, over_a_file=True)
+    view = RecordingView(OsView())
+    view.invisible = {index}
+
+    def shown_after_a_refresh(operation: str, path: Path) -> None:
+        if operation == "refresh_directory" and path == index.parent and view.misses:
+            view.invisible.clear()
+
+    view.hook = shown_after_a_refresh
+
+    _, accepted = _accept(view, tmp_path, index)
+
+    assert accepted == []
+    assert _keys(index) == [*keys, "c"]
+
+
+def test_an_accepting_commit_takes_an_index_that_stays_empty(
+    tmp_path: Path, index: Path
+) -> None:
+    _ = _seed(tmp_path, index, over_a_file=True)
+    index.unlink()
+
+    _, accepted = _accept(RecordingView(OsView()), tmp_path, index)
+
+    assert accepted == [0]
+    assert _keys(index) == ["c"]
+
+
+def test_a_pending_writer_does_not_put_its_file_over_a_later_generation(
+    tmp_path: Path, index: Path
+) -> None:
+    keys = _seed(tmp_path, index, over_a_file=True)
+
+    def replay_and_add() -> None:
+        [pending] = _temporaries(index)
+        _ = index.write_bytes(pending.read_bytes())
+        _ = commit_over(OsView(), tmp_path, index, Appending("c"), SteppedClock())
+
+    _ = _commit_while_pending(tmp_path, index, replay_and_add)
+
+    assert _keys(index) == [*keys, "a", "c"]
+    assert record_numbers(tmp_path, index) == [0, 1, 2, 3]
+    assert _temporaries(index) == []
+
+
+def test_a_pending_writer_commits_under_a_later_generation_that_was_not_published(
+    tmp_path: Path, index: Path
+) -> None:
+    keys = _seed(tmp_path, index, over_a_file=True)
+
+    def add_and_die() -> None:
+        [pending] = _temporaries(index)
+        _ = pending.replace(index)
+        _ = commit_over(OsView(), tmp_path, index, Appending("c"), SteppedClock())
+        dying = RecordingView(OsView())
+
+        def die(operation: str, path: Path) -> None:
+            if operation == "rename" and path == index:
+                raise Killed
+
+        dying.hook = die
+        with pytest.raises(Killed):
+            _ = commit_over(dying, tmp_path, index, Appending("d"), SteppedClock())
+
+    clock = _commit_while_pending(tmp_path, index, add_and_die)
+
+    assert len(clock.sleeps) == 1
+    assert _keys(index) == [*keys, "a", "c"]
+    assert record_numbers(tmp_path, index) == [0, 1, 2, 3, 4]
+
+
+def test_a_pending_writer_replays_its_generation_when_its_file_is_lost(
+    tmp_path: Path, index: Path
+) -> None:
+    file = write_rows_file(
+        tmp_path, "1", [key_append(INDEX_NAME, "s"), key_append(INDEX_NAME, "a")]
+    )
+    first = rows_build(tmp_path, file, 1, 1, INDEX_NAME)
+    _ = commit_over(OsView(), tmp_path, index, first, SteppedClock())
+
+    def lose_the_file() -> None:
+        [pending] = _temporaries(index)
+        pending.unlink()
+
+    second = rows_build(tmp_path, file, 2, 2, INDEX_NAME)
+    _ = _build_while_pending(tmp_path, index, second, lose_the_file)
+
+    assert _keys(index) == ["s", "a"]
+    assert record_numbers(tmp_path, index) == [0, 1, 2]
+
+
 def test_a_pending_link_commits_once_under_a_later_generation(
     tmp_path: Path, index: Path
 ) -> None:
@@ -354,7 +516,7 @@ def test_a_pending_link_commits_once_under_a_later_generation(
         index.unlink()
         _ = commit_over(OsView(), tmp_path, index, Appending("c"), SteppedClock())
 
-    _commit_while_pending(tmp_path, index, restore_and_add)
+    _ = _commit_while_pending(tmp_path, index, restore_and_add)
 
     assert _keys(index) == [*keys, "a", "c"]
     assert record_numbers(tmp_path, index) == [0, 1, 2, 3]
@@ -372,7 +534,7 @@ def test_a_pending_link_whose_file_is_gone_over_other_content_still_raises(
         _ = index.write_bytes(index_text("z"))
 
     with pytest.raises(IndexGenerationStale):
-        _commit_while_pending(tmp_path, index, replace_with_other_content)
+        _ = _commit_while_pending(tmp_path, index, replace_with_other_content)
 
     assert _keys(index) == ["z"]
 
@@ -391,7 +553,7 @@ def test_a_pending_writer_leaves_a_sidecar_that_a_later_generation_wrote(
         _ = commit_over(OsView(), tmp_path, index, newer, SteppedClock())
         _ = commit_over(OsView(), tmp_path, index, Appending("d"), SteppedClock())
 
-    _commit_while_pending(
+    _ = _commit_while_pending(
         tmp_path, index, restore_change_and_add, sidecars={name: b"old"}
     )
 
@@ -411,7 +573,7 @@ def test_a_pending_writer_writes_a_sidecar_that_no_later_generation_names(
         _ = commit_over(OsView(), tmp_path, index, Appending("c"), SteppedClock())
         sidecar.parent.mkdir()
 
-    _commit_while_pending(
+    _ = _commit_while_pending(
         tmp_path, index, restore_add_and_show_the_folder, sidecars={name: b"old"}
     )
 
