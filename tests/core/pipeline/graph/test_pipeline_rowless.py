@@ -11,7 +11,7 @@ from __future__ import annotations
 import json
 from collections.abc import Callable, Iterator
 from pathlib import Path
-from typing import Final, override
+from typing import ClassVar, Final, override
 
 import pandas as pd
 import pytest
@@ -127,11 +127,35 @@ class Raises(Echo):
         raise RuntimeError(msg)
 
 
+class Renames(Echo):
+    """Writes the rows it reads, ``X`` named ``Y``, to merge beside ``Echo``'s."""
+
+    name = "test-rowless-renames"
+
+    @override
+    def apply(self, df: pd.DataFrame) -> pd.DataFrame:
+        return super().apply(df).rename(columns={"X": "Y"})
+
+
+class Stacks(Fits):
+    """A global step that reads its inputs as runs over disjoint entries."""
+
+    name = "test-rowless-stacks"
+    stacks_inputs: ClassVar[bool] = True
+
+
 @pytest.fixture(autouse=True)
 def registered(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setattr(Echo, "failing", "")
     with registered_features(
-        Echo, DropsOne, Fits, Raises, PairRowsFeature, FilteredEcho
+        Echo,
+        DropsOne,
+        Fits,
+        Raises,
+        Renames,
+        Stacks,
+        PairRowsFeature,
+        FilteredEcho,
     ):
         yield
 
@@ -178,6 +202,15 @@ def _recipe(*steps: dict[str, JsonValue]) -> Recipe:
 
 
 DROPS: Final = _step("a", "test-rowless-drops-one")
+IDS_WITHOUT_EMPTY_ENTRIES: Final = {
+    "a": "0.1-1faca0837e",
+    "b": "0.1-1faca0837e",
+    "free": "0.1-13cf08df4b",
+    "fit": "0.1-c0f7f1c3e3",
+    "stacked": "0.1-c0f7f1c3e3",
+    "j": "0.1-208826b8f9",
+}
+"""The ids these runs had before an entry of no rows was ever settled."""
 
 
 def _states(run: PipelineRun) -> dict[str, str]:
@@ -497,6 +530,62 @@ def test_the_rule_leaves_run_ids_as_they_were(tmp_path: Path) -> None:
 
     done = run_pipeline(ds, recipe)
     assert {each.step_id: each.run_id for each in done.outcomes} == recorded
+
+
+def _read_of(result: Result) -> Result:
+    return Result(feature=result.feature, run_id=result.run_id)
+
+
+def _direct(
+    ds: Dataset, feature: type[Echo], *upstream: Result
+) -> Result:
+    """Run *feature* over *upstream*, or over the tracks, as ``run_feature`` does."""
+    if not upstream:
+        return run_feature(ds, feature())
+    read = tuple(_read_of(each) for each in upstream)
+    return run_feature(ds, feature(inputs=feature.Inputs(read)))
+
+
+@pytest.mark.parametrize("first", [Echo, DropsOne])
+def test_a_direct_run_mints_the_planned_id(tmp_path: Path, first: type[Echo]) -> None:
+    empty = (DROPPED,) if first is Echo else ()
+    ds = _dataset(tmp_path, empty_tables=empty)
+    recipe = _recipe(
+        _step("a", first.name),
+        _step("b", "test-rowless-echo", "a"),
+        _step("c", "test-rowless-fit", "b"),
+    )
+    planned = {
+        step.step_id: step.run_id
+        for step in plan_pipeline(ds, recipe, refuse=False).steps
+    }
+
+    a = _direct(ds, first)
+    b = _direct(ds, Echo, a)
+    c = _direct(ds, Fits, b)
+
+    assert {"a": a.run_id, "b": b.run_id, "c": c.run_id} == planned
+    assert _states(run_pipeline(ds, recipe)) == {"a": "cached", "b": "cached", "c": "cached"}
+
+
+def _ids_over(ds: Dataset) -> dict[str, str | None]:
+    """The ids of runs of each reading, planned over *ds*."""
+    joined = _step("j", "test-rowless-echo", "a", "b")
+    joined["run"] = {"join": {"missing": "keep", "extra": "refuse"}}
+    recipe = _recipe(
+        _step("a", "test-rowless-echo"),
+        _step("b", "test-rowless-renames"),
+        _step("free", "test-rowless-echo", "a"),
+        _step("fit", "test-rowless-fit", "a"),
+        _step("stacked", "test-rowless-stacks", "a"),
+        joined,
+    )
+    done = run_pipeline(ds, recipe)
+    return {each.step_id: each.run_id for each in done.outcomes}
+
+
+def test_a_run_over_no_empty_entry_keeps_its_id(tmp_path: Path) -> None:
+    assert _ids_over(_dataset(tmp_path)) == IDS_WITHOUT_EMPTY_ENTRIES
 
 
 # --- In a batch ----------------------------------------------------------------

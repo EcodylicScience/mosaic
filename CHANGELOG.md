@@ -10,9 +10,16 @@ message of their branch, and for both the answer was **nothing**.
 
 ## Unreleased: an entry whose inputs hold no rows
 
-No run id, recipe hash, op version, feature version, entry name, index column or golden
-line moves.
+No recipe hash, op version, feature version, entry name, index column or golden line
+moves. Some run ids move:
 
+- Changed: a step whose identity covers its entries (a global fit, a summary) now keeps
+  in its scope an entry that no input holds a row of, as the plan already did. A run of
+  such a step that `run_feature` minted, directly or through a recipe with
+  `allow_partial`, over an upstream that wrote nothing for an empty entry, was named over
+  one entry fewer. It gets a new run id and is fitted again once. The old run stays on
+  disk, and a step that pins its id keeps serving it. A recipe without `allow_partial`
+  was refused before it could make such a run. A run with no such entry keeps its id.
 - Fixed: a second run of an unchanged recipe was refused with `coverage_shortfall` when
   an input held no rows for an entry, and a global step below such a step was refused on
   the first run. A step whose only missing entries have no rows in any input now reads
