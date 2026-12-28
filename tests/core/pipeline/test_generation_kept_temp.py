@@ -151,13 +151,16 @@ def test_the_kept_file_is_taken_by_its_content_and_not_by_its_name(
     kept = _lose(tmp_path, index, _removed)
     _ = kept.rename(kept.with_name(".index-repair-0123456789abcdef.tmp"))
 
+    clock = SteppedClock()
+
     repaired = repair_generation(
         OsView(),
         tmp_path,
         index,
         WRITER,
         rules=NO_SIDECAR_RULES,
-        clock=SteppedClock(),
+        clock=clock,
+        sleep=clock.sleep,
     )
 
     assert repaired
@@ -271,13 +274,15 @@ def test_a_pending_link_whose_file_another_writer_published_commits_once(
 
     def restore() -> None:
         index.unlink()
+        clock = SteppedClock()
         assert repair_generation(
             OsView(),
             tmp_path,
             index,
             WRITER,
             rules=NO_SIDECAR_RULES,
-            clock=SteppedClock(),
+            clock=clock,
+            sleep=clock.sleep,
         )
 
     _commit_while_pending(tmp_path, index, restore)
