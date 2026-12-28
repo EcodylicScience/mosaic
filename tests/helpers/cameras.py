@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import fields
+from dataclasses import fields, replace
 
 import numpy as np
 import numpy.typing as npt
 import pandas as pd
 
-from mosaic.core.cameras import Camera, project
+from mosaic.core.cameras import CalibrationRecord, Camera, CameraSystem, project
 from mosaic.core.triangulation import TriangulatedPoints
 
 __all__ = [
@@ -20,6 +20,7 @@ __all__ = [
     "projected_pixels",
     "random_points",
     "ring_of_cameras",
+    "ring_system",
 ]
 
 RATIONAL_DISTORTION = (0.2, -0.9, 8e-4, -5e-4, 0.1, 0.3, -0.4, 0.2)
@@ -186,3 +187,28 @@ def assert_same_triangulation(
         other: npt.NDArray[np.generic] = getattr(second, field.name)
         assert (one.dtype, one.shape) == (other.dtype, other.shape), field.name
         assert one.tobytes() == other.tobytes(), field.name
+
+
+def ring_system(
+    *names: str,
+    size: tuple[int, int] | None = (640, 480),
+    height: float = 1.0,
+    record: CalibrationRecord | None = None,
+) -> CameraSystem:
+    """Return the cameras *names* of a ring, in ``mosaic_world_v1``.
+
+    Args:
+        names: The names of the cameras.
+        size: The image size that each camera states, ``None`` for none. The
+            intrinsics are those of a 640 by 480 image in every case.
+        height: The height of the ring above the origin.
+        record: The system's record.
+    """
+    ring = ring_of_cameras(len(names), height=height, image_size=(640, 480))
+    cameras = {
+        name: replace(camera, name=name, image_size=size)
+        for name, camera in zip(names, ring.values(), strict=True)
+    }
+    return CameraSystem(
+        cameras, world_frame="mosaic_world_v1", meters_per_unit=1.0, record=record
+    )

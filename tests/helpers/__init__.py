@@ -188,6 +188,7 @@ What lives where:
 - ``media`` -- media files, media-index rows, transcode derivatives.
 - ``motif_stores`` -- a Motif store without a sync uuid, its folder declared a media
   source with or without a camera set, and the rows of the media index.
+- ``media_scans`` contains a scan of the media sources and readers of its findings.
 - ``entry_outputs`` -- a frame run, a tracker's table, an imported table and a
   conversion that keeps no table of one camera of an entry, and an inventory without
   the tracking kinds.
@@ -393,6 +394,7 @@ from tests.helpers.cameras import (
     projected_pixels,
     random_points,
     ring_of_cameras,
+    ring_system,
 )
 from tests.helpers.cgroup_cpus import (
     PERIOD as CGROUP_PERIOD,
@@ -755,6 +757,12 @@ from tests.helpers.motif_stores import (
     old_rows,
     placed_media,
     redeclare_media_source,
+)
+from tests.helpers.media_scans import (
+    finding_of,
+    problems,
+    scan,
+    scan_changing_nothing,
 )
 from tests.helpers.driver_leases import write_driver_lease
 from tests.helpers.guide_recipes import (
@@ -1998,6 +2006,10 @@ __all__ = [
     "old_rows",
     "placed_media",
     "redeclare_media_source",
+    "finding_of",
+    "problems",
+    "scan",
+    "scan_changing_nothing",
     "MediaClip",
     "MockDataset",
     "Build",
@@ -2128,6 +2140,7 @@ __all__ = [
     "projected_pixels",
     "random_points",
     "ring_of_cameras",
+    "ring_system",
     "CGROUP_PERIOD",
     "limit_cpus_to_quota",
     "show_processors",

@@ -358,6 +358,7 @@ from .pipeline.calibration_index import (
     read_calibrations,
     read_entry_calibration,
     store_calibration,
+    unmatched_calibration_findings,
 )
 from .pipeline.entry_keys import (
     entries_kept_beside,
@@ -5695,6 +5696,11 @@ class Dataset:
         the entries of the replaced divisions have outputs, and the recording
         then leaves ``continuous_groups``.
 
+        A camera calibration does not keep a camera at its name. Once the rows are
+        written, the scan compares each stored calibration with the cameras of its
+        recording and returns a ``calibration_unmatched`` finding for a camera that
+        left. :meth:`index_media` and :meth:`write_media_index` print it.
+
         A plain video that kept its resolved path, size and mtime since the index
         recorded it keeps that row's measurement. Every other plain video is
         probed, in worker processes. *reassign* probes every file.
@@ -5829,6 +5835,8 @@ class Dataset:
         for finding in media_findings(notes, sources, self.resolve_path):
             by_source.get(finding.source, logs[0]).add(finding)
         self._label_divided_recordings(divided)
+        for finding in unmatched_calibration_findings(self):
+            logs[0].add(finding)
         return MediaScanResult(
             path=path, divisions=divided.plans, findings=merged_findings(logs)
         )
@@ -8526,6 +8534,8 @@ class Dataset:
         )
         for finding in media_findings(notes, {}, self.resolve_path):
             log.add(finding)
+        for finding in unmatched_calibration_findings(self):
+            log.add(finding)
         return path
 
     def _scan_media_dirs(
@@ -10253,7 +10263,10 @@ class Dataset:
                 f"[write_media_index] {shared_camera_message(shared, path)}",
                 file=sys.stderr,
             )
-        for finding in media_findings(written_media.notes, {}, self.resolve_path):
+        for finding in (
+            *media_findings(written_media.notes, {}, self.resolve_path),
+            *unmatched_calibration_findings(self),
+        ):
             print(f"[write_media_index] {finding.message}", file=sys.stderr)
         for moved in drift:
             print(

@@ -46,6 +46,10 @@ from mosaic.core.pipeline.tracks_raw_index import SequenceCaptureError
 from mosaic.core.scan_findings import ScanFinding, ScanProblem
 from mosaic.tracking import register_ops
 from tests.helpers import (
+    finding_of,
+    problems,
+    scan,
+    scan_changing_nothing,
     MakeStore,
     RecordingStarter,
     add_tracks_table,
@@ -170,29 +174,6 @@ def declare(dataset: Dataset, *sources: MediaScanSource) -> None:
         dataset.add_scan_source(new)
 
 
-def scan(
-    dataset: Dataset,
-    *,
-    reassign: bool = False,
-    only: Sequence[str] = (),
-    prune: bool = False,
-) -> tuple[ScanFinding, ...]:
-    """Scan the media sources and return what the scan reports."""
-    return dataset.scan_media(
-        reassign=reassign, only=only, prune_unsourced=prune
-    ).findings
-
-
-def scan_changing_nothing(
-    dataset: Dataset, *, reassign: bool = False
-) -> tuple[ScanFinding, ...]:
-    """Scan, check that no index byte changed, and return the findings."""
-    before = media_index_bytes(dataset)
-    found = scan(dataset, reassign=reassign)
-    assert media_index_bytes(dataset) == before
-    return found
-
-
 def index_rows(dataset: Dataset) -> dict[str, dict[str, str]]:
     """Each media row by its path below ``nas``, or by its name."""
     found: dict[str, dict[str, str]] = {}
@@ -224,17 +205,6 @@ def session_places(
         for session, camera in itertools.product(names, cameras)
         for order, start in enumerate(clips)
     }
-
-
-def problems(findings: Sequence[ScanFinding]) -> list[ScanProblem]:
-    """The problem of each finding, sorted."""
-    return sorted(finding.problem for finding in findings)
-
-
-def finding_of(findings: Sequence[ScanFinding], problem: ScanProblem) -> ScanFinding:
-    """The one finding of *problem*."""
-    (finding,) = [found for found in findings if found.problem == problem]
-    return finding
 
 
 def assign(

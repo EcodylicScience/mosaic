@@ -16,14 +16,16 @@ and ``rig`` those of every camera of a system with its name.
 
 :func:`store_calibration` checks a system against the media of its recordings and
 writes it. :func:`read_entry_calibration` reads the system of one entry and
-:func:`read_calibrations` lists the stored cameras. Neither read takes a lock or
-writes.
+:func:`read_calibrations` lists the stored cameras.
+:func:`unmatched_calibration_findings` reports the calibrations whose camera left
+its recording. None of the reads takes a lock or writes.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+import sys
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -55,10 +57,17 @@ from mosaic.core.pipeline.camera_index import (
     read_camera_rows,
     rounded_digest,
     sequences_with_own_rows,
+    unmatched_camera_rows,
     write_camera_files,
 )
+from mosaic.core.pipeline.generations import IndexGenerationStale
+from mosaic.core.pipeline.index_commit import read_committed_index
+from mosaic.core.pipeline.index_csv import index_records
 from mosaic.core.pipeline.refusal import Refusal
+from mosaic.core.pipeline.run_commands import MANIFEST_PLACEHOLDER
+from mosaic.core.pipeline.visibility import visibility_limit, visibility_limit_seconds
 from mosaic.core.recording import RecordingKey, recording_name
+from mosaic.core.scan_findings import MISSED_SAMPLE, ScanFinding
 from mosaic.core.strict_model import StrictModel, located
 
 if TYPE_CHECKING:
@@ -67,6 +76,9 @@ if TYPE_CHECKING:
 __all__ = ["CalibrationMismatch", "CalibrationReport", "StoredCalibration"]
 
 _KIND: Final[CameraFileKind] = "calibration"
+
+_REPORT_WAIT_SECONDS: Final = 60.0
+"""The longest wait of each read of :func:`unmatched_calibration_findings`."""
 
 type _SizeSource = Literal["file", "media"]
 """Where the image size of a camera comes from."""
@@ -511,6 +523,76 @@ def read_calibrations(ds: Dataset) -> tuple[StoredCalibration, ...]:
             )
         )
     return tuple(stored)
+
+
+def unmatched_calibration_findings(ds: Dataset) -> tuple[ScanFinding, ...]:
+    """Return one finding per recording whose calibration has a camera it lacks.
+
+    Compares the cameras index with the media index without opening a calibration
+    file. The caller has written its media rows already, and the report only
+    informs. An unreadable index is therefore named on stderr, and the report is
+    empty.
+
+    Both indexes are read as their latest generation records vouch for them. An
+    older generation that a lookup by path still shows is waited on and refused.
+    The findings therefore include the rows that the caller has written. Each of the two
+    reads waits up to :data:`_REPORT_WAIT_SECONDS`, or the visibility limit when
+    that is shorter. The call can therefore take twice that.
+    """
+    try:
+        wait = min(visibility_limit_seconds(), _REPORT_WAIT_SECONDS)
+        with visibility_limit(wait):
+            media = ds.get_root(ds.resolve_media_root()) / "index.csv"
+            cameras = media_cameras(ds, index_records(read_committed_index(media)))
+            unmatched = unmatched_camera_rows(ds, _KIND, cameras, committed=True)
+    # A CameraIndexError is a ValueError.
+    except (OSError, ValueError, IndexGenerationStale) as error:
+        message = f"[WARN] calibrations were not compared with the media: {error}"
+        print(message, file=sys.stderr)
+        return ()
+    return tuple(
+        _unmatched_finding(ds, recording, rows, cameras_served(ds, recording, cameras))
+        for recording, rows in unmatched.items()
+    )
+
+
+def _unmatched_finding(
+    ds: Dataset,
+    recording: RecordingKey,
+    rows: Sequence[IndexedCameraFile],
+    served: Collection[str],
+) -> ScanFinding:
+    """The finding about the *rows* of *recording*, which has the cameras *served*."""
+    paths = [str(ds.resolve_path(row.stored_path)) for row in rows]
+    subject = (
+        f"the calibration of {recording_name(recording)!r} has camera(s) "
+        f"{', '.join(repr(row.camera) for row in rows)}, "
+    )
+    if served:
+        message = (
+            f"{subject}which the recording no longer has. It has "
+            f"{', '.join(map(repr, sorted(served)))}. Set the calibration again "
+            "under the names that it has"
+        )
+    else:
+        message = f"{subject}and no media are indexed under the recording"
+        if not recording.sequence and ds.recording_kind(recording.group) != "divided":
+            message += (
+                f", because {recording.group!r} is not in continuous_groups and "
+                "names no recording"
+            )
+        message += (
+            f". Remove it: delete {', '.join(paths)} and run `mosaic reindex -m "
+            f"{MANIFEST_PLACEHOLDER} --root cameras`, then again with --apply"
+        )
+    return ScanFinding(
+        kind="media",
+        source="",
+        problem="calibration_unmatched",
+        message=message,
+        count=len(rows),
+        sample=tuple(paths[:MISSED_SAMPLE]),
+    )
 
 
 def _check_storable(system: CameraSystem) -> None:

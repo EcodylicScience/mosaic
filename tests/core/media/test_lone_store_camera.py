@@ -44,6 +44,10 @@ from mosaic.tracking import extract_frames, register_ops
 from mosaic.tracking.common.index import TrackerRunRowBase, tracker_index
 from mosaic.tracking.frame_extraction.dataset_runs import ExtractFramesParams
 from tests.helpers import (
+    finding_of,
+    problems,
+    scan,
+    scan_changing_nothing,
     FRAMES_RUN,
     cameras_by_name,
     convert_as_source,
@@ -112,32 +116,9 @@ def video(path: Path) -> Path:
     return path
 
 
-def scan(
-    dataset: Dataset, *, reassign: bool = False, only: Sequence[str] = ()
-) -> tuple[ScanFinding, ...]:
-    """Scan the media sources and return what the scan reports."""
-    return dataset.scan_media(reassign=reassign, only=only).findings
-
-
-def scan_changing_nothing(
-    dataset: Dataset, *, reassign: bool = False
-) -> tuple[ScanFinding, ...]:
-    """Scan again, check that no index byte changed, and return the findings."""
-    before = media_index_bytes(dataset)
-    found = scan(dataset, reassign=reassign)
-    assert media_index_bytes(dataset) == before
-    return found
-
-
-def problems(findings: Sequence[ScanFinding]) -> list[ScanProblem]:
-    """The problem of each finding, sorted."""
-    return sorted(finding.problem for finding in findings)
-
-
 def message_of(findings: Sequence[ScanFinding], problem: ScanProblem) -> str:
     """The message of the one finding of *problem*."""
-    (finding,) = [found for found in findings if found.problem == problem]
-    return finding.message
+    return finding_of(findings, problem).message
 
 
 def frame_prediction(dataset: Dataset, sequence: str, camera: str = "") -> str:

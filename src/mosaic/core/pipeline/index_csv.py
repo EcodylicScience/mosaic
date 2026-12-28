@@ -25,6 +25,7 @@ from .index_commit import (
     IndexBuild,
     attempt_mode_active,
     overlaid_index,
+    read_committed_index,
     read_index_frame,
     write_index_file,
 )
@@ -1043,6 +1044,7 @@ def read_declared_rows[S: SchemaRowBase, K: Hashable, R](
     *,
     error: type[ValueError],
     noun: str,
+    committed: bool = False,
 ) -> dict[K, R]:
     """The one row of each key of an index of declared files, without the lock.
 
@@ -1054,19 +1056,24 @@ def read_declared_rows[S: SchemaRowBase, K: Hashable, R](
         key_of: The key a row declares.
         error: The exception of a refusal.
         noun: What the rows declare, in the plural, for the messages.
+        committed: Whether to read the index as its latest generation record
+            vouches for it (:func:`~mosaic.core.pipeline.index_commit.read_committed_index`),
+            which refuses an older generation. The default read accepts any
+            listed generation.
 
     Raises:
         ValueError: As *error*, if the index cannot be read or two rows declare
             one key.
+        IndexGenerationStale: With *committed*, if the file did not match the
+            latest record within the visibility limit.
     """
     path = index.path
-    if not index_present(path):
+    if not committed and not index_present(path):
         return {}
     try:
+        frame = read_committed_index(path) if committed else index.read()
         built = [
-            row
-            for record in index_records(index.read())
-            if (row := parse(record)) is not None
+            row for record in index_records(frame) if (row := parse(record)) is not None
         ]
     except (OSError, ValueError) as exc:
         message = (

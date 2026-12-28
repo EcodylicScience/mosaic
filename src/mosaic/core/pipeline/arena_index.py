@@ -318,10 +318,15 @@ def read_arena_index_rows(ds: Dataset) -> dict[ArenaKey, IndexedLayout]:
     )
 
 
-def media_cameras(ds: Dataset) -> dict[Entry, set[str]]:
-    """Return the cameras of each entry's media rows, from one read of the index."""
+def media_cameras(
+    ds: Dataset, rows: Sequence[Mapping[str, str]] | None = None
+) -> dict[Entry, set[str]]:
+    """Return the cameras of each entry's media rows.
+
+    The rows are *rows*, or without them those of one read of the media index.
+    """
     cameras: dict[Entry, set[str]] = {}
-    for row in ds.read_media_index():
+    for row in ds.read_media_index() if rows is None else rows:
         entry = (row.get("group", ""), row.get("sequence", ""))
         cameras.setdefault(entry, set()).add(row.get("camera", ""))
     return cameras

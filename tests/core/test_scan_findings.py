@@ -1316,3 +1316,17 @@ class TestACountIsOptional:
 
         assert dumped["count"] is None
         assert dumped["sample"] == []
+
+
+class TestADatasetWithoutCalibrations:
+    def test_a_media_scan_reports_as_before_and_creates_no_cameras_directory(
+        self, tmp_path: Path
+    ) -> None:
+        dataset = make_dataset(tmp_path)
+        folder = tmp_path / "videos"
+        folder.mkdir()
+        dataset.add_scan_source(MediaScanSource(id="v", path=str(folder)))
+        dataset.get_root("cameras").rmdir()
+
+        assert dataset.scan_media().findings == ()
+        assert not dataset.get_root("cameras").exists()

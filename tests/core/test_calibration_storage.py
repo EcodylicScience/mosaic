@@ -26,7 +26,7 @@ from tests.helpers import (
     add_tracks_variant,
     camera_clips,
     make_dataset,
-    ring_of_cameras,
+    ring_system,
     write_media_index,
 )
 
@@ -40,22 +40,6 @@ _DIVIDED = RecordingKey(_GROUP, "")
 @pytest.fixture
 def dataset(tmp_path: Path) -> Dataset:
     return make_dataset(tmp_path / "ds")
-
-
-def _system(
-    *names: str,
-    size: tuple[int, int] | None = _SIZE,
-    height: float = 1.0,
-    record: CalibrationRecord | None = None,
-) -> CameraSystem:
-    ring = ring_of_cameras(len(names), height=height, image_size=_SIZE)
-    cameras = {
-        name: replace(camera, name=name, image_size=size)
-        for name, camera in zip(names, ring.values(), strict=True)
-    }
-    return CameraSystem(
-        cameras, world_frame="mosaic_world_v1", meters_per_unit=1.0, record=record
-    )
 
 
 def _index(
@@ -125,7 +109,7 @@ def _tree(root: Path) -> dict[str, bytes]:
 
 def test_one_system_is_stored_for_two_recordings(dataset: Dataset) -> None:
     _two_recordings(dataset)
-    system = _system("a", "b")
+    system = ring_system("a", "b")
 
     reports = _store(dataset, system, _FIRST, _SECOND)
 
@@ -148,7 +132,7 @@ def test_one_system_is_stored_for_two_recordings(dataset: Dataset) -> None:
     assert _arrays(_read(dataset, "", "s2")) == _arrays(system)
 
     imported = CalibrationRecord(format="anipose", stated_error_px=0.42)
-    _ = _store(dataset, _system("a", "b", record=imported), _FIRST)
+    _ = _store(dataset, ring_system("a", "b", record=imported), _FIRST)
     first = dataset.calibrations()[0]
     assert (first.provenance, first.error_px) == ("imported", 0.42)
 
@@ -171,36 +155,46 @@ def _renamed(system: CameraSystem, name: str) -> CameraSystem:
 @pytest.mark.parametrize(
     ("system", "recordings", "error", "match"),
     [
-        (_system("a", "b"), (), ValueError, "at least one recording"),
-        (_system("a", "b"), (_FIRST, _FIRST), ValueError, "twice"),
+        (ring_system("a", "b"), (), ValueError, "at least one recording"),
+        (ring_system("a", "b"), (_FIRST, _FIRST), ValueError, "twice"),
         (
-            _moving(_system("a", "b")),
+            _moving(ring_system("a", "b")),
             (_FIRST, _SECOND),
             ValueError,
             "'a' moves.*static",
         ),
-        (_renamed(_system("a", "b"), "x/y"), (_FIRST, _SECOND), ValueError, "slash"),
-        (_renamed(_system("a", "b"), " a"), (_FIRST, _SECOND), ValueError, "padded"),
         (
-            _system("a", "b"),
+            _renamed(ring_system("a", "b"), "x/y"),
+            (_FIRST, _SECOND),
+            ValueError,
+            "slash",
+        ),
+        (
+            _renamed(ring_system("a", "b"), " a"),
+            (_FIRST, _SECOND),
+            ValueError,
+            "padded",
+        ),
+        (
+            ring_system("a", "b"),
             (_FIRST, RecordingKey("", "none")),
             ValueError,
             "no entry",
         ),
         (
-            _system("a", "b"),
+            ring_system("a", "b"),
             (_FIRST, RecordingKey("", "")),
             ValueError,
             "not a continuous group",
         ),
         (
-            _system("a", "b"),
+            ring_system("a", "b"),
             (_FIRST, RecordingKey("", "x/y")),
             ValueError,
             "slash",
         ),
         (
-            _system("a", "b"),
+            ring_system("a", "b"),
             (_FIRST, RecordingKey("", "only_a")),
             ValueError,
             r"\['a', 'b'\].*\['a'\]",
@@ -246,7 +240,7 @@ def test_an_entry_without_indexed_media_says_that_media_are_needed(
     index_entry(dataset)
 
     with pytest.raises(ValueError, match="no media are indexed") as caught:
-        _ = _store(dataset, _system("a"), RecordingKey("", "bare"))
+        _ = _store(dataset, ring_system("a"), RecordingKey("", "bare"))
 
     message = str(caught.value)
     assert "group '' and sequence 'bare'" in message
@@ -274,7 +268,7 @@ def test_media_without_one_size_refuse_the_whole_call(
         _blank_facts(dataset, "s2")
 
     with pytest.raises(ValueError, match=match) as caught:
-        _ = dataset.set_calibration(_system("a"), (_FIRST, _SECOND))
+        _ = dataset.set_calibration(ring_system("a"), (_FIRST, _SECOND))
 
     assert "'a'" in str(caught.value)
     assert _written(dataset) == []
@@ -297,7 +291,7 @@ def test_two_keys_with_one_file_name_refuse_the_whole_call(dataset: Dataset) -> 
     write_media_index(dataset, clips)
 
     with pytest.raises(CameraIndexError, match="one file"):
-        _ = dataset.set_calibration(_system("a"), (_FIRST, RecordingKey("", "S1")))
+        _ = dataset.set_calibration(ring_system("a"), (_FIRST, RecordingKey("", "S1")))
 
     assert _written(dataset) == []
     assert dataset.calibrations() == ()
@@ -310,7 +304,7 @@ def test_a_system_before_to_world_is_refused(
     dataset: Dataset, scale: float | None, missing: str
 ) -> None:
     _two_recordings(dataset)
-    system = _unknown_frame(_system("a", "b"), scale)
+    system = _unknown_frame(ring_system("a", "b"), scale)
 
     with pytest.raises(ValueError, match="to_world") as caught:
         _ = _store(dataset, system, _FIRST, _SECOND)
@@ -325,17 +319,17 @@ def test_a_file_that_states_its_size_is_stored_with_source_file(
 ) -> None:
     _two_recordings(dataset)
 
-    _ = _store(dataset, _system("a", "b"))
+    _ = _store(dataset, ring_system("a", "b"))
 
     stored = dataset.calibrations()
     assert {(r.image_size, r.image_size_source) for r in stored} == {(_SIZE, "file")}
-    assert _record_fields(_read(dataset, "", "s1")) == _record_fields(_system("a"))
+    assert _record_fields(_read(dataset, "", "s1")) == _record_fields(ring_system("a"))
 
 
 def test_a_camera_without_a_size_takes_that_of_the_media(dataset: Dataset) -> None:
     _two_recordings(dataset)
 
-    _ = _store(dataset, _system("a", "b", size=None))
+    _ = _store(dataset, ring_system("a", "b", size=None))
 
     stored = dataset.calibrations()
     assert {(r.image_size, r.image_size_source) for r in stored} == {(_SIZE, "media")}
@@ -349,7 +343,7 @@ def test_a_size_other_than_the_media_is_refused_with_both(dataset: Dataset) -> N
     write_media_index(dataset, [clips[0], replace(clips[1], width=800, height=600)])
 
     with pytest.raises(CalibrationMismatch) as caught:
-        _ = _store(dataset, _system("a"), _FIRST, _SECOND)
+        _ = _store(dataset, ring_system("a"), _FIRST, _SECOND)
 
     assert "800x600" in str(caught.value)
     assert "640x480" in str(caught.value)
@@ -370,8 +364,8 @@ def test_the_size_of_a_rotated_video_is_the_displayed_one(dataset: Dataset) -> N
     write_media_index(dataset, [replace(clips[0], rotation=90)])
 
     with pytest.raises(CalibrationMismatch):
-        _ = _store(dataset, _system("a", size=(640, 480)))
-    _ = _store(dataset, _system("a", size=(480, 640)))
+        _ = _store(dataset, ring_system("a", size=(640, 480)))
+    _ = _store(dataset, ring_system("a", size=(480, 640)))
 
     assert dataset.calibrations()[0].image_size == (480, 640)
 
@@ -380,7 +374,7 @@ def test_two_recordings_of_two_sizes_each_get_their_own(dataset: Dataset) -> Non
     clips = camera_clips(("", "s1", ["a"]), ("", "s2", ["a"]))
     write_media_index(dataset, [clips[0], replace(clips[1], width=320, height=240)])
 
-    reports = _store(dataset, _system("a", size=None), _FIRST, _SECOND)
+    reports = _store(dataset, ring_system("a", size=None), _FIRST, _SECOND)
 
     assert [r.image_sizes["a"] for r in reports] == [(640, 480), (320, 240)]
     assert [r.image_size for r in dataset.calibrations()] == [(640, 480), (320, 240)]
@@ -394,14 +388,14 @@ def test_a_continuous_recording_of_two_sizes_names_the_sequences(
     dataset.set_continuous_groups([_GROUP])
 
     with pytest.raises(ValueError, match="several sizes") as caught:
-        _ = _store(dataset, _system("a", size=None), _DIVIDED)
+        _ = _store(dataset, ring_system("a", size=None), _DIVIDED)
 
     message = str(caught.value)
     assert "640x480 in t0" in message
     assert "320x240 in t1" in message
     assert f"RecordingKey({_GROUP!r}, sequence)" in message
     for sequence in ("t0", "t1"):
-        _ = _store(dataset, _system("a", size=None), RecordingKey(_GROUP, sequence))
+        _ = _store(dataset, ring_system("a", size=None), RecordingKey(_GROUP, sequence))
     assert [r.image_size for r in dataset.calibrations()] == [(640, 480), (320, 240)]
 
 
@@ -411,7 +405,7 @@ def test_a_read_system_stored_again_gives_the_same_rows(
 ) -> None:
     _two_recordings(dataset)
     record = CalibrationRecord(format="esk", stated_error_px=0.3)
-    _ = _store(dataset, _system("a", "b", size=size, record=record))
+    _ = _store(dataset, ring_system("a", "b", size=size, record=record))
     before = read_camera_rows(dataset, "calibration")
     stored = dataset.calibrations()
 
@@ -430,7 +424,7 @@ def test_a_camera_that_the_media_lack_is_refused_with_both_lists(
     _two_recordings(dataset)
 
     with pytest.raises(ValueError) as caught:
-        _ = _store(dataset, _system("a", "c"), _FIRST)
+        _ = _store(dataset, ring_system("a", "c"), _FIRST)
 
     assert "['a', 'c']" in str(caught.value)
     assert "['a', 'b']" in str(caught.value)
@@ -439,7 +433,7 @@ def test_a_camera_that_the_media_lack_is_refused_with_both_lists(
 def test_a_media_camera_without_a_calibration_is_reported(dataset: Dataset) -> None:
     _two_recordings(dataset)
 
-    (report,) = _store(dataset, _system("a"))
+    (report,) = _store(dataset, ring_system("a"))
 
     assert report.uncalibrated == ("b",)
     assert [r.camera for r in dataset.calibrations()] == ["a"]
@@ -447,21 +441,21 @@ def test_a_media_camera_without_a_calibration_is_reported(dataset: Dataset) -> N
 
 def test_a_second_system_replaces_and_removes(dataset: Dataset) -> None:
     _ = _index(dataset, ("", "s1", ["a", "b", "c"]), ("", "s2", ["a", "b"]))
-    _ = _store(dataset, _system("a", "b"), _FIRST, _SECOND)
+    _ = _store(dataset, ring_system("a", "b"), _FIRST, _SECOND)
     second_before = dataset.calibrations()[2:]
     dropped = dataset.calibrations()[1].path
     rows = read_camera_rows(dataset, "calibration")
     files = _tree(_cameras_dir(dataset))
 
     (dry,) = dataset.set_calibration(
-        _system("a", "c", height=2.0), (_FIRST,), dry_run=True
+        ring_system("a", "c", height=2.0), (_FIRST,), dry_run=True
     )
 
     assert (dry.replaced, dry.removed) == (("a",), ("b",))
     assert read_camera_rows(dataset, "calibration") == rows
     assert _tree(_cameras_dir(dataset)) == files
 
-    (report,) = _store(dataset, _system("a", "c", height=2.0))
+    (report,) = _store(dataset, ring_system("a", "c", height=2.0))
 
     assert (report.replaced, report.removed) == (("a",), ("b",))
     assert dry == report
@@ -475,7 +469,7 @@ def test_a_dry_run_writes_no_directory_or_file(dataset: Dataset) -> None:
     shutil.rmtree(_cameras_dir(dataset), ignore_errors=True)
     before = _tree(dataset.base_dir)
 
-    (report,) = dataset.set_calibration(_system("a", "b"), (_FIRST,), dry_run=True)
+    (report,) = dataset.set_calibration(ring_system("a", "b"), (_FIRST,), dry_run=True)
 
     assert sorted(report.files) == ["a", "b"]
     assert _tree(dataset.base_dir) == before
@@ -484,7 +478,7 @@ def test_a_dry_run_writes_no_directory_or_file(dataset: Dataset) -> None:
 def test_a_continuous_recording_takes_one_calibration(dataset: Dataset) -> None:
     _continuous(dataset, ("t0", ["a"]), ("t1", ["a", "b"]))
 
-    (report,) = _store(dataset, _system("a", "b"), _DIVIDED)
+    (report,) = _store(dataset, ring_system("a", "b"), _DIVIDED)
 
     assert report.uncalibrated == ()
     assert sorted(_read(dataset, _GROUP, "t1").cameras) == ["a", "b"]
@@ -499,8 +493,8 @@ def test_a_sequence_with_its_own_rig(dataset: Dataset) -> None:
         ("other", ["a", "b", "c"]),
         ("narrow", ["a", "b"]),
     )
-    whole = _system("a", "b", "c")
-    own = _system("a", "b", height=2.0)
+    whole = ring_system("a", "b", "c")
+    own = ring_system("a", "b", height=2.0)
     _ = _store(dataset, whole, _DIVIDED)
     _ = _store(dataset, own, RecordingKey(_GROUP, "own"))
     _ = _store(dataset, own, RecordingKey(_GROUP, "mixed"))
@@ -531,7 +525,7 @@ def test_a_camera_without_a_name_does_not_serve_a_named_one(
 ) -> None:
     _continuous(dataset, ("t0", [""]), ("t1", ["a"]))
 
-    _ = _store(dataset, _system(""), _DIVIDED)
+    _ = _store(dataset, ring_system(""), _DIVIDED)
 
     assert list(_read(dataset, _GROUP, "t0").cameras) == [""]
     assert dataset.calibration(_GROUP, "t1") is None
@@ -560,8 +554,8 @@ def _replace_with_another_rig(path: Path, other: Path) -> None:
 )
 def test_a_damaged_file_is_refused(dataset: Dataset, damage: object) -> None:
     _two_recordings(dataset)
-    _ = _store(dataset, _system("a", "b"), _FIRST)
-    _ = _store(dataset, _system("a", "b", height=2.0), _SECOND)
+    _ = _store(dataset, ring_system("a", "b"), _FIRST)
+    _ = _store(dataset, ring_system("a", "b", height=2.0), _SECOND)
     first, _, other, _ = dataset.calibrations()
     assert callable(damage)
 
@@ -575,7 +569,7 @@ def test_a_damaged_file_is_refused(dataset: Dataset, damage: object) -> None:
 
 def test_a_rig_that_lost_a_row_is_incomplete(dataset: Dataset) -> None:
     _two_recordings(dataset)
-    _ = _store(dataset, _system("a", "b"))
+    _ = _store(dataset, ring_system("a", "b"))
     dataset.calibrations()[1].path.unlink()
 
     _ = dataset.reindex(root="cameras", dry_run=False)
@@ -587,10 +581,10 @@ def test_a_rig_that_lost_a_row_is_incomplete(dataset: Dataset) -> None:
 
 def test_sequences_with_their_own_calibration_are_listed(dataset: Dataset) -> None:
     _ = _index(dataset, (_GROUP, "t0", ["a"]), (_GROUP, "t1", ["a"]))
-    own = _system("a", height=2.0)
+    own = ring_system("a", height=2.0)
     _ = _store(dataset, own, RecordingKey(_GROUP, "t0"), RecordingKey(_GROUP, "t1"))
     dataset.set_continuous_groups([_GROUP])
-    whole = _system("a")
+    whole = ring_system("a")
 
     (dry,) = dataset.set_calibration(whole, (_DIVIDED,), dry_run=True)
     (report,) = _store(dataset, whole, _DIVIDED)
@@ -613,8 +607,8 @@ def test_own_sequences_include_those_of_the_same_call(dataset: Dataset) -> None:
     _continuous(dataset, ("t0", ["a"]), ("t1", ["a"]))
     keys = (_DIVIDED, RecordingKey(_GROUP, "t1"))
 
-    (dry, _) = dataset.set_calibration(_system("a"), keys, dry_run=True)
-    (report, _) = dataset.set_calibration(_system("a"), keys)
+    (dry, _) = dataset.set_calibration(ring_system("a"), keys, dry_run=True)
+    (report, _) = dataset.set_calibration(ring_system("a"), keys)
 
     assert dry.own_sequences == report.own_sequences == ("t1",)
 
@@ -641,11 +635,11 @@ def _fail_from(
 
 
 def _second_import(check: bool) -> CameraSystem:
-    """A second system, which differs from ``_system("a", "b")``."""
+    """A second system, which differs from ``ring_system("a", "b")``."""
     if not check:
-        return _system("a", "b", height=2.0)
+        return ring_system("a", "b", height=2.0)
     record = CalibrationRecord(check_points={"a": 5}, check_median_px={"a": 0.5})
-    return _system("a", "b", record=record)
+    return ring_system("a", "b", record=record)
 
 
 @pytest.mark.parametrize("check", [False, True])
@@ -660,7 +654,7 @@ def test_a_failure_before_the_commit_keeps_the_previous_calibration(
     check: bool,
 ) -> None:
     _two_recordings(dataset)
-    _ = _store(dataset, _system("a", "b"))
+    _ = _store(dataset, ring_system("a", "b"))
     before = _read(dataset, "", "s1")
     names = _written(dataset)
     _fail_from(monkeypatch, function, calls=calls)
@@ -683,7 +677,7 @@ def test_a_failure_after_the_commit_refuses_until_set_again(
     check: bool,
 ) -> None:
     _two_recordings(dataset)
-    _ = _store(dataset, _system("a", "b"))
+    _ = _store(dataset, ring_system("a", "b"))
     second = _second_import(check)
     with monkeypatch.context() as patched:
         _fail_from(patched, "move_into_place", calls=calls)
@@ -716,7 +710,7 @@ def test_two_imports_at_once_give_one_record_in_every_file(
 
     monkeypatch.setattr(camera_index, "publish_camera_file", publish)
 
-    _ = _store(dataset, _system("a", "b"))
+    _ = _store(dataset, ring_system("a", "b"))
 
     assert interleaved
     assert _record_fields(_read(dataset, "", "s1")) == _record_fields(later)
@@ -728,7 +722,7 @@ def test_calibrations_are_sorted_and_say_whether_the_camera_is_indexed(
     dataset: Dataset,
 ) -> None:
     _two_recordings(dataset)
-    _ = _store(dataset, _system("b", "a"), _SECOND, _FIRST)
+    _ = _store(dataset, ring_system("b", "a"), _SECOND, _FIRST)
     _ = _index(dataset, ("", "s1", ["a"]), ("", "s2", ["a", "b"]))
 
     stored = dataset.calibrations()
@@ -757,7 +751,7 @@ def test_a_dataset_without_the_directory_has_no_calibration(
 
 def test_both_reads_work_on_a_read_only_dataset(dataset: Dataset) -> None:
     _two_recordings(dataset)
-    system = _system("a", "b")
+    system = ring_system("a", "b")
     _ = _store(dataset, system)
     paths = [dataset.base_dir, *dataset.base_dir.rglob("*")]
     modes = {path: path.stat().st_mode for path in paths}
@@ -785,7 +779,7 @@ def test_a_transform_and_a_check_are_read_back(dataset: Dataset) -> None:
         transform=WorldTransform.from_axes(("x", "-y", "-z"), meters_per_unit=0.001),
     )
 
-    _ = _store(dataset, _system("a", "b", record=record))
+    _ = _store(dataset, ring_system("a", "b", record=record))
 
     read = _read(dataset, "", "s1").record
     assert read is not None

@@ -553,12 +553,14 @@ def delete_camera_file(ds: Dataset, index: IndexCSV[CameraFileRow], file: Path) 
 
 
 def read_camera_rows(
-    ds: Dataset, kind: CameraFileKind
+    ds: Dataset, kind: CameraFileKind, *, committed: bool = False
 ) -> dict[CameraKey, IndexedCameraFile]:
     """Return the index's row of *kind* for each key, without opening a file.
 
     An absent root or index declares none. Reads without the lock and writes
-    nothing.
+    nothing. With *committed* the index is read as its latest generation record
+    vouches for it, as
+    :func:`~mosaic.core.pipeline.index_csv.read_declared_rows` says.
 
     Raises:
         CameraIndexError: If the index cannot be read or two rows declare one
@@ -594,6 +596,7 @@ def read_camera_rows(
         lambda row: row.key,
         error=CameraIndexError,
         noun=f"{kind} files",
+        committed=committed,
     )
 
 
@@ -648,7 +651,11 @@ def cameras_served(
 
 
 def unmatched_camera_rows(
-    ds: Dataset, kind: CameraFileKind, cameras: Mapping[Entry, Collection[str]]
+    ds: Dataset,
+    kind: CameraFileKind,
+    cameras: Mapping[Entry, Collection[str]],
+    *,
+    committed: bool = False,
 ) -> dict[RecordingKey, tuple[IndexedCameraFile, ...]]:
     """Return the rows of *kind* whose camera their key does not serve.
 
@@ -656,13 +663,14 @@ def unmatched_camera_rows(
         ds: The dataset.
         kind: The kind of file.
         cameras: The cameras of each entry's media rows.
+        committed: As :func:`read_camera_rows`.
 
     Raises:
         CameraIndexError: As :func:`read_camera_rows`.
     """
     served: dict[RecordingKey, set[str]] = {}
     unmatched: dict[RecordingKey, list[IndexedCameraFile]] = {}
-    for key, row in sorted(read_camera_rows(ds, kind).items()):
+    for key, row in sorted(read_camera_rows(ds, kind, committed=committed).items()):
         recording = key.recording
         if recording not in served:
             served[recording] = cameras_served(ds, recording, cameras)

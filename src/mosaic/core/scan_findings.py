@@ -59,6 +59,7 @@ ScanProblem = Literal[
     "camera_unnamed",
     "entry_pattern_missed",
     "entry_pattern_unmatched",
+    "calibration_unmatched",
 ]
 """Why a source's files were dropped, kept or renamed, or a row names no entry.
 
@@ -99,6 +100,10 @@ videos. A missed video is not indexed, and one that the index has keeps its row.
 message counts those, and names the ones that could not be read and keep their
 measurement. ``entry_pattern_unmatched``: the pattern misses every video of the source,
 which reports no ``entry_pattern_missed``. Its message counts and names the same.
+
+``calibration_unmatched``: a camera of a stored camera calibration is not among
+the media of its recording. A media scan compares them after it has written its
+rows. The comparison leaves rows and files unchanged.
 """
 
 
