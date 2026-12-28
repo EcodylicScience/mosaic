@@ -57,9 +57,10 @@ from mosaic.runlog import (
 )
 
 from ..entry_claim import RunRootHeld
-from ..index import DriftReads, feature_run_roots
+from ..index import DriftReads, feature_rows, feature_run_roots
 from ..input_size import by_rows
 from ..inventory.cache import InventoryCache
+from ..manifest import run_without_rows, runs_without_rows
 from ..convert_ops import ConvertTracksOp
 from ..inventory.model import (
     ArtifactRef,
@@ -106,6 +107,7 @@ from .plan import (
 )
 from .step_ids import id_is_named
 from .step_preflight import (
+    CoverageShortfall,
     EarlierResultKept,
     named_entries,
     refuse_emptied_parent,
@@ -544,37 +546,42 @@ def _execute(
     is_probe = isinstance(subset, ProbeSubset)
     # The entries whose load the attempt reports gave no rows.
     rowless: set[Entry] = set()
-    outcome = _run(
-        ds,
-        ready.planned,
-        ready.asked,
-        # A subset asks for some entries, whatever the plan narrowed.
-        asks_every_entry=(
-            subset is None and asks_every_entry(ready.planned, ready.plan)
-        ),
-        tag_revision=ready.plan.tags_read,
-        scoring_revisions=ready.plan.scorings_read,
-        attempt=attempt,
-        overwrite=overwrite,
-        refit=refit,
-        store=store,
-        owner=owner,
-        cancel_token=cancel_token,
-        parallel=_PROBE_PARALLEL if is_probe else parallel,
-        measure_worker_base=is_probe,
-        probe=ready.probe,
-        process_pair=(
-            is_probe and ready.process_capable and len(ready.asked) == MAX_PROBE_ENTRIES
-        ),
-        parents_dropped=ready.parents_dropped,
-        entries_excluded=ready.entries_excluded,
-        # A subset leaves the refusal to the step's own attempt.
-        refuse_kept_over=None
-        if subset is not None or request.allow_partial
-        else len(step_target(ready.planned, ready.plan)),
-        rowless=rowless,
-    )
     reports = _rowless_reports.get()
+    with runs_without_rows(
+        _reported_runs_without_rows(ds, ready.plan, ready.planned, reports)
+    ):
+        outcome = _run(
+            ds,
+            ready.planned,
+            ready.asked,
+            # A subset asks for some entries, whatever the plan narrowed.
+            asks_every_entry=(
+                subset is None and asks_every_entry(ready.planned, ready.plan)
+            ),
+            tag_revision=ready.plan.tags_read,
+            scoring_revisions=ready.plan.scorings_read,
+            attempt=attempt,
+            overwrite=overwrite,
+            refit=refit,
+            store=store,
+            owner=owner,
+            cancel_token=cancel_token,
+            parallel=_PROBE_PARALLEL if is_probe else parallel,
+            measure_worker_base=is_probe,
+            probe=ready.probe,
+            process_pair=(
+                is_probe
+                and ready.process_capable
+                and len(ready.asked) == MAX_PROBE_ENTRIES
+            ),
+            parents_dropped=ready.parents_dropped,
+            entries_excluded=ready.entries_excluded,
+            # A subset leaves the refusal to the step's own attempt.
+            refuse_kept_over=None
+            if subset is not None or request.allow_partial
+            else len(step_target(ready.planned, ready.plan)),
+            rowless=rowless,
+        )
     if reports is not None:
         if not ready.planned.scope_dependent:
             rowless |= _reported_above(ds, ready, reports)
@@ -642,6 +649,58 @@ def _reported_above(
             for reported, source in sources
         )
     }
+
+
+def _reported_runs_without_rows(
+    ds: Dataset,
+    plan: Plan,
+    planned: PlannedStep,
+    reports: Mapping[str, frozenset[Entry]] | None,
+) -> set[tuple[str, str]]:
+    """The runs *planned* reads whose attempt reported no rows for any entry."""
+    found: set[tuple[str, str]] = set()
+    for parent_id in planned.data_parents:
+        parent = plan.step(parent_id)
+        reported = None if reports is None else reports.get(parent_id)
+        if (
+            parent.run_id is not None
+            and reported
+            and step_target(parent, plan) <= reported
+            and feature_rows(ds, parent.storage_name, run_id=parent.run_id).empty
+        ):
+            found.add((parent.storage_name, parent.run_id))
+    return found
+
+
+def _refuse_unread_runs(ds: Dataset, plan: Plan, planned: PlannedStep) -> None:
+    """Refuse a step that reads a run which holds nothing to read.
+
+    A step over the whole scope is refused by :func:`~.step_preflight.preflight`.
+    One that computes each entry from itself alone is refused here, unless the
+    attempts of this process reported that the run has no rows.
+
+    Raises:
+        CoverageShortfall: An input of the step ran and holds no row and no
+            output (:func:`~..manifest.run_without_rows`).
+    """
+    if planned.kind != "feature":
+        return
+    reported = _reported_runs_without_rows(ds, plan, planned, _rowless_reports.get())
+    for parent_id in planned.data_parents:
+        parent = plan.step(parent_id)
+        if parent.kind != "feature" or parent.run_id is None:
+            continue
+        if (parent.storage_name, parent.run_id) in reported:
+            continue
+        refusal = run_without_rows(ds, parent.storage_name, parent.run_id)
+        if refusal is not None:
+            raise CoverageShortfall(
+                planned.step_id,
+                0,
+                len(step_target(planned, plan)),
+                f"step {parent_id!r} holds nothing to read, since {refusal}",
+                entry_scoped=not planned.scope_dependent,
+            )
 
 
 def _warn_earlier_results(step_id: str, kept: Sequence[Entry]) -> None:
@@ -890,6 +949,7 @@ def _before_run(
         allow_partial=request.allow_partial,
         parents_failed=parents_failed,
     )
+    _refuse_unread_runs(ds, plan, planned)
     lost = parents_dropped_in_scope(ds, plan, step_id, parents_failed)
 
     def exclude_and_plan(quarantined: frozenset[Entry]) -> Plan:

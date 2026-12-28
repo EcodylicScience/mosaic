@@ -155,6 +155,7 @@ from .loading import (
     resolve_sequence_identity,
 )
 from .manifest import (
+    reads_as_holding_no_entry,
     FileSpecs,
     FilterFactory,
     Manifest,
@@ -890,8 +891,8 @@ def _resolve_dependencies(
         try:
             lookup = _build_result_lookup(ds, result.feature, result.run_id)
         except FileNotFoundError:
-            if result.run_id is None or not DriftReads(ds).wrote_no_row_by_rule(
-                result.feature, result.run_id
+            if result.run_id is None or not reads_as_holding_no_entry(
+                ds, result.feature, result.run_id
             ):
                 raise
             continue

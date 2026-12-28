@@ -27,13 +27,23 @@ moves. Some run ids move:
   an input held no rows for an entry, and a global step below such a step was refused on
   the first run. A step whose only missing entries have no rows in any input now reads
   `complete`, is served from the cache, and is computed once the input gains rows. No
-  row or file is written for such an entry, and coverage counts it as held.
+  row or file is written for such an entry, and coverage counts it as held. A step that
+  fits is held to more: its run holds such an entry only once it records a finished fit
+  (`fit_scope.json`), so a fit that fails or is stopped over those entries fails again
+  on the next run and never reads `complete`.
 - Fixed: a step is no longer refused when a frame window or a pair filter removes every
   row of each entry it could not compute. It stays `partial` and tries those entries
   again each time. A step below it that computes each entry from itself alone goes on
   too, and stays `partial`, when every input it lacks the entry in reported it as having
   no rows in the same run. A step below it whose identity covers its entries is refused.
   A queued run, whose steps run in separate processes, refuses both as before.
+- Changed: when a filter leaves a run without any entry, a step below it no longer ends
+  in `FileNotFoundError: No entries for run_id`. In the same run, a step that computes
+  each entry from itself alone goes on and holds no entry, and a step whose identity
+  covers its entries is refused with `coverage_shortfall`. A queued step of either kind
+  is refused with `coverage_shortfall`. `run_feature` over such a run still raises a
+  `FileNotFoundError`, which now says that the run holds no row and names its entries. A
+  run that was deleted or lost its index raises as before.
 - A queued or batch run no longer lists such an entry in `entries_dropped`, and writes no
   `EntryDropped` error for it. The entry ends with `no_row` `no_input`.
 

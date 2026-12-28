@@ -9,6 +9,7 @@ loaded, so the step stays partial and the run goes on.
 from __future__ import annotations
 
 import json
+import shutil
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import ClassVar, Final, override
@@ -20,13 +21,16 @@ from mosaic.core.dataset import Dataset
 from mosaic.core.entry import Entry
 from mosaic.core.json_value import JsonValue
 from mosaic.core.pipeline.commit import commit_batch
+from mosaic.core.pipeline.definitions.define import define_feature
 from mosaic.core.pipeline.expected_entries import write_expected_entries
 from mosaic.core.pipeline.graph import (
     CoverageShortfall,
     PipelineRun,
     Recipe,
+    execute_step,
     plan_pipeline,
     run_pipeline,
+    submit_request,
 )
 from mosaic.core.pipeline.index import (
     DriftReads,
@@ -47,6 +51,8 @@ from mosaic.core.pipeline.types import (
 )
 from mosaic.core.scope import Scope
 from tests.helpers import (
+    MINIMAL_NAME,
+    MINIMAL_SOURCE,
     AsInputFeature,
     FilteredEcho,
     PairRowsFeature,
@@ -120,6 +126,23 @@ class Fits(Echo):
         _ = (run_root / "state.json").write_text(json.dumps({"n": self.fitted}))
 
 
+class NeedsRows(Fits):
+    """A global fit that fails over no rows, as a clustering does."""
+
+    name = "test-rowless-fit-needs-rows"
+
+    interrupted: ClassVar[bool] = False
+
+    @override
+    def fit(self, inputs: Callable[[], Iterator[tuple[str, pd.DataFrame]]]) -> None:
+        if type(self).interrupted:
+            raise KeyboardInterrupt
+        super().fit(inputs)
+        if not self.fitted:
+            msg = "no rows to fit"
+            raise RuntimeError(msg)
+
+
 class Raises(Echo):
     """Fails every entry that it loads rows of."""
 
@@ -173,6 +196,7 @@ def registered(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
         Renames,
         Passes,
         Stacks,
+        NeedsRows,
         PairRowsFeature,
         FilteredEcho,
     ):
@@ -532,6 +556,102 @@ def test_a_pair_filter_that_empties_an_entry_is_not_refused(tmp_path: Path) -> N
     assert _statuses(ds, recipe)["f"] == "partial"
 
 
+def test_a_definition_over_a_table_of_no_rows_is_complete(tmp_path: Path) -> None:
+    ds = _dataset(tmp_path, empty_tables=(DROPPED,))
+    _ = define_feature(ds, MINIMAL_NAME, MINIMAL_SOURCE)
+    recipe = _recipe(_step("a", f"def:{MINIMAL_NAME}"))
+    assert _states(run_pipeline(ds, recipe)) == {"a": "ran"}
+    for _attempt in range(2):
+        assert _states(run_pipeline(ds, recipe)) == {"a": "cached"}
+    assert _statuses(ds, recipe) == {"a": "complete"}
+    # A reader that enters no definition scope reads the same coverage.
+    step = plan_pipeline(ds, recipe, refuse=False).step("a")
+    target = frozenset(("", name) for name in NAMES)
+    assert run_coverage(ds, step.storage_name, step.run_id or "", target).is_satisfied
+
+
+# --- A fit over entries without rows -------------------------------------------
+
+
+def _failure(ds: Dataset, recipe: Recipe, scope: Scope | None = None) -> str:
+    """What a run of *recipe* raises."""
+    with pytest.raises(RuntimeError) as raised:
+        _ = run_pipeline(ds, recipe, scope=scope)
+    return str(raised.value)
+
+
+def _fit_recipe() -> Recipe:
+    return _recipe(
+        _step("a", "test-rowless-echo"),
+        _step("b", "test-rowless-fit-needs-rows", "a"),
+        _step("c", "test-rowless-echo", "b"),
+    )
+
+
+@pytest.mark.parametrize(
+    ("empty", "scope"),
+    [(NAMES, None), ((DROPPED,), Scope(entries=[("", DROPPED)]))],
+    ids=["every table", "the scope's tables"],
+)
+def test_a_failed_fit_over_rowless_entries_fails_every_run(
+    tmp_path: Path, empty: tuple[str, ...], scope: Scope | None
+) -> None:
+    ds = _dataset(tmp_path, empty_tables=empty)
+    recipe = _fit_recipe()
+
+    failures = {_failure(ds, recipe, scope) for _attempt in range(3)}
+
+    assert len(failures) == 1
+    assert "no rows to fit" in failures.pop()
+    plan = plan_pipeline(ds, recipe, scope=scope, refuse=False)
+    assert plan.step("b").status != "complete"
+
+
+def test_an_interrupted_fit_over_rowless_entries_is_not_complete(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = _dataset(tmp_path, empty_tables=(DROPPED,))
+    recipe = _fit_recipe()
+    scope = Scope(entries=[("", DROPPED)])
+    monkeypatch.setattr(NeedsRows, "interrupted", True)
+    with pytest.raises(KeyboardInterrupt):
+        _ = run_pipeline(ds, recipe, scope=scope)
+
+    assert plan_pipeline(ds, recipe, scope=scope, refuse=False).step("b").status != (
+        "complete"
+    )
+    monkeypatch.setattr(NeedsRows, "interrupted", False)
+    assert "no rows to fit" in _failure(ds, recipe, scope)
+
+
+def test_a_fit_runs_once_its_inputs_gain_rows(tmp_path: Path) -> None:
+    ds = _dataset(tmp_path, empty_tables=NAMES)
+    recipe = _fit_recipe()
+    _ = _failure(ds, recipe)
+    add_tracks_variant(ds, VARIANT, *NAMES, std_format="mosaic_v1")
+
+    every = ("a", "b", "c")
+    assert _states(run_pipeline(ds, recipe)) == dict.fromkeys(every, "ran")
+    assert _statuses(ds, recipe) == dict.fromkeys(every, "complete")
+
+
+def test_a_clustering_of_templates_over_no_rows_fails_every_run(
+    tmp_path: Path,
+) -> None:
+    ds = _dataset(tmp_path, empty_tables=NAMES)
+    templates = _step("t", "extract-templates", "s")
+    templates["params"] = {"n_templates": 10}
+    clusters = _step("k", "global-kmeans", "s")
+    clusters["params"] = {"templates": {"step": "t"}, "k": 2}
+    recipe = _recipe(_step("s", "speed-angvel"), templates, clusters)
+
+    failures = {_failure(ds, recipe) for _attempt in range(3)}
+
+    assert failures == {"[extract-templates] No data in inputs."}
+    statuses = _statuses(ds, recipe)
+    assert "complete" not in (statuses["t"], statuses["k"])
+
+
 # --- Run ids -------------------------------------------------------------------
 
 
@@ -713,6 +833,86 @@ def test_a_scope_dependent_step_below_a_filtered_step_is_refused(
     for _attempt in range(3):
         with pytest.raises(CoverageShortfall):
             _ = run_pipeline(ds, recipe)
+
+
+# --- A filter that leaves no entry ---------------------------------------------
+
+
+@pytest.mark.parametrize("sources", [("w",), ("w", "x")])
+def test_a_per_entry_step_below_an_emptied_step_goes_on(
+    tmp_path: Path, sources: tuple[str, ...]
+) -> None:
+    ds = _dataset(tmp_path)
+    recipe = _below_a_window("test-rowless-passes", *sources)
+    for _attempt in range(2):
+        outcomes = {o.step_id: o for o in run_pipeline(ds, recipe).outcomes}
+        assert {(outcomes[s].state, outcomes[s].covered) for s in "gh"} == {("ran", 0)}
+    assert "complete" not in _statuses(ds, recipe).values()
+
+
+def test_a_scope_dependent_step_below_an_emptied_step_is_refused(
+    tmp_path: Path,
+) -> None:
+    ds = _dataset(tmp_path)
+    recipe = _below_a_window("test-rowless-fit")
+    for _attempt in range(2):
+        with pytest.raises(CoverageShortfall, match="'g' would run over 0 of 6"):
+            _ = run_pipeline(ds, recipe)
+
+
+def _emptied_pairs(tmp_path: Path) -> tuple[Dataset, Recipe]:
+    """A pair filter that leaves no entry, with a step below it."""
+    ds = make_dataset(tmp_path / "ds")
+    add_pair_tracks(ds, ("s1", "s2"))
+    _ = run_pipeline(ds, _recipe(*PAIRS))
+    neighbors = plan_pipeline(ds, _pair_recipe(), refuse=False).step("nn")
+    root = feature_run_root(ds, neighbors.storage_name, neighbors.run_id or "")
+    for table in root.glob("*.parquet"):
+        frame = pd.read_parquet(table)
+        frame["nn_id"] = 99
+        frame.to_parquet(table)
+    filtered = _step("f", "test-filtered-echo", "pairs")
+    filtered["params"] = {"pair_filter": {"step": "nn"}}
+    return ds, _recipe(*PAIRS, filtered, _step("g", "test-rowless-passes", "f"))
+
+
+def test_a_step_below_a_pair_filter_that_leaves_no_entry_goes_on(
+    tmp_path: Path,
+) -> None:
+    ds, recipe = _emptied_pairs(tmp_path)
+    for _attempt in range(2):
+        outcomes = {o.step_id: o for o in run_pipeline(ds, recipe).outcomes}
+        assert (outcomes["g"].state, outcomes["g"].covered) == ("ran", 0)
+
+
+@pytest.mark.parametrize("last", ["test-rowless-passes", "test-rowless-fit"])
+def test_a_queued_step_below_an_emptied_step_is_refused_for_coverage(
+    tmp_path: Path, last: str
+) -> None:
+    ds = _dataset(tmp_path)
+    request = submit_request(ds, _below_a_window(last)).request
+    _ = execute_step(ds, request, "w")
+    for _attempt in range(2):
+        with pytest.raises(CoverageShortfall, match="seq_0"):
+            _ = execute_step(ds, request, "g")
+
+
+def test_a_direct_run_below_an_emptied_run_names_the_entries(tmp_path: Path) -> None:
+    ds = _dataset(tmp_path)
+    emptied = run_feature(ds, Echo(), filter_start_frame=400)
+    for _attempt in range(2):
+        with pytest.raises(FileNotFoundError, match="no row.*seq_0"):
+            _ = _direct(ds, Echo, emptied)
+
+
+def test_a_deleted_run_still_reads_as_not_found(tmp_path: Path) -> None:
+    ds = _dataset(tmp_path)
+    emptied = run_feature(ds, Echo(), filter_start_frame=400)
+    shutil.rmtree(feature_run_root(ds, emptied.feature, str(emptied.run_id)))
+
+    with pytest.raises(FileNotFoundError) as raised:
+        _ = _direct(ds, Echo, emptied)
+    assert "no row" not in str(raised.value)
 
 
 # --- In a batch ----------------------------------------------------------------

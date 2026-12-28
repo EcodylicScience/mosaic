@@ -611,7 +611,10 @@ request, and `drivers/<rid>.log` the output of that driver and its steps
   writes no row and no output for it and owes none (`DriftReads.owes_nothing`,
   `index.py`). Zero rows is a tracks row that records a count of 0 beside its table, an
   upstream row that records 0 beside its output, or an upstream run the entry is settled
-  for. A missing row, a blank count or a missing file settles nothing. The inventory and
+  for. A missing row, a blank count or a missing file settles nothing. A run of a
+  fitting feature settles nothing until it holds `fit_scope.json` (`_may_fit` builds the
+  feature from `params.json`, a definition from its sidecar, and counts one that cannot
+  be built as fitting). The inventory and
   `run_coverage` count a settled entry as present, so the plan, `_measured` and the
   preflight read one answer, and `run_feature` finishes the run without it.
   `build_manifest` keeps such an entry in the scope of the run below
@@ -631,7 +634,12 @@ request, and `drivers/<rid>.log` the output of that driver and its steps
   `partial`. In `run_pipeline`, a step below that is not `scope_dependent` also takes
   as reported an entry that every input it reads either reported so or holds zero rows
   of (`_reported_above`, carried by `rowless_reports`). A queued step runs in a process
-  of its own and knows only what its own attempt reported, so it stalls
+  of its own and knows only what its own attempt reported, so it stalls. A run whose
+  every entry was so reported holds no row: `run_pipeline` reads it as holding no entry
+  (`manifest.runs_without_rows`), and any other reader meets `RunHoldsNoRows`, which
+  `execute_step` raises as `CoverageShortfall` before the attempt
+  (`_refuse_unread_runs`). That reader cannot tell it from a run that lost every entry
+  or has not written yet, since each recorded `params.json` and holds nothing
   (`test_pipeline_rowless.py`).
 - A feature step reading `complete-but-drifted` with drifted entries in its target has
   drift work (`PlannedStep.drift_work`). It is not `is_complete`: it is pending,

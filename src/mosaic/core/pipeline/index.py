@@ -33,6 +33,7 @@ from mosaic.core.pipeline.series_cell import (
     encode_overlap,
     recompute_reason,
 )
+from mosaic.core.pipeline.storage_names import feature_slug_of
 from mosaic.core.pipeline.series_layout import (
     SeriesInput,
     SeriesLayout,
@@ -65,6 +66,24 @@ def feature_run_root(ds: DatasetRoots, feature_name: str, run_id: str) -> Path:
 
 def feature_index_path(ds: DatasetRoots, feature_name: str) -> Path:
     return ds.get_root("features") / feature_name / "index.csv"
+
+
+def _may_fit(ds: Dataset, storage: str, params: RunParams) -> bool:
+    """Whether the run that recorded *params* fits, as far as can be told.
+
+    A feature that is not installed, or whose recorded params build none, may. A
+    definition is read as its sidecar declares it, so none of its code is loaded.
+    """
+    from mosaic.core.pipeline.definitions.scope import definition_scope
+    from mosaic.core.pipeline.graph.resolve import build_feature
+
+    slug = feature_slug_of(storage)
+    try:
+        with definition_scope(ds, load=False):
+            feature = build_feature(slug, params.inputs, params.params)
+    except Exception:  # any failure to build leaves the question open
+        return True
+    return bool(getattr(feature, "fits", False))
 
 
 def missing_outputs_error(
@@ -904,6 +923,7 @@ class DriftReads:
         self._run_roots: dict[tuple[str, str], tuple[Path, ...]] = {}
         self._table_rows: dict[Entry, list[Mapping[str, object]]] | None = None
         self._settled: dict[tuple[str, str, Entry], bool] = {}
+        self._unfinished: dict[tuple[str, str], bool] = {}
 
     @property
     def dataset(self) -> Dataset:
@@ -1383,7 +1403,10 @@ class DriftReads:
         count of zero beside its output, or an upstream run that *entry* is
         settled for in turn. Anything unknown settles nothing: an unreadable
         ``params.json``, a run without per-entry inputs, a blank count, a missing
-        row or a missing file.
+        row or a missing file. A run of a fitting feature settles nothing either
+        until it holds ``fit_scope.json``, the record of a finished fit: a fit
+        that failed or was stopped has written ``params.json`` and no row, as a
+        run over entries without rows has.
 
         Args:
             storage: The run's feature storage directory.
@@ -1435,7 +1458,21 @@ class DriftReads:
             stacked=params.scope.stacks_inputs is True,
         ):
             return False
-        return not self.holds_output(storage, run_id, entry)
+        return not (
+            self.holds_output(storage, run_id, entry)
+            or self._fit_unfinished(storage, run_id, params)
+        )
+
+    def _fit_unfinished(self, storage: str, run_id: str, params: RunParams) -> bool:
+        """Is the run one that fits and holds no record of a finished fit?"""
+        from mosaic.core.pipeline.fit_scope import FIT_SCOPE_NAME
+
+        known = self._unfinished.get((storage, run_id))
+        if known is None:
+            known = self._unfinished[storage, run_id] = feature_run_file(
+                self._ds, storage, run_id, FIT_SCOPE_NAME
+            ) is None and _may_fit(self._ds, storage, params)
+        return known
 
     def holds_output(self, storage: str, run_id: str, entry: Entry) -> bool:
         """Is there an output of *entry* for the run, here or behind a link?"""

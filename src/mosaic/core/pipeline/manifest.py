@@ -6,15 +6,18 @@ import sys
 from collections.abc import (
     Callable,
     Collection,
+    Generator,
     Iterable,
     Iterator,
     Mapping,
     Sequence,
     Set,
 )
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal, overload
+from typing import TYPE_CHECKING, Final, Literal, overload
 
 import pandas as pd
 
@@ -33,13 +36,14 @@ from ...core.schema import (
 )
 from ...core.spaces import TrackSpace
 from ...core.scope import Scope
-from ...core.entry import Entry
+from ...core.entry import Entry, entry_token
 from .arena_index import entry_compositions
 from .composition import input_part, join_input_cells
 from .storage_names import feature_slug_of
 from ._utils import InputTracksPart, ResolvedScope
 from .index import (
     DriftReads,
+    feature_rows,
     feature_run_rows,
     has_feature_index,
     missing_outputs_error,
@@ -209,6 +213,77 @@ class UnrunFeatureInput(FileNotFoundError):
     index. A ``FileNotFoundError``, so a caller that lets a missing upstream
     pass, such as an optional params reference, still catches it.
     """
+
+
+class RunHoldsNoRows(FileNotFoundError):
+    """A feature input names a run that ran and holds no row and no output.
+
+    A filter that leaves no entry leaves such a run, as do a run that lost every
+    entry and one that has not written yet. A ``FileNotFoundError``, as the input
+    has nothing to read.
+    """
+
+    def __init__(self, storage: str, run_id: str, asked: Sequence[Entry]) -> None:
+        self.asked: tuple[Entry, ...] = tuple(asked)
+        named = ", ".join(entry_token(*entry) for entry in self.asked[:_NAMED])
+        more = len(self.asked) - _NAMED
+        entries = f" for {named}" if named else ""
+        entries += f" and {more} more" if more > 0 else ""
+        super().__init__(
+            f"run {run_id} of {storage} holds no row{entries}: it computed no "
+            "output, so there is nothing to read"
+        )
+
+
+_NAMED: Final = 5
+"""The most entries that :class:`RunHoldsNoRows` names."""
+
+
+def run_without_rows(ds: Dataset, storage: str, run_id: str) -> RunHoldsNoRows | None:
+    """The refusal to read the run, when it ran and holds nothing to read.
+
+    It ran when it recorded its ``params.json``, and holds nothing when the index
+    has no row of it and no root an output of an entry it was asked for. ``None``
+    for any other run: one that was never run or was deleted, one whose index
+    lost rows that its outputs outlive, and one that holds no row because every
+    entry it was asked for is settled, which reads as holding no entry.
+    """
+    reads = DriftReads(ds)
+    params = reads.upstream_params(storage, run_id)
+    if params is None or not feature_rows(ds, storage, run_id=run_id).empty:
+        return None
+    asked = sorted(params.asked_scope())
+    if any(reads.holds_output(storage, run_id, entry) for entry in asked):
+        return None
+    if reads.wrote_no_row_by_rule(storage, run_id):
+        return None
+    return RunHoldsNoRows(storage, run_id, asked)
+
+
+_reported_without_rows: ContextVar[frozenset[tuple[str, str]]] = ContextVar(
+    "reported_without_rows", default=frozenset()
+)
+"""The ``(storage, run_id)`` of the runs that :func:`runs_without_rows` names."""
+
+
+@contextmanager
+def runs_without_rows(runs: Iterable[tuple[str, str]]) -> Generator[None]:
+    """Read each of *runs* as holding no entry in the block.
+
+    For a caller whose own attempts of them reported that every entry had no rows.
+    """
+    token = _reported_without_rows.set(frozenset(runs))
+    try:
+        yield
+    finally:
+        _reported_without_rows.reset(token)
+
+
+def reads_as_holding_no_entry(ds: Dataset, storage: str, run_id: str) -> bool:
+    """Is a run without a row one that an input reads as holding no entry?"""
+    return (storage, run_id) in _reported_without_rows.get() or DriftReads(
+        ds
+    ).wrote_no_row_by_rule(storage, run_id)
 
 
 def unrun_feature_input(ds: Dataset, name: str) -> UnrunFeatureInput:
@@ -1668,11 +1743,13 @@ def _resolve_feature(
     """
     selector = scope if scope is not None else Scope()
     if not feature_name or not has_feature_index(ds, feature_name):
-        if run_id is not None and DriftReads(ds).wrote_no_row_by_rule(
-            feature_name, run_id
-        ):
+        if run_id is not None and reads_as_holding_no_entry(ds, feature_name, run_id):
             return ResolvedInput(set(), {}, [], {}, run_id=run_id)
         if on_missing_run == "raise":
+            if run_id is not None and (
+                refusal := run_without_rows(ds, feature_name, run_id)
+            ):
+                raise refusal
             raise unrun_feature_input(ds, feature_name)
         return ResolvedInput(set(), {}, [], {})
 
@@ -1698,9 +1775,11 @@ def _resolve_feature(
     try:
         df_all = feature_run_rows(ds, feature_name, run_id, filter_ext=".parquet")
     except FileNotFoundError:
-        if DriftReads(ds).wrote_no_row_by_rule(feature_name, run_id):
+        if reads_as_holding_no_entry(ds, feature_name, run_id):
             return ResolvedInput(set(), {}, [], {}, run_id=run_id)
         if on_missing_run == "raise":
+            if refusal := run_without_rows(ds, feature_name, run_id):
+                raise refusal
             raise
         # The scoped read below filters on the same run_id, so it would fail
         # identically; there is nothing left to resolve.
