@@ -622,8 +622,9 @@ request, and `drivers/<rid>.log` the output of that driver and its steps
   (`_rowless_runs`). A step that reads such a run reads no entry of it
   (`DriftReads.wrote_no_row_by_rule`). Which entries are settled is measured over the
   inputs of the reading dataset: a linked dataset's record joins the inventory without
-  its settled entries. An entry whose load gave no rows, and did not fail, is not one
-  the run computed, so it does not spare a run from `AllEntriesFailed`. An entry that a
+  its settled entries. An entry whose load gave no rows, did not fail and holds no
+  earlier output is not one the run computed, so it does not spare a run from
+  `AllEntriesFailed`. An entry that a
   frame window or a pair filter empties is not
   settled, because no index shows it: `_measured` does not call the attempt stalled when
   every entry still missing is one it reported as having no rows, and the step stays
