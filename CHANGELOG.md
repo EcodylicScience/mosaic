@@ -8,6 +8,18 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
+## Unreleased: heading_source auto warns about rows without an ANGLE
+
+No run id, recipe hash, op version, feature version, entry name or golden line moves,
+no file changes its format, and no value changes.
+
+- `collective-motion-metrics` and `local-order-metrics` choose the ANGLE column under
+  `heading_source: auto` when it holds any finite value, and a row without one has no
+  heading. They log a warning when such rows are more than 5% of the rows with a
+  known position. It gives their count and share. `heading_source: velocity` takes
+  headings from the direction of travel instead, which needs ids that follow one
+  individual over time.
+
 ## Unreleased: a scoring no longer counts unconverted training files as held out
 
 No run id, recipe hash, op version, feature version, entry name, schema or golden line

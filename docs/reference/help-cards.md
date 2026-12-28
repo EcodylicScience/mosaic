@@ -93,7 +93,7 @@ Basis: a starting point to check, not a published recommendation.
 
 **How to check.** Draw the heading on some frames and compare it with the animals. The output has a heading_source column that says which one was used.
 
-**Common mistake.** Comparing groups or studies in which one used the body and the other movement. An animal that drifts, backs up or is pushed has two different headings. With auto, this can happen without a warning. A single ANGLE value is enough for auto to choose the body. Frames without ANGLE then get no polarization.
+**Common mistake.** Comparing groups or studies in which one used the body and the other movement. An animal that drifts, backs up or is pushed has two different headings. auto does not warn when one dataset gets the body and another movement. Within one table, a single ANGLE value is enough for auto to choose the body, and rows without ANGLE then have no heading. auto logs a warning when such rows are more than 5% of those with a position.
 
 **Sources.** None.
 

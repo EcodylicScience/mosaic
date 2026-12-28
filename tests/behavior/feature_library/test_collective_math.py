@@ -7,6 +7,7 @@ previously recorded output.
 
 from __future__ import annotations
 
+import logging
 import warnings
 
 import numpy as np
@@ -15,6 +16,7 @@ import pytest
 from mosaic.behavior.feature_library.collective_math import (
     STATE_HIGH,
     STATE_LOW,
+    HeadingSource,
     alpha_shape_area,
     backward_dt,
     classify_state,
@@ -27,6 +29,7 @@ from mosaic.behavior.feature_library.collective_math import (
     step_masks,
     unit_headings,
     unit_radial,
+    warn_if_angle_missing,
 )
 
 SQUARE = np.array([[0.0, 0.0], [2.0, 0.0], [2.0, 2.0], [0.0, 2.0]])
@@ -101,6 +104,72 @@ def test_resolve_heading_source_orientation_refuses_to_fall_back() -> None:
         resolve_heading_source("orientation", None)
     with pytest.raises(ValueError, match="no usable orientation column"):
         resolve_heading_source("orientation", np.array([np.nan]))
+
+
+def _angle_warnings(
+    source: HeadingSource,
+    angle: np.ndarray,
+    finite: np.ndarray,
+    caplog: pytest.LogCaptureFixture,
+) -> list[str]:
+    with caplog.at_level(logging.WARNING):
+        warn_if_angle_missing(
+            source,
+            resolve_heading_source(source, angle),
+            angle,
+            finite,
+            who="[test-order]",
+            measures="the measures",
+        )
+    return [record.getMessage() for record in caplog.records]
+
+
+def _angles(n: int, missing: int) -> np.ndarray:
+    angle = np.zeros(n)
+    angle[:missing] = np.nan
+    return angle
+
+
+def test_exactly_five_percent_without_angle_is_silent(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    finite = np.ones(60, dtype=bool)
+    assert _angle_warnings("auto", _angles(60, 3), finite, caplog) == []
+
+
+def test_just_above_five_percent_without_angle_warns_once(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    finite = np.ones(59, dtype=bool)
+    messages = _angle_warnings("auto", _angles(59, 3), finite, caplog)
+    assert len(messages) == 1
+    assert messages[0].startswith("[test-order]")
+    assert "3 of 59 rows with a known position (5.1%)" in messages[0]
+    assert "the measures" in messages[0]
+    assert "heading_source velocity" in messages[0]
+    assert "the measures average without them" in messages[0]
+    assert "ids that follow one individual over time" in messages[0]
+
+
+def test_rows_without_a_position_are_not_counted(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    angle = _angles(40, 20)
+    finite = np.ones(40, dtype=bool)
+    finite[:19] = False
+    assert _angle_warnings("auto", angle, finite, caplog) == []
+
+
+def test_no_known_position_is_silent(caplog: pytest.LogCaptureFixture) -> None:
+    finite = np.zeros(4, dtype=bool)
+    assert _angle_warnings("auto", _angles(4, 2), finite, caplog) == []
+
+
+def test_explicit_orientation_without_angles_is_silent(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    finite = np.ones(4, dtype=bool)
+    assert _angle_warnings("orientation", _angles(4, 3), finite, caplog) == []
 
 
 def test_unit_headings_from_orientation() -> None:

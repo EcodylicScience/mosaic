@@ -22,6 +22,7 @@ This module holds no feature and registers nothing.
 
 from __future__ import annotations
 
+import logging
 from typing import Literal, TypeAlias
 
 import numpy as np
@@ -36,6 +37,7 @@ __all__ = [
     "AreaMethod",
     "GroupState",
     "HeadingSource",
+    "MISSING_ANGLE_SHARE_THRESHOLD",
     "ResolvedHeadingSource",
     "alpha_shape_area",
     "backward_dt",
@@ -49,6 +51,7 @@ __all__ = [
     "step_masks",
     "unit_headings",
     "unit_radial",
+    "warn_if_angle_missing",
 ]
 
 FloatArray: TypeAlias = npt.NDArray[np.float64]
@@ -68,6 +71,12 @@ GroupState: TypeAlias = Literal[
 # carry the same column name under different rules.
 STATE_LOW: float = 0.35
 STATE_HIGH: float = 0.65
+
+# ``heading_source="auto"`` warns when it takes the ANGLE column and more than
+# this share of the rows with a known position have no finite angle.
+MISSING_ANGLE_SHARE_THRESHOLD: float = 0.05
+
+log = logging.getLogger(__name__)
 
 
 def scrub_positions(
@@ -113,7 +122,9 @@ def resolve_heading_source(
     ``"auto"`` picks ``"orientation"`` only when the column exists **and** holds
     at least one finite value; a column of all-NaN angles is not an orientation
     signal. ``"orientation"`` with no usable column raises rather than falling
-    back, because a silent fallback changes every emitted number.
+    back, because a silent fallback changes every emitted number. Under
+    ``"orientation"``, picked or asked for, a row without a finite angle has no
+    heading (:func:`warn_if_angle_missing`).
     """
     if source == "velocity":
         return "velocity"
@@ -128,6 +139,51 @@ def resolve_heading_source(
             raise ValueError(msg)
         return "orientation"
     return "orientation" if usable else "velocity"
+
+
+def warn_if_angle_missing(
+    source: HeadingSource,
+    resolved: ResolvedHeadingSource,
+    angle: FloatArray | None,
+    finite: BoolArray,
+    *,
+    who: str,
+    measures: str,
+) -> None:
+    """Log one warning when ``"auto"`` took an ANGLE column that has many gaps.
+
+    It warns when *source* is ``"auto"``, *resolved* is ``"orientation"``, and
+    more than :data:`MISSING_ANGLE_SHARE_THRESHOLD` of the rows with a known
+    position have no finite angle. An explicit source never warns.
+
+    Args:
+        source: The ``heading_source`` param.
+        resolved: What :func:`resolve_heading_source` made of it.
+        angle: The ANGLE column of the rows the feature measures.
+        finite: The joint position mask of those rows, from
+            :func:`scrub_positions`.
+        who: The message prefix, such as ``[local-order-metrics]``.
+        measures: The output columns that average without a row without a
+            heading.
+    """
+    if source != "auto" or resolved != "orientation" or angle is None:
+        return
+    n_known = int(finite.sum())
+    n_missing = int((finite & ~np.isfinite(angle)).sum())
+    if n_known == 0 or n_missing / n_known <= MISSING_ANGLE_SHARE_THRESHOLD:
+        return
+    log.warning(
+        "%s heading_source auto chose the ANGLE column, but %s of %s rows with a "
+        "known position (%.1f%%) have no finite ANGLE. Those rows have no heading, "
+        "and %s average without them. heading_source velocity takes headings from "
+        "the direction of travel instead, which needs ids that follow one "
+        "individual over time.",
+        who,
+        f"{n_missing:,}",
+        f"{n_known:,}",
+        100.0 * n_missing / n_known,
+        measures,
+    )
 
 
 def unit_headings(

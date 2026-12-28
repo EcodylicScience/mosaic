@@ -63,6 +63,7 @@ from .collective_math import (
     step_masks,
     unit_headings,
     unit_radial,
+    warn_if_angle_missing,
 )
 from .helpers import apply_exclude_cols, ensure_columns
 from .registry import register_feature
@@ -71,7 +72,10 @@ _HEADING_SOURCE_DESCRIPTION = (
     "Where each unit heading comes from. auto uses the ANGLE column when "
     "it has at least one finite value, falling back to the direction of "
     "travel otherwise -- what simulation output with no body orientation "
-    "needs. orientation raises when no usable ANGLE column is present. "
+    "needs. When auto uses ANGLE, a row without a finite ANGLE has no "
+    "heading, and auto logs a warning when such rows are more than 5% of "
+    "those with a position. "
+    "orientation raises when no usable ANGLE column is present. "
     "velocity always uses the direction of travel."
 )
 
@@ -662,6 +666,14 @@ class CollectiveMotionMetrics:
             else None
         )
         resolved = resolve_heading_source(p.heading_source, angle)
+        warn_if_angle_missing(
+            p.heading_source,
+            resolved,
+            angle,
+            finite,
+            who=f"[{self.name}]",
+            measures="polarization and rotation",
+        )
         ux, uy = unit_headings(resolved, angle, x, y, same_id)
         # An individual whose position is unknown is not a confirmed member of
         # the group, whatever its recorded angle. Masking here keeps

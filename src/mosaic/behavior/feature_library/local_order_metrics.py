@@ -56,6 +56,7 @@ from .collective_math import (
     step_masks,
     unit_headings,
     unit_radial,
+    warn_if_angle_missing,
 )
 from .helpers import (
     apply_exclude_cols,
@@ -119,7 +120,9 @@ _HEADING_SOURCE_DESCRIPTION = (
     "Which signal defines each individual's heading. Known values are "
     "auto, orientation and velocity. auto uses the ANGLE column when it "
     "contains a finite value, falling back to a velocity-derived heading "
-    "otherwise. orientation requires a usable ANGLE column and raises "
+    "otherwise. When auto uses ANGLE, a row without a finite ANGLE has no "
+    "heading, and auto logs a warning when such rows are more than 5% of "
+    "those with a position. orientation requires a usable ANGLE column and raises "
     "otherwise. velocity always derives heading from motion."
 )
 
@@ -538,6 +541,15 @@ class LocalOrderMetrics:
         if work.empty:
             return pd.DataFrame()
         work = work.reset_index(drop=True)
+        # Counted over the rows that remain, the ones the local measures cover.
+        warn_if_angle_missing(
+            p.heading_source,
+            resolved,
+            None if angle is None else work[C.orientation_col].to_numpy(dtype=float),
+            work["_finite"].to_numpy(dtype=bool),
+            who="[local-order-metrics]",
+            measures="local_polarization, local_rotation and shell_radial_rotation",
+        )
 
         n = len(work)
         n_neighbors = np.full(n, -1, dtype=np.int32)
