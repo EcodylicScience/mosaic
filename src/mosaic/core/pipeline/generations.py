@@ -882,6 +882,8 @@ class _Linked[V]:
     record_temporary: Path
     sidecars: Mapping[str, bytes]
     value: V
+    taken: bool = False
+    """Whether another writer published the file of this generation."""
 
 
 class _NotYetVisible(Exception):
@@ -1519,7 +1521,7 @@ class _Fence[V](_Observer):
         absent = not self.index.exists()
         with index_lock(self.index, fenced=True):
             try:
-                if self.linked is not None:
+                if self.linked is not None and not self.linked.taken:
                     return self._read_winner(self.linked)
                 return self._pass()
             finally:
@@ -1540,12 +1542,22 @@ class _Fence[V](_Observer):
     def _pass(self) -> Observation[_Look[V]]:
         accepting = self.on_foreign is not None
         seen = self.observe(check_sidecars=not accepting, clock=self.clock)
+        # A generation that another writer published is this writer's own, so nothing
+        # is built again: it waits, and repairs, as the next writer would.
+        taken = self.linked
+        if taken is not None and (
+            isinstance(seen, _Observed) or seen.digest == taken.record.digest
+        ):
+            self._finish(taken)
+            return Observation(_Committed(taken.value), True)
         if self._restore_kept(seen):
             return self._pass()
         if isinstance(seen, _Damaged):
             return self._damaged(seen)
         self.since = None
         if isinstance(seen, _Behind):
+            if taken is not None:
+                return Observation(seen, False)
             accepted = self._accepted(seen)
             if accepted is None or self.on_foreign is None:
                 return Observation(seen, False)
@@ -1595,6 +1607,10 @@ class _Fence[V](_Observer):
         holds the index lock, under which a writer renames. The file is the only
         copy, so a publish that fails for any reason keeps it.
 
+        A host with a stale view can still list a file that its writer has renamed
+        over the index. Nothing is restored then, and the caller waits as it does for
+        any index that has not reached this host.
+
         Returns:
             Whether a file was published, which the caller looks at again.
         """
@@ -1609,7 +1625,10 @@ class _Fence[V](_Observer):
         kept = self._kept_temporary(record)
         if kept is None:
             return False
-        self._move_into_place(kept, self.index, target_lost=True)
+        try:
+            self._move_into_place(kept, self.index, target_lost=True)
+        except FileNotFoundError:
+            return False
         self.view.fsync_directory(self.index.parent)
         _LOGGER.warning("restored %s from %s, which a writer kept", self.index, kept)
         self.since = None
@@ -2194,7 +2213,7 @@ class _Fence[V](_Observer):
                 self.linked = linked
                 return self._read_winner(linked)
             self.seen = max(self.seen, number)
-            self._publish(linked)
+            _ = self._publish(linked)
             return Observation(_Committed(linked.value), True)
         except BaseException:
             self._drop(linked)
@@ -2210,16 +2229,23 @@ class _Fence[V](_Observer):
             if found.token != linked.record.token:
                 self._drop(linked)
                 return Observation(_Lost(linked.number), False)
-            self._publish(linked, read_back=True)
+            if not self._publish(linked, read_back=True):
+                return self._pass()
             return Observation(_Committed(linked.value), True)
         except BaseException:
             self._drop(linked)
             raise
 
-    def _publish(self, linked: _Linked[V], *, read_back: bool = False) -> None:
+    def _publish(self, linked: _Linked[V], *, read_back: bool = False) -> bool:
         """Steps 4 and 5: the sidecars, the rename over the index, the directory.
 
-        Retention follows, in the writer that committed.
+        A writer that waited outside the lock for its record to read (*read_back*) can
+        find its temporary file gone, because another writer published it over a lost
+        index (:meth:`_restore_kept`). *linked* is then marked ``taken``, and
+        :meth:`_pass` decides when this host shows the generation.
+
+        Returns:
+            Whether the generation is published and finished.
         """
         # A writer that read its record back may have waited outside the lock while
         # later generations wrote their sidecars.
@@ -2238,9 +2264,16 @@ class _Fence[V](_Observer):
             try:
                 self._move_into_place(temporary, self.index)
             except FileNotFoundError:
-                if not self._published_by_another(linked):
+                if not read_back:
                     raise
+                linked.taken = True
+                return False
             self.view.fsync_directory(self.index.parent)
+        self._finish(linked)
+        return True
+
+    def _finish(self, linked: _Linked[V]) -> None:
+        """Drop the files of a published generation, and apply retention."""
         _remove(linked.record_temporary)
         self.linked = None
         try:
@@ -2252,28 +2285,6 @@ class _Fence[V](_Observer):
         """Whether a record numbered above *number* names the sidecar *name*."""
         record = self.shown_sidecar(name, latest).record
         return record is not None and record.generation > number
-
-    def _published_by_another(self, linked: _Linked[V]) -> bool:
-        """Whether another writer published this writer's generation.
-
-        A writer that waits outside the lock for its record to read can find its
-        temporary file gone: another writer published it over a lost index
-        (:meth:`_restore_kept`), and later writers may have built on it. The
-        generation is committed when the index holds the bytes of its record, or
-        those of a newer latest record.
-        """
-        try:
-            data = read_visible(self.view, self.index)
-        except FileNotFoundError:
-            return False
-        digest = content_digest(data)
-        if digest == linked.record.digest:
-            return True
-        latest = self.latest_record()
-        if latest <= linked.number:
-            return False
-        newest = self.read_record(latest)
-        return newest is not None and newest.digest == digest
 
     def _retain(self) -> None:
         """Delete the records older than 14 days but the latest two, and their rows.

@@ -292,6 +292,59 @@ def test_a_pending_link_whose_file_another_writer_published_commits_once(
     assert _temporaries(index) == []
 
 
+def test_a_pending_writer_waits_until_its_host_shows_the_published_index(
+    tmp_path: Path, index: Path
+) -> None:
+    keys = _seed(tmp_path, index, over_a_file=True)
+    view = LostLinkReply()
+    clock = SteppedClock()
+    published: list[float] = []
+
+    def sleep(seconds: float) -> None:
+        clock.sleep(seconds)
+        if not published:
+            [pending] = _temporaries(index)
+            _ = pending.replace(index)
+            published.append(clock())
+            view.invisible = {index}
+        elif len(clock.sleeps) > 4:
+            view.invisible.clear()
+
+    _ = commit_generation(
+        view,
+        tmp_path,
+        index,
+        Appending("a"),
+        WRITER,
+        clock=clock,
+        sleep=sleep,
+        rules=NO_SIDECAR_RULES,
+    )
+
+    assert len(clock.sleeps) > 4
+    assert _keys(index) == [*keys, "a"]
+    assert record_numbers(tmp_path, index) == [0, 1, 2]
+
+
+def test_a_kept_file_that_its_writer_has_just_published_is_not_restored(
+    tmp_path: Path, index: Path
+) -> None:
+    keys = _seed(tmp_path, index, over_a_file=True)
+    kept = _lose(tmp_path, index, _removed)
+    view = RecordingView(OsView())
+
+    def publish_first(operation: str, path: Path) -> None:
+        if operation == "rename" and path == index and kept.exists():
+            _ = kept.replace(index)
+
+    view.hook = publish_first
+
+    _ = commit_over(view, tmp_path, index, Appending("c"), SteppedClock())
+
+    assert _keys(index) == [*keys, "a", "b", "c"]
+    assert record_numbers(tmp_path, index) == [0, 1, 2, 3]
+
+
 def test_a_pending_link_commits_once_under_a_later_generation(
     tmp_path: Path, index: Path
 ) -> None:
@@ -318,7 +371,7 @@ def test_a_pending_link_whose_file_is_gone_over_other_content_still_raises(
         pending.unlink()
         _ = index.write_bytes(index_text("z"))
 
-    with pytest.raises(FileNotFoundError):
+    with pytest.raises(IndexGenerationStale):
         _commit_while_pending(tmp_path, index, replace_with_other_content)
 
     assert _keys(index) == ["z"]
