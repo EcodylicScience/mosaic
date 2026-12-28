@@ -1642,7 +1642,12 @@ class _Fence[V](_Observer):
             return "none"
         kept, listed_gone = self._kept_temporary(record)
         if kept is None:
-            return "stale" if listed_gone else "none"
+            # A damaged index that a fresh look confirms can be repaired, though a host
+            # may go on listing the name. An unexplained one may only be accepted.
+            if not listed_gone:
+                return "none"
+            confirmed = isinstance(seen, _Damaged) and self._still_shown(seen)
+            return "none" if confirmed else "stale"
         if not self._still_shown(seen):
             return "stale"
         try:

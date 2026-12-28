@@ -39,6 +39,7 @@ from tests.helpers import (
     key_append,
     record_numbers,
     rows_build,
+    wall_clock_of,
     write_rows_file,
 )
 
@@ -430,6 +431,87 @@ def test_an_accepting_commit_waits_when_a_listed_kept_file_is_gone(
 
     assert accepted == []
     assert _keys(index) == [*keys, "a", "b", "c"]
+
+
+def _lose_first_rows(root: Path, index: Path) -> Path:
+    """Lose the first generation of a new index, which its rows file can replay."""
+    index.parent.mkdir(parents=True)
+    file = write_rows_file(root, "1", [key_append(INDEX_NAME, "a")])
+    build = rows_build(root, file, 1, 1, INDEX_NAME)
+    with pytest.raises(PermissionError, match="only copy"):
+        _ = commit_over(
+            _refusing(index, _removed, times=1_000_000),
+            root,
+            index,
+            build,
+            SteppedClock(),
+        )
+    [kept] = _temporaries(index)
+    return kept
+
+
+class ListsAGoneFile(RecordingView):
+    """A view that goes on listing one file that is gone."""
+
+    def __init__(self, gone: Path) -> None:
+        super().__init__(OsView())
+        self.gone = gone
+
+    def list_directory(self, path: Path) -> tuple[str, ...]:
+        names = super().list_directory(path)
+        return (*names, self.gone.name) if path == self.gone.parent else names
+
+
+def test_a_file_that_stays_listed_after_it_is_gone_does_not_stop_a_repair(
+    tmp_path: Path, index: Path
+) -> None:
+    kept = _lose_first_rows(tmp_path, index)
+    kept.unlink()
+    clock = SteppedClock()
+
+    _ = commit_over(
+        ListsAGoneFile(kept),
+        tmp_path,
+        index,
+        Appending("c"),
+        clock,
+        wall_clock=wall_clock_of(clock),
+    )
+
+    assert _keys(index) == ["a", "c"]
+
+
+def test_a_repair_that_is_due_does_not_replay_over_a_generation_just_published(
+    tmp_path: Path, index: Path
+) -> None:
+    kept = _lose_first_rows(tmp_path, index)
+    view = RecordingView(OsView())
+    view.invisible = {kept}
+    clock = SteppedClock()
+    published: list[float] = []
+
+    def publish_when_due(operation: str, path: Path) -> None:
+        if operation == "list_directory" and clock.now >= visibility_limit_seconds():
+            view.invisible.clear()
+        if operation == "stat" and path == kept and kept.exists():
+            published.append(clock.now)
+            _ = kept.replace(index)
+            _ = commit_over(OsView(), tmp_path, index, Appending("n"), SteppedClock())
+
+    view.hook = publish_when_due
+
+    _ = commit_over(
+        view,
+        tmp_path,
+        index,
+        Appending("c"),
+        clock,
+        wall_clock=wall_clock_of(clock),
+    )
+
+    assert len(published) == 1
+    assert published[0] >= visibility_limit_seconds()
+    assert _keys(index) == ["a", "n", "c"]
 
 
 def test_a_kept_file_is_not_restored_over_a_generation_that_a_fresh_look_shows(
