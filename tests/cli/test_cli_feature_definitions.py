@@ -47,6 +47,13 @@ from tests.helpers import (
     MINIMAL_SOURCE,
     NARROWING_NAME,
     NARROWING_SOURCE,
+    PAIRED_HELPERS,
+    PAIRED_SOURCE,
+    SHARED_DISTANCE_NAME,
+    SHARED_DISTANCE_SOURCE,
+    SHARED_HELPER_NAME,
+    SHARED_HELPER_SECOND_SOURCE,
+    SHARED_HELPER_SOURCE,
     defined_dataset,
     imported_definitions,
     invoke_json,
@@ -62,9 +69,12 @@ MOVED_SOURCE: Final = MINIMAL_SOURCE.replace(
     "scale: float = 1.0", "scale: float = 2.0"
 ).replace('version = "1"', 'version = "2"')
 """A second version of ``MINIMAL_SOURCE``, which becomes the current one."""
+PAIRED_NAME: Final = MINIMAL_NAME
 SOURCES: Final = {MINIMAL_NAME: MINIMAL_SOURCE, NARROWING_NAME: NARROWING_SOURCE}
 INDEX_ROWS: Final = TypeAdapter(list[CatalogIndexEntry])
 PLAN_STEPS: Final = TypeAdapter(list[dict[str, object]])
+ROWS: Final = TypeAdapter(list[dict[str, object]])
+OBJECT: Final = TypeAdapter(dict[str, object])
 
 
 def _recipe_file(tmp_path: Path, *names: str) -> Path:
@@ -97,6 +107,32 @@ def manifest(dataset: Dataset) -> str:
     return str(dataset.manifest_path)
 
 
+def _definition_helpers_of(row: dict[str, object]) -> object:
+    """The ``helpers`` of the ``definition`` object of *row*."""
+    return OBJECT.validate_python(row["definition"])["helpers"]
+
+
+def _without_helpers(row: dict[str, object]) -> dict[str, object]:
+    """*row* without the ``helpers`` that the commands add to a ``definition``."""
+    if row["definition"] is None:
+        return row
+    definition = OBJECT.validate_python(row["definition"])
+    assert "helpers" in definition
+    del definition["helpers"]
+    return {**row, "definition": definition}
+
+
+def _index_rows(stdout: str) -> list[CatalogIndexEntry]:
+    """The rows of ``features list --json``, checked without the added key."""
+    rows = ROWS.validate_json(stdout)
+    return INDEX_ROWS.validate_json(json.dumps([_without_helpers(r) for r in rows]))
+
+
+def _detail_without_helpers(payload: dict[str, object]) -> StepTypeDetail:
+    """The output of ``features describe --json``, checked without the added key."""
+    return StepTypeDetail.model_validate_json(json.dumps(_without_helpers(payload)))
+
+
 def _refused(args: list[str]) -> ErrorEnvelope:
     """Run *args*, assert exit 1, and return the error printed on standard output."""
     result = CliRunner().invoke(app, args)
@@ -110,7 +146,7 @@ def _refused(args: list[str]) -> ErrorEnvelope:
 def test_features_list_with_a_manifest_shows_each_definition(manifest: str) -> None:
     result = invoke_ok(["features", "list", "--manifest", manifest, "--json"])
 
-    rows = {row.name: row for row in INDEX_ROWS.validate_json(result.stdout)}
+    rows = {row.name: row for row in _index_rows(result.stdout)}
 
     row = rows[SLUG]
     assert row.definition is not None
@@ -124,7 +160,7 @@ def test_features_list_with_a_manifest_shows_each_definition(manifest: str) -> N
 def test_features_list_without_a_manifest_lists_the_built_ins(manifest: str) -> None:
     result = invoke_ok(["features", "list", "--json"])
 
-    names = [row.name for row in INDEX_ROWS.validate_json(result.stdout)]
+    names = [row.name for row in _index_rows(result.stdout)]
 
     assert "speed-angvel" in names
     assert not any(name.startswith("def:") for name in names)
@@ -133,7 +169,7 @@ def test_features_list_without_a_manifest_lists_the_built_ins(manifest: str) -> 
 def test_the_table_gives_each_definition_its_digest_prefix_and_date(
     dataset: Dataset, manifest: str
 ) -> None:
-    rows = INDEX_ROWS.validate_json(
+    rows = _index_rows(
         invoke_ok(["features", "list", "--manifest", manifest, "--json"]).stdout
     )
     (definition,) = [row.definition for row in rows if row.name == SLUG]
@@ -174,7 +210,7 @@ def test_describing_a_definition_with_a_manifest_gives_its_rebuilt_params(
 ) -> None:
     result = invoke_ok(["features", "describe", SLUG, "--manifest", manifest, "--json"])
 
-    detail = StepTypeDetail.model_validate_json(result.stdout)
+    detail = _detail_without_helpers(OBJECT.validate_json(result.stdout))
 
     assert detail.name == SLUG
     assert detail.definition is not None
@@ -195,6 +231,150 @@ def test_describing_an_unknown_definition_lists_the_datasets_definitions(
     assert "Unknown feature 'def:absent'" in result.stderr
     assert SLUG in result.stderr
     assert f"def:{NARROWING_NAME}" in result.stderr
+
+
+# --- helper files ----------------------------------------------------------------------
+
+SHARED_SLUG: Final = f"def:{SHARED_DISTANCE_NAME}"
+HELPED: Final = {SHARED_DISTANCE_NAME: {SHARED_HELPER_NAME: SHARED_HELPER_SOURCE}}
+
+
+def _labelled(source: str) -> str:
+    """The text the commands print for the helper file of *source*."""
+    return f"{SHARED_HELPER_NAME}@{_digest_of(source)[:12]}"
+
+
+@pytest.fixture
+def helped(tmp_path: Path) -> Dataset:
+    """A dataset with one definition that has a helper file and one without."""
+    return defined_dataset(
+        tmp_path,
+        {
+            SHARED_DISTANCE_NAME: SHARED_DISTANCE_SOURCE,
+            MINIMAL_NAME: MINIMAL_SOURCE,
+        },
+        HELPED,
+    )
+
+
+def _listed(manifest: str) -> list[dict[str, object]]:
+    result = invoke_ok(["features", "list", "--manifest", manifest, "--json"])
+    return ROWS.validate_json(result.stdout)
+
+
+def _table(manifest: str) -> dict[str, dict[str, str]]:
+    """The rows of ``features list`` by name, each cell by column."""
+    header, *lines = invoke_ok(
+        ["features", "list", "--manifest", manifest]
+    ).stdout.splitlines()
+    columns = header.split("\t")
+    return {
+        line.split("\t")[0]: dict(zip(columns, line.split("\t"), strict=True))
+        for line in lines
+    }
+
+
+def test_the_table_names_each_definitions_helper_files(helped: Dataset) -> None:
+    table = _table(str(helped.manifest_path))
+
+    assert table[SHARED_SLUG]["helpers"] == _labelled(SHARED_HELPER_SOURCE)
+    assert table[SLUG]["helpers"] == ""
+    assert table["speed-angvel"]["helpers"] == ""
+    assert not imported_definitions()
+
+
+def test_the_table_joins_the_helper_files_of_one_definition(tmp_path: Path) -> None:
+    dataset = defined_dataset(
+        tmp_path,
+        {PAIRED_NAME: PAIRED_SOURCE},
+        {PAIRED_NAME: PAIRED_HELPERS},
+    )
+
+    cell = _table(str(dataset.manifest_path))[f"def:{PAIRED_NAME}"]["helpers"]
+
+    first, second = (_digest_of(PAIRED_HELPERS[n])[:12] for n in ("first", "second"))
+    assert cell == f"first@{first}, second@{second}"
+
+
+def test_the_table_has_no_helpers_column_without_helpers(manifest: str) -> None:
+    header = invoke_ok(["features", "list", "--manifest", manifest]).stdout
+
+    assert "helpers" not in header.splitlines()[0].split("\t")
+
+
+def test_listing_as_json_gives_each_definition_its_helper_files(
+    helped: Dataset,
+) -> None:
+    rows = {row["name"]: row for row in _listed(str(helped.manifest_path))}
+
+    assert _definition_helpers_of(rows[SHARED_SLUG]) == {
+        SHARED_HELPER_NAME: _digest_of(SHARED_HELPER_SOURCE)
+    }
+    assert _definition_helpers_of(rows[SLUG]) == {}
+    assert rows["speed-angvel"]["definition"] is None
+    assert not imported_definitions()
+
+
+def test_listing_as_json_gives_null_helpers_for_an_unreadable_definition(
+    helped: Dataset,
+) -> None:
+    directory = helped.get_root("feature_definitions") / SHARED_DISTANCE_NAME
+    (sidecar,) = directory.glob("*.json")
+    _ = sidecar.write_text("not json", encoding="utf-8")
+
+    rows = {row["name"]: row for row in _listed(str(helped.manifest_path))}
+
+    assert rows[SHARED_SLUG]["definition"] == {
+        "name": SHARED_DISTANCE_NAME,
+        "digest": None,
+        "defined_on": None,
+        "helpers": None,
+    }
+    assert "helpers" not in _table(str(helped.manifest_path))[SHARED_SLUG]
+
+
+def test_describing_a_pinned_older_version_shows_its_helper_files(
+    helped: Dataset,
+) -> None:
+    manifest = str(helped.manifest_path)
+    directory = helped.get_root("feature_definitions") / SHARED_DISTANCE_NAME
+    (stored,) = directory.glob("*.json")
+    older = stored.stem.split("_")[1]
+    _ = define_feature(
+        helped,
+        SHARED_DISTANCE_NAME,
+        SHARED_DISTANCE_SOURCE,
+        {SHARED_HELPER_NAME: SHARED_HELPER_SECOND_SOURCE},
+    )
+    arguments = ["features", "describe", f"{SHARED_SLUG}@{older[:12]}"]
+
+    text = invoke_ok([*arguments, "--manifest", manifest]).stdout
+    payload = invoke_json([*arguments, "--manifest", manifest, "--json"])
+
+    assert f"helpers: {_labelled(SHARED_HELPER_SOURCE)}" in text.splitlines()
+    assert _definition_helpers_of(payload) == {
+        SHARED_HELPER_NAME: _digest_of(SHARED_HELPER_SOURCE)
+    }
+    _ = _detail_without_helpers(payload)
+    assert not imported_definitions()
+
+
+def test_describing_a_definition_without_helpers_names_none(manifest: str) -> None:
+    arguments = ["features", "describe", SLUG, "--manifest", manifest]
+
+    text = invoke_ok(arguments).stdout
+    payload = invoke_json([*arguments, "--json"])
+
+    assert not any(line.startswith("helpers:") for line in text.splitlines())
+    assert _definition_helpers_of(payload) == {}
+
+
+def test_describing_a_built_in_keeps_a_null_definition(manifest: str) -> None:
+    payload = invoke_json(
+        ["features", "describe", "speed-angvel", "--manifest", manifest, "--json"]
+    )
+
+    assert payload["definition"] is None
 
 
 # --- pipeline validate -----------------------------------------------------------------
@@ -456,7 +636,7 @@ def test_sizing_a_definition_step_reads_the_version_its_request_pinned(
 
 def _disabled_list(manifest: str, recipe: Path) -> None:
     result = invoke_ok(["features", "list", "--manifest", manifest, "--json"])
-    names = [row.name for row in INDEX_ROWS.validate_json(result.stdout)]
+    names = [row.name for row in _index_rows(result.stdout)]
     assert not any(name.startswith("def:") for name in names)
 
 

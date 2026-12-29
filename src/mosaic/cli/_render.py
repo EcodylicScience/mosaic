@@ -34,6 +34,13 @@ def render_table(rows: Sequence[Mapping[str, object]], columns: list[str]) -> No
         typer.echo("\t".join(str(row.get(col, "")) for col in columns))
 
 
+def helpers_text(helpers: Mapping[str, str]) -> str:
+    """``<helper>@<digest prefix>`` for each helper file, joined by commas."""
+    return ", ".join(
+        f"{name}@{sha256[:DIGEST_PREFIX_LENGTH]}" for name, sha256 in helpers.items()
+    )
+
+
 def render_json_block(payload: object) -> None:
     """Pretty-print a JSON block to stdout (used for schema/describe in human mode)."""
     typer.echo(json.dumps(payload, indent=2, default=str))
@@ -98,8 +105,13 @@ def _conditional_phrase(entry: ConditionalProvide) -> str:
     return f"{entry.column} when {' and '.join(conditions)}"
 
 
-def render_step_type_detail(detail: StepTypeDetail) -> None:
+def render_step_type_detail(
+    detail: StepTypeDetail, *, helpers: Mapping[str, str] | None = None
+) -> None:
     """Print a step type's facts, a table of its params, and any schema.
+
+    *helpers* are the SHA-256 of each helper file of a definition, printed as a
+    fact when there is any.
 
     A default reads ``required`` for a field a recipe must set and
     ``constructed`` for one whose default the model builds. The table has a
@@ -118,6 +130,8 @@ def render_step_type_detail(detail: StepTypeDetail) -> None:
         facts["conditional_provides"] = "; ".join(
             _conditional_phrase(entry) for entry in detail.conditional_provides
         )
+    if helpers:
+        facts["helpers"] = helpers_text(helpers)
     render_kv(facts)
     typer.echo("")
     if not detail.params:

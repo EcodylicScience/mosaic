@@ -8,7 +8,11 @@ import typer
 
 from mosaic.cli._context import definitions_of
 from mosaic.cli._io import emit_json, log
-from mosaic.cli._render import DIGEST_PREFIX_LENGTH, render_table
+from mosaic.cli._render import DIGEST_PREFIX_LENGTH, helpers_text, render_table
+from mosaic.cli.features.helpers import (
+    definition_helper_digests,
+    json_with_helpers,
+)
 from mosaic.cli.tags import DefinitionsManifestOption
 from mosaic.core.spaces import TRACK_SPACES, is_track_space
 
@@ -62,8 +66,10 @@ def list_command(
     With --manifest the dataset's feature definitions are listed beside the
     built-in features as def:<name>, each with its version, the first 12
     characters of its digest and the date it was defined. Listing imports no
-    definition. Under --json a definition's row carries its name, full digest
-    and date in `definition`, which is null for a built-in feature.
+    definition. A helpers column names each helper file of a listed definition
+    that has any, as <helper>@<12 characters of its SHA-256>. Under --json a
+    definition's row carries its name, full digest, date and helpers, a map from
+    name to SHA-256, in `definition`, which is null for a built-in feature.
     """
     from mosaic.core.pipeline.graph import (
         catalog_index,
@@ -82,10 +88,17 @@ def list_command(
         )
         missing = unmatched_words(features, query)
         entries = [match.entry for match in search_catalog(features, query)]
+        helpers = {
+            entry.name: definition_helper_digests(entry.definition)
+            for entry in entries
+            if entry.definition is not None
+        }
     if missing:
         log(f"No feature has the words: {', '.join(missing)}.")
     if as_json:
-        emit_json([entry.model_dump(mode="json") for entry in entries])
+        emit_json(
+            [json_with_helpers(entry, helpers.get(entry.name)) for entry in entries]
+        )
         return
     columns = [
         "name",
@@ -98,6 +111,8 @@ def list_command(
     ]
     if any(entry.definition is not None for entry in entries):
         columns.extend(["digest", "defined"])
+    if any(helpers.values()):
+        columns.append("helpers")
     render_table(
         [
             {
@@ -106,6 +121,7 @@ def list_command(
                 "available": "no" if entry.unavailable else "yes",
                 "restricted": "yes" if entry.license_note else "no",
                 **_definition_cells(entry.definition),
+                "helpers": helpers_text(helpers.get(entry.name) or {}),
             }
             for entry in entries
         ],

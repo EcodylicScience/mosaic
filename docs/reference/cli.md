@@ -966,6 +966,7 @@ $ mosaic features [OPTIONS] COMMAND [ARGS]...
 * `list`: List the registered features with their...
 * `describe`: Describe one feature: its params and the...
 * `define`: Define a feature in the dataset from a...
+* `helpers`: List the helper files of the dataset's...
 * `help`: Show how to choose a parameter's value,...
 
 ### `mosaic features list`
@@ -989,8 +990,10 @@ or every space accepts.
 With --manifest the dataset's feature definitions are listed beside the
 built-in features as def:<name>, each with its version, the first 12
 characters of its digest and the date it was defined. Listing imports no
-definition. Under --json a definition's row carries its name, full digest
-and date in `definition`, which is null for a built-in feature.
+definition. A helpers column names each helper file of a listed definition
+that has any, as <helper>@<12 characters of its SHA-256>. Under --json a
+definition's row carries its name, full digest, date and helpers, a map from
+name to SHA-256, in `definition`, which is null for a built-in feature.
 
 **Usage**:
 
@@ -1016,8 +1019,11 @@ use its license forbids. Each params field is a row, nested ones as dotted
 paths; ``--detail schema`` adds the params JSON Schema.
 
 With --manifest the slug may be def:<name>, the current version of a feature
-definition of the dataset, described from its stored sidecar without
-importing its source.
+definition of the dataset, or def:<name>@<digest>, one stored version, named by
+12 or more characters of its digest. It is described from its stored sidecar
+without importing its source. A definition's helper files are named as
+<helper>@<12 characters of its SHA-256>, and under --json `definition` maps
+each name to the full SHA-256 in `helpers`.
 
 **Usage**:
 
@@ -1062,6 +1068,34 @@ $ mosaic features define [OPTIONS] {name} {file}
 * `-m, --manifest <path>`: Path to the dataset manifest (dataset.yaml).  [required]
 * `--helper <file>`: A .py file that the source imports by a relative import, under its file name without .py. Each version keeps a copy. Repeat the option for each file.
 * `--json`: Emit the record as JSON.
+* `--help`: Show this message and exit.
+
+### `mosaic features helpers`
+
+List the helper files of the dataset's feature definitions.
+
+Prints one row per helper file and stored version: the helper's name, the first
+12 characters of the file's SHA-256, the definition, the first 12 characters of
+the version's digest, the date it was defined and whether it is the current
+version. The features with one copy of a file come together. A line on standard
+error names each helper whose current versions have different contents, and the
+definitions of each content. A version whose sidecar cannot be read is left out
+and named on standard error. Nothing is imported.
+
+Under --json the list has one object per helper name and file digest, with
+`helper`, `sha256` and `versions`, each version with its `definition`, full
+`digest`, `defined_on` and `current`.
+
+**Usage**:
+
+```console
+$ mosaic features helpers [OPTIONS]
+```
+
+**Options**:
+
+* `-m, --manifest <path>`: Path to the dataset manifest (dataset.yaml).  [required]
+* `--json`: Emit the list as a JSON array.
 * `--help`: Show this message and exit.
 
 ### `mosaic features help`

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from collections.abc import Callable, Mapping
 from datetime import date, datetime, tzinfo
 from pathlib import Path
@@ -11,6 +12,7 @@ from typing import Final, get_args
 
 import pytest
 
+from mosaic.core.dataset import Dataset
 from mosaic.core.pipeline import _utils
 from mosaic.core.pipeline.definitions import store
 from mosaic.core.pipeline.definitions.declare import declare_source
@@ -45,6 +47,7 @@ from mosaic.core.pipeline.definitions.store import (
     VersionStem,
     check_definition_name,
     definition_digest,
+    definition_helpers,
     definition_module_name,
     is_helper_name,
     is_under_definitions_root,
@@ -64,6 +67,7 @@ from tests.helpers import (
     MULTI_LABEL_SOURCE,
     TABLED_NAME,
     TABLED_SOURCE,
+    make_dataset,
 )
 
 
@@ -884,3 +888,133 @@ def test_a_version_stored_again_keeps_its_stored_sidecar(
 
     assert again.reused
     assert path.read_bytes() == written
+
+
+def _store_of(
+    dataset: Dataset, name: str, source: bytes, helpers: Mapping[str, bytes]
+) -> DefinitionRecord:
+    """Store *source* and *helpers* as a version of *name* in *dataset*."""
+    sidecar = _helped_sidecar(source, helpers).model_copy(update={"name": name})
+    return write_definition(
+        dataset.get_root(DEFINITIONS_ROOT), name, source, sidecar, helpers
+    )
+
+
+def _sidecar_path(dataset: Dataset, name: str, record: DefinitionRecord) -> Path:
+    stem = VersionStem(record.defined_on, record.digest).stem
+    return dataset.get_root(DEFINITIONS_ROOT) / name / f"{stem}.json"
+
+
+def test_definition_helpers_are_sorted_by_helper_file_definition_date_and_digest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dataset = make_dataset(tmp_path / "dataset")
+    stored = [
+        ("beta", b"beta = 1\n", FIRST_DAY, {"b": b"x = 1\n"}),
+        ("alpha", b"alpha = 1\n", LATER_DAY, {"b": b"x = 1\n", "a": b"y = 1\n"}),
+        ("alpha", b"alpha = 2\n", FIRST_DAY, {"b": b"x = 1\n"}),
+        ("alpha", b"alpha = 3\n", FIRST_DAY, {"b": b"x = 1\n"}),
+        ("gamma", b"gamma = 1\n", FIRST_DAY, {"b": b"x = 2\n"}),
+    ]
+    records: list[DefinitionRecord] = []
+    for name, source, day, helpers in stored:
+        _set_clock(monkeypatch, day)
+        records.append(_store_of(dataset, name, source, helpers))
+
+    rows = definition_helpers(dataset)
+
+    beta, later, second, third, gamma = records
+    one, two = (hashlib.sha256(text).hexdigest() for text in (b"x = 1\n", b"x = 2\n"))
+    same_day = sorted([second, third], key=lambda record: record.digest)
+    copies = sorted(
+        [
+            (
+                one,
+                [("alpha", each) for each in same_day]
+                + [("alpha", later), ("beta", beta)],
+            ),
+            (two, [("gamma", gamma)]),
+        ]
+    )
+    expected = [
+        ("a", hashlib.sha256(b"y = 1\n").hexdigest(), "alpha", later),
+        *(
+            ("b", sha256, name, record)
+            for sha256, versions in copies
+            for name, record in versions
+        ),
+    ]
+    assert [
+        (row.helper, row.sha256, row.definition, row.digest, row.defined_on)
+        for row in rows
+    ] == [
+        (helper, sha256, name, record.digest, record.defined_on)
+        for helper, sha256, name, record in expected
+    ]
+    current = {(row.definition, row.digest) for row in rows if row.current}
+    assert current == {
+        ("alpha", third.digest),
+        ("beta", beta.digest),
+        ("gamma", gamma.digest),
+    }
+
+
+@pytest.mark.parametrize(
+    "current",
+    [
+        pytest.param(None, id="absent"),
+        pytest.param(b"not a stem\n", id="no-stem"),
+        pytest.param(b"\xff\xfe", id="not-utf8"),
+    ],
+)
+def test_a_version_of_a_name_without_a_current_is_listed_as_not_current(
+    tmp_path: Path, current: bytes | None
+) -> None:
+    dataset = make_dataset(tmp_path / "dataset")
+    record = _store_of(dataset, HELPED_NAME, HELPED_SOURCE, {"a": b"x = 1\n"})
+    path = dataset.get_root(DEFINITIONS_ROOT) / HELPED_NAME / "current"
+    if current is None:
+        path.unlink()
+    else:
+        _ = path.write_bytes(current)
+
+    (row,) = definition_helpers(dataset)
+
+    assert (row.definition, row.digest, row.current) == (
+        HELPED_NAME,
+        record.digest,
+        False,
+    )
+
+
+def test_a_dataset_without_the_root_has_no_definition_helpers(tmp_path: Path) -> None:
+    dataset = make_dataset(tmp_path / "dataset", roots=["tracks"])
+
+    assert not dataset.has_root(DEFINITIONS_ROOT)
+    assert definition_helpers(dataset) == []
+
+
+@pytest.mark.parametrize(
+    "damaged",
+    [
+        pytest.param(b"not json", id="not-json"),
+        pytest.param(None, id="prerequisite-name"),
+    ],
+)
+def test_definition_helpers_warns_of_an_unreadable_sidecar_and_lists_the_others(
+    tmp_path: Path, damaged: bytes | None
+) -> None:
+    dataset = make_dataset(tmp_path / "dataset")
+    broken = _store_of(dataset, "broken", b"broken = 1\n", {"a": b"x = 1\n"})
+    _ = _store_of(dataset, "whole", b"whole = 1\n", {"a": b"x = 1\n"})
+    path = _sidecar_path(dataset, "broken", broken)
+    if damaged is None:
+        sidecar = json.loads(path.read_bytes())
+        sidecar["prerequisites"] = [{"module": "a.b", "extra": "e", "purpose": "p"}]
+        damaged = json.dumps(sidecar).encode("utf-8")
+    _ = path.write_bytes(damaged)
+
+    with pytest.warns(RuntimeWarning, match=re.escape(str(path))):
+        rows = definition_helpers(dataset)
+
+    assert [row.definition for row in rows] == ["whole"]

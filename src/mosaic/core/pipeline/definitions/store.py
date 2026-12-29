@@ -21,6 +21,7 @@ import hashlib
 import json
 import keyword
 import re
+import warnings
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
@@ -32,6 +33,7 @@ from mosaic.core.pipeline.error_kind import ClassifiedError, ErrorKind
 from mosaic.core.strict_model import StrictModel
 
 if TYPE_CHECKING:
+    from mosaic.core.dataset import Dataset
     from mosaic.core.json_value import JsonValue
     from mosaic.core.pipeline.definitions.sidecar import DefinitionSidecar
 
@@ -60,9 +62,11 @@ __all__ = [
     "DefinitionRecord",
     "DefinitionToolkitModelMissing",
     "FeatureDefinitionsNotAllowed",
+    "HelperRow",
     "VersionStem",
     "check_definition_name",
     "definition_digest",
+    "definition_helpers",
     "definition_module_name",
     "is_definition_slug",
     "is_helper_name",
@@ -253,6 +257,7 @@ class DefinitionCorrupt(_Coded, ClassifiedError):
         self, name: str, digest: str | None, path: Path, *, reason: str = "is corrupt"
     ) -> None:
         super().__init__(f"{path} of the definition {name!r} {reason}")
+        self.reason: str = reason
         self.name: str = name
         self.digest: str | None = digest
         self.path: Path = path
@@ -714,6 +719,122 @@ def list_definition_names(root: Path) -> list[str]:
         if current is not None and current in list_versions(directory):
             names.append(directory.name)
     return sorted(names)
+
+
+@dataclass(frozen=True)
+class HelperRow:
+    """One helper file of one stored version.
+
+    Attributes:
+        helper: The file's module name.
+        sha256: The SHA-256 of the file's bytes, as the version's sidecar records it.
+        definition: The definition's name.
+        digest: The full SHA-256 that names the version.
+        defined_on: The UTC date of the version's first definition.
+        current: Whether ``current`` of the definition names the version.
+    """
+
+    helper: str
+    sha256: str
+    definition: str
+    digest: str
+    defined_on: date
+    current: bool
+
+
+@dataclass(frozen=True)
+class UnreadableSidecar:
+    """A stored version whose sidecar cannot be read.
+
+    Attributes:
+        path: The version's ``.json``.
+        reason: Why it cannot be read.
+    """
+
+    path: Path
+    reason: str
+
+
+def helper_listing(ds: Dataset) -> tuple[list[HelperRow], list[UnreadableSidecar]]:
+    """Return the helper files of every stored version of *ds*, and what is left out.
+
+    Each complete version of each name is read from its sidecar, whether or not
+    ``current`` names it, and no source is imported. A ``current`` that cannot be read
+    names no version. A dataset without the ``feature_definitions`` root has none.
+
+    Returns:
+        The rows, sorted by helper name, file digest, definition, date and version
+        digest, and each version whose sidecar cannot be read, by name and stem.
+    """
+    from mosaic.core.pipeline.dataset_indexes import root_subdirectories
+    from mosaic.core.pipeline.definitions.sidecar import read_sidecar
+
+    rows: list[HelperRow] = []
+    unreadable: list[UnreadableSidecar] = []
+    for name in root_subdirectories(ds, DEFINITIONS_ROOT):
+        directory = ds.get_root(DEFINITIONS_ROOT) / name
+        try:
+            check_definition_name(name)
+        except DefinitionNameInvalid:
+            continue
+        try:
+            current = read_current(directory)
+        except (DefinitionCorrupt, OSError, UnicodeDecodeError):
+            current = None
+        for stem in list_versions(directory):
+            path = directory / f"{stem.stem}.json"
+            try:
+                sidecar = read_sidecar(path)
+            except DefinitionCorrupt as error:
+                unreadable.append(UnreadableSidecar(path, error.reason))
+                continue
+            except DefinitionInvalid as error:
+                reasons = "; ".join(finding.message for finding in error.findings)
+                unreadable.append(UnreadableSidecar(path, reasons))
+                continue
+            rows.extend(
+                HelperRow(
+                    helper=helper.name,
+                    sha256=helper.sha256,
+                    definition=name,
+                    digest=stem.digest,
+                    defined_on=stem.date,
+                    current=stem == current,
+                )
+                for helper in sidecar.helpers
+            )
+    rows.sort(
+        key=lambda row: (
+            row.helper,
+            row.sha256,
+            row.definition,
+            row.defined_on,
+            row.digest,
+        )
+    )
+    return rows, unreadable
+
+
+def definition_helpers(ds: Dataset) -> list[HelperRow]:
+    """Return one row per helper file and stored version of the definitions of *ds*.
+
+    The rows are sorted by helper name, file digest, definition, date and version
+    digest, so the features with one copy of a file come together. A version that
+    ``current`` does not name is listed too. Sidecars are read and nothing is
+    imported.
+
+    Warns:
+        RuntimeWarning: A version's sidecar cannot be read, and the version is left
+            out. One warning for each.
+    """
+    rows, unreadable = helper_listing(ds)
+    for each in unreadable:
+        warnings.warn(
+            f"{each.path}: {each.reason}; the version is not listed",
+            RuntimeWarning,
+            stacklevel=2,
+        )
+    return rows
 
 
 def resolve_digest(directory: Path, digest_or_prefix: str) -> str:
