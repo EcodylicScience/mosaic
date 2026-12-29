@@ -457,6 +457,14 @@ nothing else was written. One writer, append-only, so it is NFS-safe. These file
 ephemeral: bounded by the work, at most one `alive` line a minute, and safe to age
 out.
 
+A run log gives the current id of its run. When `mosaic reconcile --apply`
+[renames a run](keep-organized.md#after-an-upgrade-that-moves-an-identifier), it appends a
+line with the new id to each log that names the run and whose attempt has ended. A
+feature log also lists the tracks variants that its run read, and that list changes when
+the run follows a move of them. An added line does not count as activity, and older
+releases read it too. The counts and lists that record what happened during the attempt
+keep the old id, as does the log of an attempt that has not ended.
+
 When an external tool fails, the error message quotes the start and the end of each
 of its output streams and says how many characters it left out. The attempt's
 `failed` event then has a `tool_log` field naming the file

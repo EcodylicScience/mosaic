@@ -883,6 +883,11 @@ are in `graph/AGENTS.md`.
   `.mosaic/rows/direct/` are never listed. The
   command's `--expect-tasks` counts the highest task over every file of the batch that
   parses (`tests/core/pipeline/test_reconcile.py`).
+- After that check and before its first change, an apply refreshes the directories of
+  the rename history and reads it, and one that does not read refuses the pass
+  (`RenameHistoryUnreadable`, `rename_history.py`). A dry run lists the same problem in
+  `errors`. A higher `format` refuses, and a reader ignores a field that it does not
+  know and a write keeps it (`tests/core/pipeline/test_rename_history.py`).
 - Retention (`RETENTION_DAYS`, 14) keeps the latest two records of an index and deletes
   an older expired record only when every rows file it names is deleted or gone. A rows
   file it keeps, such as a killed attempt's, keeps the records that name it, so a rows
@@ -913,9 +918,31 @@ are in `graph/AGENTS.md`.
 - A relocation writes its `MoveRecord` (`reconcile_moves.py`, under
   `.mosaic/reconcile/moves/`) before it moves, and `_finish_move` repeats from the
   record: drop the rows that a deleted run left under the new id, move unless moved,
-  restamp the marker and sidecar, remap the rows. A record stores the paths inside the
-  dataset relative to its root. A dataset opened at another place therefore finishes the
-  move.
+  restamp the marker and sidecar, remap the rows. `follow_rename`
+  (`reconcile_renames.py`) then adds the rename to
+  `.mosaic/reconcile/renames.json`, moves the failure records of a feature run
+  (`move_failure_records`, `graph/claims.py`) and appends the new id to each ended run
+  log that names the run (`run_log_renames.py`). The history comes first, because the
+  run logs are read against it. The record is deleted last. A record stores the paths
+  inside the dataset relative to its root. A dataset opened at another place therefore
+  finishes the move.
+- A pass that stops leaves the record, and the next apply repeats every step, each safe
+  to repeat. The history entry is added again. A rename can then be listed twice, which
+  changes no id that `current` gives
+  (`tests/core/pipeline/test_reconcile_renames.py`).
+- A pass reads the run logs once, at its first rename (`RunLogs` on `ReconcileState`),
+  and updates the ids that it holds as it appends.
+- A run log has one writer, and the one exception is the line that reconcile appends to
+  the log of an attempt whose writer has ended (`append_to_ended_log`, `runlog.py`),
+  under the exclusive dataset lock. (`record_exited_attempt` is not one: it becomes the
+  writer of a log whose process has exited.) The line has no `t` and does not count as
+  activity. A log whose last process is not `ended` or `dead` is left as it is
+  (`tests/core/pipeline/test_run_log_renames.py`).
+- `renames.json` has no generation record. When a second host applies while its mount
+  still shows the old file after the refresh, its rewrite drops the entries that the
+  first host added. Their old ids then no longer resolve, and a feature log that is
+  renamed on the second host can keep an old tracks version in its `tracks_variant`
+  list.
 - The `tracks`, `labels` and `features` reconcilers call `resume_recorded_moves` first.
   The `tracking` pass reads its records itself, by the rules below.
   `resume_recorded_moves` finishes a record whose new root exists and old one does not,
@@ -932,7 +959,8 @@ are in `graph/AGENTS.md`.
 - A move that raises is listed in the report's `errors`, and the pass goes on. The move
   is withdrawn from the state and its artifact blocked (`retract_move`). No run above
   follows it until a pass has finished it
-  (`tests/core/pipeline/test_reconcile_camera_moves.py`).
+  (`tests/core/pipeline/test_reconcile_camera_moves.py`). A step of `follow_rename`
+  that raises is such an error, an unreadable run log or `params.json` included.
 - The `tracks` pass recomputes the variant of an op of `CHAINED_OPS`
   (`tracks_identity.py`) with its source as `upstream`: the recorded
   `source_tracks_run_id`, `""` included, or for a record that names none the variant

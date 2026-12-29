@@ -218,6 +218,30 @@ mosaic reconcile -m dataset.yaml --apply
 It **re-addresses** an artifact rather than recomputing it, so this is a rename pass
 and not a re-run. Nothing is decoded again and no derivative is re-encoded.
 
+The old id of a feature run, a tracks variant or a labels variant stays resolvable. The
+apply adds each rename to [the history of renamed ids](../../dataset.md#renamed-ids), moves
+the failure records of a renamed feature run (a quarantined entry stays quarantined)
+and gives the new id to the run logs of the attempts that ended. Ask the history for the
+present id of one that you stored:
+
+```python
+from datetime import datetime, timezone
+
+from mosaic.core.pipeline.rename_history import read_rename_history
+
+history = read_rename_history(ds.base_dir)
+stored_at = datetime(2026, 11, 3, tzinfo=timezone.utc)
+current = history.current(
+    "features", "speed-angvel__from__tracks", "<old id>", since=stored_at
+)
+```
+
+`kind` is `features`, `tracks` or `labels`, and the storage name is the feature's
+directory under `features/`, the label kind, or `""` for tracks. The result is the id
+itself when it was not renamed. Pass `since`, the time at which you stored the id,
+because a run can be written again under an id that was renamed before. `ds` is the
+loaded dataset. A rename made before this history existed is not in it.
+
 Reconcile removes no run directory and no output file. A run it reports and leaves,
 because its inputs cannot be confirmed unchanged, stays on disk beside the run that
 replaces it. Every later pass reports it again until you remove it or recompute it
@@ -367,7 +391,7 @@ While a linked dataset cannot be read, the runs that may have read it wait, and 
 error names them. Bring the link back and reconcile again.
 
 **What to update by hand.** Reconcile does not rewrite these references. Each keeps the
-old id, which is unknown after the move:
+old id, which [the history of renamed ids](../../dataset.md#renamed-ids) resolves:
 
 - `tracks_run_id` of a request, a script or a command, and a step that `bind` or `pins`
   ties to a feature run that moved;
@@ -409,9 +433,9 @@ ds.drop_entries(
 
 Reconcile names the scorings of the dataset it runs on and of those it links. In a
 dataset that links this one, save the new scoring revisions, update the ids and compute
-the feature runs again yourself. The `--json` report of the reconciled dataset lists
-each old and new id. Keep the report of the apply, since a later pass does not list the
-moves again.
+the feature runs again yourself. The renames are in the history of the reconciled
+dataset, not in that of the one that links it: read them with
+`read_rename_history` on the reconciled dataset's folder.
 
 ## Describing the dataset
 

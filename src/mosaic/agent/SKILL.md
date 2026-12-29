@@ -212,7 +212,10 @@ than that without asking the user.
   `.mosaic/rows/` and `.mosaic/index-generations/`, which hold the index rows of
   attempts not yet committed and the record of each commit, and
   `.mosaic/selections/`, the user's saved entry sets (see Bringing data in). Never
-  delete a selection: it is the user's record of which entries an analysis used.
+  delete a selection: it is the user's record of which entries an analysis used. Keep
+  `.mosaic/reconcile/`: `renames.json` is the only record of the present id of a run that
+  `mosaic reconcile` renamed, and `moves/` holds its unfinished moves. Read a present id
+  with `read_rename_history` (`mosaic.core.pipeline.rename_history`).
 - Change `dataset.yaml` with `mosaic sources`, `mosaic tags`, `mosaic notes` and
   `mosaic links`, or the matching `Dataset` methods. A top-level key added by hand
   survives. A newer `manifest_version` raises `ManifestVersionError`. Upgrade mosaic

@@ -155,6 +155,7 @@ The version is not lowered once no source declares either.
     ├── claims/             failures counted per entry, across resubmissions
     ├── rows/               index rows of jobs in attempt mode, until committed, and each batch's expected entries
     ├── index-generations/  the record of each commit to an index
+    ├── reconcile/          renamed ids (renames.json), and moves not yet finished
     └── selections/         saved entry sets that do not grow, one file each
 ```
 
@@ -207,9 +208,57 @@ Deleting a derived or temporary folder costs time, never data. Keep `.mosaic/cla
 It counts how often each entry has failed in a pipeline, across resubmissions, and
 nothing else records that. Deleting it makes entries known to fail look new, and they
 are retried. Keep `.mosaic/rows/` and `.mosaic/index-generations/` too, as
-[writers on several machines](#writers-on-several-machines) explains.
+[writers on several machines](#writers-on-several-machines) explains. Keep
+`.mosaic/reconcile/` as well: it holds the [ids that reconcile renamed](#renamed-ids) and
+the moves that it has not finished.
 [Failed entries](concepts/pipelines.md#failed-entries-waiting-and-quarantined) covers
 how to retry one entry instead.
+
+### Renamed ids
+
+`mosaic reconcile --apply` gives a stored run a new id when mosaic computes another id
+from unchanged inputs. It adds each rename that it finishes to
+`.mosaic/reconcile/renames.json`:
+
+```json
+{
+  "format": 1,
+  "renames": [
+    {
+      "kind": "features",
+      "storage": "speed-angvel__from__tracks",
+      "old_run_id": "0.5-b0267fec27",
+      "new_run_id": "0.5-f51f1a204f",
+      "renamed_at": "2026-12-29T13:05:11.120000+00:00",
+      "mosaic_version": "0.35.0"
+    }
+  ]
+}
+```
+
+| Field                      | Meaning                                                      |
+| -------------------------- | ------------------------------------------------------------ |
+| `format`                   | The format of the file, an integer. This is format 1         |
+| `kind`                     | `features`, `tracks` or `labels`                             |
+| `storage`                  | The feature storage name, the label kind, or `""` for tracks |
+| `old_run_id`, `new_run_id` | The id before and after the rename                           |
+| `renamed_at`               | When the rename was finished, UTC, ISO 8601                  |
+| `mosaic_version`           | The mosaic version that made it                              |
+
+Entries are in the order the renames finished, and the file only grows. A rename can be
+listed twice when a pass was cut off, which changes no answer. A newer field needs no new
+`format`: readers ignore a field that they do not know, and a write keeps it. A change
+that an older reader would misread raises `format`. A higher `format`, or a file that
+cannot be read, makes `mosaic reconcile --apply` refuse before it changes anything, and a
+dry run lists the problem. A pass that renames nothing does not create the file.
+
+The history starts with the first apply of a release that writes it. A rename made
+before that, or by an older release, is not in it. Each dataset records its own renames,
+so those of a [linked dataset](#link-a-dataset) are in that dataset. To get the present
+id of one that you stored, see
+[after an upgrade that moves an identifier](guides/pipelines/keep-organized.md#after-an-upgrade-that-moves-an-identifier).
+Keep the file with the dataset and do not edit it: nothing else records which new id a run
+took.
 
 Each file mosaic writes under a lock keeps a zero-byte `<name>.lock` beside it:
 `index.csv.lock`, which also guards the `params.json` of a run or a variant that the
@@ -506,16 +555,16 @@ dataset is left as the commit reached it. `mosaic runs commit` exits 65 with
 `rows_uncommitted` is different: the attempt shows it as `commit: failed` on its
 terminal event and a message on standard error, and its exit code does not report it.
 
-| Reason                     | Cause                                                                                                                                                                                                       | What to do                                                                                                                    |
-| -------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| `rows_not_visible`         | Rows files or run-logs of the attempts did not show in time.                                                                                                                                                | Run the same command again. The passes that finished stand.                                                                   |
-| `tasks_missing`            | A task had no attempt that ended on its own. It names the task indexes.                                                                                                                                     | Run those tasks under the same batch, then the same command.                                                                  |
-| `batch_committed`          | The batch's commit already finished and some rows file asked for was not applied. It names the attempts.                                                                                                    | Run their work again under a new batch. `mosaic runs commit --batch NAME --leave-out FILE` then records the file as left out. |
-| `rows_uncommitted`         | An attempt's own commit at its end failed.                                                                                                                                                                  | `mosaic runs commit --batch NAME --attempt NAME`.                                                                             |
-| `expected_entries_missing` | A commit of an array, of several attempts, or of a batch named other than its one attempt found no record of the entries it expects.                                                                        | `mosaic runs expect`, then the same commit again.                                                                             |
-| `expected_entries_differ`  | `mosaic runs expect` found a record of other entries for the batch.                                                                                                                                         | Keep the record: it is never rewritten. Use a new batch for other entries.                                                    |
-| `execution_running`        | A job found another process running its execution id.                                                                                                                                                       | Wait for that process to end, or give the job an id of its own.                                                               |
-| `parent_uncommitted`       | A job that follows a batch found its commit unfinished, failed, given up by the queue, or its result not visible. `detail.state` says which: `pending`, `failed`, `given_up`, `regressed` or `not_visible`. | Fix or finish the commit, then submit the job again. For `regressed`, `mosaic runs commit --repair INDEX`.                    |
+| Reason                     | Cause                                                                                                                                                                                                                                                                                                                       | What to do                                                                                                                                                                                                                                     |
+| -------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `rows_not_visible`         | Rows files or run-logs of the attempts did not show in time.                                                                                                                                                                                                                                                                | Run the same command again. The passes that finished stand.                                                                                                                                                                                    |
+| `tasks_missing`            | A task had no attempt that ended on its own. It names the task indexes.                                                                                                                                                                                                                                                     | Run those tasks under the same batch, then the same command.                                                                                                                                                                                   |
+| `batch_committed`          | The batch's commit already finished and some rows file asked for was not applied. It names the attempts.                                                                                                                                                                                                                    | Run their work again under a new batch. `mosaic runs commit --batch NAME --leave-out FILE` then records the file as left out.                                                                                                                  |
+| `rows_uncommitted`         | An attempt's own commit at its end failed.                                                                                                                                                                                                                                                                                  | `mosaic runs commit --batch NAME --attempt NAME`.                                                                                                                                                                                              |
+| `expected_entries_missing` | A commit of an array, of several attempts, or of a batch named other than its one attempt found no record of the entries it expects.                                                                                                                                                                                        | `mosaic runs expect`, then the same commit again.                                                                                                                                                                                              |
+| `expected_entries_differ`  | `mosaic runs expect` found a record of other entries for the batch.                                                                                                                                                                                                                                                         | Keep the record: it is never rewritten. Use a new batch for other entries.                                                                                                                                                                     |
+| `execution_running`        | A job found another process running its execution id.                                                                                                                                                                                                                                                                       | Wait for that process to end, or give the job an id of its own.                                                                                                                                                                                |
+| `parent_uncommitted`       | A job that follows a batch found its commit unfinished, failed, given up by the queue, or its result not visible. `detail.state` says which: `pending`, `failed`, `given_up`, `regressed` or `not_visible`. It is `rename_history_unreadable` when [the history of renamed ids](#renamed-ids) is needed and cannot be read. | Fix or finish the commit, then submit the job again. For `regressed`, `mosaic runs commit --repair INDEX`. For `rename_history_unreadable`, make the file at `detail.path` readable by this version of mosaic, without editing or deleting it. |
 
 `--expect-tasks` on a batch whose commit already finished reads the files this machine
 lists and does not wait for one it cannot see yet, so `mosaic reconcile --apply` reports
@@ -606,6 +655,14 @@ status, exports, visualization and `load_tracks`. A commit killed between its la
 and the generation that applies the fenced entries leaves their rows out of the index
 until the commit runs again, and a `mosaic reconcile --apply` in that window renames run
 ids that the held rows still name. Run the commit again first.
+
+A commit names each run by the id it had at the time. A job that follows it looks each id
+up in [the history of renamed ids](#renamed-ids). A parent that was renamed after its
+commit is therefore judged and reported under its present id. Where the history does not hold the
+rename, because an older release made it or this machine does not see the new file yet,
+and the index shows that the id has gone, the job reports the loss with no run id. It
+then is not tied to one run and can report too much. This does not catch every such
+rename.
 
 Keep `.mosaic/rows/` and `.mosaic/index-generations/`. The first holds the rows of work
 whose commit has not run, and the second the record of every commit, which a repair

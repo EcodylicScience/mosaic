@@ -31,7 +31,8 @@ extraction, and mosaic's side of the external Ultralytics and POLO environments.
   `reconcile_runs.py` moves `_tracking/<kind>/<run_id>/`, its completion markers, its
   `run_params.json` and the tracker's run rows when `mosaic reconcile` moves the variant
   (`tests/tracking/test_reconcile_runs.py`). A new file or column that records the run
-  id, the params digest or a path in the working root is rewritten there too.
+  id, the params digest or a path in the working root is rewritten there too. The
+  rename history holds one `tracks` entry for such a move and none for the working root.
   `register_ops` registers the pass. A caller of `Dataset.reconcile` calls it first.
 
 

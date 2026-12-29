@@ -8,6 +8,31 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
+## Unreleased: reconcile keeps a history of renamed ids
+
+No run id, recipe hash, op version, feature version, entry name, index column or golden
+line moves. A dataset gains a file, `.mosaic/reconcile/renames.json`, at its first rename,
+and reconcile adds lines to run logs.
+
+- New: `mosaic reconcile --apply` adds each finished rename of a feature run, a tracks
+  variant or a labels variant to the file, with the time and the mosaic version.
+  `mosaic.core.pipeline.rename_history` reads it, and `RenameHistory.current` gives the
+  present id of a stored one. Each dataset records its own renames. An apply refuses
+  before its first change when the file cannot be read.
+- Changed: each ended run log that names a renamed run takes a `run_id` line with the new
+  id, and a feature log whose tracks moved with it a `tracks_variant` line too. The lines
+  carry no `t` and do not count as activity. Older releases read the new id from
+  them. Counts and removal events keep the old id.
+- Fixed: the failure records of a renamed feature run move to the new id. The counts
+  started again at zero, and a quarantined entry was tried three more times.
+- Fixed: a job that follows a batch compared the ids of the parent's commit with the ids
+  of the present indexes. After a rename, a parent that lost nothing read as having lost
+  every entry, a lost entry went unnoticed, and a replaced output was not checked. The
+  job now resolves the ids through the history.
+- New: such a job is refused with `parent_uncommitted` and the `state`
+  `rename_history_unreadable` when it needs the history and cannot read it.
+- Renames made before this change, or by an older release, are not in the history.
+
 ## Unreleased: local-order-metrics takes no velocity heading without tracklets
 
 `local-order-metrics` moves from version 0.1 to 0.2. All of its run ids move, among

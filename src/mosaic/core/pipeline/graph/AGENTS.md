@@ -15,7 +15,9 @@ delete write under the lock on `selections/.guard` (`core/selections.py`).
 records (`claims.py`), the one part of a step's status that is stored instead of derived
 from artifacts. `drivers/<rid>.lease.json` is the lease of the process driving a
 request, and `drivers/<rid>.log` the output of that driver and its steps
-(`driver_lease.py`).
+(`driver_lease.py`). `reconcile/renames.json` lists the run ids that `mosaic reconcile`
+renamed (`rename_history.py`, outside this directory), and `reconcile/moves/` the moves
+that it has not finished.
 
 ## Recipe and request
 
@@ -905,7 +907,14 @@ request, and `drivers/<rid>.log` the output of that driver and its steps
   `input-size` alone skips it, because it discards the entries, and `settle` runs it. A
   commit that did not finish, or a generation not visible within the limit, refuses
   `parent_uncommitted` under `allow_partial` too, since that flag answers a shortfall
-  the parents reported. `preflight` reads the returned entries of a parent's own index
+  the parents reported. A commit names each run by the id it had then. The recorded
+  ids of a feature index, a label index, the tracks index and a tracker's run index are
+  therefore resolved through the rename history before they are looked up. Each returned
+  entry names the present id, or `""` where the module docstring of `parent_commits.py`
+  says that no id can be told. A history that is needed and does not read refuses
+  `parent_uncommitted` with the state `rename_history_unreadable`. With
+  `accounting=False` the recorded ids are returned and the history is not read.
+  `preflight` reads the returned entries of a parent's own index
   and run as that parent's failed entries in `refuse_shortfall` (an entry with no index
   belongs to every parent whose run it names, and one with no run to every parent): a
   `scope_dependent` step refuses them unless it allows partial input, and a step
@@ -953,7 +962,10 @@ request, and `drivers/<rid>.log` the output of that driver and its steps
   `claims/exclusions/<request_id>/<step_id>.<execution_id>[.<n>].json`. A record is
   derived from its files: `attempts` counts the whole ones, and `not_before` is the
   backoff of that count from the failure with the latest recorded time. A clear removes
-  the files it listed, so a failure recorded during it survives. The single files of
+  the files it listed, so a failure recorded during it survives. A rename by
+  `mosaic reconcile` moves the records of a feature run to the new id and removes the
+  folders that it emptied (`move_failure_records`), and the count goes on. Exclusions do
+  not move. The single files of
   earlier releases are read beside the new ones and a read never migrates them.
   A file that does not parse counts for nothing
   (`tests/core/pipeline/graph/test_failure_facts.py`).
