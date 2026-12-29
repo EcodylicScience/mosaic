@@ -15,7 +15,8 @@ column's unit. It reads the mean of the column's finite values, as it does with
 `standardize: true`.
 
 - Moved: the run id of an `arhmm` fit with `standardize: false` and `series: "entry"`,
-  through a `missing_fill` term. The version stays 0.5. Existing golden lines stay. The model bundle of such a fit has a new `fill_means` key.
+  through a `missing_fill` term. The version stays 0.5. Existing golden lines stay.
+  The model bundle of such a fit has a new `fill_means` key.
 - Recompute: those fits whose input has missing values, and everything computed from
   them. The first speed of every track of `speed-angvel` is one. `mosaic reconcile`
   reports such a run as `identity_shift_recompute` and does not move it.

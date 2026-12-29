@@ -557,7 +557,7 @@ class TestUnstandardizedFill:
         _fit(_offset_feature(), [gappy]).save_state(tmp_path)
         means = gappy[_OFFSET_COLUMNS].mean().to_numpy()
         other = clean.copy()
-        other[_OFFSET_COLUMNS] += np.array([4.0, -4.0, 2.0])
+        other[_OFFSET_COLUMNS] += np.array([-20.0, -20.0, 20.0])
         other.loc[100:299, "f0"] = np.nan
         other.loc[400:599, "f1"] = np.inf
         filled = other.copy()
