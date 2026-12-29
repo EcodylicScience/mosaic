@@ -305,6 +305,8 @@ _FILE_SITES: Final = _listing(
     core/pipeline/definitions/store.py | write_definition | atomic_write | source_path | a definition's pointer, record, source or helper file
     core/pipeline/definitions/store.py | write_definition | index_lock | directory / _CURRENT | a lock on a definition's current pointer
     core/pipeline/fit_scope.py | write_fit_scope | atomic_write | run_root / FIT_SCOPE_NAME | a run marker
+    core/pipeline/graph/claims.py | _move_facts | .rename | source / name | a moved failure file
+    core/pipeline/graph/claims.py | _move_single_file | .replace | source | a moved failure record
     core/pipeline/graph/driver_lease.py | LeaseKeeper._rewrite | atomic_write | path | a driver lease record
     core/pipeline/graph/driver_lease.py | _takeover_lock | index_lock | drivers_root(base_dir) / '.takeover' | a lock on the driver takeover
     core/pipeline/graph/run.py | _end_on_invalid_recipe | .open | log_path | a driver's log

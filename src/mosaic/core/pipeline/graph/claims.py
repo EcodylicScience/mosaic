@@ -19,10 +19,11 @@ exclusion is ``exclusions/<request_id>/<step_id>.<execution_id>.json``, with
 to make one run root exclusive: of two writers that pick one name, one succeeds
 and the other takes the next number. A reader finds a name absent or whole.
 
-**Nothing is removed but by a clear, and a clear removes what it listed.** It
-lists the folder, then removes those files and leaves the folder. A failure
+**Only a clear and a move take files away, and each takes what it listed.** A
+clear lists the folder, then removes those files and leaves the folder. A failure
 created after the listing is not in it, so it survives the clear and counts once
-more.
+more. A move takes the records of a run to the id the run was renamed to
+(:func:`move_failure_records`) and removes the folders that it emptied.
 
 **Reads are tolerant, take no lock and write nothing.** A file that cannot be
 parsed counts for nothing, because a record gates a *retry* rather than an
@@ -43,6 +44,7 @@ from __future__ import annotations
 
 import contextlib
 import datetime
+import errno
 import itertools
 from pathlib import Path
 from typing import TYPE_CHECKING, Final, TypeVar
@@ -78,6 +80,7 @@ __all__ = [
     "entry_record_path",
     "exclusion_directory",
     "exclusions_path",
+    "move_failure_records",
     "step_fact_directory",
     "step_record_path",
 ]
@@ -113,12 +116,17 @@ def entry_record_path(base_dir: Path | str, key: EntryFailureKey) -> Path:
     The file is named by the entry key, the stem that the run's output files use.
     """
     storage_name, run_id, group, sequence = key
+    folder = _run_entries_folder(base_dir, storage_name, run_id)
+    return folder / f"{make_entry_key(group, sequence)}{_RECORD_SUFFIX}"
+
+
+def _run_entries_folder(base_dir: Path | str, storage_name: str, run_id: str) -> Path:
+    """The folder holding the records of the entities of one run."""
     return (
         claims_root(base_dir)
         / _ENTRIES_DIR
         / path_component(storage_name)
         / to_safe_name(run_id)
-        / f"{make_entry_key(group, sequence)}.json"
     )
 
 
@@ -318,6 +326,119 @@ class FileFailureStore:
         )
 
 
+def move_failure_records(
+    base_dir: Path | str, storage: str, old_run_id: str, new_run_id: str
+) -> None:
+    """Move the failure records of one run of *storage* to another run id.
+
+    The record of the step and the record of each entry move. A fact file moves
+    by one rename, under its own name or, where that is taken, under the next
+    free number of its stem, so the failures under both ids add up. Of two single
+    files of an earlier release the one with more attempts stays, and on a tie
+    the one under *new_run_id*: adding them would count the old one twice where a
+    stop fell between the write and the removal. Folders left empty are removed.
+    Exclusions belong to requests and do not move.
+
+    A call that stopped part of the way is finished by calling again, and each
+    failure then counts once. A run without records changes nothing.
+
+    Raises:
+        OSError: A record could not be listed, read, moved or removed. The
+            records that had not moved are still under *old_run_id*.
+    """
+    if to_safe_name(old_run_id) == to_safe_name(new_run_id):
+        return
+    old_step = step_record_path(base_dir, (storage, old_run_id))
+    new_step = step_record_path(base_dir, (storage, new_run_id))
+    _move_single_file(old_step, new_step)
+    _move_facts(_facts_folder(old_step), _facts_folder(new_step))
+    old_entries = _run_entries_folder(base_dir, storage, old_run_id)
+    new_entries = _run_entries_folder(base_dir, storage, new_run_id)
+    for name in _names_in(old_entries):
+        if name.endswith(_RECORD_SUFFIX):
+            _move_single_file(old_entries / name, new_entries / name)
+        elif name.endswith(_FACTS_SUFFIX):
+            _move_facts(old_entries / name, new_entries / name)
+    _remove_if_empty(old_entries)
+
+
+def _names_in(directory: Path) -> list[str]:
+    """Every name in *directory*, sorted, and none for a folder that is absent.
+
+    Unlike :func:`_listed_names` it raises where the folder cannot be listed: a
+    move that took such a folder for an empty one would lose its records, or
+    rename over a file that it did not see.
+    """
+    try:
+        return sorted(path.name for path in directory.iterdir())
+    except FileNotFoundError:
+        return []
+
+
+def _is_present(path: Path) -> bool:
+    """Whether *path* exists, raising where that cannot be told."""
+    try:
+        _ = path.stat()
+    except FileNotFoundError:
+        return False
+    return True
+
+
+def _attempts_in(path: Path) -> int:
+    """The attempts of the single file at *path*, zero where it is not whole."""
+    content = path.read_bytes()
+    try:
+        return FailureRecord.model_validate_json(content).attempts
+    except ValidationError:
+        return 0
+
+
+def _move_single_file(source: Path, target: Path) -> None:
+    """Move the single file at *source* to *target*, keeping the greater count."""
+    if not _is_present(source):
+        return
+    if _is_present(target) and _attempts_in(source) <= _attempts_in(target):
+        source.unlink()
+        return
+    target.parent.mkdir(parents=True, exist_ok=True)
+    _ = source.replace(target)
+
+
+def _move_facts(source: Path, target: Path) -> None:
+    """Move the fact files of the folder *source* into the folder *target*."""
+    names = [name for name in _names_in(source) if name.endswith(_FACT_SUFFIX)]
+    taken = set(_names_in(target)) if names else set[str]()
+    for name in names:
+        free = _free_name(name, taken)
+        if free is None:
+            continue
+        target.mkdir(parents=True, exist_ok=True)
+        _ = (source / name).rename(target / free)
+        taken.add(free)
+    _remove_if_empty(source)
+
+
+def _free_name(name: str, taken: set[str]) -> str | None:
+    """The name a fact file called *name* takes among *taken*, or ``None``."""
+    if name not in taken:
+        return name
+    if _fact_number(name) is None:
+        return None
+    stem = name.removesuffix(_FACT_SUFFIX).rpartition(".")[0]
+    return next(found for found in _numbered_names(stem) if found not in taken)
+
+
+def _remove_if_empty(folder: Path) -> None:
+    """Remove *folder* where it is empty. One that is absent or holds files stays."""
+    try:
+        folder.rmdir()
+    except FileNotFoundError:
+        return
+    except OSError as error:
+        if error.errno not in (errno.ENOTEMPTY, errno.EEXIST):
+            raise
+
+
 def _attempt_stem(execution_id: str) -> str:
     """The part of a fact's file name that names its attempt."""
     return to_safe_name(execution_id) or _UNATTRIBUTED
@@ -348,9 +469,13 @@ def _write_failure(directory: Path, *, error: str, execution_id: str) -> None:
         failed_at=datetime.datetime.now(datetime.timezone.utc),
         execution_id=execution_id,
     )
-    stem = _attempt_stem(execution_id)
-    names = (f"{stem}.{number}{_FACT_SUFFIX}" for number in itertools.count(1))
+    names = _numbered_names(_attempt_stem(execution_id))
     _write_fact(directory, names, fact.model_dump_json(indent=2))
+
+
+def _numbered_names(stem: str) -> Iterator[str]:
+    """``<stem>.<n>.json`` for each number from 1 on."""
+    return (f"{stem}.{number}{_FACT_SUFFIX}" for number in itertools.count(1))
 
 
 def _write_fact(directory: Path, names: Iterator[str], text: str) -> None:
@@ -368,7 +493,11 @@ def _write_fact(directory: Path, names: Iterator[str], text: str) -> None:
 
 def _create(path: Path, text: str) -> bool:
     """Create *path* holding *text* and make its folder durable, or say it exists."""
-    created = create_exclusive(path, text)
+    try:
+        created = create_exclusive(path, text)
+    except FileNotFoundError:
+        # A move removed the folder between its creation and that of the file.
+        created = create_exclusive(path, text)
     if created:
         # Best effort: a platform that cannot sync a folder keeps the file.
         with contextlib.suppress(OSError):

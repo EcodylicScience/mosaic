@@ -26,12 +26,15 @@ from mosaic.core.pipeline.graph.claims import (
     entry_record_path,
     exclusion_directory,
     exclusions_path,
+    move_failure_records,
     step_fact_directory,
     step_record_path,
 )
 from mosaic.core.pipeline.graph.failures import QUARANTINE_AFTER, backoff_until
+from mosaic.core.pipeline.markers import create_exclusive
 from tests.helpers import (
     assert_tree_unchanged,
+    file_digests,
     tree_snapshot,
     write_failure_fact,
     write_legacy_exclusions,
@@ -725,3 +728,318 @@ def test_two_excluders_of_one_attempt_both_count(
     assert store.exclusions("req-a").entries == frozenset(
         {("g1", "seq_a"), ("g1", "seq_b")}
     )
+
+
+# --- moving the records of a run to another run id ------------------------------
+
+STORAGE = ENTRY[0]
+OLD_RUN = ENTRY[1]
+NEW_RUN = "0.2-9876543210"
+NEW_ENTRY = (STORAGE, NEW_RUN, "g1", "seq_a")
+NEW_OTHER_ENTRY = (STORAGE, NEW_RUN, "g1", "seq_b")
+NEW_STEP = (STORAGE, NEW_RUN)
+
+
+def _move(root: Path) -> None:
+    move_failure_records(root, STORAGE, OLD_RUN, NEW_RUN)
+
+
+def _run_folder(root: Path, run_id: str) -> Path:
+    return entry_record_path(root, (STORAGE, run_id, "g1", "seq_a")).parent
+
+
+def test_moved_records_read_as_before_under_the_new_run_id(tmp_path: Path) -> None:
+    store = FileFailureStore(tmp_path)
+    _ = store.note_entry_failure(ENTRY, error="first", execution_id="01AAA")
+    _ = store.note_entry_failure(ENTRY, error="last", execution_id="01BBB")
+    write_legacy_failure(
+        entry_record_path(tmp_path, OTHER_ENTRY), attempts=2, last_error="old"
+    )
+    _ = store.note_step_failure(STEP, error="step", execution_id="01AAA")
+    entry = store.entry_record(ENTRY)
+    other = store.entry_record(OTHER_ENTRY)
+    step = store.step_record(STEP)
+
+    _move(tmp_path)
+
+    assert store.entry_record(NEW_ENTRY) == entry
+    assert store.entry_record(NEW_OTHER_ENTRY) == other
+    assert store.step_record(NEW_STEP) == step
+    assert store.entry_record(ENTRY) == FailureRecord()
+    assert store.entry_record(OTHER_ENTRY) == FailureRecord()
+    assert store.step_record(STEP) == FailureRecord()
+    assert not _run_folder(tmp_path, OLD_RUN).exists()
+    assert not step_fact_directory(tmp_path, STEP).exists()
+    assert not step_record_path(tmp_path, STEP).exists()
+
+
+def test_moved_failures_add_up_with_those_under_the_new_run_id(
+    tmp_path: Path,
+) -> None:
+    pairs = [
+        (
+            entry_fact_directory(tmp_path, ENTRY),
+            entry_fact_directory(tmp_path, NEW_ENTRY),
+        ),
+        (step_fact_directory(tmp_path, STEP), step_fact_directory(tmp_path, NEW_STEP)),
+    ]
+    for old, new in pairs:
+        _ = write_failure_fact(old, "01AAA", 1, failed_at=FIRST, error="old 1")
+        _ = write_failure_fact(old, "01AAA", 2, failed_at=SECOND, error="old 2")
+        _ = write_failure_fact(new, "01AAA", 1, failed_at=THIRD, error="new 1")
+
+    _move(tmp_path)
+
+    for old, new in pairs:
+        assert _names(new) == ["01AAA.1.json", "01AAA.2.json", "01AAA.3.json"]
+        errors = sorted(
+            json.loads((new / name).read_text())["error"] for name in _names(new)
+        )
+        assert errors == ["new 1", "old 1", "old 2"]
+        assert not old.exists()
+    store = FileFailureStore(tmp_path)
+    assert store.entry_record(NEW_ENTRY).attempts == 3
+    assert store.entry_record(NEW_ENTRY).last_error == "new 1"
+    assert store.step_record(NEW_STEP).attempts == 3
+
+
+def test_a_moved_file_without_a_number_stays_when_its_name_is_taken(
+    tmp_path: Path,
+) -> None:
+    old = entry_fact_directory(tmp_path, ENTRY)
+    new = entry_fact_directory(tmp_path, NEW_ENTRY)
+    old.mkdir(parents=True)
+    new.mkdir(parents=True)
+    _ = (old / "taken.json").write_text("old", encoding="utf-8")
+    _ = (old / "free.json").write_text("free", encoding="utf-8")
+    _ = (new / "taken.json").write_text("new", encoding="utf-8")
+
+    _move(tmp_path)
+
+    assert _names(old) == ["taken.json"]
+    assert (old / "taken.json").read_text() == "old"
+    assert _names(new) == ["free.json", "taken.json"]
+    assert (new / "taken.json").read_text() == "new"
+
+
+@pytest.mark.parametrize(
+    ("old_attempts", "new_attempts", "kept"),
+    [(2, 1, "old"), (1, 2, "new"), (2, 2, "new"), (1, 0, "old")],
+)
+def test_of_two_single_files_the_one_with_more_attempts_stays(
+    tmp_path: Path, old_attempts: int, new_attempts: int, kept: str
+) -> None:
+    """A file that does not read counts zero attempts, the last case."""
+    pairs = [
+        (entry_record_path(tmp_path, ENTRY), entry_record_path(tmp_path, NEW_ENTRY)),
+        (step_record_path(tmp_path, STEP), step_record_path(tmp_path, NEW_STEP)),
+    ]
+    for old, new in pairs:
+        write_legacy_failure(old, attempts=old_attempts, last_error="old")
+        write_legacy_failure(new, attempts=new_attempts, last_error="new")
+        if new_attempts == 0:
+            _ = new.write_text('{"attempts": ', encoding="utf-8")
+
+    _move(tmp_path)
+
+    store = FileFailureStore(tmp_path)
+    for record in (store.entry_record(NEW_ENTRY), store.step_record(NEW_STEP)):
+        assert record.last_error == kept
+        assert record.attempts == max(old_attempts, new_attempts)
+    assert not any(old.exists() for old, _ in pairs)
+
+
+def _records_under_both_ids(root: Path) -> None:
+    # The entry's single file under the old id wins and the step's one loses, so
+    # a move both renames and removes a single file.
+    for old, new, old_attempts, new_attempts in (
+        (entry_record_path(root, ENTRY), entry_record_path(root, NEW_ENTRY), 2, 1),
+        (step_record_path(root, STEP), step_record_path(root, NEW_STEP), 1, 2),
+    ):
+        write_legacy_failure(old, attempts=old_attempts, last_error="old")
+        write_legacy_failure(new, attempts=new_attempts, last_error="new")
+    for folder in (
+        entry_fact_directory(root, ENTRY),
+        entry_fact_directory(root, NEW_ENTRY),
+        step_fact_directory(root, STEP),
+        step_fact_directory(root, NEW_STEP),
+    ):
+        _ = write_failure_fact(folder, "01AAA", 1, failed_at=FIRST)
+        _ = write_failure_fact(folder, "01AAA", 2, failed_at=SECOND)
+    write_legacy_failure(entry_record_path(root, OTHER_ENTRY), attempts=1)
+
+
+class _Stopped(Exception):
+    """The pass ended in the middle of a move."""
+
+
+def test_a_stop_after_any_rename_or_removal_and_a_second_call_count_each_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    done = 0
+    allowed = 0
+    real_rename, real_replace = Path.rename, Path.replace
+    real_unlink, real_rmdir = Path.unlink, Path.rmdir
+
+    def step() -> None:
+        nonlocal done
+        if done == allowed:
+            raise _Stopped
+        done += 1
+
+    def rename(source: Path, target: Path) -> Path:
+        step()
+        return real_rename(source, target)
+
+    def replace(source: Path, target: Path) -> Path:
+        step()
+        return real_replace(source, target)
+
+    def unlink(path: Path, missing_ok: bool = False) -> None:
+        step()
+        real_unlink(path, missing_ok)
+
+    def rmdir(path: Path) -> None:
+        step()
+        real_rmdir(path)
+
+    stops = 0
+    while True:
+        root = tmp_path / str(allowed)
+        _records_under_both_ids(root)
+        done = 0
+        stopped = False
+        with monkeypatch.context() as patched:
+            patched.setattr(Path, "rename", rename)
+            patched.setattr(Path, "replace", replace)
+            patched.setattr(Path, "unlink", unlink)
+            patched.setattr(Path, "rmdir", rmdir)
+            try:
+                _move(root)
+            except _Stopped:
+                stopped = True
+
+        _move(root)
+
+        store = FileFailureStore(root)
+        assert store.entry_record(NEW_ENTRY).attempts == 6, allowed
+        assert store.step_record(NEW_STEP).attempts == 6, allowed
+        assert store.entry_record(NEW_OTHER_ENTRY).attempts == 1, allowed
+        assert not _run_folder(root, OLD_RUN).exists(), allowed
+        assert not step_fact_directory(root, STEP).exists(), allowed
+        assert not step_record_path(root, STEP).exists(), allowed
+        if not stopped:
+            break
+        stops += 1
+        allowed += 1
+    # Seven files and three folders are renamed or removed.
+    assert stops == 10
+
+
+def test_a_move_leaves_other_storages_and_the_exclusions_alone(
+    tmp_path: Path,
+) -> None:
+    store = FileFailureStore(tmp_path)
+    other_entry = ("other__from__tracks", OLD_RUN, "g1", "seq_a")
+    other_step = ("other__from__tracks", OLD_RUN)
+    _ = store.note_entry_failure(other_entry, error="x", execution_id="01AAA")
+    _ = store.note_step_failure(other_step, error="x", execution_id="01AAA")
+    write_legacy_failure(entry_record_path(tmp_path, other_entry), attempts=1)
+    store.exclude("req-a", "step", [("g1", "seq_a")], execution_id="01AAA")
+    _ = store.note_entry_failure(ENTRY, error="mine", execution_id="01AAA")
+    untouched = [
+        path
+        for path in file_digests(tmp_path)
+        if OLD_RUN not in path or "other__from__tracks" in path
+    ]
+    before = file_digests(tmp_path)
+
+    _move(tmp_path)
+
+    after = file_digests(tmp_path)
+    assert len(untouched) == 4
+    assert {path: after.get(path) for path in untouched} == {
+        path: before[path] for path in untouched
+    }
+    assert store.entry_record(NEW_ENTRY).attempts == 1
+
+
+def test_a_move_of_a_run_without_records_changes_nothing(tmp_path: Path) -> None:
+    _ = FileFailureStore(tmp_path).note_entry_failure(
+        NEW_ENTRY, error="x", execution_id="01AAA"
+    )
+    before = tree_snapshot(tmp_path)
+
+    _move(tmp_path)
+    move_failure_records(tmp_path, "never-run", OLD_RUN, NEW_RUN)
+
+    assert_tree_unchanged(tmp_path, before)
+
+
+def test_a_move_of_a_run_to_its_own_id_changes_nothing(tmp_path: Path) -> None:
+    _records_under_both_ids(tmp_path)
+    before = tree_snapshot(tmp_path)
+
+    move_failure_records(tmp_path, STORAGE, OLD_RUN, OLD_RUN)
+
+    assert_tree_unchanged(tmp_path, before)
+
+
+def test_a_folder_that_is_not_empty_stays_after_a_move(tmp_path: Path) -> None:
+    store = FileFailureStore(tmp_path)
+    _ = store.note_entry_failure(ENTRY, error="x", execution_id="01AAA")
+    folder = entry_fact_directory(tmp_path, ENTRY)
+    in_flight = folder / ".01AAA.2.json-1-ab.tmp"
+    _ = in_flight.write_text("{", encoding="utf-8")
+
+    _move(tmp_path)
+
+    assert _names(folder) == [in_flight.name]
+    assert store.entry_record(NEW_ENTRY).attempts == 1
+
+
+@pytest.mark.parametrize("call", ["iterdir", "read_bytes", "rename"])
+def test_a_move_raises_where_a_record_cannot_be_read_or_moved(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, call: str
+) -> None:
+    """The caller drops its own note of the move when the call returns."""
+    _records_under_both_ids(tmp_path)
+
+    def refused(path: Path, *args: object) -> None:
+        _ = args
+        raise PermissionError(f"refused: {path}")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(Path, call, refused)
+        with pytest.raises(PermissionError):
+            _move(tmp_path)
+
+    _move(tmp_path)
+
+    store = FileFailureStore(tmp_path)
+    assert store.entry_record(NEW_ENTRY).attempts == 6
+    assert store.step_record(NEW_STEP).attempts == 6
+
+
+def test_a_failure_is_written_when_its_folder_is_removed_under_the_writer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A move removes a folder between its creation and the creation of a file."""
+    calls: list[Path] = []
+
+    def removed_once(path: Path, text: str) -> bool:
+        calls.append(path)
+        if len(calls) == 1:
+            raise FileNotFoundError(path)
+        return create_exclusive(path, text)
+
+    monkeypatch.setattr(
+        "mosaic.core.pipeline.graph.claims.create_exclusive", removed_once
+    )
+
+    record = FileFailureStore(tmp_path).note_entry_failure(
+        ENTRY, error="x", execution_id="01AAA"
+    )
+
+    assert record.attempts == 1
+    assert _names(entry_fact_directory(tmp_path, ENTRY)) == ["01AAA.1.json"]
