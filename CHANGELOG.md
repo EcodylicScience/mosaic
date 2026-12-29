@@ -193,9 +193,10 @@ definition (below).
   `complete` on the next run. It now fails again, as a step that fits does, and so does
   a `label-statistics` step that collects its states.
 - Changed: the step catalog reports `label-statistics` as `scope_dependent`; a plan reads
-  from the step's params whether it is. mosaic-queue reads the class alone, so it refuses
-  to split a `label-statistics` job (`--chunk-size`, or more than one worker) until it
-  reads the params, also for a step that names `states` or reads ground truth.
+  from the step's params whether it is. A mosaic-queue newer than 0.8.0 reads the params
+  too: it splits a `label-statistics` job (`--chunk-size`, or more than one worker) that
+  names `states` or reads ground truth, and refuses one that collects its states.
+  mosaic-queue 0.8.0 and older read the class alone and refuse every such job.
 - Changed: a feature definition that subclasses `label-statistics` with its own `Params`
   is refused if it keeps or calls the inherited `__init__`. With its own `__init__` that
   does not call it, and no `scope_dependent` of its own, it is accepted, inherits
