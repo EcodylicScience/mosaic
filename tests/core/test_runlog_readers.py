@@ -1849,3 +1849,52 @@ def test_the_writer_names_nothing_it_was_not_given(tmp_path: Path) -> None:
     text = run_log_path(tmp_path, "E1").read_text()
     for name in ("rows_batch", "rows_file", "rowed", "rows_final"):
         assert name not in text
+
+
+def _ended_run(base: Path) -> Path:
+    with _log(base, "E1") as log:
+        log.started(kind="feature", target="speed")
+        log.set_run_id("0.1-aaaa")
+        log.finished()
+    return run_log_path(base, "E1")
+
+
+def test_a_line_appended_to_an_ended_log_is_written_as_given(tmp_path: Path) -> None:
+    path = _ended_run(tmp_path)
+
+    runlog.append_to_ended_log(path, {"ev": "run_id", "run_id": "0.1-bbbb"})
+
+    last = path.read_text(encoding="utf-8").splitlines()[-1]
+    assert json.loads(last) == {"ev": "run_id", "run_id": "0.1-bbbb"}
+
+
+def test_a_line_appended_after_a_torn_line_starts_on_a_new_line(
+    tmp_path: Path,
+) -> None:
+    path = _ended_run(tmp_path)
+    with path.open("a", encoding="utf-8") as file:
+        _ = file.write('{"ev": "ali')
+
+    runlog.append_to_ended_log(path, {"ev": "run_id", "run_id": "0.1-bbbb"})
+
+    snapshot = runlog.read_run(run_log_dir(tmp_path), "E1")
+    assert snapshot is not None
+    assert snapshot["run_id"] == "0.1-bbbb"
+
+
+def test_the_last_appended_run_id_wins_and_the_times_stay(tmp_path: Path) -> None:
+    path = _ended_run(tmp_path)
+    before = runlog.read_run(run_log_dir(tmp_path), "E1")
+
+    runlog.append_to_ended_log(path, {"ev": "run_id", "run_id": "0.1-bbbb"})
+    runlog.append_to_ended_log(path, {"ev": "run_id", "run_id": "0.1-cccc"})
+
+    after = runlog.read_run(run_log_dir(tmp_path), "E1")
+    assert before is not None
+    assert after is not None
+    assert after["run_id"] == "0.1-cccc"
+    assert (after["heartbeat_at"], after["status"], after["finished_at"]) == (
+        before["heartbeat_at"],
+        before["status"],
+        before["finished_at"],
+    )

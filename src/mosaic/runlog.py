@@ -2157,6 +2157,31 @@ def _ends_mid_line(path: Path) -> bool:
         return False
 
 
+def append_to_ended_log(path: Path, record: Mapping[str, object]) -> None:
+    """Append one event to the run-log of an attempt whose writer has ended.
+
+    The event is written as it is given, without ``t``: :func:`fold_run_records`
+    reads ``heartbeat_at`` from ``t`` alone, so the line does not count as
+    activity of the attempt. A file that ends mid-line, as a killed writer leaves
+    it, gets the event on a new line. The line is flushed and ``fsync``ed.
+
+    This is the one append by a process that is not the log's writer. The caller
+    holds the exclusive dataset lock and has found the writer ended. Readers skip
+    a torn line.
+
+    Args:
+        path: The ``<execution_id>.jsonl`` file.
+        record: The event, with its ``ev``.
+    """
+    line = json.dumps(dict(record)) + "\n"
+    if _ends_mid_line(path):
+        line = "\n" + line
+    with path.open("a", encoding="utf-8") as file:
+        _ = file.write(line)
+        file.flush()
+        os.fsync(file.fileno())
+
+
 def record_exited_attempt(
     run_dir: Path | str,
     execution_id: str,

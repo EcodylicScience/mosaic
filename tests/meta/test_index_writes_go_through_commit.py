@@ -364,6 +364,7 @@ _FILE_SITES: Final = _listing(
     examples/fetch.py | _unpack | os.rename | directory / archive.unpacks_to | a fetched example's unpacked directory or record
     examples/fetch.py | _write_record | os.replace | directory / RECORD_FILE | a fetched example's unpacked directory or record
     runlog.py | JsonlRunLog.__init__ | open | self.path | a run-log
+    runlog.py | append_to_ended_log | .open | path | a run-log
     tracking/common/lmt_env.py | run_lmt_rebuild | .open | log_path | an LMT rebuild's log
     tracking/common/mint.py | mint_tracker_run | .write_text | params_path | a tracker run's params file
     tracking/common/ultralytics_env.py | probe_environment | .write_text | request_path | a runner request
