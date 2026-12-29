@@ -513,7 +513,7 @@ def test_the_view_waits_for_an_index_first_tracked_while_absent(
     # Record 0 has the digest of an empty file, which a refused open must not match.
     _tracked(tmp_path, index, "a", "b")
     host = SimulatedShare(tmp_path).host("reader")
-    host.faults.read_outcomes[index] = ["einval"]
+    host.faults.read_outcomes[index] = ["einval"] * 2
     clock = SteppedClock()
 
     frame = VerifiedView().read(index, view=host, clock=clock, sleep=clock.sleep)
@@ -576,7 +576,7 @@ def test_the_view_reads_no_frame_of_a_dataset_made_again_through_a_refused_open(
     index.unlink()
     _tracked(tmp_path, index, "x")
     host = SimulatedShare(tmp_path).host("reader")
-    host.faults.read_outcomes[index] = ["einval"]
+    host.faults.read_outcomes[index] = ["einval"] * 2
 
     frame = view.read(index, view=host, clock=clock, sleep=clock.sleep)
 
@@ -610,7 +610,7 @@ def test_a_refused_open_after_a_good_read_starts_a_wait_of_its_own(
     view = VerifiedView()
 
     for _ in range(2):
-        host.faults.read_outcomes[index] = ["einval"]
+        host.faults.read_outcomes[index] = ["einval"] * 2
         with visibility_limit(5), bounded_reads(clock.now + 100.0):
             frame = view.verify(
                 index, generation=1, view=host, clock=clock, sleep=clock.sleep
@@ -648,5 +648,27 @@ def test_the_first_sight_of_a_refused_open_carries_over_to_the_next_process(
         pytest.raises(IndexGenerationStale, match="refused to open"),
     ):
         _ = VerifiedView().read(index, view=host, clock=clock, sleep=clock.sleep)
+
+    assert len(clock.sleeps) == waited
+
+
+def test_a_display_read_leaves_the_wait_of_a_refused_index_as_it_was(
+    tmp_path: Path, index: Path
+) -> None:
+    _tracked(tmp_path, index, "a")
+    host = SimulatedShare(tmp_path).host("reader")
+    host.faults.read_outcomes[index] = ["einval"] * 100
+    clock = SteppedClock()
+    view = VerifiedView()
+    with visibility_limit(20):
+        with bounded_reads(5.0), pytest.raises(ReadNotYetVerified):
+            _ = view.read(index, view=host, clock=clock, sleep=clock.sleep)
+        with display_reads():
+            _ = view.read(index, view=host, clock=clock, sleep=clock.sleep)
+        clock.now = 20.0
+        waited = len(clock.sleeps)
+
+        with pytest.raises(IndexGenerationStale, match="refused to open"):
+            _ = view.read(index, view=host, clock=clock, sleep=clock.sleep)
 
     assert len(clock.sleeps) == waited
