@@ -65,6 +65,7 @@ from mosaic.core.pipeline.entry_cameras import (
     route_cameras_read,
     unheld_camera_clause,
 )
+from mosaic.core.media.prune import parse_derivative_name
 from mosaic.core.pipeline.joined_export import (
     entry_source_uid,
     refuse_unidentified_clips,
@@ -93,6 +94,7 @@ __all__ = [
     "camera_failures",
     "lost_keys",
     "never_handed_refusal",
+    "reads_current_media",
     "record_unresolved",
     "refuse_unjoinable",
     "resolve_work_items",
@@ -754,6 +756,38 @@ def _variant_item(
         first_frame=first_frame,
         time_offset=entry.resolved.time_offset,
     )
+
+
+def reads_current_media(
+    paths: Sequence[Path], facts: Sequence[MediaFacts], uuids: str
+) -> bool:
+    """Return whether the files read for one camera were made from its current videos.
+
+    An original is its own evidence. A transcode is named by the uuid of the video
+    that it was made from. ``mosaic reprobe-media`` leaves the transcode of a video
+    replaced in place registered and points its row at the new video, so the name is
+    the only cell that still says which video it holds.
+
+    Args:
+        paths: The files read, in ``video_order``.
+        facts: The stored facts of each file.
+        uuids: The uuids of the camera's original videos, as
+            :func:`~mosaic.core.pipeline.sequence_index.media_uuids_for` gives them.
+
+    Returns:
+        ``False`` too when it cannot be established: a video without a uuid, or a
+        transcode of another naming.
+    """
+    originals = uuids.split(",") if uuids else []
+    if not originals or not len(originals) == len(paths) == len(facts):
+        return False
+    for path, clip, original in zip(paths, facts, originals, strict=True):
+        if clip.video_uuid == original:
+            continue
+        named = parse_derivative_name(path.name)
+        if named is None or named[0] != original:
+            return False
+    return True
 
 
 def refuse_unjoinable(

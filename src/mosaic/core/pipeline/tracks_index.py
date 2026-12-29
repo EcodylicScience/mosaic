@@ -2644,9 +2644,13 @@ class RecordedRow:
         first_frame: The first frame that the table was numbered from, or
             ``None`` when the row does not establish it
             (:func:`read_first_frame`).
+        media_changed: Whether the entry's media differs from what the row records
+            (``consumed_media_composition``). An unknown media on either side is
+            not a change.
     """
 
     first_frame: int | None
+    media_changed: bool = False
 
 
 def recorded_rows(ds: Dataset, run_id: str) -> dict[Entry, RecordedRow]:
@@ -2657,12 +2661,24 @@ def recorded_rows(ds: Dataset, run_id: str) -> dict[Entry, RecordedRow]:
     directory holds. An entry with several rows takes its last. An entry
     without a row is left out.
     """
-    found: dict[Entry, RecordedRow] = {}
+    from mosaic.core.pipeline.sequence_index import media_compositions_for
+
     index = read_tracks_index(ds)
-    for _, row in index[index["run_id"].astype(str) == run_id].iterrows():
-        entry = (text_cell(row.get("group")), text_cell(row.get("sequence")))
-        found[entry] = RecordedRow(first_frame=read_first_frame(row))
-    return found
+    rows = {
+        (text_cell(row.get("group")), text_cell(row.get("sequence"))): row
+        for _, row in index[index["run_id"].astype(str) == run_id].iterrows()
+    }
+    current = media_compositions_for(ds, rows)
+    return {
+        entry: RecordedRow(
+            first_frame=read_first_frame(row),
+            media_changed=compositions_disagree(
+                text_cell(row.get("consumed_media_composition")),
+                current.get(entry, ""),
+            ),
+        )
+        for entry, row in rows.items()
+    }
 
 
 def count_cell(value: object) -> int | None:

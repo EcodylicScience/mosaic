@@ -56,6 +56,7 @@ from typing import TYPE_CHECKING, Final, Literal, get_args
 
 import pandas as pd
 
+from mosaic.core.entry import CameraEntry
 from mosaic.core.pipeline._utils import now_iso
 from mosaic.core.pipeline.composition import (
     LABELS_RAW_COMPOSITION_SCHEME,
@@ -71,7 +72,10 @@ from mosaic.core.pipeline.index_commit import (
 )
 from mosaic.core.pipeline.index_csv import IndexCSV, SchemaRowBase, family_index
 from mosaic.core.pipeline.row_families import register_row_family
-from mosaic.core.pipeline.media_index import media_raw_compositions
+from mosaic.core.pipeline.media_index import (
+    media_members_from_rows,
+    media_raw_compositions,
+)
 from mosaic.core.pipeline.rows_file import frame_cells, rows_frame
 from mosaic.core.pipeline.verified_view import index_present
 
@@ -680,3 +684,42 @@ def media_compositions_for(
         entry: encode_entry_composition(recorded.get(entry, {}), ["media_raw"])
         for entry in wanted
     }
+
+
+def media_uuids_for(
+    ds: Dataset, entries: Iterable[tuple[str, str]] | None = None
+) -> dict[CameraEntry, str]:
+    """The uuids of each camera's original videos, in ``video_order``, comma-joined.
+
+    The camera's part of what :func:`media_compositions_for` digests for the whole
+    entry, so a replaced video of one camera leaves the cells of the others alone.
+    The order is the clips' own and never sorted.
+
+    They are read from the ``media_raw`` index and never from ``ResolvedMedia.facts``.
+    ``Dataset.route_media_row`` hands back a transcode's facts for a video that needs
+    one, and their uuid names the transcode.
+
+    Args:
+        ds: The dataset. Read only.
+        entries: The entries to read, or ``None`` for every indexed one.
+
+    Returns:
+        One cell per camera of *entries* that the index names. A cell is empty when
+        a clip of the camera has no uuid. The mapping is empty for a dataset whose
+        media root is ``media``, which holds derivatives.
+    """
+    wanted = None if entries is None else set(entries)
+    if wanted == set() or ds.resolve_media_root() != "media_raw":
+        return {}
+    uuids: dict[CameraEntry, str] = {}
+    for entry, members in media_members_from_rows(ds.read_media_index()).items():
+        if wanted is not None and entry not in wanted:
+            continue
+        for camera in {member.camera for member in members}:
+            ordered = [
+                member.uid
+                for member in sorted(members, key=lambda member: member.video_order)
+                if member.camera == camera
+            ]
+            uuids[(*entry, camera)] = ",".join(ordered) if all(ordered) else ""
+    return uuids

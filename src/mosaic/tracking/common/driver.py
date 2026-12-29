@@ -25,6 +25,7 @@ names the entries that have a row.
 
 from __future__ import annotations
 
+import sys
 from collections.abc import Callable
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, replace
@@ -44,7 +45,9 @@ from mosaic.core.pipeline.file_digest import output_digest
 from mosaic.core.pipeline.index_commit import attempt_mode_active
 from mosaic.core.pipeline.index_csv import IndexCSV
 from mosaic.core.pipeline.job import Cancelled, CancelToken, JobContext, job_context
+from mosaic.core.pipeline.markers import read_phase_marker
 from mosaic.core.pipeline.run import AllEntriesFailed
+from mosaic.core.pipeline.sequence_index import media_uuids_for
 from mosaic.core.pipeline.subprocess_util import ProcessCancelled
 from mosaic.core.pipeline.tracks_index import (
     RecordedRow,
@@ -60,6 +63,7 @@ from mosaic.tracking.common.scope import (
     WorkItems,
     lost_keys,
     never_handed_refusal,
+    reads_current_media,
     record_unresolved,
     shadowed_keys,
 )
@@ -96,7 +100,8 @@ class EntryJob:
     whether the entry's published table is reused
     (:func:`~mosaic.tracking.common.bridge.reusable_tracks_table`): ``None`` means
     the index has no row for the entry, and a row whose ``first_frame`` is
-    ``None`` is one that does not establish the first frame.
+    ``None`` is one that does not establish the first frame. ``media_changed`` is
+    set only when the tool's kept output is of the entry's current media.
     """
     hold: EntryHold
     """The claim on the entry, which a timer keeps and the bridge checks.
@@ -119,6 +124,54 @@ def _with_output_digest(ds: Dataset, row: RowT) -> RowT:
     if not directory.is_dir():
         return row
     return replace(row, output_digest=output_digest(directory))
+
+
+def _output_is_current(work_dir: Path, item: TrackerWorkItem, uuids: str) -> bool:
+    """Return whether the tool output in *work_dir* is known to be of *item*'s media.
+
+    Stricter than the reuse gate
+    (:func:`~mosaic.tracking.common.entry.reusable_marker`), which takes a marker
+    without a uid by its path, and which cannot tell that a transcode is of a
+    replaced video. A table published from such output would record the current media
+    over tracks of the old one. A media variant's lookup has compared the variant
+    with the entry's media already.
+    """
+    marker = read_phase_marker(work_dir, "track")
+    if marker is None or not marker.source_uid or marker.source_uid != item.source_uid:
+        return False
+    return item.variant is not None or reads_current_media(
+        item.video_paths, item.source_facts, uuids
+    )
+
+
+def _row_to_reuse(
+    recorded: RecordedRow | None,
+    work_dir: Path,
+    item: TrackerWorkItem,
+    uuids: str,
+    *,
+    kind: str,
+) -> RecordedRow | None:
+    """*recorded*, its table left standing where the kept output may be of an old video.
+
+    The inventory goes on reporting such a variant as drifted. A line says so when
+    the entry has finished output that the reuse gate can serve.
+    """
+    if recorded is None or not recorded.media_changed:
+        return recorded
+    if _output_is_current(work_dir, item, uuids):
+        return recorded
+    marker = read_phase_marker(work_dir, "track")
+    if marker is not None and marker.source_uid in ("", item.source_uid):
+        print(
+            f"[{kind}] {item.key}: its video changed since its tracks were "
+            "published, and the kept tracker output cannot be shown to be of the "
+            "current video. Unless the entry is tracked again, its table stays as "
+            "it is. If the video is read through a transcode, transcode it again. "
+            "Then run with overwrite.",
+            file=sys.stderr,
+        )
+    return replace(recorded, media_changed=False)
 
 
 def _nothing_to_republish_message(
@@ -144,7 +197,7 @@ def _republish_failed_message(
         f"[{kind}] republish of run_id={run_id} lost every one of "
         f"{len(attempted)} attempted entries: {', '.join(sorted(lost))}. The tool "
         f"output is kept, so fixing the cause and running the republish again "
-        f"converts it again. A run without --republish serves the table that "
+        f"converts it again. A run without --republish may serve the table that "
         f"stands rather than converting again. The per-entry errors are in this "
         f"attempt's run-log."
     )
@@ -269,6 +322,9 @@ def run_tracker(
         )
         record_unresolved(job, work_items.failures)
         recorded = recorded_rows(ds, minted.tracks_variant)
+        uuids = media_uuids_for(
+            ds, [entry for entry, row in recorded.items() if row.media_changed]
+        )
 
         try:
             for i, item in enumerate(items):
@@ -306,8 +362,15 @@ def run_tracker(
                                     work_dir=work_dir,
                                     minted=minted,
                                     overwrite=overwrite,
-                                    recorded_row=recorded.get(
-                                        (item.group, item.sequence)
+                                    recorded_row=_row_to_reuse(
+                                        recorded.get((item.group, item.sequence)),
+                                        work_dir,
+                                        item,
+                                        uuids.get(
+                                            (item.group, item.sequence, item.camera),
+                                            "",
+                                        ),
+                                        kind=kind,
                                     ),
                                     hold=hold,
                                 )

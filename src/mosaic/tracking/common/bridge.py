@@ -178,8 +178,9 @@ def reusable_tracks_table(
     """Return the counts of a published table to reuse, or ``None`` to publish again.
 
     A table is reused when the variant's tracks index holds a row for the entry,
-    the table reads (:func:`readable_tracks_table`), and it was numbered from the
-    first frame that *axis* places the entry at. *recorded_row* is that row
+    the table reads (:func:`readable_tracks_table`), it was numbered from the
+    first frame that *axis* places the entry at, and the entry's media is what the
+    row records. *recorded_row* is that row
     (:attr:`~mosaic.tracking.common.driver.EntryJob.recorded_row`), or ``None``
     when the entry has none. A table without a row is one that a killed run
     published before it recorded the row, and it is published again, because
@@ -187,8 +188,14 @@ def reusable_tracks_table(
     establish a first frame leaves the table reusable. A sequence of a continuous
     group moves when a member before it changes length, and its table is then
     published again from the tool output that it was made from.
+
+    A table of another media is left by a run that tracked a replaced video and then
+    published nothing, because its bridge failed or it ran with
+    ``convert_to_tracks`` off. The tool output is of the current video, which
+    :func:`~mosaic.tracking.common.driver.run_tracker` has checked, and the table is
+    published again from it.
     """
-    if recorded_row is None:
+    if recorded_row is None or recorded_row.media_changed:
         return None
     first_frame = recorded_row.first_frame
     if first_frame is not None and first_frame != axis.first_frame:
