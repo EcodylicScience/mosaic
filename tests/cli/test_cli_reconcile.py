@@ -11,6 +11,7 @@ from typer.testing import CliRunner
 from mosaic.cli import app
 from mosaic.core.dataset import Dataset
 from mosaic.core.pipeline.job import job_context
+from mosaic.core.pipeline.rename_history import rename_history_path
 from mosaic.core.pipeline.tracks_index import read_tracks_index
 from tests.helpers import (
     as_source_rows,
@@ -47,6 +48,22 @@ def test_a_dry_run_takes_no_lock_and_runs_beside_a_run(
 
     assert result.exit_code == 0, result.stderr
     assert json.loads(result.stdout)["applied"] is False
+
+
+def test_apply_over_an_unreadable_rename_history_names_the_file(
+    scenario_dataset: Dataset,
+) -> None:
+    history = rename_history_path(scenario_dataset.base_dir)
+    history.parent.mkdir(parents=True)
+    _ = history.write_text("{not json")
+
+    result = runner.invoke(
+        app,
+        ["reconcile", "--apply", "--manifest", str(scenario_dataset.manifest_path)],
+    )
+
+    assert result.exit_code == 1
+    assert str(history) in result.stderr
 
 
 def test_stop_on_error_is_a_flag_of_the_verb(scenario_dataset: Dataset) -> None:

@@ -373,7 +373,7 @@ class _VariantReconciler:
         if not apply:
             builder.add(finding)
             return
-        builder.add(self._apply(site, sidecar, finding, builder))
+        builder.add(self._apply(site, sidecar, finding, state, builder))
 
     def _classify(
         self,
@@ -465,6 +465,7 @@ class _VariantReconciler:
         site: _VariantSite,
         sidecar: VariantSidecar,
         finding: ReconcileFinding,
+        state: ReconcileState,
         builder: PassBuilder,
     ) -> ReconcileFinding:
         if finding.verdict == "scheme_stale":
@@ -472,12 +473,13 @@ class _VariantReconciler:
             return finding.with_action("marker_refreshed")
         if finding.verdict != "identity_shift_relocatable":
             return finding.with_action("reported")
-        return self._relocate(site, finding, builder)
+        return self._relocate(site, finding, state, builder)
 
     def _relocate(
         self,
         site: _VariantSite,
         finding: ReconcileFinding,
+        state: ReconcileState,
         builder: PassBuilder,
         params_payload: dict[str, object] | None = None,
     ) -> ReconcileFinding:
@@ -492,7 +494,7 @@ class _VariantReconciler:
             variant_kind=site.kind,
             params_payload=params_payload,
         )
-        return relocate_by_record(self._ds, record, finding, self._finish_move)
+        return relocate_by_record(self._ds, record, finding, self._finish_move, state)
 
     def _finish_move(self, record: MoveRecord) -> None:
         """The steps of a relocation, each safe to repeat from its record.
@@ -955,7 +957,7 @@ class TracksReconciler(_VariantReconciler):
                 params_payload=found.new_params,
             ),
         )
-        builder.add(self._relocate(site, finding, builder, found.new_params))
+        builder.add(self._relocate(site, finding, state, builder, found.new_params))
 
     def _working_root(self, producer: str, run_id: str) -> Path:
         """Return the working root of the run *run_id* of *producer*."""

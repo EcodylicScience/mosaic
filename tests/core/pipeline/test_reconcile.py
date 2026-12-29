@@ -70,6 +70,7 @@ from mosaic.core.pipeline.reconcile import (
     IdentityReconciler,
     ReconcileFinding,
     ReconcileReport,
+    ReconcileState,
     ReconcileStopped,
 )
 from mosaic.runlog import (
@@ -2521,7 +2522,9 @@ def test_a_relocation_holds_its_record_through_the_move_and_deletes_it_last(
         seen.append(pending_moves(scenario_dataset.base_dir))
         assert made == record
 
-    relocated = relocate_by_record(scenario_dataset, record, finding, finish)
+    relocated = relocate_by_record(
+        scenario_dataset, record, finding, finish, ReconcileState()
+    )
 
     assert seen == [[record]]
     assert pending_moves(scenario_dataset.base_dir) == []
@@ -2538,7 +2541,9 @@ def test_a_relocation_that_stops_mid_move_keeps_its_record(
         raise OSError("No space left")
 
     with pytest.raises(OSError, match="No space left"):
-        _ = relocate_by_record(scenario_dataset, record, finding, finish)
+        _ = relocate_by_record(
+            scenario_dataset, record, finding, finish, ReconcileState()
+        )
 
     assert pending_moves(scenario_dataset.base_dir) == [record]
 

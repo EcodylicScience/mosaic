@@ -258,6 +258,8 @@ What lives where:
 - ``stored_tables`` -- the file specs of parquet tables at given paths, and a
   stand-in that answers a table reference from a copy of its file, for the tests
   of what reads through the reference.
+- ``shifted_runs`` -- a feature run, a tracks variant and a label variant moved onto a
+  wrong id under an old scheme, and a remap of an index that fails once.
 - ``spies`` -- a function with its own signature that calls a watcher first,
   one that hands its call to an interceptor, a module function that records the
   paths it receives, and a property that records its reads, for the tests that
@@ -1204,6 +1206,14 @@ from tests.helpers.shards import (
     keep_shard,
     parse_shard,
     shard_of,
+)
+from tests.helpers.shifted_runs import (
+    SHIFTED_KINDS,
+    ShiftedRun,
+    remap_fails_once,
+    shifted_feature_run,
+    shifted_label_variant,
+    shifted_tracks_variant,
 )
 from tests.helpers.spies import (
     around,
@@ -2672,6 +2682,12 @@ __all__ = [
     "converted_sleap_dataset",
     "converted_sleap_entries",
     "as_source_rows",
+    "SHIFTED_KINDS",
+    "ShiftedRun",
+    "remap_fails_once",
+    "shifted_feature_run",
+    "shifted_label_variant",
+    "shifted_tracks_variant",
     "STORE_SEQUENCES",
     "STORE_STEPS",
     "FrameTypesReader",

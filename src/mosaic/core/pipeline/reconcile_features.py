@@ -689,7 +689,7 @@ class FeatureReconciler:
         try:
             if marks:
                 self._write_summary_marks(read, marks, builder)
-            applied = self._apply(read, finding, builder)
+            applied = self._apply(read, finding, state, builder)
         except Exception as exc:  # noqa: BLE001 - a run that cannot be written must not lose the report of the moves made; the error is listed and the next pass finishes it (rw-losses-reported)
             if ("features", read.run_id) in state.remap:
                 retract_move(state, "features", read.run_id)
@@ -1088,17 +1088,25 @@ class FeatureReconciler:
         return ""
 
     def _apply(
-        self, read: _RunRead, finding: ReconcileFinding, builder: PassBuilder
+        self,
+        read: _RunRead,
+        finding: ReconcileFinding,
+        state: ReconcileState,
+        builder: PassBuilder,
     ) -> ReconcileFinding:
         if finding.verdict == "scheme_stale":
             write_identity_scheme(read.run_root, FEATURE_IDENTITY_SCHEME)
             return finding.with_action("marker_refreshed")
         if finding.verdict != "identity_shift_relocatable":
             return finding.with_action("reported")
-        return self._relocate(read, finding, builder)
+        return self._relocate(read, finding, state, builder)
 
     def _relocate(
-        self, read: _RunRead, finding: ReconcileFinding, builder: PassBuilder
+        self,
+        read: _RunRead,
+        finding: ReconcileFinding,
+        state: ReconcileState,
+        builder: PassBuilder,
     ) -> ReconcileFinding:
         ds = self._ds
         new_run_root = feature_run_root(ds, read.storage_name, finding.new_address)
@@ -1112,7 +1120,7 @@ class FeatureReconciler:
             new_root=str(new_run_root),
             params_payload=self._provenance_payload(read),
         )
-        return relocate_by_record(ds, record, finding, self._finish_move)
+        return relocate_by_record(ds, record, finding, self._finish_move, state)
 
     def _finish_move(self, record: MoveRecord) -> None:
         """The steps of a relocation, each safe to repeat from its record.

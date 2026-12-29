@@ -36,6 +36,7 @@ from mosaic.core.entry import Entry
 from mosaic.core.index_backup import backup_index
 from mosaic.core.pipeline._utils import atomic_write
 from mosaic.core.pipeline.dataset_indexes import reconcilable_index
+from mosaic.core.pipeline.reconcile_renames import follow_rename
 from mosaic.core.pipeline.reconcile import (
     PassBuilder,
     ReconcileFinding,
@@ -508,13 +509,18 @@ type _Finish = Callable[[MoveRecord], None]
 
 
 def relocate_by_record(
-    ds: Dataset, record: MoveRecord, finding: ReconcileFinding, finish: _Finish
+    ds: Dataset,
+    record: MoveRecord,
+    finding: ReconcileFinding,
+    finish: _Finish,
+    state: ReconcileState,
 ) -> ReconcileFinding:
     """Make the relocation *record* describes: record it, move, delete the record.
 
     The record is written before anything moves, so a stop anywhere after the move
     leaves what a later pass needs to finish it, and it is deleted only after
-    *finish* has completed every step. *finish* runs outside the index lock: it is
+    *finish* has completed every step and the rename is followed
+    (:func:`~mosaic.core.pipeline.reconcile_renames.follow_rename`). *finish* runs outside the index lock: it is
     filesystem work of unbounded duration, and the lock's atomic write must be the
     only write held under it.
 
@@ -523,12 +529,14 @@ def relocate_by_record(
         record: The move.
         finding: The finding being applied.
         finish: The reconciler's idempotent steps of a move, from its record.
+        state: The pass state, which the rename is followed with.
 
     Returns:
         *finding* recording the action ``relocated``.
     """
     write_move_record(ds, record)
     finish(record)
+    follow_rename(ds, record, state)
     delete_move_record(ds, record)
     return finding.with_action("relocated")
 
@@ -638,6 +646,7 @@ def resume_recorded_moves(
             require_index(record)
             builder.backed_up(backup_index(Path(record.index_path)))
             finish(record)
+            follow_rename(ds, record, state)
         except ReconcileStopped:
             raise
         except Exception as exc:  # noqa: BLE001 - a bad record must not abort the sweep; the record stays and the error is listed (rw-losses-reported)

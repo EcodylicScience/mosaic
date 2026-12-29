@@ -7745,11 +7745,19 @@ class Dataset:
                 ``.mosaic/rows/`` belongs to an attempt that no generation record
                 names. Nothing was changed. The error names each batch and the
                 ``mosaic runs commit`` command that commits it.
+            RenameHistoryUnreadable: ``apply`` was asked while the history of
+                renamed ids, ``.mosaic/reconcile/renames.json``, does not read.
+                Nothing was changed. A dry run lists the same problem in
+                ``errors``.
             ReconcileStopped: ``stop_on_error`` met an error. It names the
                 findings applied before it.
         """
         from .pipeline.commit import refuse_uncommitted_rows
         from .pipeline.dataset_lock import exclusive_dataset_lock
+        from .pipeline.rename_history import (
+            read_rename_history,
+            refresh_rename_history,
+        )
         from .pipeline.visibility import directory_changes_allowed
 
         if not apply:
@@ -7761,6 +7769,10 @@ class Dataset:
             directory_changes_allowed(self.base_dir),
         ):
             refuse_uncommitted_rows(self.base_dir)
+            # A move adds to the history, so one that does not read is refused
+            # before anything moves.
+            refresh_rename_history(self.base_dir)
+            _ = read_rename_history(self.base_dir)
             return self._reconcile_pass(only, stop_on_error, apply=True)
 
     def _reconcile_pass(
@@ -7780,6 +7792,10 @@ class Dataset:
             identity_reconcilers,
             run_reconcile,
         )
+        from .pipeline.rename_history import (
+            RenameHistoryUnreadable,
+            read_rename_history,
+        )
 
         # identity_reconcilers imports the built-in reconciler modules for their
         # registration side effect, the same seam FEATURES/OPS use. A feature
@@ -7794,6 +7810,12 @@ class Dataset:
                 self._warn_of_moves(stopped.applied, applied=apply)
                 raise
         self._warn_of_moves(report.findings, applied=apply)
+        if not apply:
+            # An apply has refused such a history already.
+            try:
+                _ = read_rename_history(self.base_dir)
+            except RenameHistoryUnreadable as exc:
+                report = dataclasses.replace(report, errors=(*report.errors, str(exc)))
 
         # Compose the cheap index-hygiene passes so one command brings a dataset
         # fully current. Only on a full run -- a narrowed ``only`` is asking about

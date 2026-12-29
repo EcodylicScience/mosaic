@@ -63,6 +63,7 @@ from mosaic.core.pipeline.reconcile_moves import (
     reading_of_move,
     write_move_record,
 )
+from mosaic.core.pipeline.rename_history import read_rename_history
 from mosaic.core.pipeline.run import AllEntriesFailed, load_values, run_feature
 from mosaic.core.pipeline.tracking_roots import TRACKING_ROOTS
 from mosaic.core.pipeline.run_commands import camera_run_clause
@@ -324,6 +325,19 @@ def test_a_variant_moves_with_its_run_to_the_camera_that_it_read(
         assert set(runs["run_id"]) == {new}
         assert set(runs["camera"]) == {camera}
     assert pending_moves(ds.base_dir) == []
+
+
+def test_a_camera_move_records_the_tracks_rename_alone(tmp_path: Path) -> None:
+    ds = _dataset(tmp_path)
+    variant = _variant(ds, {"seq_a": "right", "seq_b": "right"})
+
+    report = ds.reconcile(apply=True)
+
+    assert report.errors == ()
+    assert [
+        (entry.kind, entry.storage, entry.old_run_id, entry.new_run_id)
+        for entry in read_rename_history(ds.base_dir).entries
+    ] == [("tracks", "", variant.old, variant.named("right"))]
 
 
 def test_a_feature_follows_the_moved_variant_and_a_rerun_reuses_it(
