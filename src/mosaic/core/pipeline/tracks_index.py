@@ -57,7 +57,7 @@ from mosaic.core.pipeline.entry_keys import (
     append_refusing_key_collision,
     key_collision_at_write,
 )
-from mosaic.core.pipeline.verified_view import index_present
+from mosaic.core.pipeline.verified_view import index_present, refused_opens
 from mosaic.core.pose_columns import pose_column_pairs
 from mosaic.core.pipeline.types.data_config import COLUMNS
 from mosaic.core.pipeline.parquet_reader import (
@@ -910,7 +910,8 @@ def _cached_multi_camera_entries(ds: Dataset) -> frozenset[Entry]:
     """The entries that the media index of *ds* lists with two or more cameras.
 
     The index is read again only when the file or the process's pending records
-    of it change, so a caller that asks once per entry reads it once.
+    of it change, so a caller that asks once per entry reads it once. Entries read
+    while the open of the index was refused are returned and not held.
     """
     media_root = ds.resolve_media_root()
     if not ds.has_root(media_root):
@@ -921,8 +922,10 @@ def _cached_multi_camera_entries(ds: Dataset) -> frozenset[Entry]:
         cached = _MULTI_CAMERA_CACHE.get(path)
         if cached is not None and cached[0] == stamps:
             return cached[1]
-        entries = frozenset(multi_camera_entries(ds))
-        _MULTI_CAMERA_CACHE[path] = (stamps, entries)
+        with refused_opens() as refused:
+            entries = frozenset(multi_camera_entries(ds))
+        if not refused:
+            _MULTI_CAMERA_CACHE[path] = (stamps, entries)
         return entries
 
 

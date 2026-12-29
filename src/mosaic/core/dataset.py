@@ -110,7 +110,7 @@ from .media.store_division import (
 from .media.store_rate import store_rate_mismatch
 from .media.timeline import summed_frame_count
 from .media.uniformity import UniformityVerdict, camera_uniformity
-from .pipeline.verified_view import index_present
+from .pipeline.verified_view import index_present, refused_opens
 from .root_lookup import RootLookup
 from .schema import (
     TrackSchemaError,
@@ -12152,7 +12152,8 @@ class Dataset:
         of each index, and reads the index again when the index's
         :class:`~mosaic.core.pipeline.index_stamp.IndexStamp`, the media root or
         the path map changed. Looking up the entries one at a time therefore
-        reads the index once.
+        reads the index once. Rows read while the open of the index was refused are
+        returned and not kept.
 
         Args:
             keys: The rows to look up, as :attr:`ResolvedMedia.row_keys` names
@@ -12178,10 +12179,12 @@ class Dataset:
         if last is not None and last[0] == key:
             return last[1].rows_of(wanted)
         try:
-            rows = self.read_media_rows(index_filename)
+            with refused_opens() as refused:
+                rows = self.read_media_rows(index_filename)
         except FileNotFoundError:
             return {}
-        self._media_rows[index_filename] = (key, rows)
+        if not refused:
+            self._media_rows[index_filename] = (key, rows)
         return rows.rows_of(wanted)
 
     def read_media_rows(self, index_filename: str = "index.csv") -> MediaRows:
@@ -12552,7 +12555,8 @@ class Dataset:
         keeps its last read, and reads the indexes again when the stamp of either
         changed (:class:`~mosaic.core.pipeline.index_stamp.IndexStamp`). The stamps
         precede the read, so a write during it leaves the stamp stale and the next
-        call reads again. The caller does not modify the frames.
+        call reads again. A read during which the open of either index was refused is
+        not kept. The caller does not modify the frames.
 
         Raises:
             FileNotFoundError: If the originals index does not exist.
@@ -12568,10 +12572,12 @@ class Dataset:
         )
         if self._rate_media is not None and self._rate_media[0] == key:
             return self._rate_media[1]
-        df = self._load_media_index()
-        route_derivatives, derivative_df = self.media_routing_context()
+        with refused_opens() as refused:
+            df = self._load_media_index()
+            route_derivatives, derivative_df = self.media_routing_context()
         read = (df, route_derivatives, derivative_df)
-        self._rate_media = (key, read)
+        if not refused:
+            self._rate_media = (key, read)
         return read
 
     def _conversion_media(self, facts: ConversionFacts | None, entry: Entry) -> str:

@@ -59,8 +59,9 @@ has verified, the frame, the generation and the digest, and reads that index thr
 
 - :func:`refused_opens` collects the indexes that a block read without their file,
   because its open was refused. Such an answer is not of the file whose stamp it would
-  be kept under, so ``cached_arena_lookup``, ``cached_series_revision`` and
-  ``overlaid_index`` do not keep it.
+  be kept under, so ``cached_arena_lookup``, ``cached_series_revision``,
+  ``overlaid_index``, the media reads that a dataset keeps and the entries of several
+  cameras are not kept, and ``InventoryCache`` drops the stamp and reads it again.
 
 A read writes nothing and never repairs an index.
 """
@@ -160,8 +161,9 @@ def refused_opens() -> Generator[list[Path]]:
     Such a read returns the frame the view holds, or inside :func:`display_reads` the
     empty frame, and an untracked index raises the refusal. The stamp of the file does
     not describe that answer, so a cache that keys on the stamp keeps nothing from a
-    block that collected a path. A read that waited until the file opened adds none. A
-    block inside another hands its paths on to it.
+    block that collected a path. A sidecar whose read raised the refusal adds its index.
+    A read that waited until the file opened adds none. A block inside another hands its
+    paths on to it.
 
     Yields:
         The paths, filled while the block runs.
@@ -636,12 +638,17 @@ class VerifiedView:
         """
         root = base_dir if base_dir is not None else self._root_of(view, index)
         if root is None:
-            return view.read_bytes(path)
+            return _plain_sidecar(view, path, index)
         records = self._records_of(index)
 
         def look() -> Observation[ShownSidecar]:
             shown = shown_sidecar(view, root, index, path, records=records)
             return Observation(shown, shown.agrees or _DISPLAY.get())
+
+        def refuse(shown: ShownSidecar) -> IndexGenerationStale:
+            if shown.refused:
+                _note_refused(index)
+            return shown.refusal(root, index)
 
         outcome = self._await_match(
             look(),
@@ -653,12 +660,13 @@ class VerifiedView:
             digest_of=lambda shown: (
                 None if shown.refused else content_digest(shown.data or b"")
             ),
-            refuse=lambda shown: shown.refusal(root, index),
+            refuse=refuse,
             view=view,
             clock=clock,
             sleep=sleep,
         )
-        return self._plain_bytes(outcome.value, view, path)
+        shown = outcome.value
+        return _plain_sidecar(view, path, index) if shown.data is None else shown.data
 
     def _await_match[V](
         self,
@@ -863,15 +871,6 @@ class VerifiedView:
         with self._lock:
             return self._records.setdefault(resolved_path(index), {})
 
-    @staticmethod
-    def _plain_bytes(shown: ShownSidecar, view: SharedView, path: Path) -> bytes:
-        """The bytes the look found, or one plain read of *path* when it found none.
-
-        Raises:
-            FileNotFoundError: The file does not exist.
-        """
-        return view.read_bytes(path) if shown.data is None else shown.data
-
     def _held_frame(self, path: Path) -> _Held | None:
         with self._lock:
             return self._held.get(resolved_path(path))
@@ -953,6 +952,20 @@ def _plain_read(view: SharedView, path: Path) -> pd.DataFrame:
     except OSError as error:
         if error.errno == errno.EINVAL:
             _note_refused(path)
+        raise
+
+
+def _plain_sidecar(view: SharedView, path: Path, index: Path) -> bytes:
+    """The bytes of the sidecar *path* of *index*, by one read of its file.
+
+    Raises:
+        FileNotFoundError: The file does not exist.
+    """
+    try:
+        return view.read_bytes(path)
+    except OSError as error:
+        if error.errno == errno.EINVAL:
+            _note_refused(index)
         raise
 
 

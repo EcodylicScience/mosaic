@@ -125,9 +125,14 @@ are in `graph/AGENTS.md`.
   an absence catches `OpenRefused` first: the fence takes a refused index for no base, not
   for an empty one, `index_is_foreign` looks again, and `VerifiedView` matches it with
   no record and returns the frame it holds, or waits. `read_sidecar` waits for a refused
-  sidecar in the same way. `cached_arena_lookup`, `cached_series_revision` and
-  `overlaid_index` read inside `refused_opens()` and hold no answer when the block
-  collected a path, because the file's stamp does not describe that answer. A
+  sidecar in the same way, and a commit takes a refused sidecar of the latest record for
+  a refused look (`_Refused.sidecar`), not for damage to repair. A cache keyed on the
+  file's stamp reads inside `refused_opens()` and holds no answer when the block
+  collected a path, because the stamp does not describe that answer:
+  `cached_arena_lookup`, `cached_series_revision`, `overlaid_index`,
+  `_cached_multi_camera_entries`, `Dataset.media_rows_of` and `Dataset._rate_media_read`.
+  `InventoryCache` holds the view without the stamp of each such index, so the next
+  `revalidate()` reads it again. A
   shared-mode writer of an untracked index reads it without a digest to check against
   and does not retry it
   (`tests/core/pipeline/test_refused_open_retry.py`, `test_display_read_caches.py`).

@@ -23,24 +23,35 @@ from mosaic.core.entry import Entry
 from mosaic.core.media.store_division import MediaRowKey
 from mosaic.core.pipeline import label_series_index
 from mosaic.core.pipeline.arena_index import arena_index_path, cached_arena_lookup
-from mosaic.core.pipeline.generations import IndexGenerationStale
+from mosaic.core.pipeline.generations import GenerationBuild, IndexGenerationStale
 from mosaic.core.pipeline.index_commit import (
     ROWS_BATCH_VARIABLE,
     forget_pending,
     hold_pending,
     overlaid_index,
 )
+from mosaic.core.pipeline.index import feature_index_path
 from mosaic.core.pipeline.inventory import InventoryCache
 from mosaic.core.pipeline.label_series import TAGS_SERIES
 from mosaic.core.pipeline.label_series_index import series_index_path
 from mosaic.core.pipeline.tag_reads import cached_tag_table
-from mosaic.core.pipeline.tracks_index import tracks_index_path
+from mosaic.core.pipeline.tracks_index import (
+    tracks_index_path,
+    tracks_rows,
+    unpinned_candidates,
+)
 from mosaic.core.pipeline.verified_view import display_reads, process_view
-from mosaic.core.pipeline.visibility import VISIBILITY_LIMIT_VARIABLE
+from mosaic.core.pipeline.rows_file import index_frame_from_bytes
+from mosaic.core.pipeline.visibility import OS_VIEW, VISIBILITY_LIMIT_VARIABLE
 from tests.helpers import (
     INDEX_NAME,
     MediaClip,
+    SteppedClock,
+    add_feature_run,
+    add_recorded_variant,
     add_track_sequences,
+    camera_clips,
+    commit_over,
     index_text,
     key_append,
     make_dataset,
@@ -57,6 +68,7 @@ SHORT_LIMIT: Final = "0.3"
 """The limit a verified read refuses after, set once the display read is done."""
 A: Entry = ("", "seq_a")
 B: Entry = ("", "seq_b")
+C: Entry = ("", "seq_c")
 
 
 @pytest.fixture(autouse=True)
@@ -342,3 +354,164 @@ def test_an_overlay_merged_over_a_refused_open_is_not_cached(
     assert shown["key"].tolist() == ["z"]
     assert again is not None
     assert again["key"].tolist() == ["a", "z"]
+
+
+def test_an_inventory_built_over_a_refused_open_is_read_again(
+    ds: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    index = tracks_index_path(ds)
+    track_index(ds.base_dir, index)
+    held = InventoryCache(ds)
+
+    with display_reads():
+        with _refused(monkeypatch, index):
+            assert not held.get().of_kind("tracks-variant")
+        report = held.revalidate()
+        again = held.get()
+        settled = held.revalidate()
+
+    assert report.changed == (index,)
+    assert again.records == _fresh_records(ds)
+    assert again.of_kind("tracks-variant")
+    assert not settled.stale
+
+
+def _fresh_records(ds: Dataset) -> tuple[object, ...]:
+    with display_reads():
+        return InventoryCache(ds).get().records
+
+
+STORAGE: Final = "store"
+FIRST_RUN: Final = "0.1-1111111111"
+SECOND_RUN: Final = "0.1-2222222222"
+
+
+def _feature_runs(held: InventoryCache) -> list[str]:
+    return [record.run_id for record in held.get().of_kind("feature")]
+
+
+@pytest.mark.parametrize("tracked", [True, False])
+def test_a_partial_reread_over_a_refused_open_is_made_again(
+    ds: Dataset, monkeypatch: pytest.MonkeyPatch, tracked: bool
+) -> None:
+    _ = add_feature_run(ds, STORAGE, FIRST_RUN, entries=[A])
+    index = feature_index_path(ds, STORAGE)
+    if tracked:
+        track_index(ds.base_dir, index)
+    held = InventoryCache(ds)
+
+    with display_reads():
+        assert _feature_runs(held) == [FIRST_RUN]
+        _ = add_feature_run(ds, STORAGE, SECOND_RUN, entries=[A])
+        with _refused(monkeypatch, index):
+            assert held.revalidate().changed == (index,)
+            assert SECOND_RUN not in _feature_runs(held)
+        report = held.revalidate()
+        settled = held.revalidate()
+
+    assert report.changed == (index,)
+    assert _feature_runs(held) == [FIRST_RUN, SECOND_RUN]
+    assert not settled.stale
+
+
+def test_a_partial_reread_over_a_refused_tracks_index_rereads_every_kind(
+    ds: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tracks = tracks_index_path(ds)
+    track_index(ds.base_dir, tracks)
+    _ = add_feature_run(ds, STORAGE, FIRST_RUN, entries=[A])
+    held = InventoryCache(ds)
+
+    with display_reads():
+        _ = held.get()
+        _ = add_feature_run(ds, STORAGE, SECOND_RUN, entries=[A])
+        with _refused(monkeypatch, tracks):
+            _ = held.revalidate()
+        report = held.revalidate()
+
+    assert report.changed == (tracks,)
+    assert held.get().records == _fresh_records(ds)
+
+
+def test_an_inventory_that_could_not_open_a_params_file_is_read_again(
+    ds: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run_root = add_feature_run(ds, STORAGE, FIRST_RUN, entries=[A])
+    held = InventoryCache(ds)
+
+    with display_reads():
+        with _refused(monkeypatch, run_root / "params.json"):
+            _ = held.get()
+        report = held.revalidate()
+
+    assert report.changed == (feature_index_path(ds, STORAGE),)
+    assert held.get().records == _fresh_records(ds)
+
+
+def _held_media_index(ds: Dataset) -> Path:
+    """A tracked media index that this process verified, replaced by a newer one."""
+    write_media_index(ds, [MediaClip(sequence="seq_a", filename="a.mp4", fps=30.0)])
+    index = ds.get_root(ds.resolve_media_root()) / "index.csv"
+    track_index(ds.base_dir, index)
+    assert ds.measured_entry_fps(*A) == 30.0
+    older = index.read_bytes()
+    write_media_index(ds, [MediaClip(sequence="seq_a", filename="a.mp4", fps=15.0)])
+    newer = index.read_bytes()
+    replace_file(index, older)
+    _ = commit_over(
+        OS_VIEW,
+        ds.base_dir,
+        index,
+        lambda _base: GenerationBuild(index_frame_from_bytes(newer), None),
+        SteppedClock(),
+    )
+    return index
+
+
+@pytest.mark.parametrize("display", [True, False])
+def test_a_media_rate_of_the_held_frame_behind_a_refused_open_is_not_cached(
+    ds: Dataset, monkeypatch: pytest.MonkeyPatch, display: bool
+) -> None:
+    index = _held_media_index(ds)
+
+    with display_reads() if display else nullcontext():
+        with _refused(monkeypatch, index):
+            assert ds.measured_entry_fps(*A) == 30.0
+        assert ds.measured_entry_fps(*A) == 15.0
+
+
+@pytest.mark.parametrize("display", [True, False])
+def test_media_rows_of_the_held_frame_behind_a_refused_open_are_not_cached(
+    ds: Dataset, monkeypatch: pytest.MonkeyPatch, display: bool
+) -> None:
+    index = _held_media_index(ds)
+    key = MediaRowKey.of(str((index.parent / "a.mp4").resolve()), None)
+
+    def rate() -> float:
+        return float(str(ds.media_rows_of([key])[key]["fps"]))
+
+    with display_reads() if display else nullcontext():
+        with _refused(monkeypatch, index):
+            assert rate() == 30.0
+        assert rate() == 15.0
+
+
+def test_the_cameras_of_a_refused_media_index_are_not_cached(
+    ds: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _ = add_recorded_variant(
+        ds, "trex", C, std_format="mosaic_v1", carries_tracklets=False
+    )
+    # Written last, so that this process holds no frame of it.
+    write_media_index(ds, camera_clips((*C, ("left", "right"))))
+    media = ds.get_root(ds.resolve_media_root()) / "index.csv"
+    track_index(ds.base_dir, media)
+
+    def tracks_of_unknown_camera_left_out() -> bool:
+        rows = unpinned_candidates(ds, tracks_rows(ds), warn=False)
+        return "seq_c" not in set(rows["sequence"])
+
+    with display_reads():
+        with _refused(monkeypatch, media):
+            assert not tracks_of_unknown_camera_left_out()
+        assert tracks_of_unknown_camera_left_out()

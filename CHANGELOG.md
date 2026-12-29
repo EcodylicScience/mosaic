@@ -29,6 +29,13 @@ and no file changes its format.
 - Fixed: a process such as the MCP server could keep an arena layout lookup, a tag table
   or a behavior revision that it read while an index could not be opened, until the
   index changed again. It now reads the index again at the next call.
+- Fixed: the same held for the inventory of the MCP server, which could lack tracks or
+  feature runs until an index changed, for the media rows and the measured frame rate
+  that an open dataset keeps, and for the entries with several cameras. A conversion
+  could therefore time its tables by a frame rate that the media index no longer held.
+- Fixed: a commit beside a `params.json` whose open stayed refused proposed
+  `--accept-current`, or failed with `Invalid argument`. It now waits, and its refusal
+  names the file and no command.
 
 ## Unreleased: label-statistics reads pairs and finds its states
 

@@ -40,6 +40,8 @@ from mosaic.core.pipeline.index_stamp import IndexStamp
 from mosaic.core.pipeline.op_identity import OP_IDENTITY_SCHEME
 from mosaic.core.pipeline.parquet_reader import ParquetFooterMemo
 from mosaic.core.pipeline.variant_sidecar import TRACKS_IDENTITY_SCHEME
+from mosaic.core.pipeline.verified_view import refused_opens
+from mosaic.core.pipeline.visibility import resolved_path
 from mosaic.core.scope import Scope
 
 from .contributors import registered_inventory_kinds
@@ -274,15 +276,18 @@ class InventoryCache:
         """
         held = self._held
         assert held is not None
+        stamps, root_keys = stamped
         again = kinds & self._kinds
         if again:
-            fresh = inventory(
-                self.ds,
-                kinds=again,
-                scope=held.scope.selector,
-                tracks_run_id=held.scope.tracks_run_id,
-                footers=self._footers,
-            )
+            with refused_opens() as refused:
+                fresh = inventory(
+                    self.ds,
+                    kinds=again,
+                    scope=held.scope.selector,
+                    tracks_run_id=held.scope.tracks_run_id,
+                    footers=self._footers,
+                )
+            stamps = _without_refused(stamps, refused)
             order = sorted(held.scope.kinds)
             self._held = replace(
                 held,
@@ -301,7 +306,7 @@ class InventoryCache:
                 ),
             )
         self._generation += 1
-        self._stamps, self._root_keys = stamped
+        self._stamps, self._root_keys = stamps, root_keys
 
     def _rebuild(
         self,
@@ -316,23 +321,43 @@ class InventoryCache:
         # Stamped before the scan, so that an index that moves while it runs is
         # seen as moved by the next revalidation.
         stamps, root_keys = self._stamp_indexes() if stamped is None else stamped
-        built = inventory(
-            self.ds,
-            kinds=kinds,
-            scope=scope
-            if scope is not None
-            else (held.scope.selector if held else None),
-            tracks_run_id=tracks_run_id
-            if tracks_run_id is not None
-            else (held.scope.tracks_run_id if held else None),
-            footers=self._footers,
-        )
+        with refused_opens() as refused:
+            built = inventory(
+                self.ds,
+                kinds=kinds,
+                scope=scope
+                if scope is not None
+                else (held.scope.selector if held else None),
+                tracks_run_id=tracks_run_id
+                if tracks_run_id is not None
+                else (held.scope.tracks_run_id if held else None),
+                footers=self._footers,
+            )
         self._held = built
         self._generation += 1
         self._kinds = built.scope.kinds
         self._schemes = identity_schemes()
-        self._stamps = stamps
+        self._stamps = _without_refused(stamps, refused)
         self._root_keys = root_keys
+
+
+def _without_refused(
+    stamps: dict[Path, IndexStamp], refused: Iterable[Path]
+) -> dict[Path, IndexStamp]:
+    """*stamps* without those of the indexes in *refused*, whose open was refused.
+
+    The scan did not read such a file, so its stamp does not describe the view. The
+    next revalidation finds the index without a stamp and reads it again. An index
+    that is not stamped under any spelling of its path leaves no stamp at all, so
+    that revalidation reads every kind.
+    """
+    missed = {resolved_path(path) for path in refused}
+    if not missed:
+        return stamps
+    spelled = {path: resolved_path(path) for path in stamps}
+    if not missed <= set(spelled.values()):
+        return {}
+    return {path: stamps[path] for path, real in spelled.items() if real not in missed}
 
 
 def _kinds_available(previous: frozenset[ArtifactKind]) -> frozenset[ArtifactKind]:
