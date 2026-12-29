@@ -23,9 +23,10 @@ from mosaic.core.pipeline._utils import (
     staging_path,
 )
 from mosaic.core.media.store_division import StoreWindow
-from mosaic.core.pipeline.media_index import media_members_from_rows
+from mosaic.core.pipeline.composition import compositions_disagree
 from mosaic.core.pipeline.sequence_index import (
     media_compositions_for,
+    media_uuids_for,
 )
 from mosaic.core.pipeline.index_csv import index_records
 from mosaic.core.pipeline.entry_claim import ClaimLost, held_entries, require_claim
@@ -50,7 +51,11 @@ from mosaic.core.params import (
 from mosaic.core.scope import Scope
 from mosaic.core.stored_paths import manifest_file_path
 from mosaic.tracking.common.entry_ref import EntryRef
-from mosaic.tracking.common.scope import record_unresolved, shared_key_failures
+from mosaic.tracking.common.scope import (
+    reads_current_media,
+    record_unresolved,
+    shared_key_failures,
+)
 
 from .extraction import extract_frames as _extract_frames
 from .extraction import extract_frames_multi as _extract_frames_multi
@@ -533,47 +538,14 @@ class ExtractFramesParams(Params):
 def _source_identity_maps(
     ds: Dataset, entries: Iterable[tuple[str, str]]
 ) -> tuple[dict[tuple[str, str, str], str], dict[tuple[str, str], str]]:
-    """What each camera was cut from: its ordered uids, and its composition.
+    """What each camera was cut from: its ordered uuids, and its entry's composition.
 
-    **Read from the media index, never from ``ResolvedMedia.facts``**, though
-    those are already in hand and carry a ``video_uuid`` each. ``route_media_row``
-    hands back the *derivative's* facts for a sequence whose verdict marks an
-    analysis transcode required, so that uid names the transcode rather than the
-    source. It would look right, round-trip fine, and join to nothing in
-    ``media_raw`` -- after which every staleness check on this row answers
-    "unchanged" for as long as the dataset exists. Reading the index means the
-    uids and the composition come from one place and cannot disagree.
-
-    A legacy ``media``-rooted dataset records nothing, the same carve-out
-    ``Dataset._write_media_compositions`` makes: that root holds derivatives, and
-    a derivative has no composition of its own (rule P6).
-
-    One member without an identity makes the whole camera unestablishable rather
-    than partially named -- ``composition.py``'s completeness rule, applied to the
-    same members so the two answers agree.
+    Both are read through the helpers that a tracker's row and the inventory use, so
+    every record of an entry's media answers alike. Both are empty for a dataset
+    whose media root is ``media`` (rule P6).
     """
     wanted = set(entries)
-    if not wanted or ds.resolve_media_root() != "media_raw":
-        return {}, {}
-    members = media_members_from_rows(ds.read_media_index())
-    uids: dict[tuple[str, str, str], str] = {}
-    for entry, entry_members in members.items():
-        if entry not in wanted:
-            continue
-        for camera in {member.camera for member in entry_members}:
-            ordered = sorted(
-                (member for member in entry_members if member.camera == camera),
-                key=lambda member: member.video_order,
-            )
-            group, sequence = entry
-            uids[(group, sequence, camera)] = (
-                ""
-                if any(not member.uid for member in ordered)
-                else ",".join(member.uid for member in ordered)
-            )
-    # Through the shared helper, so this and every tracker row answer "what was
-    # this entry's media" the same way rather than encoding it twice.
-    return uids, media_compositions_for(ds, wanted)
+    return media_uuids_for(ds, wanted), media_compositions_for(ds, wanted)
 
 
 @dataclass(frozen=True, slots=True)
@@ -600,7 +572,9 @@ class _ExtractSpec:
     does not name. ``exclude_entries_ignored`` counts the run's exclude entries
     without a camera in the run. ``indexed`` is true when the frames index holds
     the camera's row for the run and ``seq_dir`` exists: the only state in which
-    the camera is done. ``claim`` is the execution's claim on the camera, which the
+    the camera is done. ``replaced`` says why such a camera fails: its video is not the
+    one that its frames were extracted from. It is empty for every other camera.
+    ``claim`` is the execution's claim on the camera, which the
     worker checks before it publishes the frames; ``None`` for a camera no claim
     covers.
     """
@@ -636,6 +610,7 @@ class _ExtractSpec:
     kmeans_n_init: str | int
     overwrite: bool
     indexed: bool
+    replaced: str = ""
     claim: _CameraClaim | None = None
 
 
@@ -705,7 +680,8 @@ def _extract_one(spec: _ExtractSpec) -> _Outcome:
     """Extract one (group, sequence, camera), and return its outcome.
 
     It is module-scope and its outcome pickles, which process mode requires. A
-    camera whose row the index holds is skipped. Any other directory of the
+    camera whose row the index holds is skipped, or fails with its frames kept when
+    its video was replaced since. Any other directory of the
     camera, whole or partial, is a leftover of a run that stopped, and is
     removed first. The frames are written to a staging directory beside
     ``seq_dir`` and renamed into place when complete, so ``seq_dir`` exists only
@@ -715,14 +691,16 @@ def _extract_one(spec: _ExtractSpec) -> _Outcome:
     and returned as lost.
 
     An error is returned as a :class:`_Failed`, which the caller records against
-    the entry. A failed camera leaves no directory. The next run then extracts
-    the camera again. Manifest path-rewriting (which needs the Dataset) and the
-    index row are the caller's.
+    the entry. A camera that failed to extract leaves no directory. The next run then
+    extracts the camera again. Manifest path-rewriting (which needs the Dataset) and
+    the index row are the caller's.
     """
     seq_dir = spec.seq_dir
     if spec.indexed:
         # Reached only with overwrite=False: `_refuse_to_overwrite` has already
         # raised for the other case, before any worker started.
+        if spec.replaced:
+            return _Failed(error_type="SourceVideoReplaced", message=spec.replaced)
         return _Skipped("indexed, overwrite=False")
     if not _claim_held(spec):
         return _Lost()
@@ -872,30 +850,55 @@ def _rewrite_manifest(ds: Dataset, seq_dir: Path) -> None:
 
 def _indexed_cameras(
     ds: Dataset, method: ExtractionMethod, run_id: str
-) -> frozenset[tuple[str, str, str]]:
-    """The ``(group, sequence, camera)`` of every row the index holds for a run."""
+) -> dict[CameraEntry, str]:
+    """The ``video_uuids`` of every row the index holds for a run, by camera."""
     path = frames_index_path(ds, method)
     if not path.exists():
-        return frozenset()
-    return frozenset(
-        (row["group"], row["sequence"], row["camera"])
+        return {}
+    return {
+        (row["group"], row["sequence"], row["camera"]): row["video_uuids"]
         for row in index_records(frames_index(path).read())
         if row["run_id"] == run_id
+    }
+
+
+def _replaced_message(spec: _ExtractSpec) -> str:
+    """Why *spec*'s camera fails, and how to extract its current video."""
+    again = "set a new `revision`"
+    if spec.facts and not reads_current_media(
+        spec.video_paths, spec.facts, spec.video_uuids
+    ):
+        again = "transcode it again, because its transcode is of another video, then "
+        again += "set a new `revision`"
+    return (
+        "its video was replaced after these frames were extracted. The frames are "
+        "kept, because annotations reference them by path. To extract the current "
+        f"video, {again}, which makes a new run"
     )
 
 
 def _mark_indexed(
-    specs: Sequence[_ExtractSpec], indexed: Collection[tuple[str, str, str]]
+    specs: Sequence[_ExtractSpec], indexed: Mapping[CameraEntry, str]
 ) -> list[_ExtractSpec]:
-    """Return *specs* with ``indexed`` set for each camera the index names and holds."""
-    return [
-        dataclasses.replace(
-            spec,
-            indexed=(spec.group, spec.sequence, spec.camera) in indexed
-            and spec.seq_dir.exists(),
+    """Return *specs* with ``indexed`` and ``replaced`` set from the index's rows.
+
+    A camera is indexed when the index names it and its directory exists. Its
+    video is compared by the camera's own uuids, because the composition of the
+    entry also changes with the videos of its other cameras.
+    """
+    marked: list[_ExtractSpec] = []
+    for spec in specs:
+        recorded = indexed.get((spec.group, spec.sequence, spec.camera))
+        done = recorded is not None and spec.seq_dir.exists()
+        replaced = done and compositions_disagree(recorded or "", spec.video_uuids)
+        marked.append(
+            dataclasses.replace(
+                spec,
+                indexed=done,
+                replaced=_replaced_message(spec) if replaced else "",
+            )
         )
-        for spec in specs
-    ]
+    return marked
 
 
 def _remove_unindexed_output(
@@ -1345,8 +1348,11 @@ def _run_extract_frames(
         )
 
     specs = _mark_indexed(specs, _indexed_cameras(ds, p.method, run_id))
-    _refuse_out_of_range(specs, field="frames")
-    _refuse_out_of_range(specs, field="exclude")
+    # A camera whose video was replaced fails alone and extracts nothing, so its
+    # current length refuses no other camera.
+    extractable = [spec for spec in specs if not spec.replaced]
+    _refuse_out_of_range(extractable, field="frames")
+    _refuse_out_of_range(extractable, field="exclude")
     _refuse_to_overwrite(specs)
     owed: list[Entry | CameraEntry] = [
         (spec.group, spec.sequence, spec.camera)
@@ -1673,7 +1679,9 @@ def extract_frames(
 
     A camera is done once the frames index holds its row, which lands as the
     camera finishes. A run with the same parameters extracts the cameras the
-    index does not hold and keeps the others. A directory of a camera without a
+    index does not hold and keeps the others. When the video of an indexed camera
+    was replaced since, its entry fails and its frames stay as they are. A new
+    ``revision`` extracts the new video beside them. A directory of a camera without a
     row is the leftover of a run that stopped or was killed, and the run
     replaces it, with *overwrite* or without. A run that stops removes the
     cameras it wrote and did not index. A run skips a camera that another

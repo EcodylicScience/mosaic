@@ -297,6 +297,10 @@ extraction, and mosaic's side of the external Ultralytics and POLO environments.
   (`tests/tracking/common/test_tracker_scope.py`,
   `tests/tracking/ops/test_infer_camera.py`). `preprocess` and `extract-frames` read
   every camera.
+- `extract-frames` fails an indexed camera whose `video_uuids` differ from the current
+  ones (`media_uuids_for`), and keeps its frames, which annotations name by path. It
+  compares the camera's own uuids, because `media_composition` covers every camera of
+  the entry. `frame_run_records` reports the same entries as drift.
 - `tracks_to_yolo_pose` reads the tracks rows of the video's own entry, else a row of
   an entry without a recording of its own, or one that the mapping names by another
   sequence name, while no other entry records a video of that name and the rows its
@@ -327,7 +331,13 @@ extraction, and mosaic's side of the external Ultralytics and POLO environments.
   when the variant's own tracks index holds a row for the entry
   (`recorded_rows`, `core/pipeline/tracks_index.py`). A table without one, left by a
   run killed between publishing and recording, is published again through
-  `publish_tracks_table`, the one writer of the row. `media_frames` and
+  `publish_tracks_table`, the one writer of the row. So is a table whose row records
+  another media than the entry's current one (`RecordedRow.media_changed`), left by a
+  run that tracked a replaced video and published nothing. `_row_to_reuse`
+  (`common/driver.py`) clears that flag unless the kept output is known to be of the
+  current video: a marker without a uid, or a transcode of the old video
+  (`reads_current_media`), would put the new composition on old tracks and hide the
+  drift (`tests/tracking/common/test_clip_set_reuse.py`). `media_frames` and
   `frame_axis_verdict` stay local to the sequence. The tracker bridge does not check
   repeated `(frame, id)` pairs. The convert sites refuse them (`placed_conversion` in
   `core/pipeline/entry_conversion.py`), and so does the inference bridge.

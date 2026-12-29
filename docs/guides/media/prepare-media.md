@@ -187,6 +187,13 @@ lower case. Narrow with `--entries`, `--groups` or `--sequences`; naming a selec
 `--params` is refused. [Train a pose model](../tracking/train-a-pose-model.md) picks up
 from here.
 
+When a video is replaced after its frames were extracted, and the media index was updated
+([`mosaic reprobe-media`](../../reference/cli.md#mosaic-reprobe-media)), a repeated run
+fails that entry and keeps its frames, because annotations name them by path. Set a new
+`revision`, such as `--params '{"revision": 1}'`, to extract the current video as a new
+run. A video that is read through a transcode is transcoded again first. `mosaic
+inventory` reports the earlier run as `complete-but-drifted`.
+
 ### Extract the frames you choose
 
 To annotate particular frames — where a tracker loses an animal, say — list them with

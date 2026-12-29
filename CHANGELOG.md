@@ -8,6 +8,26 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
+## Unreleased: replaced videos are noticed by extract-frames and by a tracker's rerun
+
+No run id, recipe hash, op version, feature version, entry name or golden line moves,
+and no file changes its format.
+
+- Fixed: `extract-frames` skipped a camera whose frames were extracted before its video
+  was replaced, and the run ended `finished`. The entry now fails, its frames stay as
+  they are, and the error names a new `revision` as the way to extract the current
+  video. When every other entry is already extracted, the run ends `failed`.
+- `mosaic inventory` reports such a frames run as `complete-but-drifted` and names its
+  entries. Frames rows without recorded video uuids are not compared.
+- Fixed: after a replaced video was tracked by a run whose bridge failed, or by one with
+  `convert_to_tracks` off, every later run kept the tracks table of the old video and
+  ended `finished`. The next run now publishes the table from the kept tracker output,
+  without tracking again. This holds for TRex, SLEAP, Lightning Pose and Ultralytics.
+- A changed video alone does not publish a table from kept output that may be of the old
+  video: output that records no video uuid, or output read through a transcode of the
+  old video. The table then stays, the inventory goes on reporting the drift, and the
+  run prints what to do.
+
 ## Unreleased: reconcile reads a resampled, arena or identity variant as current
 
 No run id, recipe hash, op version, feature version, entry name or golden line moves,

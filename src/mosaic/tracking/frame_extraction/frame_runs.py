@@ -14,13 +14,15 @@ from __future__ import annotations
 import json
 from collections.abc import Callable
 from dataclasses import dataclass, fields, replace
+from functools import cache
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Final
 
 import pandas as pd
 
 from mosaic.core.annotations.split import VideoFrame
-from mosaic.core.entry import entry_label
+from mosaic.core.entry import Entry, entry_label
+from mosaic.core.pipeline.composition import compositions_disagree
 from mosaic.core.pipeline.dataset_indexes import root_subdirectories
 from mosaic.core.pipeline.index_csv import (
     IndexCSV,
@@ -30,12 +32,14 @@ from mosaic.core.pipeline.index_csv import (
 )
 from mosaic.core.pipeline.row_families import register_row_family
 from mosaic.core.pipeline.inventory._runs import keyed_run_records
+from mosaic.core.pipeline.inventory.media import noted_media_index
 from mosaic.core.pipeline.inventory.model import (
     ArtifactRecord,
     CameraEntry,
     FrameRunRef,
     InventoryScope,
 )
+from mosaic.core.pipeline.sequence_index import media_uuids_for
 from mosaic.core.pipeline.linked_rows import LINK_ID_COLUMN, merge_linked_rows
 from mosaic.core.pipeline.verified_view import index_present
 from mosaic.core.stored_paths import manifest_file_path
@@ -319,7 +323,14 @@ def frame_run_records(
     the four-part key -- and without the camera here, a run that extracted one
     camera would read as covering the entry and the other would never be seen as
     missing.
+
+    A run is drifted on every entry with a camera whose video was replaced after its
+    frames were extracted.
     """
+    # Noted, because a replaced video moves the media index and no frames index.
+    _ = noted_media_index(ds, reader)
+    # Read once for every run of the scan, and not at all without one.
+    current = cache(lambda: media_uuids_for(ds))
     return keyed_run_records(
         ds,
         scope,
@@ -335,7 +346,30 @@ def frame_run_records(
         make_ref=lambda method, run_id, _rows: FrameRunRef(
             method=method, run_id=run_id
         ),
-        drifted=lambda _run_id, _rows: (),
+        drifted=lambda _run_id, rows: _replaced_entries(rows, current()),
+    )
+
+
+def _replaced_entries(
+    rows: pd.DataFrame, current: Mapping[CameraEntry, str]
+) -> tuple[Entry, ...]:
+    """The entries of *rows* with a camera whose video is another one now, sorted.
+
+    *current* are the uuids of every indexed camera
+    (:func:`~mosaic.core.pipeline.sequence_index.media_uuids_for`).
+    """
+    recorded = {
+        (record["group"], record["sequence"], record["camera"]): record["video_uuids"]
+        for record in index_records(rows)
+    }
+    return tuple(
+        sorted(
+            {
+                camera[:2]
+                for camera, uuids in recorded.items()
+                if compositions_disagree(uuids, current.get(camera, ""))
+            }
+        )
     )
 
 

@@ -17,7 +17,9 @@ from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
+import pandas as pd
 import pytest
+from mosaic_media import MediaFacts
 from typer.testing import CliRunner
 
 import mosaic.tracking.frame_extraction.dataset_runs as dataset_runs
@@ -27,6 +29,8 @@ from mosaic.core.pipeline.cancel import cancel_attempt
 from mosaic.core.pipeline.expected_entries import read_expected_entries
 from mosaic.core.pipeline.index_commit import index_from_root
 from mosaic.core.pipeline.index_csv import index_records
+from mosaic.core.pipeline.inventory import FrameRunRef
+from mosaic.core.pipeline.inventory.cache import InventoryCache
 from mosaic.core.pipeline.job import CancelToken, Cancelled
 from mosaic.core.pipeline.ops import ScopeRefused, run_op
 from mosaic.core.pipeline.markers import InflightMarker
@@ -69,11 +73,14 @@ from mosaic.tracking.frame_extraction.frame_runs import (
     linked_frames_row_files,
 )
 from mosaic.tracking.frame_extraction.sampling import Exclusion
+from mosaic.tracking.inventory import register_inventory_contributors
 
 from tests.helpers import (
     CHILD_TIMEOUT_SECONDS,
     Killed,
     MediaClip,
+    add_transcode_derivative,
+    clip_facts,
     commit,
     declared_entries,
     declared_families,
@@ -591,6 +598,225 @@ def test_the_cli_reports_a_run_that_lost_an_entry_as_partial(
     assert payload["status"] == "partial"
     assert payload["entries_failed"] == 1
     assert payload["entries_written"] == 1
+
+
+# --- a video replaced after its frames were extracted --------------------------
+
+
+def _index_rig(dataset: Dataset, *, frame_count: int = 100, **uids: str) -> None:
+    """Index the two cameras of ``rig`` and the entry ``solo``, by content identity.
+
+    A keyword is a camera's file stem. The files keep their names whatever their
+    identities, so a changed one is a video replaced in place. *frame_count* is the
+    length of ``solo``.
+    """
+    known = {"rig_left": "left-1", "rig_right": "right-1", "solo": "solo-1"} | uids
+    write_media_index(
+        dataset,
+        [
+            MediaClip(
+                sequence="rig",
+                camera="left",
+                filename="rig_left.mp4",
+                video_uuid=known["rig_left"],
+            ),
+            MediaClip(
+                sequence="rig",
+                camera="right",
+                filename="rig_right.mp4",
+                video_uuid=known["rig_right"],
+            ),
+            MediaClip(
+                sequence="solo",
+                filename="solo.mp4",
+                video_uuid=known["solo"],
+                frame_count=frame_count,
+            ),
+        ],
+    )
+
+
+def _uniform(parallel_workers: int = 1, revision: int = 0) -> ExtractFramesParams:
+    return ExtractFramesParams(
+        n_frames=2,
+        method="uniform",
+        parallel_workers=parallel_workers,
+        revision=revision,
+    )
+
+
+def _entry_errors(dataset: Dataset, execution_id: str) -> dict[str, str]:
+    """The message of each entry the attempt lost, by entry key."""
+    errors = read_entry_errors(run_log_dir(dataset.base_dir), execution_id)["items"]
+    return {str(error["key"]): str(error["message"]) for error in errors}
+
+
+@pytest.mark.parametrize("parallel_workers", [1, 2], ids=["inline", "parallel"])
+def test_a_replaced_video_loses_its_entry_and_keeps_its_frames(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, parallel_workers: int
+) -> None:
+    """Only the replaced camera is named, and every other camera is still extracted."""
+    dataset = make_dataset(tmp_path)
+    _index_rig(dataset)
+    _fail_extracting(monkeypatch, "solo")
+    run_id = extract_frames(dataset, _uniform(parallel_workers))
+    run_root = frames_run_root(dataset, "uniform", run_id)
+    before = tree_snapshot(entry_camera_path(run_root, "", "rig", "right"))
+    rows = frames_index(frames_index_path(dataset, "uniform")).read(run_id=run_id)
+
+    _index_rig(dataset, rig_right="right-2")
+    _fail_extracting(monkeypatch)
+    again = extract_frames(dataset, _uniform(parallel_workers), execution_id="REPLACED")
+
+    assert again == run_id
+    snapshot = read_run(run_log_dir(dataset.base_dir), "REPLACED")
+    assert snapshot is not None
+    assert (snapshot["entries_failed"], snapshot["entries_written"]) == (1, 1)
+    errors = _entry_errors(dataset, "REPLACED")
+    assert list(errors) == ["rig"]
+    assert "rig/right" in errors["rig"] and "rig/left" not in errors["rig"]
+    assert "`revision`" in errors["rig"]
+    assert tree_snapshot(entry_camera_path(run_root, "", "rig", "right")) == before
+    after = frames_index(frames_index_path(dataset, "uniform")).read(run_id=run_id)
+    kept = after[after["sequence"] == "rig"].reset_index(drop=True)
+    assert kept["video_uuids"].tolist() == rows["video_uuids"].tolist()
+    assert _indexed_cameras(dataset, run_id) == [
+        ("rig", "left"),
+        ("rig", "right"),
+        ("solo", ""),
+    ]
+
+
+def test_a_run_left_with_only_a_replaced_video_fails_and_names_the_remedy(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """An entry extracted before is not attempted, so the one attempted was lost."""
+    dataset = make_dataset(tmp_path)
+    _index_rig(dataset)
+    _fail_extracting(monkeypatch)
+    run_id = extract_frames(dataset, _uniform())
+    cameras = _indexed_cameras(dataset, run_id)
+
+    _index_rig(dataset, solo="solo-2")
+    with pytest.raises(AllEntriesFailed, match="1 attempted entries"):
+        _ = extract_frames(dataset, _uniform())
+
+    assert "`revision`" in capsys.readouterr().err
+    assert _indexed_cameras(dataset, run_id) == cameras
+
+
+def test_a_replaced_video_with_a_transcode_of_the_old_one_is_transcoded_first(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A new revision alone would extract the old video again."""
+    dataset = make_dataset(tmp_path)
+
+    def index(uid: str) -> None:
+        path = dataset.get_root("media_raw") / "index.csv"
+        rows = pd.read_csv(path, dtype=str, keep_default_na=False)
+        rows["video_uuid"] = uid
+        rows["analysis_transcode"] = "required"
+        rows.to_csv(path, index=False)
+
+    def encode(_source: Path, output: Path) -> MediaFacts:
+        _ = output.write_bytes(b"clean")
+        return clip_facts(video_uuid="transcode-1")
+
+    write_media_index(dataset, ["solo"])
+    index("solo-1")
+    _ = add_transcode_derivative(dataset, "solo", target="analysis", encode=encode)
+    _fail_extracting(monkeypatch)
+    _ = extract_frames(dataset, _uniform())
+
+    index("solo-2")
+    with pytest.raises(AllEntriesFailed):
+        _ = extract_frames(dataset, _uniform(), execution_id="STALE")
+
+    message = _entry_errors(dataset, "STALE")["solo"]
+    assert message.index("transcode it again") < message.index("`revision`")
+
+
+def test_a_new_revision_extracts_the_replaced_video_beside_the_old_frames(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dataset = make_dataset(tmp_path)
+    _index_rig(dataset)
+    _fail_extracting(monkeypatch)
+    first = extract_frames(dataset, _uniform())
+    before = tree_snapshot(frames_run_root(dataset, "uniform", first))
+
+    _index_rig(dataset, solo="solo-2")
+    second = extract_frames(dataset, _uniform(revision=1), execution_id="REVISED")
+
+    assert second != first
+    assert _entry_errors(dataset, "REVISED") == {}
+    assert ("solo", "") in _indexed_cameras(dataset, second)
+    assert tree_snapshot(frames_run_root(dataset, "uniform", first)) == before
+
+
+@pytest.mark.parametrize(
+    ("recorded", "current"), [("", "solo-2"), ("solo-1", "")], ids=["then", "now"]
+)
+def test_a_video_of_unknown_identity_is_not_read_as_replaced(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, recorded: str, current: str
+) -> None:
+    dataset = make_dataset(tmp_path)
+    _index_rig(dataset, solo=recorded)
+    _fail_extracting(monkeypatch)
+    _ = extract_frames(dataset, _uniform())
+
+    _index_rig(dataset, solo=current)
+    _ = extract_frames(dataset, _uniform(), execution_id="AGAIN")
+
+    assert _entry_errors(dataset, "AGAIN") == {}
+
+
+def test_a_shorter_replacement_does_not_stop_the_other_listed_entries(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The listed frames past its end are not checked, because none is extracted."""
+    dataset = make_dataset(tmp_path)
+    _index_rig(dataset)
+    listed = ExtractFramesParams(
+        method="list",
+        parallel_workers=1,
+        frames=entry_frames_from_mapping({("", "solo"): [90], ("", "rig"): [3]}),
+    )
+    _fail_extracting(monkeypatch, "rig_left", "rig_right")
+    run_id = extract_frames(dataset, listed)
+
+    _index_rig(dataset, solo="solo-2", frame_count=10)
+    _fail_extracting(monkeypatch)
+    _ = extract_frames(dataset, listed, execution_id="SHORTER")
+
+    assert list(_entry_errors(dataset, "SHORTER")) == ["solo"]
+    table = frames_index(frames_index_path(dataset, "list")).read(run_id=run_id)
+    assert set(table["sequence"]) == {"rig", "solo"}
+
+
+def test_the_inventory_names_the_entries_whose_video_was_replaced(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A held inventory notices it too, though no frames index moved."""
+    register_inventory_contributors()
+    dataset = make_dataset(tmp_path)
+    _index_rig(dataset)
+    _fail_extracting(monkeypatch)
+    ref = FrameRunRef(method="uniform", run_id=extract_frames(dataset, _uniform()))
+    held = InventoryCache(dataset)
+    current = held.get().record(ref)
+    assert current is not None
+    assert (current.status, current.drift) == ("complete", ())
+
+    _index_rig(dataset, rig_right="right-2")
+    _ = held.revalidate()
+
+    replaced = held.get().record(ref)
+    assert replaced is not None
+    assert replaced.status == "complete-but-drifted"
+    assert replaced.drift == (("", "rig"),)
 
 
 # --- the frames each camera excludes ------------------------------------------
