@@ -66,6 +66,7 @@ from mosaic.tracking.common.scope import (
     reads_current_media,
     record_unresolved,
     shadowed_keys,
+    variant_reads_originals,
 )
 
 if TYPE_CHECKING:
@@ -133,15 +134,14 @@ def _output_is_current(work_dir: Path, item: TrackerWorkItem, uuids: str) -> boo
     (:func:`~mosaic.tracking.common.entry.reusable_marker`), which takes a marker
     without a uid by its path, and which cannot tell that a transcode is of a
     replaced video. A table published from such output would record the current media
-    over tracks of the old one. A media variant's lookup has compared the variant
-    with the entry's media already.
+    over tracks of the old one.
     """
     marker = read_phase_marker(work_dir, "track")
     if marker is None or not marker.source_uid or marker.source_uid != item.source_uid:
         return False
-    return item.variant is not None or reads_current_media(
-        item.video_paths, item.source_facts, uuids
-    )
+    if item.variant is not None:
+        return variant_reads_originals(item.variant, uuids)
+    return reads_current_media(item.video_paths, item.source_facts, uuids)
 
 
 def _row_to_reuse(
@@ -151,11 +151,13 @@ def _row_to_reuse(
     uuids: str,
     *,
     kind: str,
+    republish: bool,
 ) -> RecordedRow | None:
     """*recorded*, its table left standing where the kept output may be of an old video.
 
     The inventory goes on reporting such a variant as drifted. A line says so when
-    the entry has finished output that the reuse gate can serve.
+    the entry has finished output that the reuse gate can serve. A republish replaces
+    the table whatever is returned here, and the line then says what it publishes.
     """
     if recorded is None or not recorded.media_changed:
         return recorded
@@ -163,12 +165,18 @@ def _row_to_reuse(
         return recorded
     marker = read_phase_marker(work_dir, "track")
     if marker is not None and marker.source_uid in ("", item.source_uid):
+        outcome = (
+            "The republished table may be of the replaced video."
+            if republish
+            else "Unless the entry is tracked again, its table stays as it is."
+        )
         print(
             f"[{kind}] {item.key}: its video changed since its tracks were "
             "published, and the kept tracker output cannot be shown to be of the "
-            "current video. Unless the entry is tracked again, its table stays as "
-            "it is. If the video is read through a transcode, transcode it again. "
-            "Then run with overwrite.",
+            f"current video. {outcome} If the video is read through a transcode, "
+            "transcode it again. If it is read through a media variant, run "
+            "preprocess again after that, with overwrite. Then run the tracker with "
+            "overwrite.",
             file=sys.stderr,
         )
     return replace(recorded, media_changed=False)
@@ -371,6 +379,7 @@ def run_tracker(
                                             "",
                                         ),
                                         kind=kind,
+                                        republish=republish,
                                     ),
                                     hold=hold,
                                 )

@@ -24,9 +24,11 @@ and no file changes its format.
   ended `finished`. The next run now publishes the table from the kept tracker output,
   without tracking again. This holds for TRex, SLEAP, Lightning Pose and Ultralytics.
 - A changed video alone does not publish a table from kept output that may be of the old
-  video: output that records no video uuid, or output read through a transcode of the
-  old video. The table then stays, the inventory goes on reporting the drift, and the
-  run prints what to do.
+  video: output that records no video uuid, output read through a transcode of the old
+  video, or output read from a media variant that was made from a transcode. The table
+  then stays, the inventory goes on reporting the drift, and the run prints what to do.
+- Known limit: a TRex run that detects no individual in the new video publishes no
+  table, so the table of the old video stays and the inventory reports the drift.
 
 ## Unreleased: reconcile reads a resampled, arena or identity variant as current
 

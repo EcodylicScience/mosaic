@@ -28,7 +28,7 @@ from typing import Literal, Protocol
 
 import pandas as pd
 import pytest
-from mosaic_media import MediaFacts
+from mosaic_media import MediaFacts, probe_media
 
 import mosaic.tracking.litpose.dataset_runs as litpose_runs
 import mosaic.tracking.sleap.dataset_runs as sleap_runs
@@ -41,12 +41,15 @@ from mosaic.core.pipeline.markers import (
     read_phase_marker,
     write_phase_marker,
 )
+from mosaic.core.pipeline.ops import run_op
+from mosaic.core.pipeline.preprocess import PreprocessParams
 from mosaic.core.pipeline.run import AllEntriesFailed
 from mosaic.core.pipeline.tracks_index import (
     drifted_media_entries,
     media_composition_for,
     read_tracks_index,
 )
+from mosaic.core.scope import Scope
 from mosaic.tracking.common.entry import AdoptEvidence, adopt_completed_directory
 from mosaic.tracking.common.mint import tracker_run_root
 from mosaic.tracking.common.scope import TrackerWorkItem
@@ -85,6 +88,7 @@ class Tracker:
         module: The tracker's run module, which publishes its tables.
         run: Runs the tracker over the dataset, and returns the run id.
         run_without_tables: The same run with ``convert_to_tracks`` off.
+        republish: The same run with ``republish``.
         calls: How many times the tool has tracked an entry.
     """
 
@@ -92,17 +96,22 @@ class Tracker:
     module: ModuleType
     run: Callable[[Dataset], str]
     run_without_tables: Callable[[Dataset], str]
+    republish: Callable[[Dataset], str]
     calls: Callable[[], int]
 
 
 def _tracker(
-    kind: TrackerKind, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    kind: TrackerKind,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    *,
+    media: str = "",
 ) -> Tracker:
-    """Install the fake tool of *kind*, and return its tracker."""
+    """Install the fake tool of *kind*, and return its tracker, which reads *media*."""
     if kind == "sleap":
         sleap = install_fake_sleap(monkeypatch)
         sleap_params = SleapParams(
-            model_paths=[str(write_sleap_model(tmp_path / "sleap_model"))]
+            model_paths=[str(write_sleap_model(tmp_path / "sleap_model"))], media=media
         )
         return Tracker(
             kind,
@@ -111,12 +120,13 @@ def _tracker(
             run_without_tables=lambda ds: sleap_runs.run_sleap(
                 ds, sleap_params.model_copy(update=_NO_TABLES)
             ),
+            republish=lambda ds: sleap_runs.run_sleap(ds, sleap_params, republish=True),
             calls=lambda: len(sleap.tracked),
         )
     if kind == "litpose":
         litpose = install_fake_litpose(monkeypatch)
         litpose_params = LitposeParams(
-            model_path=str(write_litpose_model(tmp_path / "litpose_model"))
+            model_path=str(write_litpose_model(tmp_path / "litpose_model")), media=media
         )
         return Tracker(
             kind,
@@ -124,6 +134,9 @@ def _tracker(
             run=lambda ds: litpose_runs.run_litpose(ds, litpose_params),
             run_without_tables=lambda ds: litpose_runs.run_litpose(
                 ds, litpose_params.model_copy(update=_NO_TABLES)
+            ),
+            republish=lambda ds: litpose_runs.run_litpose(
+                ds, litpose_params, republish=True
             ),
             calls=lambda: len(litpose.predicted),
         )
@@ -133,7 +146,7 @@ def _tracker(
         weights.parent.mkdir(parents=True)
         _ = weights.write_bytes(b"weights")
         ultralytics_params = UltralyticsParams.model_validate(
-            {"model_path": str(weights)}
+            {"model_path": str(weights), "media": media}
         )
         return Tracker(
             kind,
@@ -142,10 +155,13 @@ def _tracker(
             run_without_tables=lambda ds: ultralytics_runs.run_ultralytics(
                 ds, ultralytics_params.model_copy(update=_NO_TABLES)
             ),
+            republish=lambda ds: ultralytics_runs.run_ultralytics(
+                ds, ultralytics_params, republish=True
+            ),
             calls=lambda: len(ultralytics.tracked),
         )
     trex = install_fake_trex(monkeypatch)
-    trex_params = TrexParams(detect_type="background_subtraction")
+    trex_params = TrexParams(detect_type="background_subtraction", media=media)
     return Tracker(
         kind,
         trex_runs,
@@ -153,6 +169,7 @@ def _tracker(
         run_without_tables=lambda ds: trex_runs.run_trex(
             ds, trex_params.model_copy(update=_NO_TABLES)
         ),
+        republish=lambda ds: trex_runs.run_trex(ds, trex_params, republish=True),
         calls=lambda: len(trex.tracked),
     )
 
@@ -523,3 +540,112 @@ def test_output_whose_marker_names_no_video_is_not_published(
     assert _published(ds) == published
     assert drifted_media_entries(ds, run_id) == (("", _ENTRY),)
     assert "its video changed" in capsys.readouterr().err
+
+
+def _preprocess(ds: Dataset) -> str:
+    """Make the entry's grayscale media variant, and return its run id."""
+    return run_op(
+        ds,
+        "preprocess",
+        PreprocessParams.model_validate(
+            {"codec": "h264", "steps": [{"step": "grayscale"}]}
+        ),
+        scope=Scope(entries=[("", _ENTRY)]),
+    )
+
+
+@pytest.mark.parametrize("kind", TRACKERS)
+def test_output_of_a_variant_made_from_an_old_transcode_is_not_published(
+    kind: TrackerKind,
+    ds: Dataset,
+    session: IndexSession,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The variant is made again from the old transcode, and records the new video."""
+
+    def encode(_source: Path, output: Path) -> MediaFacts:
+        write_h264_mp4(output)
+        return probe_media(output)
+
+    session("uid-a")
+    _identify_as(ds, "uid-a")
+    _ = add_transcode_derivative(ds, _ENTRY, target="analysis", encode=encode)
+    variant = _preprocess(ds)
+    tracker = _tracker(kind, monkeypatch, tmp_path, media=variant)
+    run_id = tracker.run(ds)
+    published = _published(ds)
+
+    _identify_as(ds, "uid-b")
+    assert _preprocess(ds) == variant
+    _ = tracker.run(ds)
+
+    assert tracker.calls() == 1
+    assert _published(ds) == published
+    assert drifted_media_entries(ds, run_id) == (("", _ENTRY),)
+    assert "preprocess" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("kind", TRACKERS)
+def test_output_of_a_variant_made_from_the_current_video_is_published(
+    kind: TrackerKind,
+    ds: Dataset,
+    requires_ffmpeg: None,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    def index(uid: str, frames: int) -> None:
+        clip = MediaClip(
+            sequence=_ENTRY,
+            filename="c0.mp4",
+            video_uuid=uid,
+            width=64,
+            height=48,
+            frame_count=frames,
+        )
+        write_media_index(ds, [clip])
+        write_h264_mp4(ds.get_root("media_raw") / clip.filename, frames=frames)
+
+    index("uid-a", 12)
+    variant = _preprocess(ds)
+    tracker = _tracker(kind, monkeypatch, tmp_path, media=variant)
+    run_id = tracker.run(ds)
+    published = _published(ds)
+
+    index("uid-b", 10)
+    assert _preprocess(ds) == variant
+    _ = tracker.run_without_tables(ds)
+    assert _published(ds) == published
+    _ = tracker.run(ds)
+
+    assert tracker.calls() == 2
+    assert _published(ds) != published
+    assert drifted_media_entries(ds, run_id) == ()
+
+
+@pytest.mark.parametrize("kind", TRACKERS)
+def test_a_republish_says_that_its_table_may_be_of_the_old_video(
+    kind: TrackerKind,
+    ds: Dataset,
+    session: IndexSession,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A republish was asked for, so it replaces the table all the same."""
+    tracker = _tracker(kind, monkeypatch, tmp_path)
+    session("uid-a")
+    _identify_as(ds, "uid-a")
+    _transcode(ds, "transcode-a")
+    _ = tracker.run(ds)
+    published = _published(ds)
+
+    _identify_as(ds, "uid-b")
+    _ = tracker.republish(ds)
+
+    assert tracker.calls() == 1
+    assert _published(ds) != published
+    message = capsys.readouterr().err
+    assert "may be of the replaced video" in message
+    assert "its table stays" not in message

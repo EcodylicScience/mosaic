@@ -335,8 +335,9 @@ extraction, and mosaic's side of the external Ultralytics and POLO environments.
   another media than the entry's current one (`RecordedRow.media_changed`), left by a
   run that tracked a replaced video and published nothing. `_row_to_reuse`
   (`common/driver.py`) clears that flag unless the kept output is known to be of the
-  current video: a marker without a uid, or a transcode of the old video
-  (`reads_current_media`), would put the new composition on old tracks and hide the
+  current video: a marker without a uid, a transcode of the old video
+  (`reads_current_media`), or a media variant made from any transcode
+  (`variant_reads_originals`) would put the new composition on old tracks and hide the
   drift (`tests/tracking/common/test_clip_set_reuse.py`). `media_frames` and
   `frame_axis_verdict` stay local to the sequence. The tracker bridge does not check
   repeated `(frame, id)` pairs. The convert sites refuse them (`placed_conversion` in

@@ -102,6 +102,7 @@ __all__ = [
     "shadowed_keys",
     "shared_key_failures",
     "unrouted_failures",
+    "variant_reads_originals",
 ]
 
 
@@ -756,6 +757,25 @@ def _variant_item(
         first_frame=first_frame,
         time_offset=entry.resolved.time_offset,
     )
+
+
+def variant_reads_originals(variant: VariantSource, uuids: str) -> bool:
+    """Return whether *variant* was made from the camera's current videos themselves.
+
+    A variant's row records the media that was indexed when the variant was made, and
+    not the files that it was made from. A variant made from a transcode may
+    therefore hold the frames of a replaced video, under a row that names the current
+    one. Transcoding again does not show that the variant was made again, so a
+    variant of a transcoded video is never shown to be current.
+
+    Args:
+        variant: The variant, whose lookup has compared its row with the entry.
+        uuids: The uuids of the camera's original videos, as
+            :func:`~mosaic.core.pipeline.sequence_index.media_uuids_for` gives them.
+    """
+    if not uuids:
+        return False
+    return [clip.video_uuid for clip in variant.entry_facts] == uuids.split(",")
 
 
 def reads_current_media(

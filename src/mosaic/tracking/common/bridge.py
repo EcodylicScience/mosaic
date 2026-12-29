@@ -462,7 +462,7 @@ def record_entry_failure(
         exc: What lost the entry.
         kind: The tracker, for the line.
         republish: Whether the entry was being republished. A plain re-run
-            serves the table that stands rather than converting again, so the
+            may serve the table that stands rather than converting again, so the
             advice for a republish is to republish again.
     """
     ctx.entry_failed(key, exc)
