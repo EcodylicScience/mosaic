@@ -547,7 +547,7 @@ def test_a_half_merged_params_file_is_repaired_to_the_merged_document_the_record
     }
 
 
-def test_a_refused_open_at_the_repair_read_of_a_sidecar_rebuilds_nothing(
+def test_a_sidecar_that_stays_refused_is_not_repaired(
     tmp_path: Path, index: Path
 ) -> None:
     (tmp_path / SIDECAR).parent.mkdir(parents=True)
@@ -557,8 +557,35 @@ def test_a_refused_open_at_the_repair_read_of_a_sidecar_rebuilds_nothing(
     host = SimulatedShare(tmp_path).host("writer")
     host.faults.read_outcomes[tmp_path / SIDECAR] = ["einval"] * 500
 
-    with pytest.raises(OSError) as refused:
+    with pytest.raises(IndexGenerationStale, match="refused to open") as refused:
         _ = _repair_with(host, tmp_path, index, SteppedClock(), "b")
+
+    assert refused.value.command is None
+    assert _tree(tmp_path) == before
+
+
+def test_a_refused_open_at_the_repair_read_of_a_sidecar_rebuilds_nothing(
+    tmp_path: Path, index: Path
+) -> None:
+    (tmp_path / SIDECAR).parent.mkdir(parents=True)
+    _ = (tmp_path / SIDECAR).write_bytes(asked_bytes("w"))
+    _ = _sidecar_only(tmp_path, index, "x")
+    before = _tree(tmp_path)
+    view = RecordingView(OsView())
+    clock = SteppedClock()
+    checked_at: list[float] = []
+
+    def refuse_the_second_read_of_a_look(operation: str, path: Path) -> None:
+        if operation != "read_bytes" or path != tmp_path / SIDECAR:
+            return
+        if checked_at and checked_at[-1] == clock.now:
+            raise OSError(errno.EINVAL, "Invalid argument", str(path))
+        checked_at.append(clock.now)
+
+    view.hook = refuse_the_second_read_of_a_look
+
+    with pytest.raises(OSError) as refused:
+        _ = _repair_with(view, tmp_path, index, clock, "b")
 
     assert refused.value.errno == errno.EINVAL
     assert _tree(tmp_path) == before
