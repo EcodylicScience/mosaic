@@ -767,6 +767,46 @@ def test_a_pending_writer_commits_under_a_later_generation_that_was_not_publishe
     assert record_numbers(tmp_path, index) == [0, 1, 2, 3, 4]
 
 
+def test_a_pending_link_that_was_published_commits_beside_a_refused_sidecar(
+    tmp_path: Path, index: Path
+) -> None:
+    keys = _seed(tmp_path, index, over_a_file=True)
+    sidecar = tmp_path / "features/speed/run-a/params.json"
+    sidecar.parent.mkdir(parents=True)
+    body = b'{"a": 1}'
+    view = LostLinkReply()
+    clock = SteppedClock()
+
+    def refuse_the_sidecar(operation: str, path: Path) -> None:
+        if operation == "read_bytes" and path == sidecar:
+            raise OSError(errno.EINVAL, "Invalid argument", str(path))
+
+    view.hook = refuse_the_sidecar
+
+    def sleep(seconds: float) -> None:
+        clock.sleep(seconds)
+        if view.invisible:
+            [pending] = _temporaries(index)
+            _ = pending.replace(index)
+            _ = sidecar.write_bytes(body)
+            view.invisible.clear()
+
+    _ = commit_generation(
+        view,
+        tmp_path,
+        index,
+        Appending("a", sidecars={sidecar.relative_to(tmp_path).as_posix(): body}),
+        WRITER,
+        clock=clock,
+        sleep=sleep,
+        rules=NO_SIDECAR_RULES,
+    )
+
+    assert len(clock.sleeps) == 1
+    assert _keys(index) == [*keys, "a"]
+    assert record_numbers(tmp_path, index) == [0, 1, 2]
+
+
 def test_a_pending_writer_replays_its_generation_when_its_file_is_lost(
     tmp_path: Path, index: Path
 ) -> None:

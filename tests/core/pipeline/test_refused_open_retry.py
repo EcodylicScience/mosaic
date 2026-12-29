@@ -49,6 +49,7 @@ from tests.helpers import (
     RecordingView,
     SimulatedShare,
     SteppedClock,
+    age_records,
     commit_over,
     index_text,
     key_append,
@@ -758,6 +759,62 @@ def test_a_sidecar_that_is_gone_still_names_the_command(
         _ = VerifiedView().read_sidecar(
             tmp_path / _SIDECAR, index=index, clock=clock, sleep=clock.sleep
         )
+
+    assert refused.value.command is not None
+    assert "--accept-current" in refused.value.command
+
+
+def test_a_commit_over_a_sidecar_refused_past_the_limit_names_no_command(
+    tmp_path: Path, index: Path
+) -> None:
+    _tracked_with_a_sidecar(tmp_path, index)
+    sidecar = tmp_path / _SIDECAR
+    host = SimulatedShare(tmp_path).host("writer")
+    host.faults.read_outcomes[sidecar] = ["einval"] * 100
+    clock = SteppedClock()
+
+    with (
+        visibility_limit(5),
+        pytest.raises(IndexGenerationStale, match="refused to open") as refused,
+    ):
+        _ = commit_over(host, tmp_path, index, Appending("b"), clock)
+
+    assert refused.value.command is None
+    assert refused.value.digest is None
+    assert refused.value.path == sidecar
+    assert _SIDECAR in str(refused.value)
+    assert "--accept-current" not in str(refused.value)
+    assert clock.now >= 5
+    assert index.read_bytes() == index_text("s", "a")
+
+
+def test_a_repair_beside_a_refused_sidecar_waits_after_its_writer_is_gone(
+    tmp_path: Path, index: Path
+) -> None:
+    """A repair that is due reads the sidecar, and a refusal is no damage to repair."""
+    _tracked_with_a_sidecar(tmp_path, index)
+    age_records(tmp_path, index, 2)
+    host = SimulatedShare(tmp_path).host("writer")
+    host.faults.read_outcomes[tmp_path / _SIDECAR] = ["einval"] * 100
+
+    with (
+        visibility_limit(5),
+        pytest.raises(IndexGenerationStale, match="refused to open") as refused,
+    ):
+        _ = commit_over(host, tmp_path, index, Appending("b"), SteppedClock())
+
+    assert refused.value.command is None
+    assert (tmp_path / _SIDECAR).read_bytes() == b'{"a": 1}'
+
+
+def test_a_commit_beside_a_sidecar_that_differs_still_names_the_command(
+    tmp_path: Path, index: Path
+) -> None:
+    _tracked_with_a_sidecar(tmp_path, index)
+    _ = (tmp_path / _SIDECAR).write_bytes(b'{"a": 2}')
+
+    with visibility_limit(5), pytest.raises(IndexGenerationStale) as refused:
+        _ = commit_over(OsView(), tmp_path, index, Appending("b"), SteppedClock())
 
     assert refused.value.command is not None
     assert "--accept-current" in refused.value.command

@@ -731,12 +731,19 @@ class _Behind:
 
 @dataclass(frozen=True, slots=True)
 class _Refused:
-    """The open of the index was refused, so its content is not known.
+    """The open of the index or of a sidecar was refused, so its content is not known.
 
-    No commit takes it as a base, and no repair or accepting commit judges it.
+    No commit takes the look as a base, and no repair or accepting commit judges it.
+
+    Attributes:
+        latest: The newest generation seen.
+        sidecar: The sidecar of the latest record whose open was refused, beside an
+            index that holds the record's digest, or ``None`` when the open of the
+            index was refused.
     """
 
     latest: int
+    sidecar: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1092,6 +1099,8 @@ class _Observer:
         if digest == record.digest:
             if check_sidecars:
                 unwritten = self._unwritten_sidecars(record)
+                if isinstance(unwritten, _Refused):
+                    return unwritten
                 if unwritten:
                     return _Damaged(
                         "sidecars", latest, record, None, data, digest, unwritten
@@ -1225,18 +1234,26 @@ class _Observer:
             return ShownSidecar(name, record, data)
         return ShownSidecar(name, None, None)
 
-    def _unwritten_sidecars(self, record: GenerationRecord) -> tuple[str, ...]:
+    def _unwritten_sidecars(
+        self, record: GenerationRecord
+    ) -> tuple[str, ...] | _Refused:
         """The sidecars of *record* whose bytes do not match, one read of each.
 
         A sidecar that does not exist in a folder that does not exist is skipped:
         a cleanup or a relocation removed or moved its run root outside the fence,
         or this host does not see the folder yet, and waiting could not change it.
+
+        Returns:
+            The names, or a refused look when the open of a sidecar was refused, which
+            does not tell whether the file matches.
         """
         found: list[str] = []
         for name, expected in sorted(record.sidecars.items()):
             path = self.base_dir / name
             try:
                 data = read_visible(self.view, path)
+            except OpenRefused:
+                return _Refused(record.generation, name)
             except FileNotFoundError:
                 if self.folder_visible(path.parent):
                     found.append(name)
@@ -1351,8 +1368,10 @@ def _describe(last: object, index: Path, command: str) -> str:
     *command* is the remedy :func:`_remedy_command` gives for the look.
     """
     match last:
-        case _Refused():
+        case _Refused(sidecar=None):
             detail = _refused_open("the file")
+        case _Refused(sidecar=str() as name):
+            detail = _refused_open(f"the sidecar {name}")
         case _SidecarBehind(name=name, refused=True):
             detail = _refused_open(f"the sidecar {name}")
         case _Behind(digest=digest, latest=latest, readable=True, data=data):
@@ -1482,8 +1501,13 @@ class _TakenUp:
         return tuple(sorted({*self.taken, *self.rebuilt, *self.restored}))
 
 
-def _reached(seen: _Observed | _Behind | _Damaged, record: GenerationRecord) -> bool:
+def _reached(
+    seen: _Observed | _Behind | _Damaged | _Refused, record: GenerationRecord
+) -> bool:
     """Whether the index holds the generation of *record* or one built over it."""
+    if isinstance(seen, _Refused):
+        # Beside a refused sidecar the index itself matches the latest record.
+        return seen.sidecar is not None
     if isinstance(seen, _Observed) or seen.digest == record.digest:
         return True
     if not isinstance(seen, _Damaged):
@@ -1617,15 +1641,15 @@ class _Fence[V](_Observer):
     def _pass(self, *, looked_again: bool = False) -> Observation[_Look[V]]:
         accepting = self.on_foreign is not None
         seen = self.observe(check_sidecars=not accepting, clock=self.clock)
-        if isinstance(seen, _Refused):
-            self.since = None
-            return Observation(seen, False)
         # A generation whose file another writer took is this writer's own, so nothing
         # is built again: it waits, and repairs, as the next writer would.
         taken = self.linked
         if taken is not None and _reached(seen, taken.record):
             self._finish(taken)
             return Observation(_Committed(taken.value), True)
+        if isinstance(seen, _Refused):
+            self.since = None
+            return Observation(seen, False)
         restored = self._restore_kept(seen)
         if restored == "restored":
             return self._pass(looked_again=looked_again)
@@ -2594,7 +2618,9 @@ class _Fence[V](_Observer):
 
     def stale(self, last: _Look[V]) -> IndexGenerationStale:
         """The error for a commit that ran out of its limit at the look *last*."""
-        return _stale(last, self.index, self.relative)
+        sidecar = last.sidecar if isinstance(last, _Refused) else None
+        path = None if sidecar is None else self.base_dir / sidecar
+        return _stale(last, self.index, self.relative, path=path)
 
 
 class _Reader(_Observer):
