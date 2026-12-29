@@ -330,8 +330,9 @@ def drop_rows_of_deleted_target(
 def retract_move(state: ReconcileState, key: ReconcileKey, old_address: str) -> None:
     """Withdraw from *state* a move that failed, and block its artifact.
 
-    The rows still name *old_address*, so nothing above may follow the move. The
-    move of a tracks variant takes that of its working root with it.
+    The move is not finished, and its rows may name either id, so nothing above
+    may follow it. The move of a tracks variant takes that of its working root
+    with it.
     """
     _ = state.remap.pop((key, old_address), None)
     if key == "tracks":
@@ -520,9 +521,9 @@ def relocate_by_record(
     The record is written before anything moves, so a stop anywhere after the move
     leaves what a later pass needs to finish it, and it is deleted only after
     *finish* has completed every step and the rename is followed
-    (:func:`~mosaic.core.pipeline.reconcile_renames.follow_rename`). *finish* runs outside the index lock: it is
-    filesystem work of unbounded duration, and the lock's atomic write must be the
-    only write held under it.
+    (:func:`~mosaic.core.pipeline.reconcile_renames.follow_rename`). *finish* runs
+    outside the index lock: it is filesystem work of unbounded duration, and the
+    lock's atomic write must be the only write held under it.
 
     Args:
         ds: The dataset.

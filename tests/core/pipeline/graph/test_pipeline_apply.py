@@ -33,7 +33,7 @@ from mosaic.core.pipeline.graph import (
 from mosaic.core.pipeline.tracks_index import read_tracks_index
 from mosaic.core.scope import Scope
 from mosaic.runlog import read_run, run_log_dir
-from tests.helpers import CONVERT_TRACKS_STEP, calms21_dataset
+from tests.helpers import CONVERT_TRACKS_STEP, calms21_dataset, shift_feature_run
 
 TRAIN = Scope(groups=["train"])
 TEST = Scope(groups=["test"])
@@ -356,6 +356,29 @@ def test_an_applied_request_records_its_locked_steps_and_omits_them_otherwise(
     loaded = load_request(split.base_dir, applied.request.request_id)
     assert loaded.locked == ["speed", "templates", "kmeans"]
     assert loaded.pins == applied.request.pins
+
+
+def test_an_apply_reuses_a_fit_that_was_renamed_since(split: Dataset) -> None:
+    fit = _fit(split, FIT)
+    fitted = _attempt_run_id(split, fit, "templates")
+    (storage,) = [
+        path.name
+        for path in split.get_root("features").iterdir()
+        if path.name.startswith("extract-templates")
+    ]
+    old = shift_feature_run(split, storage, fitted).old_id
+    assert _attempt_run_id(split, fit, "templates") == old
+    assert split.reconcile(apply=True).errors == ()
+
+    submitted = submit_request(
+        split, FIT, scope=TEST, applies_request_id=fit.request_id
+    )
+    run = run_pipeline(split, FIT, request=submitted.request)
+
+    assert submitted.request.pins == {"templates": fitted}
+    assert submitted.plan.step("templates").run_id == fitted
+    outcomes = {outcome.step_id: outcome for outcome in run.outcomes}
+    assert outcomes["templates"].state == "cached"
 
 
 def _attempt_run_id(ds: Dataset, request: Request, step_id: str) -> str:

@@ -36,6 +36,7 @@ from mosaic.core.pipeline.tracks_index import (
     tracks_index,
     tracks_index_path,
 )
+from mosaic.runlog import append_to_ended_log, read_run, run_log_dir
 from tests.helpers.labels import add_labels
 from tests.helpers.tracks import add_tracks_variant
 
@@ -45,7 +46,11 @@ if TYPE_CHECKING:
 __all__ = [
     "SHIFTED_KINDS",
     "ShiftedRun",
+    "add_converted_variant",
     "remap_fails_once",
+    "shift_feature_run",
+    "shift_label_variant",
+    "shift_tracks_variant",
     "shifted_feature_run",
     "shifted_label_variant",
     "shifted_tracks_variant",
@@ -81,16 +86,24 @@ def _flipped(run_id: str) -> str:
     return f"{prefix}-{('1' if digest[-1] == '0' else '0')}{digest[1:]}"
 
 
-def _add_variant(ds: Dataset) -> str:
+def add_converted_variant(ds: Dataset) -> str:
+    """Add a tracks variant of ``seq_a`` and ``seq_b`` with its params record."""
     run_id = tracks_run_id(_OP, _VERSION, convert_variant_payload(_PARAMS))
     add_tracks_variant(ds, run_id, "seq_a", "seq_b")
     _ = write_tracks_variant(ds.get_root("tracks"), run_id, _OP, _VERSION, _PARAMS)
     return run_id
 
 
-def shifted_tracks_variant(ds: Dataset) -> ShiftedRun:
-    """Add a tracks variant and move it onto a wrong id under an old scheme."""
-    new_id = _add_variant(ds)
+def _log_under(ds: Dataset, run_id: str, old_id: str) -> None:
+    """Give each run log that names *run_id* the id *old_id*, as if it ran under it."""
+    for path in sorted(run_log_dir(ds.base_dir).glob("*.jsonl")):
+        snapshot = read_run(path.parent, path.stem)
+        if snapshot is not None and snapshot["run_id"] == run_id:
+            append_to_ended_log(path, {"ev": "run_id", "run_id": old_id})
+
+
+def shift_tracks_variant(ds: Dataset, new_id: str) -> ShiftedRun:
+    """Move the tracks variant *new_id* and its logs onto a wrong id."""
     old_id = _flipped(new_id)
     root = ds.get_root("tracks")
     _ = shutil.move(str(root / new_id), str(root / old_id))
@@ -103,19 +116,21 @@ def shifted_tracks_variant(ds: Dataset) -> ShiftedRun:
         path_columns=TracksReconciler.path_columns,
     )
     _set_scheme(root / old_id, "1")
+    _log_under(ds, new_id, old_id)
     return ShiftedRun("tracks", "", old_id, new_id, root / old_id)
 
 
-def shifted_label_variant(ds: Dataset) -> ShiftedRun:
-    """Add a label variant and move it onto a wrong id under an old scheme."""
-    op = label_converter_op("calms21_npy")
-    new_id = labels_run_id(op, _VERSION, label_convert_variant_payload(_LABEL_KIND, {}))
+def shifted_tracks_variant(ds: Dataset) -> ShiftedRun:
+    """Add a tracks variant and move it onto a wrong id under an old scheme."""
+    return shift_tracks_variant(ds, add_converted_variant(ds))
+
+
+def shift_label_variant(ds: Dataset, new_id: str, label_kind: str) -> ShiftedRun:
+    """Move the label variant *new_id* and its logs onto a wrong id."""
     old_id = _flipped(new_id)
-    kind_root = ds.get_root("labels") / _LABEL_KIND
-    _ = add_labels(ds, "", "seq_a", [(0, 0, 1, 0)], run_id=new_id)
-    _ = write_labels_variant(kind_root, new_id, op, _VERSION, _LABEL_KIND, {})
+    kind_root = ds.get_root("labels") / label_kind
     _ = shutil.move(str(kind_root / new_id), str(kind_root / old_id))
-    _ = labels_index(labels_index_path(ds, _LABEL_KIND)).remap_run_id(
+    _ = labels_index(labels_index_path(ds, label_kind)).remap_run_id(
         new_id,
         old_id,
         path_rewrite=lambda stored: relocated_cell(
@@ -123,18 +138,23 @@ def shifted_label_variant(ds: Dataset) -> ShiftedRun:
         ),
     )
     _set_scheme(kind_root / old_id, "0")
-    return ShiftedRun("labels", _LABEL_KIND, old_id, new_id, kind_root / old_id)
+    _log_under(ds, new_id, old_id)
+    return ShiftedRun("labels", label_kind, old_id, new_id, kind_root / old_id)
 
 
-def shifted_feature_run(ds: Dataset) -> ShiftedRun:
-    """Run speed-angvel over a new variant and move the run onto a wrong id."""
-    from mosaic.behavior.feature_library.speed_angvel import SpeedAngvel
+def shifted_label_variant(ds: Dataset) -> ShiftedRun:
+    """Add a label variant and move it onto a wrong id under an old scheme."""
+    op = label_converter_op("calms21_npy")
+    new_id = labels_run_id(op, _VERSION, label_convert_variant_payload(_LABEL_KIND, {}))
+    kind_root = ds.get_root("labels") / _LABEL_KIND
+    _ = add_labels(ds, "", "seq_a", [(0, 0, 1, 0)], run_id=new_id)
+    _ = write_labels_variant(kind_root, new_id, op, _VERSION, _LABEL_KIND, {})
+    return shift_label_variant(ds, new_id, _LABEL_KIND)
 
-    _ = _add_variant(ds)
-    new_id = run_feature(ds, SpeedAngvel()).run_id
-    assert new_id is not None
+
+def shift_feature_run(ds: Dataset, storage: str, new_id: str) -> ShiftedRun:
+    """Move the feature run *new_id* of *storage* and its logs onto a wrong id."""
     old_id = _flipped(new_id)
-    (storage,) = [path.name for path in ds.get_root("features").iterdir()]
     new_root = ds.get_root("features") / storage / new_id
     old_root = ds.get_root("features") / storage / old_id
     _ = shutil.move(str(new_root), str(old_root))
@@ -144,7 +164,19 @@ def shifted_feature_run(ds: Dataset) -> ShiftedRun:
         path_rewrite=lambda stored: ds.relative_to_root(old_root / Path(stored).name),
     )
     write_identity_scheme(old_root, "4")
+    _log_under(ds, new_id, old_id)
     return ShiftedRun("features", storage, old_id, new_id, old_root)
+
+
+def shifted_feature_run(ds: Dataset) -> ShiftedRun:
+    """Run speed-angvel over a new variant and move the run onto a wrong id."""
+    from mosaic.behavior.feature_library.speed_angvel import SpeedAngvel
+
+    _ = add_converted_variant(ds)
+    new_id = run_feature(ds, SpeedAngvel()).run_id
+    assert new_id is not None
+    (storage,) = [path.name for path in ds.get_root("features").iterdir()]
+    return shift_feature_run(ds, storage, new_id)
 
 
 def _set_scheme(variant_root: Path, scheme: str) -> None:

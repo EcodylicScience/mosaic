@@ -69,7 +69,7 @@ from .failures import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Iterator
+    from collections.abc import Generator, Iterable, Iterator
 
     from mosaic.core.entry import Entry
 
@@ -397,11 +397,27 @@ def _move_single_file(source: Path, target: Path) -> None:
     """Move the single file at *source* to *target*, keeping the greater count."""
     if not _is_present(source):
         return
-    if _is_present(target) and _attempts_in(source) <= _attempts_in(target):
-        source.unlink()
-        return
-    target.parent.mkdir(parents=True, exist_ok=True)
-    _ = source.replace(target)
+    with _unless_gone(source):
+        if _is_present(target) and _attempts_in(source) <= _attempts_in(target):
+            source.unlink()
+            return
+        target.parent.mkdir(parents=True, exist_ok=True)
+        _ = source.replace(target)
+
+
+@contextlib.contextmanager
+def _unless_gone(source: Path) -> Generator[None]:
+    """Take a listed file at *source* that has gone as already handled.
+
+    A step clears its records after it has released the dataset lock, so a file
+    that a move listed can be removed before the move reaches it. A
+    ``FileNotFoundError`` is raised only while *source* is still present.
+    """
+    try:
+        yield
+    except FileNotFoundError:
+        if _is_present(source):
+            raise
 
 
 def _move_facts(source: Path, target: Path) -> None:
@@ -413,8 +429,9 @@ def _move_facts(source: Path, target: Path) -> None:
         if free is None:
             continue
         target.mkdir(parents=True, exist_ok=True)
-        _ = (source / name).rename(target / free)
-        taken.add(free)
+        with _unless_gone(source / name):
+            _ = (source / name).rename(target / free)
+            taken.add(free)
     _remove_if_empty(source)
 
 

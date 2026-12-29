@@ -200,7 +200,8 @@ What lives where:
 - ``ops`` -- the smallest params dict that validates for each registered op,
   the payloads that reach each op's validators, a params model narrowed the way
   a consumer narrows it, and the fields a consumer owns for an op kind.
-- ``runlog`` -- an attempt's recorded run-log events.
+- ``runlog`` -- an attempt's recorded run-log events, and the backdating of requests
+  and their logs.
 - ``modes`` -- the serial, thread and process modes a run computes its entries in,
   the ``run_feature`` arguments that ask for one, and the check that an attempt's
   entries ran in it.
@@ -258,7 +259,7 @@ What lives where:
 - ``stored_tables`` -- the file specs of parquet tables at given paths, and a
   stand-in that answers a table reference from a copy of its file, for the tests
   of what reads through the reference.
-- ``shifted_runs`` -- a feature run, a tracks variant and a label variant moved onto a
+- ``shifted_runs`` -- runs and variants, with their run logs, moved onto a
   wrong id under an old scheme, and a remap of an index that fails once.
 - ``spies`` -- a function with its own signature that calls a watcher first,
   one that hands its call to an interceptor, a module function that records the
@@ -1076,6 +1077,7 @@ from tests.helpers.staged_tracks import (
 from tests.helpers.stored_tables import answer_from_copies, move_tables, stored_specs
 from tests.helpers.runlog import (
     all_logged_events,
+    backdate_requests,
     entry_error_lines,
     entry_error_reasons,
     latest_events,
@@ -1210,7 +1212,11 @@ from tests.helpers.shards import (
 from tests.helpers.shifted_runs import (
     SHIFTED_KINDS,
     ShiftedRun,
+    add_converted_variant,
     remap_fails_once,
+    shift_feature_run,
+    shift_label_variant,
+    shift_tracks_variant,
     shifted_feature_run,
     shifted_label_variant,
     shifted_tracks_variant,
@@ -2148,6 +2154,7 @@ __all__ = [
     "drop_camera_column",
     "record_variant_camera",
     "all_logged_events",
+    "backdate_requests",
     "add_tracks_variant",
     "add_tracks_variant_in_bulk",
     "convert_tracks_from_raw",
@@ -2684,7 +2691,11 @@ __all__ = [
     "as_source_rows",
     "SHIFTED_KINDS",
     "ShiftedRun",
+    "add_converted_variant",
     "remap_fails_once",
+    "shift_feature_run",
+    "shift_label_variant",
+    "shift_tracks_variant",
     "shifted_feature_run",
     "shifted_label_variant",
     "shifted_tracks_variant",

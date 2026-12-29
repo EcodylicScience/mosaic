@@ -35,15 +35,20 @@ from mosaic.core.pipeline import (
     reconcile,
     reconcile_features,
     reconcile_moves,
+    reconcile_renames,
     reconcile_variants,
+    run_log_renames,
 )
 from mosaic.core.pipeline._utils import hash_params
+from mosaic.core.pipeline.graph import Recipe, run_pipeline, submit_request
 from mosaic.core.pipeline.identity_scheme import (
     read_identity_scheme,
     write_identity_scheme,
 )
 from mosaic.core.pipeline.index import feature_index, feature_index_path
 from mosaic.core.pipeline.index_csv import IndexCSV
+from mosaic.core.pipeline.inventory import params as inventory_params
+from mosaic.core.pipeline.inventory.params import RunParamsRead
 from mosaic.core.pipeline.iteration import yield_sequences
 from mosaic.core.pipeline.label_series import LabelRevisionRef
 from mosaic.core.pipeline.markers import read_phase_marker, write_phase_marker
@@ -51,6 +56,7 @@ from mosaic.core.pipeline.ops import run_op
 from mosaic.core.pipeline.reconcile import (
     ReconcileFinding,
     ReconcileReport,
+    ReconcileState,
     ReconcileStopped,
 )
 from mosaic.core.pipeline.reconcile_moves import (
@@ -76,6 +82,13 @@ from mosaic.core.pipeline.tracks_identity import (
 from mosaic.core.pipeline.types import GroundTruthLabelsSource, Result, TracksColumn
 from mosaic.core.pipeline.variant_sidecar import TRACKS_IDENTITY_SCHEME
 from mosaic.core.scope import Scope
+from mosaic.runlog import (
+    RunLogSnapshot,
+    append_to_ended_log,
+    read_run,
+    read_runs_by_run_id,
+    run_log_dir,
+)
 from mosaic.tracking import reconcile_runs, register_ops
 from mosaic.tracking.reconcile_runs import TrackingReconciler
 from tests.helpers import (
@@ -105,6 +118,7 @@ from tests.helpers import (
     result_run_root,
     scored_event,
     set_tracks_cell,
+    shift_tracks_variant,
     summary_cells,
     take_link_offline,
     track_table,
@@ -845,11 +859,15 @@ def test_a_tracker_run_naming_the_camera_reuses_every_moved_entry(
     ds, old = _run_before_the_second_camera(tmp_path, kind, params)
     calls = _tracker_calls(fake)
     assert calls == len(_SEQUENCES)
+    logs = run_log_dir(ds.base_dir)
+    (tracked,) = read_runs_by_run_id(logs, old)
 
     report = ds.reconcile(apply=True)
 
     assert report.errors == ()
     new = _the(report, old).new_address
+    renamed = read_run(logs, tracked["execution_id"])
+    assert renamed is not None and renamed["run_id"] == new
     before = tree_snapshot(ds.get_root(kind) / new)
     assert run_op(ds, kind, {**params, "camera": "left"}) == new != old
     assert _tracker_calls(fake) == calls
@@ -2315,3 +2333,235 @@ def test_a_move_names_no_table_of_a_linked_dataset(
 
     assert _the(report, variant.old).new_address == variant.named("right")
     assert derived not in capsys.readouterr().err
+
+
+# --- the run logs that follow ---------------------------------------------------------
+
+
+def _relocated_feature(report: ReconcileReport) -> ReconcileFinding:
+    """The one move of a feature run that *report* made."""
+    (finding,) = [f for f in _found(report, "features") if f.action == "relocated"]
+    return finding
+
+
+def _feature_log(ds: Dataset, run_id: str) -> RunLogSnapshot:
+    (log,) = read_runs_by_run_id(run_log_dir(ds.base_dir), run_id)
+    return log
+
+
+def _feature_over_a_camera_variant(tmp_path: Path) -> tuple[_Variant, str]:
+    """A variant that a camera explains, and a feature run over it with its log."""
+    ds = _dataset(tmp_path)
+    variant = _variant(ds, {"seq_a": "right", "seq_b": "right"})
+    old_run = _speed(ds, variant.old)
+    assert _feature_log(ds, old_run)["tracks_variant"] == variant.old
+    return variant, old_run
+
+
+def test_a_feature_that_follows_a_tracks_move_lists_the_new_variant(
+    tmp_path: Path,
+) -> None:
+    variant, _ = _feature_over_a_camera_variant(tmp_path)
+    ds = variant.ds
+
+    report = ds.reconcile(apply=True)
+
+    assert report.errors == ()
+    (finding,) = _found(report, "features")
+    log = _feature_log(ds, finding.new_address)
+    assert log["tracks_variant"] == variant.named("right")
+
+
+def test_a_resumed_move_renamed_again_in_one_pass_leaves_the_last_id_in_its_log(
+    tmp_path: Path,
+) -> None:
+    """A move cut off earlier is finished, and the run then follows its tracks."""
+    variant, old_run = _feature_over_a_camera_variant(tmp_path)
+    ds = variant.ds
+    index = feature_index_path(ds, "speed-angvel__from__tracks")
+    earlier = "0.1-0123456789"
+    (path,) = run_log_dir(ds.base_dir).glob("*.jsonl")
+    append_to_ended_log(path, {"ev": "run_id", "run_id": earlier})
+    write_move_record(
+        ds,
+        MoveRecord(
+            key="features",
+            old_address=earlier,
+            new_address=old_run,
+            index_path=str(index),
+            old_root=str(index.parent / earlier),
+            new_root=str(index.parent / old_run),
+        ),
+    )
+
+    report = ds.reconcile(apply=True)
+
+    assert report.errors == ()
+    (last,) = _speed_ids(ds)
+    renamed = [
+        (entry.old_run_id, entry.new_run_id)
+        for entry in read_rename_history(ds.base_dir).entries
+        if entry.kind == "features"
+    ]
+    assert renamed == [(earlier, old_run), (old_run, last)]
+    log = _feature_log(ds, last)
+    assert log["tracks_variant"] == variant.named("right")
+
+
+def test_a_stop_between_the_two_lines_of_a_log_is_finished_by_the_next_pass(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    variant, old_run = _feature_over_a_camera_variant(tmp_path)
+    ds = variant.ds
+    append = run_log_renames.append_to_ended_log
+
+    def stopped_at_the_run_id(path: Path, record: Mapping[str, object]) -> None:
+        if record["ev"] == "run_id":
+            raise OSError("stopped here")
+        append(path, record)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(run_log_renames, "append_to_ended_log", stopped_at_the_run_id)
+        stopped = ds.reconcile(apply=True)
+
+    assert any("stopped here" in error for error in stopped.errors)
+    between = _feature_log(ds, old_run)
+    assert between["tracks_variant"] == variant.named("right")
+
+    report = ds.reconcile(apply=True)
+
+    assert report.errors == ()
+    finding = _relocated_feature(report)
+    log = _feature_log(ds, finding.new_address)
+    assert log["tracks_variant"] == variant.named("right")
+    assert (
+        read_rename_history(ds.base_dir).current(
+            "features", "speed-angvel__from__tracks", old_run
+        )
+        == finding.new_address
+    )
+
+
+def test_a_run_that_did_not_follow_keeps_its_variants_when_renamed_later(
+    tmp_path: Path,
+) -> None:
+    both = _linking(tmp_path)
+    mixed = both.speed("seq_a", "seq_c")
+    ds = both.ds
+    assert ds.reconcile(apply=True).errors == ()
+    assert _feature_log(ds, mixed)["tracks_variant"] == both.variant.old
+    index = feature_index_path(ds, "speed-angvel__from__tracks")
+    later = "0.1-1234567890"
+
+    reconcile_renames.follow_rename(
+        ds,
+        MoveRecord(
+            key="features",
+            old_address=mixed,
+            new_address=later,
+            index_path=str(index),
+            old_root=str(index.parent / mixed),
+            new_root=str(index.parent / mixed),
+        ),
+        ReconcileState(),
+    )
+
+    assert _feature_log(ds, later)["tracks_variant"] == both.variant.old
+
+
+def test_a_run_without_params_keeps_its_tracks_list_and_takes_the_new_id(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    variant, _ = _feature_over_a_camera_variant(tmp_path)
+    ds = variant.ds
+
+    def absent(run_root: Path) -> RunParamsRead:
+        del run_root
+        return RunParamsRead("absent", None)
+
+    monkeypatch.setattr(inventory_params, "read_run_params", absent)
+
+    report = ds.reconcile(apply=True)
+
+    assert report.errors == ()
+    (finding,) = _found(report, "features")
+    assert _feature_log(ds, finding.new_address)["tracks_variant"] == variant.old
+
+
+def test_a_run_whose_params_do_not_read_keeps_the_move(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    variant, old_run = _feature_over_a_camera_variant(tmp_path)
+    ds = variant.ds
+
+    def unreadable(run_root: Path) -> RunParamsRead:
+        del run_root
+        return RunParamsRead("unreadable", None, "not a mapping")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(inventory_params, "read_run_params", unreadable)
+        refused = ds.reconcile(apply=True)
+
+    (error,) = refused.errors
+    assert "not a mapping" in error
+    assert "features" in [record.key for record in pending_moves(ds.base_dir)]
+    assert _feature_log(ds, old_run)["tracks_variant"] == variant.old
+
+    report = ds.reconcile(apply=True)
+
+    assert report.errors == ()
+    finding = _relocated_feature(report)
+    log = _feature_log(ds, finding.new_address)
+    assert log["tracks_variant"] == variant.named("right")
+
+
+@pytest.mark.tracker
+def test_the_logs_of_a_tracker_follow_a_rename_that_is_no_camera_move(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    install, write_params = TRACKER_RUNS["trex"]
+    _ = install(monkeypatch)
+    ds = make_dataset(tmp_path / "ds")
+    _index_media(ds, _SEQUENCES, cameras=["left"])
+    recipe = Recipe.model_validate(
+        {
+            "schema_version": 1,
+            "name": "track",
+            "steps": [
+                {
+                    "id": "track",
+                    "type": "op",
+                    "kind": "trex",
+                    "params": {**write_params(tmp_path), "camera": "left"},
+                }
+            ],
+        }
+    )
+    first = run_pipeline(ds, recipe)
+    second = run_pipeline(ds, recipe, request=submit_request(ds, recipe).request)
+    (outcome,) = second.outcomes
+    assert outcome.state == "cached"
+    new_id = outcome.run_id
+    old_id = shift_tracks_variant(ds, new_id).old_id
+    # The run index of the tracker names the id too, and stays as it is.
+    runs = ds.get_root("trex") / "index.csv"
+    frame = _csv(runs)
+    frame.loc[frame["run_id"] == new_id, "run_id"] = old_id
+    frame.to_csv(runs, index=False)
+    logs = run_log_dir(ds.base_dir)
+    executions = [log["execution_id"] for log in read_runs_by_run_id(logs, old_id)]
+    assert len(executions) == 2
+    before = [read_run(logs, execution) for execution in executions]
+
+    report = ds.reconcile(apply=True)
+
+    assert report.errors == ()
+    assert _the(report, old_id).new_address == new_id
+    assert set(_csv(runs)["run_id"]) == {old_id}
+    for execution, earlier in zip(executions, before, strict=True):
+        after = read_run(logs, execution)
+        assert after is not None and earlier is not None
+        assert after["run_id"] == new_id
+        for field_name in ("heartbeat_at", "status", "finished_at"):
+            assert after[field_name] == earlier[field_name]
+    assert first.request_id != second.request_id

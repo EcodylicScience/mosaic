@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import datetime
+import json
 from pathlib import Path
 from typing import Final
 
@@ -118,6 +120,23 @@ def record_ended_attempt(ds: Dataset, run_id: str, *, target: str) -> str:
     execution_id = record_open_attempt(ds, run_id, target=target)
     record_exited_attempt(run_log_dir(ds.base_dir), execution_id, "failed")
     return execution_id
+
+
+def backdate_requests(base_dir: Path, at: datetime.datetime) -> None:
+    """Make every request of *base_dir*, and every run-log line, date from *at*."""
+    from mosaic.core.pipeline.graph.store import requests_root
+
+    stamp = at.isoformat()
+    for path in requests_root(base_dir).glob("*.json"):
+        request = _EVENT.validate_json(path.read_text())
+        request["created_at"] = stamp
+        _ = path.write_text(json.dumps(request))
+    for log in run_log_dir(base_dir).glob("*.jsonl"):
+        events = _read_events(log)
+        for event in events:
+            if "t" in event:
+                event["t"] = stamp
+        _ = log.write_text("".join(f"{json.dumps(event)}\n" for event in events))
 
 
 def leave_unfinished_without_rows(

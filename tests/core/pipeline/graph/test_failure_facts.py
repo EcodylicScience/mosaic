@@ -15,6 +15,7 @@ import os
 import subprocess
 import sys
 import threading
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -1019,6 +1020,37 @@ def test_a_move_raises_where_a_record_cannot_be_read_or_moved(
     store = FileFailureStore(tmp_path)
     assert store.entry_record(NEW_ENTRY).attempts == 6
     assert store.step_record(NEW_STEP).attempts == 6
+
+
+@pytest.mark.parametrize("call", ["read_bytes", "replace", "unlink", "rename"])
+def test_a_record_cleared_before_the_move_reaches_it_counts_as_handled(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, call: str
+) -> None:
+    """A step clears its records after it has released the dataset lock."""
+    _records_under_both_ids(tmp_path)
+    store = FileFailureStore(tmp_path)
+    real: Callable[..., object] = getattr(Path, call)
+    cleared = False
+
+    def cleared_first(path: Path, *args: object, **kwargs: object) -> object:
+        nonlocal cleared
+        if not cleared:
+            cleared = True
+            store.clear_entry(ENTRY)
+            store.clear_entry(OTHER_ENTRY)
+            store.clear_step(STEP)
+        return real(path, *args, **kwargs)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(Path, call, cleared_first)
+        _move(tmp_path)
+
+    assert cleared
+    assert store.entry_record(ENTRY) == FailureRecord()
+    assert store.entry_record(OTHER_ENTRY) == FailureRecord()
+    assert store.step_record(STEP) == FailureRecord()
+    # The two files and the single file that the new id had of its own stay.
+    assert store.entry_record(NEW_ENTRY).attempts >= 3
 
 
 def test_a_failure_is_written_when_its_folder_is_removed_under_the_writer(

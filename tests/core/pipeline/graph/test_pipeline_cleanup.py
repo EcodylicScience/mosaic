@@ -58,8 +58,10 @@ from mosaic.runlog import JsonlRunLog, run_log_path
 from tests.helpers import (
     LOOSE,
     add_feature_run,
+    add_converted_variant,
     add_tracks_variant,
     assert_tree_unchanged,
+    backdate_requests,
     copy_of,
     make_dataset,
     managed_dataset,
@@ -70,6 +72,7 @@ from tests.helpers import (
     register_trained_model,
     run_speed,
     runs_by_id,
+    shift_feature_run,
     speed_heading_recipe,
     speed_recipe_stepping,
     tree_snapshot,
@@ -399,6 +402,27 @@ def test_a_request_older_than_the_window_holds_nothing(dataset: Dataset) -> None
     cleanup = _cleanup(dataset, speed_recipe_stepping(2), now=LATER)
 
     assert reasons_by_run(cleanup) == {old: "superseded"}
+
+
+def test_a_rename_of_a_run_does_not_extend_the_hold_of_its_request(
+    tmp_path: Path,
+) -> None:
+    dataset = make_dataset(tmp_path / "renamed")
+    # The variant records its params, so a reconcile can move the run over it.
+    _ = add_converted_variant(dataset)
+    _ = run_pipeline(dataset, speed_recipe_stepping(1))
+    old = planned_run_ids(dataset, speed_recipe_stepping(1))["speed"]
+    _ = shift_feature_run(dataset, STORAGE, old)
+    ended = datetime.datetime.now(datetime.UTC) - datetime.timedelta(days=2)
+    backdate_requests(dataset.base_dir, ended)
+    assert dataset.reconcile(apply=True).errors == ()
+
+    within = ended + datetime.timedelta(minutes=30)
+    held = _cleanup(dataset, speed_recipe_stepping(2), now=within)
+    past = _cleanup(dataset, speed_recipe_stepping(2))
+
+    assert reasons_by_run(held) == {old: "held_by_request"}
+    assert reasons_by_run(past) == {old: "superseded"}
 
 
 @pytest.mark.parametrize(
