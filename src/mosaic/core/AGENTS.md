@@ -704,6 +704,25 @@ importing `mosaic.tracking` registers none.
   fixed number of steps, because a stop that depended on other points would change a
   point's last bits. A sum over cameras is an explicit loop in name order. A numpy
   reduction or `einsum` can add in another order.
+- Storage is in `pipeline/camera_index.py`, the `cameras/` root for any kind of file
+  (rows, file names, the write, the lookup), and `pipeline/calibration_index.py`, the
+  kind `calibration` (JSON, digests, checks, reads). `calibration_index` imports
+  `camera_index` and `cameras.py`. `camera_index` does not import `calibration_index`.
+  `Dataset.set_calibration`, `calibration`, `calibrations` and the scan report go
+  through them.
+- A write checks everything, stages every file, commits all rows in one write of the
+  index, then renames each file under its lock only while its row has the file's
+  `file_digest`. A process killed between the commit and the last rename leaves rows
+  that their files do not match. Each read refuses them, and the same write repairs
+  them.
+- `digest` and `rig` round each number to 12 significant digits (`rounded_digest`).
+  A value that should be 0 is not rounded. Two machines can therefore give one
+  calibration two digests. `file_digest` is the SHA-256 of the file's bytes and stays
+  out of run ids.
+- Storage tests: `tests/core/pipeline/test_camera_index.py`,
+  `tests/core/pipeline/test_calibration_index.py`,
+  `tests/core/test_calibration_storage.py`, `tests/core/test_camera_names.py`,
+  `tests/core/media/test_calibration_scan.py` and `tests/cli/test_cli_calibration.py`.
 - Tests: `tests/core/test_cameras.py`, `test_undistortion.py`,
   `test_world_transform.py`, `test_triangulation.py`, `test_triangulation_order.py`,
   `test_calibration_files.py`, `test_calibration_check.py` and

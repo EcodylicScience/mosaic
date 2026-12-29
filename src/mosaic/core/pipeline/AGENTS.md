@@ -100,7 +100,8 @@ are in `graph/AGENTS.md`.
   CIFS mount without `actimeo=0,closetimeo=0` raises `IndexLockUnsupported`. The check
   is `refuse_caching_mount`, called at the top of `index_lock`, so the manifest, the
   selections, the definitions store, graph submit, the driver-lease takeover, the
-  select-frames params and the arena layout files refuse as an index write does, and a
+  select-frames params, the arena layout files and the camera files refuse as an index
+  write does, and a
   refusal creates no lock file and no directory (a writer that makes a directory or
   takes another lock first leaves that to `index_lock` or calls the check before, as
   `Dataset.mutate_manifest` does before the dataset lock). The one exemption is
@@ -737,8 +738,9 @@ are in `graph/AGENTS.md`.
   create before the call and reused when `build` runs again (`write_series_revision`
   reserves its revision directory and renumbers when `build` raises
   `RevisionReservationStale`), or is written after the call under its own lock
-  (`write_arena_layouts` checks each layout file against the committed row, and the
-  select-frames params are rebuilt from the index there).
+  (`write_arena_layouts` checks each layout file against the committed row,
+  `write_camera_files` renames each staged camera file only while the committed row has
+  its `file_digest`, and the select-frames params are rebuilt from the index there).
 - The lock lives on a `<index>.lock` sidecar that is created once and stays. Code that
   enumerates a root expects the sidecars
   (`tests/core/pipeline/test_index_lock_serialization.py`).

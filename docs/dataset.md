@@ -140,6 +140,7 @@ The version is not lowered once no source declares either.
 │   └── score-predictions/  those predictions scored against annotations
 ├── selections/
 │   └── select-frames/      frame lists chosen from tracks
+├── cameras/                the camera calibration of each recording and camera
 ├── arenas/                 the arena layout of each recording and camera
 ├── feature_definitions/    features stored as source, one folder per name
 ├── _tracking/
@@ -161,8 +162,9 @@ Directory assignments:
 
 - **Raw files**, what you supplied — `media_raw/` recordings index, `tracks_raw/` raw
   tracks, `labels_raw/` raw annotations.
-- **Declarations**, what you stated about the recordings — `arenas/` the
-  [arena layouts](#arenas). `feature_definitions/` contains the
+- **Declarations**, what you stated about the recordings — `cameras/` the
+  [camera calibrations](#camera-calibrations), `arenas/` the [arena layouts](#arenas).
+  `feature_definitions/` contains the
   [features you defined](guides/analysis/write-your-own-feature.md#define-a-feature-in-a-dataset).
 - **Derived files**, computed by mosaic and recomputable — `media/` transcode
   derivatives, `media/frames/` extracted PNGs for annotation, `media/preprocess/`
@@ -280,8 +282,9 @@ Linux, mosaic therefore refuses every write that takes an index lock on a CIFS m
 whose `actimeo` or `closetimeo` is above 0, or whose `actimeo` is not set, and raises
 `IndexLockUnsupported` naming the mount. That covers an index write and the writes of
 the manifest, of saved selections and of definitions, a pipeline submission, a driver
-takeover, the params of `select-frames` and an arena layout file. Reads and dry runs are
-not refused. Remount the share with `actimeo=0,closetimeo=0` on every machine that
+takeover, the params of `select-frames`, an arena layout file and a
+[camera calibration](#camera-calibrations) file. Reads and dry runs are not refused.
+Remount the share with `actimeo=0,closetimeo=0` on every machine that
 writes the dataset (`actimeo=0` alone where the mount shows no `closetimeo`, as on
 kernels before 6.0). A job in attempt mode, the commit and `--accept-current` run on a
 mount that caches, because every read they make is checked against a generation record.
@@ -1089,6 +1092,7 @@ Each finding is reported once per source, with a count and up to five paths
 | `file_left_out` | a file is not indexed, or an indexed one is not moved, because other files of its entry are elsewhere or kept by outputs, or a store there is kept without a camera |
 | `camera_named` | a store that had no camera took one. With tracks or tracker runs of unknown camera, the message says what to do with them |
 | `camera_unnamed` | a store with a serial, or a file of an entry that a pattern names, has no camera beside a named one |
+| `calibration_unmatched` | a [camera calibration](#camera-calibrations) is stored for a camera that has left its recording. Reported once per recording |
 
 `index_media` and `write_media_index` print them on stderr.
 
@@ -1389,6 +1393,270 @@ A feature run with `overlap_frames` reads across the boundaries of a continuous 
 A division of a store reads only across a boundary whose frames continue. A gap, a
 store boundary or a refused division ends the overlap. Sequences outside a continuous
 group read only their frames, and the run prints one note to stderr counting them.
+
+## Camera calibrations
+
+A camera calibration says, for each camera of a rig, how it maps the world into its
+image and where it stands. Tools such as [Anipose](https://anipose.readthedocs.io/)
+measure it from videos of a calibration board. Mosaic imports their file and stores one
+calibration for each recording. No step reads a stored calibration yet.
+
+This is not the scale of a video in centimeters per pixel, which
+[`set_media_calibration`](guides/media/prepare-media.md#calibrate-for-physical-units)
+records for `scale-to-cm`. Setting one does not change the other.
+
+A recording here has three cameras, `left`, `right` and `top`, in the
+[media index](#several-cameras). `session1` is its name, as `mosaic describe --json` lists
+it under `recordings`. Check the import first with `--dry-run`, then store it and look at
+it:
+
+```bash
+mosaic calibration set calibration.toml -m dataset.yaml --format anipose \
+    -r session1 --meters-per-unit 0.001 --axes x,z,-y --dry-run
+mosaic calibration set calibration.toml -m dataset.yaml --format anipose \
+    -r session1 --meters-per-unit 0.001 --axes x,z,-y
+mosaic calibration show -m dataset.yaml
+mosaic calibration show -m dataset.yaml -r session1
+```
+
+`set` prints where each camera stands, in meters, and the files that it writes. Compare
+the positions with your setup. The distance between two cameras must be the one that you
+measure. A camera that hangs higher must have a larger third number. A wrong unit shows
+in the distances, and a wrong up axis in the third numbers. `show` lists
+every stored camera. With `-r` it shows one recording. Both commands take `--json`.
+
+The same in Python:
+
+```python
+from mosaic.core.cameras import WorldTransform, read_calibration, to_world
+from mosaic.core.dataset import open_dataset
+from mosaic.core.recording import RecordingKey
+
+ds = open_dataset("dataset.yaml")
+system = read_calibration("calibration.toml", "anipose")
+system = to_world(
+    system, WorldTransform.from_axes(("x", "z", "-y"), meters_per_unit=0.001)
+)
+ds.set_calibration(system, [RecordingKey("", "session1")])
+
+cameras = ds.calibration("", "session1")   # None without a calibration
+print(sorted(cameras.cameras))
+# ['left', 'right', 'top']
+for stored in ds.calibrations():
+    print(stored.sequence, stored.camera, stored.image_size)
+```
+
+An undivided recording is `RecordingKey(group, sequence)`, and a
+[divided one](#divide-a-recording) is `RecordingKey(group, "")`.
+
+### What can be stored
+
+- **Format.** `--format anipose` or `--format esk`, one file at a time.
+- **Camera names** as in the media index. Where the file names them differently,
+  `--camera FILE_NAME=MEDIA_NAME` renames one, and `--skip NAME` leaves one out. Both
+  repeat and take the name in the file. `NAME=` gives the camera without a name. In
+  Python, `rename_cameras(system, {"cam_a": "left"}, skip=["cam_c"])` of
+  `mosaic.core.cameras` does both.
+- **Static cameras.** A camera of an ESK file without one fixed pose is left out, and the
+  output names it. It needs no `--skip`. In a system that you build in Python,
+  `set_calibration` refuses a moving camera.
+- **Indexed videos.** Every calibrated camera needs videos in the recording, all of one
+  size. Where the file states an image size, it must be that of the videos, because a
+  resized or cropped video needs another calibration. A file without sizes, as ESK files
+  are, takes them from the videos, and `set` says `from the media`. A media camera that
+  the file lacks is listed and does not stop the import.
+
+```bash
+mosaic calibration set calibration_lettered.toml -m dataset.yaml --format anipose \
+    -r session2 --camera cam_a=left --camera cam_b=right --skip cam_c \
+    --meters-per-unit 0.001 --axes x,z,-y
+```
+
+### The world frame
+
+A calibration is stored in meters, right-handed, with +Z up. No file states its unit or
+which way is up. You state both, in one of three ways. The file's frame decides which
+one is right:
+
+- **`--axes`**, only when the file's axes are parallel to the vertical and to the arena.
+  An example is a frame set on a calibration board that lay flat and square to the arena.
+- **`--world-points`** otherwise. Take points whose positions the calibration tool gave in
+  the file's frame, and measure the same points in the arena.
+- **`--up`**, when you know only which way is vertical. The directions of world X and Y
+  are then arbitrary.
+
+A file can be in the frame of one of its cameras. Unless that camera is square to the
+vertical and to the arena, `--axes` then stores a tilted world, and the image-point check
+accepts it.
+
+| Way | Input | Result |
+| --- | --- | --- |
+| `--axes x,z,-y` | the file axes that become world X, Y and Z, with `--meters-per-unit` | the axes |
+| `--up 0,-1,0` | the up direction in the file's frame, with `--meters-per-unit` | up only. The heading of world X and Y is arbitrary |
+| `--world-points points.csv` | three or more points in both frames that do not lie on one line | the unit, the axes and the origin |
+
+`--meters-per-unit` is the length of one file unit: 0.001 for millimeters. Anipose files
+usually use the unit of the calibration board, and ESK files usually meters.
+
+`--origin X,Y,Z`, with `--axes` or `--up`, is the position of the file's origin in world
+meters. Without it the file's origin is the world's origin.
+
+`--world-points` takes a CSV with the columns `X`, `Y`, `Z` in the file's frame and
+`X_world`, `Y_world`, `Z_world` in meters:
+
+```
+point,X,Y,Z,X_world,Y_world,Z_world
+c0,0,0,0,0.0,0.0,0.0
+c1,200,-50,0,0.2,0.0,0.05
+c2,0,-100,200,0.0,0.2,0.1
+c3,-200,0,-100,-0.2,-0.1,0.0
+```
+
+The output gives the residual of each point pair. Points that lie in one plane cannot
+tell a rotation from a mirror image, and the output then says that the handedness was
+not checked. In Python the three ways are `WorldTransform.from_axes`, `from_up` and
+`from_points` of `mosaic.core.cameras`.
+
+### Check the calibration with image points
+
+A file that was read wrongly can still look right. Mark a few points by hand in your
+videos, and give their pixels with `--check-points`:
+
+```bash
+mosaic calibration set calibration.toml -m dataset.yaml --format anipose \
+    -r session1 --world-points points.csv --check-points check.csv
+```
+
+The CSV has the columns `point`, `camera`, `x` and `y`, one row per point and camera.
+`X`, `Y` and `Z` are optional and give the position of a point in the file's frame:
+
+```
+point,camera,x,y,X,Y,Z
+p0,left,319.5,239.5,0,0,0
+p0,right,319.5,239.5,0,0,0
+p1,left,358.6,184.6,200,-50,0
+```
+
+- Name the cameras as in the media index, after `--camera`. A blank `camera` is the
+  camera without a name. A blank `point` is refused. Rows of a camera that was skipped
+  are left out and counted.
+- A camera is checked from at least four points. The output names each camera that has
+  fewer as unchecked. Without `X`, `Y`, `Z` a point counts only when three cameras have
+  it.
+- A camera whose median error is above 5 px is refused. The calibration is then not
+  stored.
+- The check cannot find a wrong unit or up axis, because the image points say nothing
+  about either. [Compare the camera positions](#camera-calibrations) with your setup.
+
+The check is optional. Without it the output reads `No check was made`, and
+`--json` has `"check_points": null`. A camera with too few points has `null` in
+`check_median_px`. In Python, call `check_calibration(system, points)` of
+`mosaic.core.cameras` with a pandas table of these columns, before `set_calibration`.
+
+**Both CSV files** are UTF-8 with a header row. Other columns and blank rows are ignored.
+A row with more or fewer cells than the header is refused, except that the check points
+may leave out trailing `X`, `Y`, `Z` all together. Names are text, so `0012` and `NA` are
+names.
+
+### Calibrating again
+
+A second `set` for a recording replaces its whole rig. The output lists the cameras
+replaced, and the cameras removed because the new file lacks them. `-r` repeats to give
+several recordings the same calibration. Every check runs on all of them before anything
+is written. `--dry-run` shows the result without writing.
+
+### Sequences with a calibration of their own
+
+A divided recording takes one calibration under its group name, and every sequence uses
+it:
+
+```bash
+mosaic calibration set calibration.toml -m dataset.yaml --format anipose \
+    -r night --meters-per-unit 0.001 --axes x,z,-y
+```
+
+It needs one video size for each camera over all sequences. Where the sizes differ, the
+import is refused and names the sequences of each size. Calibrate each sequence from
+Python instead, because `-r` names whole recordings:
+
+```python
+ds.set_calibration(system, [RecordingKey("night", "h01")])
+```
+
+A calibration stored for one sequence takes precedence there, also over a later import
+for the whole recording. So does one stored before you
+[declared the group divided](#declare-a-recording-divided-by-hand). `set` and
+`show -r night` list these sequences. A later import does not change them.
+
+A sequence reads its own cameras, plus those of the recording's calibration that its
+videos have. All of them must come from one calibration, or `ds.calibration` raises
+`CalibrationMismatch`. A sequence without videos, such as one with imported tracks only,
+reads the recording's calibration.
+
+### Stored files
+
+`cameras/` contains one JSON file per recording and camera, and `cameras/index.csv`
+records the digest of each. Do not edit them: a file that changed in any byte,
+reformatted ones included, is refused. `set` again to repair it.
+
+A cut-off `set` can leave index rows whose files are missing or old. Reads then say
+`Set the calibration again`, and the same command repairs it.
+
+A scan that finds a stored camera gone from its recording reports
+[`calibration_unmatched`](#what-a-scan-reports) and leaves the files as they are. `show`
+marks such a camera `[not in the media index]`. Set the calibration again under the
+present names, or remove it. The report reads only the committed version of the media
+and cameras indexes. On a network share where one of them does not match its record, the
+scan prints that the calibrations were not compared, after a wait of up to a minute per
+index.
+
+### Remove a calibration
+
+A stored file is named `<recording>.<camera>.calibration.json`, or
+`<recording>.calibration.json` for a camera without a name. `<recording>` is the group of
+a divided recording, such as `night`. For one entry it is `<group>__<sequence>`, or the
+sequence alone without a group. So `night.left.calibration.json` belongs to the recording
+`night`, and `night__h01.left.calibration.json` to its sequence `h01` alone. A character
+such as a space is percent-encoded, as in `day%201`.
+
+1. Run `mosaic calibration show -m dataset.yaml`. Success means that no stored file is
+   missing. If it fails because the calibration that you want to remove is damaged, step
+   3 alone shows whether another file is missing.
+2. List the files of the recording:
+
+   ```bash
+   mosaic calibration show -m dataset.yaml -r night
+   ```
+
+   Move the `.calibration.json` files of its cameras from `cameras/` to a folder outside
+   it. The list shows the files of a sequence with a calibration of its own under
+   `Sequences with a calibration of their own`. Move those only to remove the
+   calibration of that sequence too. Leave the `.lock` files. If `show -r` fails on a
+   damaged file, find the files by their names.
+3. Count the rows to be dropped:
+
+   ```bash
+   mosaic reindex -m dataset.yaml --root cameras
+   ```
+
+   Go on only if the count equals the number of `.calibration.json` files that you moved.
+   Otherwise stop, and move the files back. A higher count means that another file listed
+   in the index is also missing, and step 4 drops its row.
+4. Drop the rows:
+
+   ```bash
+   mosaic reindex -m dataset.yaml --root cameras --apply
+   ```
+
+Until step 4, moving the files back undoes the removal. After step 4 you can delete them.
+
+After the removal of a sequence's calibration, the sequence reads that of its recording.
+
+`mosaic reindex --apply` without `--root` and `mosaic reconcile --apply` also drop a
+calibration row whose file is missing, and report the count. Nothing warns afterwards. If
+all files of a sequence's own calibration were missing, the sequence reads the
+recording's calibration, or none. If only some were missing, the rest is refused as
+incomplete.
 
 ## Arenas
 

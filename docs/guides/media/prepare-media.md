@@ -300,8 +300,11 @@ ds.set_media_calibration(0.047, recording="23036146_20210219_112253")  # one rec
 ds.set_media_calibration(0.049, recording="night", camera="left")      # one of its cameras
 ```
 
-`recording=` names a recording as `mosaic describe` lists it, and the value is written
-on the media row of each of its sequences. A sequence that a later scan adds to a
+A scale is not a [camera calibration](../../dataset.md#camera-calibrations), which
+describes where each camera of a rig stands.
+
+`recording=` names a recording as `mosaic describe --json` lists it, and the value is
+written on the media row of each of its sequences. A sequence that a later scan adds to a
 divided recording, such as the next hour of a store, takes the scale of its camera's
 earlier sequences. `ds.media_calibration(group, sequence)` reads a sequence's scale and
 refuses when its cameras record different scales. Pass `camera=` to read one of them.

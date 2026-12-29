@@ -333,7 +333,9 @@ than that without asking the user.
   `file_left_out`: follow the message (`--reassign`, or a `MediaIndexScope`).
   `camera_named`: follow its numbered steps if it has any, in order, and do not run
   `mosaic sweep-tracking` or `mosaic reindex` first. `camera_unnamed`: follow the
-  message. Ask before removing any outputs that it names.
+  message. Ask before removing any outputs that it names. `calibration_unmatched`: a
+  stored camera calibration has a camera that has left its recording. Ask the user
+  for the names, then set it again under them, or remove it as the message says.
   Ask the user before you drop tracks with `drop_entries`.
   Once an entry's cameras or media change, a tracks table that is not stored is read
   again only after `mosaic convert-tracks`.
@@ -501,6 +503,10 @@ than that without asking the user.
   `tag_keys` and `tag_revision`, as `preview_output` does with `sequence_tags` and
   `tag_revision`. A pool of values is one more tag that the user writes into the CSV
   (https://ecodylicscience.github.io/mosaic/guides/analysis/features/#summaries-across-entries).
+- A camera calibration (the intrinsics and poses of a rig; the media scale in
+  centimeters is separate) is set by the user with `mosaic calibration set`, who knows
+  the unit and the up axis
+  (https://ecodylicscience.github.io/mosaic/dataset/#camera-calibrations).
 - Time in a region of an arena: run `roi-occupancy` with `rois` naming regions
   stored on the arenas or defined inline. Each row gains `in_<roi>`, `dist_<roi>`
   in pixels and `roi`, the first region holding it. Read pixel tracks, not a

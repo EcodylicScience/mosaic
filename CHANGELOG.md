@@ -8,6 +8,26 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
+## Unreleased: stored camera calibrations
+
+No run id, recipe hash, op version, feature version, entry name or golden line moves.
+
+- Added: a `cameras` dataset root, with one JSON file per recording and camera and
+  `cameras/index.csv`, whose columns are `abs_path`, `group`, `sequence`, `camera`,
+  `kind`, `digest`, `width`, `height`, `provenance`, `n_points`, `residual_cm`,
+  `cm_per_pixel`, `rig`, `error_px` and `file_digest`. A manifest without the root reads
+  as having it.
+- Added: `Dataset.set_calibration`, `Dataset.calibration` and `Dataset.calibrations` for
+  the intrinsics and poses of a camera rig, `rename_cameras` in `mosaic.core.cameras`,
+  and the commands `mosaic calibration set` and `mosaic calibration show`. No step reads
+  a stored calibration yet.
+- Added: the import formats `anipose` and `esk`, and the types `CalibrationReport`,
+  `StoredCalibration`, `CalibrationMismatch` and `CameraIndexError`.
+- Added: the refusal reason `calibration_mismatch`, for a calibration with another image
+  size than the videos, and for cameras of one entry from several calibrations.
+- Added: the scan finding `calibration_unmatched`, for a camera of a stored calibration
+  that has left its recording.
+
 ## 0.34.0: camera sets in one sequence, features from installed packages, t-SNE maps that do not depend on the order of the entries, source tracks read without a stored copy, entries without rows that no longer block a recipe, index writes that survive a refused rename, and DeepLabCut files from PyTables 3.12
 
 ### An entry whose inputs hold no rows
