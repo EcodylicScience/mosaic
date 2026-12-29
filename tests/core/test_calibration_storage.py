@@ -19,7 +19,15 @@ from mosaic.core.pipeline.calibration_index import (
     CalibrationReport,
     StoredCalibration,
 )
-from mosaic.core.pipeline.camera_index import CameraIndexError, read_camera_rows
+from mosaic.core.pipeline.camera_index import (
+    CameraFileKind,
+    CameraFileRow,
+    CameraIndexError,
+    CameraKey,
+    camera_index_path,
+    read_camera_rows,
+)
+from mosaic.core.pipeline.index_csv import IndexCSV
 from mosaic.core.recording import RecordingKey
 from tests.helpers import (
     MediaClip,
@@ -701,12 +709,20 @@ def test_two_imports_at_once_give_one_record_in_every_file(
     later = _second_import(check=True)
     interleaved = False
 
-    def publish(*args: object, **kwargs: object) -> None:
+    def publish(
+        ds: Dataset,
+        index: IndexCSV[CameraFileRow],
+        key: CameraKey,
+        kind: CameraFileKind,
+        target: Path,
+        file_digest: str,
+        temporary: Path,
+    ) -> None:
         nonlocal interleaved
         if not interleaved:
             interleaved = True
             _ = _store(dataset, later)
-        original(*args, **kwargs)  # pyright: ignore[reportArgumentType]
+        original(ds, index, key, kind, target, file_digest, temporary)
 
     monkeypatch.setattr(camera_index, "publish_camera_file", publish)
 
@@ -786,3 +802,108 @@ def test_a_transform_and_a_check_are_read_back(dataset: Dataset) -> None:
     assert read.renamed == {"a": "cam_1"}
     assert read.transform is not None
     assert read.transform.axes == ("x", "-y", "-z")
+
+
+# --- a damaged cameras index ---------------------------------------------------
+
+
+def _edit_index(dataset: Dataset, edit: Callable[[list[str]], list[str]]) -> None:
+    path = camera_index_path(dataset)
+    lines = path.read_text().splitlines()
+    _ = path.write_text("\n".join(edit(lines)) + "\n")
+
+
+def _line(dataset: Dataset, sequence: str, camera: str) -> str:
+    """The index line of one camera of the sequence."""
+    stored = f"cameras/{sequence}.{camera}.calibration.json,"
+    (line,) = [
+        line
+        for line in camera_index_path(dataset).read_text().splitlines()
+        if line.startswith(stored)
+    ]
+    return line
+
+
+def _spoil(dataset: Dataset, sequence: str, column: str, value: str) -> str:
+    """Put *value* into the *column* cell of camera ``a``'s line, and return it."""
+    header = camera_index_path(dataset).read_text().splitlines()[0].split(",")
+    old = _line(dataset, sequence, "a")
+    cells = old.split(",")
+    cells[header.index(column)] = value
+    new = ",".join(cells)
+    _edit_index(dataset, lambda lines: [new if line == old else line for line in lines])
+    return new
+
+
+def test_setting_the_calibration_again_repairs_a_repeated_row(
+    dataset: Dataset,
+) -> None:
+    _two_recordings(dataset)
+    _ = _store(dataset, ring_system("a", "b"), _FIRST, _SECOND)
+    _edit_index(dataset, lambda lines: [*lines, _line(dataset, "s1", "a")])
+    with pytest.raises(CameraIndexError) as refused:
+        _ = dataset.calibration("", "s2")
+    assert "declares two calibration files of" in str(refused.value)
+    assert "Set the calibration of 's1' again" in str(refused.value)
+
+    _ = _store(dataset, ring_system("a", "b"), _FIRST)
+
+    assert sorted(_read(dataset, "", "s1").cameras) == ["a", "b"]
+    assert sorted(_read(dataset, "", "s2").cameras) == ["a", "b"]
+
+
+def test_a_repeated_row_of_a_camera_that_the_new_system_lacks_is_removed(
+    dataset: Dataset,
+) -> None:
+    _two_recordings(dataset)
+    _ = _store(dataset, ring_system("a", "b"))
+    _edit_index(dataset, lambda lines: [*lines, _line(dataset, "s1", "b")])
+
+    (report,) = _store(dataset, ring_system("a"))
+
+    assert report.removed == ("b",)
+    assert sorted(_read(dataset, "", "s1").cameras) == ["a"]
+
+
+@pytest.mark.parametrize("column", ["width", "height"])
+@pytest.mark.parametrize("value", ["wide", "1.5", ""])
+def test_a_bad_cell_names_its_row_and_blocks_no_write_of_another_recording(
+    dataset: Dataset, column: str, value: str
+) -> None:
+    _two_recordings(dataset)
+    _ = _store(dataset, ring_system("a", "b"), _FIRST, _SECOND)
+    bad = _spoil(dataset, "s2", column, value)
+    with pytest.raises(CameraIndexError) as refused:
+        _ = dataset.calibration("", "s1")
+    message = str(refused.value)
+    assert "group '', sequence 's2', camera 'a'" in message
+    assert f"{column} {value!r}" in message
+    assert "Set the calibration of 's2' again" in message
+    assert "delete that line" in message
+    assert "Remove it" not in message
+
+    _ = _store(dataset, ring_system("a", "b"), _FIRST)
+    dry = dataset.set_calibration(ring_system("a"), [_FIRST], dry_run=True)
+
+    assert dry[0].removed == ("b",)
+    assert bad in camera_index_path(dataset).read_text().splitlines()
+    assert _line(dataset, "s1", "a").split(",")[6:8] == ["640", "480"]
+
+    _ = _store(dataset, ring_system("a", "b"), _SECOND)
+
+    assert sorted(_read(dataset, "", "s1").cameras) == ["a", "b"]
+    assert sorted(_read(dataset, "", "s2").cameras) == ["a", "b"]
+
+
+def test_deleting_the_line_of_a_bad_cell_repairs_the_index(dataset: Dataset) -> None:
+    """The remedy of a recording whose media are gone."""
+    _two_recordings(dataset)
+    _ = _store(dataset, ring_system("a", "b"), _FIRST, _SECOND)
+    bad = _spoil(dataset, "s2", "width", "wide")
+    _ = _index(dataset, ("", "s1", ["a", "b"]))
+
+    _edit_index(dataset, lambda lines: [line for line in lines if line != bad])
+
+    assert sorted(_read(dataset, "", "s1").cameras) == ["a", "b"]
+    _ = _store(dataset, ring_system("a", "b"), _FIRST)
+    assert [c.camera for c in dataset.calibrations() if c.sequence == "s2"] == ["b"]

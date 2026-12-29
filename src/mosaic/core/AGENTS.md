@@ -721,6 +721,10 @@ importing `mosaic.tracking` registers none.
   `file_digest`. A process killed between the commit and the last rename leaves rows
   that their files do not match. Each read refuses them, and the same write repairs
   them.
+- A write reads the rows with `stored_camera_paths`, which a repeated key or a bad
+  `width` or `height` does not stop. `read_camera_rows` refuses both and names the
+  recording to set again. Every column of `CameraFileRow` is text, so a write keeps the
+  cells of the rows that it does not replace.
 - `digest` and `rig` round each number to 12 significant digits (`rounded_digest`).
   A value that should be 0 is not rounded. Two machines can therefore give one
   calibration two digests. `file_digest` is the SHA-256 of the file's bytes and stays

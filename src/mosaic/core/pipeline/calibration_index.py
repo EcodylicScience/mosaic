@@ -58,6 +58,7 @@ from mosaic.core.pipeline.camera_index import (
     read_camera_rows,
     rounded_digest,
     sequences_with_own_rows,
+    stored_camera_paths,
     unmatched_camera_rows,
     write_camera_files,
 )
@@ -400,7 +401,7 @@ def store_calibration(
         planned.append((recording, sized, served))
         files.extend(calibration_files(sized, recording))
 
-    stored = read_camera_rows(ds, _KIND)
+    stored = stored_camera_paths(ds, _KIND)
     written = write_camera_files(
         ds, _KIND, files, replace_recordings=True, dry_run=dry_run
     )

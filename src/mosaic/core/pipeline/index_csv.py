@@ -1037,6 +1037,48 @@ def family_index[R: SchemaRowBase](path: Path, family: RowFamily[R]) -> IndexCSV
     return index
 
 
+def read_declared_records[S: SchemaRowBase, R](
+    index: IndexCSV[S],
+    parse: Callable[[Mapping[str, str]], R | None],
+    *,
+    error: type[ValueError],
+    noun: str,
+    committed: bool = False,
+) -> list[R]:
+    """The parsed rows of an index of declared files, without the lock.
+
+    An absent index declares none. Two rows of one key are both returned.
+
+    Args:
+        index: The index.
+        parse: The row of one record, or ``None`` for a record to pass over.
+        error: The exception of a refusal.
+        noun: What the rows declare, in the plural, for the message.
+        committed: Whether to read the index as its latest generation record
+            vouches for it (:func:`~mosaic.core.pipeline.index_commit.read_committed_index`),
+            which refuses an older generation. The default read accepts any
+            listed generation.
+
+    Raises:
+        ValueError: As *error*, if the index cannot be read.
+        IndexGenerationStale: With *committed*, if the file did not match the
+            latest record within the visibility limit.
+    """
+    path = index.path
+    if not committed and not index_present(path):
+        return []
+    try:
+        frame = read_committed_index(path) if committed else index.read()
+        return [
+            row for record in index_records(frame) if (row := parse(record)) is not None
+        ]
+    except (OSError, ValueError) as exc:
+        message = (
+            f"{path} cannot be read: {terse(exc)}. Remove it and set the {noun} again."
+        )
+        raise error(message) from exc
+
+
 def read_declared_rows[S: SchemaRowBase, K: Hashable, R](
     index: IndexCSV[S],
     parse: Callable[[Mapping[str, str]], R | None],
@@ -1045,46 +1087,31 @@ def read_declared_rows[S: SchemaRowBase, K: Hashable, R](
     error: type[ValueError],
     noun: str,
     committed: bool = False,
+    repeat_remedy: Callable[[K], str] | None = None,
 ) -> dict[K, R]:
     """The one row of each key of an index of declared files, without the lock.
 
-    An absent index declares none.
+    The arguments other than *key_of* and *repeat_remedy* are those of
+    :func:`read_declared_records`.
 
     Args:
-        index: The index.
-        parse: The row of one record, or ``None`` for a record to pass over.
         key_of: The key a row declares.
-        error: The exception of a refusal.
-        noun: What the rows declare, in the plural, for the messages.
-        committed: Whether to read the index as its latest generation record
-            vouches for it (:func:`~mosaic.core.pipeline.index_commit.read_committed_index`),
-            which refuses an older generation. The default read accepts any
-            listed generation.
+        repeat_remedy: What the refusal of a repeated key advises, ``"Set it
+            again."`` without one.
 
     Raises:
         ValueError: As *error*, if the index cannot be read or two rows declare
             one key.
-        IndexGenerationStale: With *committed*, if the file did not match the
-            latest record within the visibility limit.
+        IndexGenerationStale: As :func:`read_declared_records`.
     """
-    path = index.path
-    if not committed and not index_present(path):
-        return {}
-    try:
-        frame = read_committed_index(path) if committed else index.read()
-        built = [
-            row for record in index_records(frame) if (row := parse(record)) is not None
-        ]
-    except (OSError, ValueError) as exc:
-        message = (
-            f"{path} cannot be read: {terse(exc)}. Remove it and set the {noun} again."
-        )
-        raise error(message) from exc
     rows: dict[K, R] = {}
-    for row in built:
+    for row in read_declared_records(
+        index, parse, error=error, noun=noun, committed=committed
+    ):
         key = key_of(row)
         if key in rows:
-            message = f"{path} declares two {noun} of {key}. Set it again."
+            remedy = "Set it again." if repeat_remedy is None else repeat_remedy(key)
+            message = f"{index.path} declares two {noun} of {key}. {remedy}"
             raise error(message)
         rows[key] = row
     return rows

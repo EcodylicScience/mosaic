@@ -168,7 +168,7 @@ def set_calibration(
     calibration replaces the one that each recording had.
     """
     from mosaic.core.cameras import read_calibration, rename_cameras, to_world
-    from mosaic.core.pipeline.camera_index import read_camera_rows
+    from mosaic.core.pipeline.camera_index import stored_camera_paths
     from mosaic.core.strict_model import terse
 
     if format_ not in _FORMATS:
@@ -216,13 +216,13 @@ def set_calibration(
         with stdout_to_stderr():
             keys = [_recording_to_store(dataset, name) for name in recording]
             # A write removes files, whose paths only the rows before it give.
-            rows = read_camera_rows(dataset, "calibration")
+            paths = stored_camera_paths(dataset, "calibration")
             reports = dataset.set_calibration(system, keys, dry_run=dry_run)
     except (OSError, ValueError) as exc:
         fail(f"calibration set failed: {terse(exc)}")
 
     written = [
-        _written_recording(dataset, name, report, rows)
+        _written_recording(dataset, name, report, paths)
         for name, report in zip(recording, reports, strict=True)
     ]
     if as_json:
@@ -361,7 +361,12 @@ def _show_recording(
         _point_to_recording(dataset, recording, rows)
         raise
     system = dataset.calibration(key.group, key.sequence)
-    own = _own_files(dataset, key, sequences_with_own_rows(dataset, key, rows), rows)
+    own = _own_files(
+        dataset,
+        key,
+        sequences_with_own_rows(dataset, key, rows),
+        {one: row.stored_path for one, row in rows.items()},
+    )
     if system is None and not own:
         fail(f"no camera calibration applies to {recording!r}.")
     cameras: list[dict[str, object]] = []
@@ -766,13 +771,13 @@ def _own_files(
     dataset: Dataset,
     recording: RecordingKey,
     sequences: Collection[str],
-    rows: Mapping[CameraKey, IndexedCameraFile],
+    paths: Mapping[CameraKey, str],
 ) -> dict[str, dict[str, str]]:
     """Return the files of each of *sequences* that has its own calibration."""
     return {
         sequence: {
-            key.camera: str(dataset.resolve_path(row.stored_path))
-            for key, row in sorted(rows.items())
+            key.camera: str(dataset.resolve_path(stored))
+            for key, stored in sorted(paths.items())
             if (key.group, key.sequence) == (recording.group, sequence)
         }
         for sequence in sequences
@@ -783,9 +788,9 @@ def _written_recording(
     dataset: Dataset,
     name: str,
     report: CalibrationReport,
-    rows: Mapping[CameraKey, IndexedCameraFile],
+    paths: Mapping[CameraKey, str],
 ) -> _Written:
-    """What a write did to one recording, *rows* being those before it."""
+    """What a write did to one recording, *paths* being those before it."""
     from mosaic.core.pipeline.camera_index import CameraKey
 
     key = report.recording
@@ -796,14 +801,12 @@ def _written_recording(
         "replaced": list(report.replaced),
         "removed": {
             camera: str(
-                dataset.resolve_path(
-                    rows[CameraKey(key.group, key.sequence, camera)].stored_path
-                )
+                dataset.resolve_path(paths[CameraKey(key.group, key.sequence, camera)])
             )
             for camera in report.removed
         },
         "uncalibrated": list(report.uncalibrated),
-        "own_sequences": _own_files(dataset, key, report.own_sequences, rows),
+        "own_sequences": _own_files(dataset, key, report.own_sequences, paths),
     }
 
 

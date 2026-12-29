@@ -16,6 +16,12 @@ match, which a read detects by ``file_digest`` and the same write completes.
 A row of a kind that this version does not know is kept by each write and is not
 read.
 
+A repeated key, or a ``width`` or ``height`` that is no whole number, makes
+:func:`read_camera_rows` refuse the index. A write is not blocked by either. It
+replaces the rows of the keys that it writes or removes and keeps every other
+row's cells as they are, so setting the files of the named recording again
+repairs the index. :func:`stored_camera_paths` is the read for a write.
+
 A ``cameras`` root whose directory another root declares too is unusable: the two
 would own one ``index.csv``. Each read and write of rows refuses it, and
 :func:`~mosaic.core.pipeline.dataset_indexes.iter_dataset_indexes` leaves the
@@ -54,12 +60,17 @@ from mosaic.core.pipeline.index_csv import (
     family_index,
     index_records,
     project_to_schema,
+    read_declared_records,
     read_declared_rows,
 )
 from mosaic.core.pipeline.index_lock import index_lock, refuse_caching_mount
 from mosaic.core.pipeline.publish_temp import move_into_place
 from mosaic.core.pipeline.row_families import register_row_family
-from mosaic.core.recording import RecordingKey, recording_storage_name
+from mosaic.core.recording import (
+    RecordingKey,
+    recording_name,
+    recording_storage_name,
+)
 
 if TYPE_CHECKING:
     from mosaic.core.dataset import Dataset
@@ -81,6 +92,7 @@ __all__ = [
     "read_camera_rows",
     "rounded_digest",
     "sequences_with_own_rows",
+    "stored_camera_paths",
     "unmatched_camera_rows",
     "write_camera_files",
 ]
@@ -122,9 +134,10 @@ class CameraKey:
 class CameraFileRow(IndexRowBase):
     """Records one stored file.
 
-    ``abs_path`` names the file, dataset-relative. The cells that can be blank
-    are text, because a numeric column with blanks turns whole numbers into
-    floats. A number is written with ``repr``.
+    ``abs_path`` names the file, dataset-relative. Every cell is text, so a
+    write keeps the cells of a row that it does not replace, whatever they hold.
+    A typed numeric column would turn whole numbers into floats beside a blank or
+    a damaged cell. A number is written with ``repr``.
 
     Attributes:
         group: The key's group.
@@ -148,8 +161,8 @@ class CameraFileRow(IndexRowBase):
     camera: str
     kind: str
     digest: str
-    width: int
-    height: int
+    width: str
+    height: str
     provenance: str
     n_points: str
     residual_cm: str
@@ -345,8 +358,8 @@ def write_camera_files(
                 "camera": file.key.camera,
                 "kind": kind,
                 "digest": file.digest,
-                "width": file.width,
-                "height": file.height,
+                "width": str(file.width),
+                "height": str(file.height),
                 "provenance": file.provenance,
                 "n_points": file.n_points,
                 "residual_cm": file.residual_cm,
@@ -403,7 +416,7 @@ def write_camera_files(
         return CameraFilesWrite(
             files=dict(zip(keys, targets, strict=True)),
             replaced=committed.replaced,
-            removed=tuple(key for key, _ in committed.removed),
+            removed=tuple(dict.fromkeys(key for key, _ in committed.removed)),
         )
 
     if dry_run:
@@ -433,7 +446,7 @@ def write_camera_files(
     finally:
         for *_, temporary in pending:
             temporary.unlink(missing_ok=True)
-    for _, stored in committed.removed:
+    for stored in dict.fromkeys(stored for _, stored in committed.removed):
         try:
             delete_camera_file(ds, index, ds.resolve_path(stored))
         except Exception as error:
@@ -589,44 +602,102 @@ def read_camera_rows(
     An absent root or index declares none. Reads without the lock and writes
     nothing. With *committed* the index is read as its latest generation record
     vouches for it, as
-    :func:`~mosaic.core.pipeline.index_csv.read_declared_rows` says.
+    :func:`~mosaic.core.pipeline.index_csv.read_declared_records` says.
 
     Raises:
         CameraIndexError: If the index cannot be read, two rows declare one
-            key, or another root has the directory of the cameras root.
+            key, a ``width`` or ``height`` is no whole number, or another root
+            has the directory of the cameras root.
     """
     if not ds.has_root(CAMERAS_ROOT):
         return {}
     _refuse_shared_root(ds)
+    path = camera_index_path(ds)
 
-    def parse(record: Mapping[str, str]) -> IndexedCameraFile | None:
-        if record.get("kind", "") != kind:
-            return None
-        return IndexedCameraFile(
-            group=record.get("group", ""),
-            sequence=record.get("sequence", ""),
-            camera=record.get("camera", ""),
-            kind=kind,
-            stored_path=record.get("abs_path", ""),
-            digest=record.get("digest", ""),
-            width=int(record.get("width", "")),
-            height=int(record.get("height", "")),
-            provenance=record.get("provenance", ""),
-            n_points=record.get("n_points", ""),
-            residual_cm=record.get("residual_cm", ""),
-            cm_per_pixel=record.get("cm_per_pixel", ""),
-            rig=record.get("rig", ""),
-            error_px=record.get("error_px", ""),
-            file_digest=record.get("file_digest", ""),
+    def repeated(key: CameraKey) -> str:
+        return (
+            f"Set the calibration of {recording_name(key.recording)!r} again, "
+            "which replaces both rows. If the dataset no longer has media of it, "
+            "delete one of the two lines of the file."
         )
 
-    return read_declared_rows(
-        camera_index(camera_index_path(ds)),
-        parse,
-        lambda row: row.key,
+    records = read_declared_rows(
+        camera_index(path),
+        partial(_of_kind, kind=kind),
+        _record_key,
         error=CameraIndexError,
         noun=f"{kind} files",
         committed=committed,
+        repeat_remedy=repeated,
+    )
+    return {
+        key: _indexed_file(path, key, kind, record) for key, record in records.items()
+    }
+
+
+def stored_camera_paths(ds: Dataset, kind: CameraFileKind) -> dict[CameraKey, str]:
+    """Return the stored path of each key's row of *kind*, for a write.
+
+    Unlike :func:`read_camera_rows`, a repeated key gives the path of its last
+    row, and no other cell is read, so a damaged row does not block the write
+    that replaces it or the write of another recording.
+
+    Raises:
+        CameraIndexError: If the index cannot be read, or another root has the
+            directory of the cameras root.
+    """
+    if not ds.has_root(CAMERAS_ROOT):
+        return {}
+    _refuse_shared_root(ds)
+    records = read_declared_records(
+        camera_index(camera_index_path(ds)),
+        partial(_of_kind, kind=kind),
+        error=CameraIndexError,
+        noun=f"{kind} files",
+    )
+    return {_record_key(record): record.get("abs_path", "") for record in records}
+
+
+def _of_kind(record: Mapping[str, str], kind: str) -> Mapping[str, str] | None:
+    return record if record.get("kind", "") == kind else None
+
+
+def _indexed_file(
+    path: Path, key: CameraKey, kind: CameraFileKind, record: Mapping[str, str]
+) -> IndexedCameraFile:
+    """The row *record* of *key* in the index at *path*."""
+
+    def whole_number(column: str) -> int:
+        cell = record.get(column, "")
+        try:
+            return int(cell)
+        except ValueError as exc:
+            message = (
+                f"{path} cannot be read: the row of group {key.group!r}, sequence "
+                f"{key.sequence!r}, camera {key.camera!r} has {column} {cell!r}, "
+                "which is not a whole number. Set the calibration of "
+                f"{recording_name(key.recording)!r} again, which replaces the row. "
+                "If the dataset no longer has media of it, delete that line of "
+                "the file."
+            )
+            raise CameraIndexError(message) from exc
+
+    return IndexedCameraFile(
+        group=key.group,
+        sequence=key.sequence,
+        camera=key.camera,
+        kind=kind,
+        stored_path=record.get("abs_path", ""),
+        digest=record.get("digest", ""),
+        width=whole_number("width"),
+        height=whole_number("height"),
+        provenance=record.get("provenance", ""),
+        n_points=record.get("n_points", ""),
+        residual_cm=record.get("residual_cm", ""),
+        cm_per_pixel=record.get("cm_per_pixel", ""),
+        rig=record.get("rig", ""),
+        error_px=record.get("error_px", ""),
+        file_digest=record.get("file_digest", ""),
     )
 
 

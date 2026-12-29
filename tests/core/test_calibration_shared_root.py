@@ -24,6 +24,7 @@ from mosaic.core.pipeline.camera_index import (
     CameraIndexError,
     CameraKey,
     read_camera_rows,
+    stored_camera_paths,
     write_camera_files,
 )
 from mosaic.core.pipeline.dataset_indexes import iter_dataset_indexes
@@ -171,6 +172,8 @@ def test_calibrations_are_refused_and_the_media_index_stays(
         _ = dataset.calibrations()
     with pytest.raises(CameraIndexError):
         _ = read_camera_rows(dataset, "calibration")
+    with pytest.raises(CameraIndexError):
+        _ = stored_camera_paths(dataset, "calibration")
     for arguments in (["show"], ["show", "-r", "rec"]):
         shown = _cli("calibration", *arguments, "-m", str(dataset.manifest_path))
         assert shown.exit_code == 1

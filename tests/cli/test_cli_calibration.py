@@ -1260,3 +1260,32 @@ def test_one_point_and_one_row_are_counted_in_the_singular(
 
     assert "cam1: unchecked, 1 point\n" in output
     assert "1 row of the skipped camera 'cam2'" in output
+
+
+@pytest.mark.parametrize("damage", ["repeated row", "bad cell"])
+def test_setting_the_calibration_again_repairs_the_index(
+    dataset: Dataset, rig_file: Path, damage: str
+) -> None:
+    """A repeated row of the recording, or a bad cell of another one."""
+    _ = invoke_ok(_set_arguments(dataset, rig_file, recordings=("s1", "s2")))
+    index = dataset.get_root("cameras") / "index.csv"
+    header, first, *others = index.read_text().splitlines()
+    spoiled: str | None = None
+    if damage == "repeated row":
+        damaged = [header, first, first, *others]
+        named = "s1"
+    else:
+        (second,) = [line for line in others if "/s2.cam0." in line]
+        spoiled = second.replace(",640,", ",wide,")
+        damaged = [header, first, *[x for x in others if x != second], spoiled]
+        named = "s2"
+    _ = index.write_text("\n".join(damaged) + "\n")
+    message = _refused(_show(dataset))
+    assert f"Set the calibration of '{named}' again" in message
+
+    _ = invoke_ok(_set_arguments(dataset, rig_file, recordings=("s1",)))
+    if spoiled is not None:
+        assert spoiled in index.read_text().splitlines()
+        _ = invoke_ok(_set_arguments(dataset, rig_file, recordings=(named,)))
+
+    assert len(_listed_json(_show(dataset, "--json"))) == 6
