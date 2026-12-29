@@ -612,8 +612,9 @@ request, and `drivers/<rid>.log` the output of that driver and its steps
   `index.py`). Zero rows is a tracks row that records a count of 0 beside its table, an
   upstream row that records 0 beside its output, or an upstream run the entry is settled
   for. The empty tables of a run that writes no rows under its params (`writes_no_rows`,
-  an unmapped `global-tsne`) settle nothing (`_empty_by_params`). A missing row, a blank
-  count or a missing file settles nothing. A run of a
+  an unmapped `global-tsne`) settle nothing (`_empty_by_params`). Those of a
+  definition that sets `empty_output_when` do, because its sidecar does not record the
+  attribute. A missing row, a blank count or a missing file settles nothing. A run of a
   fitting feature settles nothing until it holds `fit_scope.json` (`_may_fit` builds the
   feature from `params.json`, a definition from its sidecar, and counts one that cannot
   be built as fitting). The inventory and

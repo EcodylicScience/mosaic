@@ -93,7 +93,8 @@ def _empty_by_params(ds: Dataset, storage: str, params: RunParams | None) -> boo
     (:func:`~.column_contract.writes_no_rows`), as an unmapped ``global-tsne``,
     writes an empty table for an entry whose inputs hold rows. A run without
     readable *params* counts as one when its feature can be such a run. A feature
-    that is not installed counts as none.
+    that is not installed counts as none, and so does a definition that sets
+    ``empty_output_when``, because its sidecar does not record the attribute.
     """
     from mosaic.core.json_object import JSON_OBJECT
     from mosaic.core.pipeline.column_contract import (
