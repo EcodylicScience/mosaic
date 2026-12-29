@@ -130,7 +130,7 @@ from .rows_file import (
     with_index,
 )
 from .sidecar_rules import SIDECAR_RULES
-from .verified_view import ReadMode, process_view, read_mode
+from .verified_view import ReadMode, process_view, read_mode, refused_opens
 from .visibility import OS_VIEW, resolved_path
 
 ROWS_BATCH_VARIABLE: Final = "MOSAIC_ROWS_BATCH"
@@ -702,11 +702,15 @@ def overlaid_index(path: Path, *, verified: bool = False) -> pd.DataFrame | None
         if held.applied == len(records):
             return held.frame.copy()
         base, start = held.frame, held.applied
+        refused: list[Path] = []
     else:
-        base = read_index_frame(path) if committed is None else committed
+        with refused_opens() as refused:
+            base = read_index_frame(path) if committed is None else committed
         start = 0
     merged = _as_text(apply_records(base, records[start:]))
-    _merged[key] = _Merged(stamp, committed, len(records), merged)
+    # The stamp does not describe what a read returned in place of a refused file.
+    if not refused:
+        _merged[key] = _Merged(stamp, committed, len(records), merged)
     return merged.copy()
 
 

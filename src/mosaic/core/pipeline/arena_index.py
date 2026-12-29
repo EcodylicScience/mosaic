@@ -47,7 +47,7 @@ from mosaic.core.pipeline.index_csv import (
 from mosaic.core.pipeline.row_families import register_row_family
 from mosaic.core.pipeline.index_lock import index_lock
 from mosaic.core.pipeline.index_stamp import FileStamp, file_stamp
-from mosaic.core.pipeline.verified_view import ReadMode, read_mode
+from mosaic.core.pipeline.verified_view import ReadMode, read_mode, refused_opens
 from mosaic.core.pipeline.sequence_index import (
     compositions_within,
     read_entry_compositions,
@@ -505,7 +505,8 @@ def cached_arena_lookup(ds: Dataset) -> ArenaLookup:
     index (:meth:`Dataset.read_media_index`), beside each file's modification
     time, size and inode and the mode the context reads it in
     (:func:`~mosaic.core.pipeline.verified_view.read_mode`). A dataset without an
-    arenas root reads nothing.
+    arenas root reads nothing. A lookup made while the open of either index was
+    refused is returned and not held.
     """
     if not ds.has_root(ARENAS_ROOT):
         return ArenaLookup(rows={}, cameras={})
@@ -522,8 +523,10 @@ def cached_arena_lookup(ds: Dataset) -> ArenaLookup:
         cached = ARENA_LOOKUP_CACHE.get(key)
         if cached is not None and cached.stamps == stamps:
             return cached.lookup
-        lookup = read_arena_lookup(ds)
-        ARENA_LOOKUP_CACHE[key] = _CachedLookup(stamps, lookup)
+        with refused_opens() as refused:
+            lookup = read_arena_lookup(ds)
+        if not refused:
+            ARENA_LOOKUP_CACHE[key] = _CachedLookup(stamps, lookup)
         return lookup
 
 

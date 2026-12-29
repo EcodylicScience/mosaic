@@ -672,3 +672,92 @@ def test_a_display_read_leaves_the_wait_of_a_refused_index_as_it_was(
             _ = view.read(index, view=host, clock=clock, sleep=clock.sleep)
 
     assert len(clock.sleeps) == waited
+
+
+def test_each_refused_open_of_a_sidecar_waits_a_window_of_its_own(
+    tmp_path: Path, index: Path
+) -> None:
+    _tracked_with_a_sidecar(tmp_path, index)
+    sidecar = tmp_path / _SIDECAR
+    host = SimulatedShare(tmp_path).host("reader")
+    clock = SteppedClock()
+    view = VerifiedView()
+
+    for _ in range(2):
+        host.faults.read_outcomes[sidecar] = ["einval"] * 2
+        with visibility_limit(5):
+            data = view.read_sidecar(
+                sidecar, index=index, view=host, clock=clock, sleep=clock.sleep
+            )
+        assert data == b'{"a": 1}'
+        clock.now += 100.0
+
+    assert clock.sleeps == [1.0, 1.0]
+
+
+def test_a_sidecar_refused_past_the_limit_names_no_command(
+    tmp_path: Path, index: Path
+) -> None:
+    _tracked_with_a_sidecar(tmp_path, index)
+    sidecar = tmp_path / _SIDECAR
+    host = SimulatedShare(tmp_path).host("reader")
+    host.faults.read_outcomes[sidecar] = ["einval"] * 100
+    clock = SteppedClock()
+
+    with (
+        visibility_limit(5),
+        pytest.raises(IndexGenerationStale, match="refused to open") as refused,
+    ):
+        _ = VerifiedView().read_sidecar(
+            sidecar, index=index, view=host, clock=clock, sleep=clock.sleep
+        )
+
+    assert refused.value.command is None
+    assert refused.value.digest is None
+    assert refused.value.path == sidecar
+    assert _SIDECAR in str(refused.value)
+    assert "--accept-current" not in str(refused.value)
+    assert clock.now >= 5
+
+
+def test_a_verified_read_of_a_sidecar_refused_past_the_limit_names_no_command(
+    tmp_path: Path, index: Path
+) -> None:
+    _tracked_with_a_sidecar(tmp_path, index)
+    sidecar = tmp_path / _SIDECAR
+    host = SimulatedShare(tmp_path).host("reader")
+    host.faults.read_outcomes[sidecar] = ["einval"] * 100
+    clock = SteppedClock()
+
+    with (
+        visibility_limit(5),
+        pytest.raises(IndexGenerationStale, match="refused to open") as refused,
+    ):
+        _ = verified_index_read(
+            host,
+            tmp_path,
+            index,
+            sidecars=[sidecar],
+            clock=clock,
+            sleep=clock.sleep,
+        )
+
+    assert refused.value.command is None
+    assert _SIDECAR in str(refused.value)
+    assert "--accept-current" not in str(refused.value)
+
+
+def test_a_sidecar_that_is_gone_still_names_the_command(
+    tmp_path: Path, index: Path
+) -> None:
+    _tracked_with_a_sidecar(tmp_path, index)
+    (tmp_path / _SIDECAR).unlink()
+    clock = SteppedClock()
+
+    with visibility_limit(5), pytest.raises(IndexGenerationStale) as refused:
+        _ = VerifiedView().read_sidecar(
+            tmp_path / _SIDECAR, index=index, clock=clock, sleep=clock.sleep
+        )
+
+    assert refused.value.command is not None
+    assert "--accept-current" in refused.value.command

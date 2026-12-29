@@ -33,7 +33,12 @@ from mosaic.core.entry import validate_entry_name
 from mosaic.core.json_value import JsonValue
 from mosaic.core.pipeline._utils import atomic_write
 from mosaic.core.pipeline.index_stamp import FileStamp, file_stamp
-from mosaic.core.pipeline.verified_view import ReadMode, index_present, read_mode
+from mosaic.core.pipeline.verified_view import (
+    ReadMode,
+    index_present,
+    read_mode,
+    refused_opens,
+)
 from mosaic.core.pipeline.file_digest import MODEL_DIGEST_HEX, file_digest
 from mosaic.core.pipeline.index_commit import (
     IndexBuild,
@@ -1206,7 +1211,8 @@ def cached_series_revision[T](
     stamps (modification time, size and inode) of the series index of *ds* and of
     each dataset it links, with the mode the context reads each in
     (:func:`~mosaic.core.pipeline.verified_view.read_mode`), and of the payload
-    read. A read writes nothing and takes no lock of the dataset.
+    read. A value resolved while the open of an index was refused is returned and not
+    held. A read writes nothing and takes no lock of the dataset.
 
     Args:
         ds: The dataset whose *series* is read.
@@ -1245,11 +1251,13 @@ def cached_series_revision[T](
             and file_stamp(cached.payload) == cached.payload_stamp
         ):
             return cached.value if isinstance(cached.value, expect) else None
-        try:
-            payload, value = resolve()
-        except (ValueError, KeyError, OSError, IdentityDeferred):
-            entry = _CachedRevision(stamps, None, None, None)
-        else:
-            entry = _CachedRevision(stamps, payload, file_stamp(payload), value)
-        _REVISION_CACHE[key] = entry
+        with refused_opens() as refused:
+            try:
+                payload, value = resolve()
+            except (ValueError, KeyError, OSError, IdentityDeferred):
+                entry = _CachedRevision(stamps, None, None, None)
+            else:
+                entry = _CachedRevision(stamps, payload, file_stamp(payload), value)
+        if not refused:
+            _REVISION_CACHE[key] = entry
         return entry.value if isinstance(entry.value, expect) else None

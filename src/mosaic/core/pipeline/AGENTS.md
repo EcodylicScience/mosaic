@@ -124,9 +124,13 @@ are in `graph/AGENTS.md`.
   retry it within the visibility limit as they do an absent file. Code that decides from
   an absence catches `OpenRefused` first: the fence takes a refused index for no base, not
   for an empty one, `index_is_foreign` looks again, and `VerifiedView` matches it with
-  no record and returns the frame it holds, or waits. A shared-mode writer of an
-  untracked index reads it without a digest to check against and does not retry it
-  (`tests/core/pipeline/test_refused_open_retry.py`).
+  no record and returns the frame it holds, or waits. `read_sidecar` waits for a refused
+  sidecar in the same way. `cached_arena_lookup`, `cached_series_revision` and
+  `overlaid_index` read inside `refused_opens()` and hold no answer when the block
+  collected a path, because the file's stamp does not describe that answer. A
+  shared-mode writer of an untracked index reads it without a digest to check against
+  and does not retry it
+  (`tests/core/pipeline/test_refused_open_retry.py`, `test_display_read_caches.py`).
 - **A record lock belongs to the process.** Closing any descriptor of a lock file drops
   the process's lock, so code never opens a `*.lock` file of an index or of the dataset
   lock, and `sidecar_inode_key` reads a sidecar's `(st_dev, st_ino)` by `os.stat`. The

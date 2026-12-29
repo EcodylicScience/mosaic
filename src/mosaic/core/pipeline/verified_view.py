@@ -43,8 +43,10 @@ has verified, the frame, the generation and the digest, and reads that index thr
 - :meth:`VerifiedView.read_sidecar` reads a file that a generation record of an index
   names, such as a run's ``params.json``, against the newest retained record that
   names it, and waits and refuses as a read of an index does. A sidecar that no record
-  names, or whose index has none, reads plainly. Inside :func:`display_reads` a
-  sidecar that its record does not match is returned as it is, at once.
+  names, or whose index has none, reads plainly. A refused open of it is waited for
+  as one of an index is, and the refusal at the limit names no command. Inside
+  :func:`display_reads` a sidecar that its record does not match is returned as it
+  is, at once.
 
 - :meth:`VerifiedView.ship` hands the frames of the view to the workers of a pool.
   Inside :meth:`ViewShipment.pinned` an index the shipment holds reads as the shipped
@@ -55,11 +57,16 @@ has verified, the frame, the generation and the digest, and reads that index thr
   of index reads keys on it beside the file's stamp, so a frame read for display or
   inside a pin is never served to a read in another mode.
 
+- :func:`refused_opens` collects the indexes that a block read without their file,
+  because its open was refused. Such an answer is not of the file whose stamp it would
+  be kept under, so a process cache does not keep it.
+
 A read writes nothing and never repairs an index.
 """
 
 from __future__ import annotations
 
+import errno
 import threading
 import time
 from collections.abc import Callable, Generator
@@ -114,6 +121,7 @@ __all__ = [
     "index_present",
     "process_view",
     "read_mode",
+    "refused_opens",
 ]
 
 _DISPLAY: Final = ContextVar("verified_view_display", default=False)
@@ -138,6 +146,41 @@ def display_reads() -> Generator[None]:
         yield
     finally:
         _DISPLAY.reset(token)
+
+
+_REFUSED: Final = ContextVar[list[Path] | None]("verified_view_refused", default=None)
+"""The refused opens collected in the innermost :func:`refused_opens` block."""
+
+
+@contextmanager
+def refused_opens() -> Generator[list[Path]]:
+    """Collect the indexes whose open was refused and whose read answered or raised.
+
+    Such a read returns the frame the view holds, or inside :func:`display_reads` the
+    empty frame, and an untracked index raises the refusal. The stamp of the file does
+    not describe that answer, so a cache that keys on the stamp keeps nothing from a
+    block that collected a path. A read that waited until the file opened adds none. A
+    block inside another hands its paths on to it.
+
+    Yields:
+        The paths, filled while the block runs.
+    """
+    outer = _REFUSED.get()
+    refused: list[Path] = []
+    token = _REFUSED.set(refused)
+    try:
+        yield refused
+    finally:
+        _REFUSED.reset(token)
+        if outer is not None:
+            outer.extend(refused)
+
+
+def _note_refused(path: Path) -> None:
+    """Add *path* to the refused opens that the block around this read collects."""
+    refused = _REFUSED.get()
+    if refused is not None:
+        refused.append(path)
 
 
 class ReadNotYetVerified(RuntimeError):
@@ -564,10 +607,11 @@ class VerifiedView:
         The record is found from the sidecar's path among the retained records of
         *index*. A file that differs from it, or is gone while the record names it, is
         waited for until the visibility limit counted from this process's first sight
-        of those bytes, and then refused. A sidecar that no record names, an index
-        with no record, and a folder this host does not see are read plainly. Inside
-        :func:`display_reads` a file that differs from its record is returned as it
-        is, at once, and nothing is kept.
+        of those bytes, and then refused. A file whose open is refused is waited for
+        from the first refusal since it last opened. A sidecar that no record names, an
+        index with no record, and a folder this host does not see are read plainly.
+        Inside :func:`display_reads` a file that differs from its record is returned as
+        it is, at once, and nothing is kept.
 
         Args:
             path: The sidecar file.
@@ -584,7 +628,8 @@ class VerifiedView:
             FileNotFoundError: The file does not exist, and no record names it or this
                 is a display read.
             IndexGenerationStale: The file matched no record that names it within
-                the visibility limit. The message names the record's generation.
+                the visibility limit. The message names the record's generation, or
+                the refusal when the file could not be opened.
             ReadNotYetVerified: Inside :func:`bounded_reads`, the deadline came before
                 a matching record or the limit.
         """
@@ -604,7 +649,9 @@ class VerifiedView:
             directories=(path.parent,),
             also_changed=(generation_directory(root, index),),
             what=f"a record that matches the sidecar {path}",
-            digest_of=lambda shown: content_digest(shown.data or b""),
+            digest_of=lambda shown: (
+                None if shown.refused else content_digest(shown.data or b"")
+            ),
             refuse=lambda shown: shown.refusal(root, index),
             view=view,
             clock=clock,
@@ -787,8 +834,10 @@ class VerifiedView:
             held = None
         if data is None or digest is None:
             if held is not None:
+                _note_refused(path)
                 return Observation(held, True)
             if _DISPLAY.get():
+                _note_refused(path)
                 return Observation(index_frame_from_bytes(b""), True)
             return Observation(_Unmatched(None, None, shown.latest), False)
         record = shown.record
@@ -900,6 +949,10 @@ def _plain_read(view: SharedView, path: Path) -> pd.DataFrame:
         return index_frame_from_bytes(view.read_bytes(path))
     except FileNotFoundError:
         return index_frame_from_bytes(b"")
+    except OSError as error:
+        if error.errno == errno.EINVAL:
+            _note_refused(path)
+        raise
 
 
 _PROCESS: Final = VerifiedView()

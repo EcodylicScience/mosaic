@@ -22,6 +22,13 @@ and no file changes its format.
   refused open for an index without rows. It now waits, or returns the rows this
   process verified before. A command that only shows a dataset still does not wait.
 - The refusal after an index stayed unopenable no longer proposes `--accept-current`.
+- Fixed: a run's `params.json` whose open is refused in this way was read as a file that
+  is gone. A long-lived process could then refuse a second such open at once, and the
+  refusal proposed `--accept-current` for a file that was never read. Each refused open
+  now gets its own wait, and the refusal names no command.
+- Fixed: a process such as the MCP server could keep an arena layout lookup, a tag table
+  or a behavior revision that it read while an index could not be opened, until the
+  index changed again. It now reads the index again at the next call.
 
 ## Unreleased: label-statistics reads pairs and finds its states
 

@@ -9,7 +9,9 @@ than its parent's. Each cache here therefore keys on how the context reads the f
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+import errno
+from collections.abc import Generator, Iterator
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from typing import Final
 
@@ -207,3 +209,120 @@ def test_a_display_read_keeps_using_its_own_cache_entry(
         again = cached_arena_lookup(ds)
 
     assert again.rows == first.rows
+
+
+@contextmanager
+def _refused(monkeypatch: pytest.MonkeyPatch, index: Path) -> Generator[None]:
+    """Refuse every open of *index* in the block, as a caching CIFS client does."""
+    real_read_bytes = Path.read_bytes
+    refusals: list[Path] = []
+
+    def read_bytes(path: Path) -> bytes:
+        if path == index:
+            refusals.append(path)
+            raise OSError(errno.EINVAL, "Invalid argument", str(path))
+        return real_read_bytes(path)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(Path, "read_bytes", read_bytes)
+        yield
+    assert refusals
+
+
+@pytest.mark.parametrize("tracked", [True, False])
+def test_an_arena_lookup_from_a_refused_open_is_not_cached(
+    ds: Dataset, monkeypatch: pytest.MonkeyPatch, tracked: bool
+) -> None:
+    _ = ds.set_arena_layout(_layout(200), group="", sequence="seq_a")
+    index = arena_index_path(ds)
+    if tracked:
+        track_index(ds.base_dir, index)
+
+    with display_reads():
+        with _refused(monkeypatch, index):
+            assert not cached_arena_lookup(ds).rows
+        again = cached_arena_lookup(ds)
+
+    assert again.refusal is None
+    assert again.row(ds, A) is not None
+
+
+def test_an_arena_lookup_from_a_refused_media_index_is_not_cached(
+    ds: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    media = _media(ds)
+    _ = ds.set_arena_layout(_layout(200), group="", sequence="seq_a")
+    track_index(ds.base_dir, media)
+
+    with display_reads():
+        with _refused(monkeypatch, media):
+            assert A not in cached_arena_lookup(ds).cameras
+        again = cached_arena_lookup(ds)
+
+    assert A in again.cameras
+
+
+@pytest.mark.parametrize("display", [True, False])
+def test_an_arena_lookup_of_the_held_frame_behind_a_refused_open_is_not_cached(
+    ds: Dataset, monkeypatch: pytest.MonkeyPatch, display: bool
+) -> None:
+    _ = ds.set_arena_layout(_layout(200), group="", sequence="seq_a")
+    index = arena_index_path(ds)
+    track_index(ds.base_dir, index)
+    assert cached_arena_lookup(ds).row(ds, A) is not None
+    _ = ds.set_arena_layout(_layout(300), group="", sequence="seq_b")
+
+    with display_reads() if display else nullcontext():
+        with _refused(monkeypatch, index):
+            assert cached_arena_lookup(ds).row(ds, B) is None
+        again = cached_arena_lookup(ds)
+
+    assert again.row(ds, B) is not None
+
+
+@pytest.mark.parametrize("tracked", [True, False])
+def test_a_tag_table_from_a_refused_open_is_not_cached(
+    ds: Dataset, monkeypatch: pytest.MonkeyPatch, tracked: bool
+) -> None:
+    _ = write_tags(ds, tag_table({A: {"site": "x"}}, {"site": "text"}))
+    index = series_index_path(ds, TAGS_SERIES)
+    if tracked:
+        track_index(ds.base_dir, index)
+
+    with display_reads():
+        with _refused(monkeypatch, index):
+            assert cached_tag_table(ds, None) is None
+        again = cached_tag_table(ds, None)
+
+    assert again is not None
+
+
+def test_an_arena_lookup_from_a_good_read_is_cached(ds: Dataset) -> None:
+    _ = ds.set_arena_layout(_layout(200), group="", sequence="seq_a")
+    track_index(ds.base_dir, arena_index_path(ds))
+
+    with display_reads():
+        first = cached_arena_lookup(ds)
+        again = cached_arena_lookup(ds)
+
+    assert again is first
+
+
+def test_an_overlay_merged_over_a_refused_open_is_not_cached(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(ROWS_BATCH_VARIABLE, "array-1")
+    index = tmp_path / INDEX_NAME
+    replace_file(index, index_text("a"))
+    track_index(tmp_path, index)
+    hold_pending(tmp_path, [key_append(INDEX_NAME, "z")])
+
+    with display_reads():
+        with _refused(monkeypatch, index):
+            shown = overlaid_index(index)
+        again = overlaid_index(index)
+
+    assert shown is not None
+    assert shown["key"].tolist() == ["z"]
+    assert again is not None
+    assert again["key"].tolist() == ["a", "z"]

@@ -830,15 +830,18 @@ class ShownSidecar:
         name: The sidecar's path from the dataset root.
         record: The newest retained record that names it, ``None`` when none does.
         data: The bytes of the file, ``None`` when it is gone or its folder is not
-            visible on this host.
+            visible on this host, or when its open was refused.
         folder_visible: Whether this host sees the sidecar's folder. A run root that
             a cleanup removed, or that this host does not see yet, has none.
+        refused: Whether the open of the file was refused, so that its content is not
+            known.
     """
 
     name: str
     record: GenerationRecord | None
     data: bytes | None
     folder_visible: bool = True
+    refused: bool = False
 
     @property
     def agrees(self) -> bool:
@@ -854,7 +857,8 @@ class ShownSidecar:
         """The error for a sidecar of *index* that does not agree with its record.
 
         It names the record's generation and, as the index refusals do, the commit
-        that records the file's current digest.
+        that records the file's current digest. For a file whose open was refused it
+        names neither.
 
         Raises:
             ValueError: *index* is outside *base_dir*, or no record names the sidecar.
@@ -864,7 +868,7 @@ class ShownSidecar:
             msg = f"no record names the sidecar {self.name}"
             raise ValueError(msg)
         relative = index.relative_to(base_dir).as_posix()
-        behind = _SidecarBehind(self.name, record.generation)
+        behind = _SidecarBehind(self.name, record.generation, refused=self.refused)
         digest = None if self.data is None else content_digest(self.data)
         return _stale(behind, index, relative, digest, path=base_dir / self.name)
 
@@ -879,10 +883,14 @@ class _TooOld:
 
 @dataclass(frozen=True, slots=True)
 class _SidecarBehind:
-    """A sidecar does not match the newest record that names it."""
+    """A sidecar does not match the newest record that names it.
+
+    ``refused`` says that its open was refused, so its content is not known.
+    """
 
     name: str
     number: int
+    refused: bool = False
 
 
 type _Reading = VerifiedFrame | _Behind | _Damaged | _Refused | _TooOld | _SidecarBehind
@@ -1209,9 +1217,11 @@ class _Observer:
             if not self.folder_visible(path.parent):
                 return ShownSidecar(name, record, None, folder_visible=False)
             try:
-                data: bytes | None = read_visible(self.view, path)
+                data = read_visible(self.view, path)
+            except OpenRefused:
+                return ShownSidecar(name, record, None, refused=True)
             except FileNotFoundError:
-                data = None
+                return ShownSidecar(name, record, None)
             return ShownSidecar(name, record, data)
         return ShownSidecar(name, None, None)
 
@@ -1326,6 +1336,15 @@ class GenerationLedger:
         return written is not None and written < cutoff
 
 
+def _refused_open(what: str) -> str:
+    """The cause of a wait that ended while the open of *what* was refused."""
+    return (
+        f"the system refused to open {what} (EINVAL), so its content is not "
+        "known. A CIFS client that caches refuses a file that another host "
+        "has just replaced, for about a second. Run the command again"
+    )
+
+
 def _describe(last: object, index: Path, command: str) -> str:
     """The cause of a wait that ran out of its limit at the look *last*.
 
@@ -1333,11 +1352,9 @@ def _describe(last: object, index: Path, command: str) -> str:
     """
     match last:
         case _Refused():
-            detail = (
-                "the system refused to open the file (EINVAL), so its content is not "
-                "known. A CIFS client that caches refuses a file that another host "
-                "has just replaced, for about a second. Run the command again"
-            )
+            detail = _refused_open("the file")
+        case _SidecarBehind(name=name, refused=True):
+            detail = _refused_open(f"the sidecar {name}")
         case _Behind(digest=digest, latest=latest, readable=True, data=data):
             held = "is absent or empty" if not data else f"has the digest {digest}"
             detail = (
@@ -1426,14 +1443,16 @@ def _stale(
     rename put it back or the latest rename never reached it, is a regression: the
     repair verb publishes the latest generation over either. *digest* is the digest
     the file held, when *last* does not carry it, and *path* the file waited on, the
-    index when ``None``. An index that could not be opened has no digest, and no
-    command takes it up.
+    index when ``None``. An index or a sidecar that could not be opened has no
+    digest, and no command takes it up.
     """
     regressed = isinstance(last, _Damaged) and last.kind != "sidecars"
     if isinstance(last, (_Behind, _Damaged)):
         digest = last.digest
     command = _remedy_command(relative, regressed=regressed)
-    refused = isinstance(last, _Refused)
+    refused = isinstance(last, _Refused) or (
+        isinstance(last, _SidecarBehind) and last.refused
+    )
     return IndexGenerationStale(
         _describe(last, index, command),
         regressed=regressed,
@@ -2635,7 +2654,7 @@ class _Reader(_Observer):
         shown = self.shown_sidecar(name, latest)
         if shown.agrees or shown.record is None:
             return None
-        return _SidecarBehind(name, shown.record.generation)
+        return _SidecarBehind(name, shown.record.generation, refused=shown.refused)
 
 
 def _now() -> str:
