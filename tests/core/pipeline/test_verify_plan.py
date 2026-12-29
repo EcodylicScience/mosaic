@@ -50,6 +50,8 @@ from mosaic.core.pipeline.verify import _Found, _walk  # pyright: ignore[reportP
 from mosaic.core.scope import Scope
 from mosaic.tracking import register_ops
 from tests.helpers import (
+    CONVERT_LABELS_STEP,
+    CONVERT_TRACKS_STEP,
     SPEED_OF_TREX_STEP,
     TEMPLATES_OF_SPEED_STEP,
     TREX_STEP,
@@ -413,6 +415,58 @@ def test_a_step_that_fits_nothing_is_skipped_with_the_reason(study: Dataset) -> 
         assert _verdict(report, step).status == "skipped"
     assert _verdict(report, "heading").reason == "it fits nothing"
     assert _verdict(report, "tracks").reason == "an op step is not fitted here"
+
+
+def test_statistics_fit_nothing_however_they_get_their_states(
+    tmp_path: Path,
+) -> None:
+    ds = calms21_dataset(
+        tmp_path / "ds", {"train": {"a": {"s1": 90, "s2": 90}}}, seed=5, n_classes=3
+    )
+    statistics: dict[str, JsonValue] = {
+        "type": "feature",
+        "feature": "label-statistics",
+        "inputs": [{"step": "kmeans"}],
+    }
+    recipe = recipe_of(
+        CONVERT_TRACKS_STEP,
+        CONVERT_LABELS_STEP,
+        {
+            "id": "speed",
+            "type": "feature",
+            "feature": "speed-angvel",
+            "inputs": ["tracks"],
+            "tracks": {"step": "tracks"},
+        },
+        {
+            "id": "templates",
+            "type": "feature",
+            "feature": "extract-templates",
+            "inputs": [{"step": "speed"}],
+            "params": {"n_templates": 4},
+        },
+        {
+            "id": "kmeans",
+            "type": "feature",
+            "feature": "global-kmeans",
+            "inputs": [{"step": "speed"}],
+            "params": {"templates": {"step": "templates"}, "k": 2},
+        },
+        {
+            **statistics,
+            "id": "named",
+            "params": {"labels": {"column": "cluster"}, "states": [0, 1]},
+        },
+        {**statistics, "id": "truth", "params": {"labels": {"step": "labels"}}},
+        {**statistics, "id": "collected", "params": {"labels": {"column": "cluster"}}},
+    )
+    _ = run_pipeline(ds, recipe)
+
+    report = verify_plan(ds, plan_pipeline(ds, recipe))
+
+    for step in ("named", "truth", "collected"):
+        verdict = _verdict(report, step)
+        assert (verdict.status, verdict.reason) == ("skipped", "it fits nothing")
 
 
 def test_a_drifted_fitting_step_is_still_verified(study: Dataset) -> None:

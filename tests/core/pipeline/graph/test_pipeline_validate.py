@@ -955,6 +955,23 @@ def test_a_params_field_read_per_entry_of_a_mapped_step_validates() -> None:
     assert _problems(_unmapped_recipe(kmeans, map_rows=True)) == ()
 
 
+def test_statistics_of_a_column_of_an_unmapped_step_are_refused() -> None:
+    """One problem at the input, and none at the label column it does not have."""
+    statistics: Document = {
+        "id": "statistics",
+        "type": "feature",
+        "feature": "label-statistics",
+        "inputs": [{"step": "tsne"}],
+        "params": {"labels": {"column": "tsne_x"}},
+    }
+
+    (refused,) = _problems(_unmapped_recipe(statistics))
+
+    assert (refused.step, refused.where) == ("statistics", "inputs")
+    assert "'tsne' runs global-tsne with map_rows false" in refused.message
+    assert _problems(_unmapped_recipe(statistics, map_rows=True)) == ()
+
+
 def test_a_model_reference_to_an_unmapped_step_validates() -> None:
     """``model`` and ``templates`` read a file of the run, not its rows."""
     mapper = _tsne_step({"model": {"step": "tsne"}, "perplexity": 5}, step_id="map")

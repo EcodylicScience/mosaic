@@ -24,6 +24,7 @@ import pytest
 from pydantic import BaseModel, Field
 
 from mosaic.behavior.feature_library.registry import FEATURES
+from mosaic.core.json_value import JsonValue
 from mosaic.core.narrowing import is_object_tuple
 from mosaic.core.pipeline.behavior_reads import BEHAVIOR_ROOT
 from mosaic.core.pipeline.column_contract import (
@@ -31,10 +32,15 @@ from mosaic.core.pipeline.column_contract import (
     ParamIs,
     declared_provides,
 )
-from mosaic.core.pipeline.graph.resolve import builtin_declaration_catalog
+from mosaic.core.pipeline.graph import build_feature
+from mosaic.core.pipeline.graph.resolve import (
+    builtin_declaration_catalog,
+    declared_fit,
+)
 from mosaic.core.pipeline.loading import CROSS_JOIN_FEATURES, reads_multi_label
 from mosaic.core.pipeline.parallelism import process_capable
 from mosaic.core.pipeline.run_tables import run_table_name_problems
+from mosaic.core.pipeline.types.feature import NarrowsScopeDependence
 from mosaic.core.spaces import TRACK_SPACES, TrackSpace
 
 EMITS_LEVELS = frozenset({"individual", "pair", "unidentified", "as-input"})
@@ -415,6 +421,61 @@ def test_a_feature_that_never_fits_declares_the_rule_it_narrows_by(cls: type) ->
     instance does.
     """
     assert _narrowing_without_a_rule_problem(cls) is None
+
+
+def _assert_rule_instance_and_plan_agree(
+    slug: str, params: dict[str, JsonValue]
+) -> bool:
+    """The instance flag, the class rule and ``declared_fit`` over *params* agree."""
+    cls = next(cls for cls in FEATURES.values() if getattr(cls, "name", None) == slug)
+    assert isinstance(cls, NarrowsScopeDependence)
+    instance = build_feature(slug, None, params)
+    declared = builtin_declaration_catalog()[slug]
+    answer = declared_fit(slug, params, declared)[1]
+    assert instance.scope_dependent == cls.scope_dependent_for(instance.params)
+    assert instance.scope_dependent == answer
+    return answer
+
+
+@pytest.mark.parametrize("cls", FEATURE_CLASSES, ids=FEATURE_IDS)
+def test_a_feature_with_the_rule_builds_the_instance_that_a_plan_reads(
+    cls: type,
+) -> None:
+    """An ``__init__`` that ignores its rule would differ from what a plan reads."""
+    if not isinstance(cls, NarrowsScopeDependence):
+        pytest.skip("declares no scope_dependent_for")
+    name: object = vars(cls).get("name")
+    assert isinstance(name, str)
+    _ = _assert_rule_instance_and_plan_agree(name, {})
+
+
+@pytest.mark.parametrize(
+    ("params", "scope_dependent"),
+    [
+        pytest.param({}, False, id="ground-truth"),
+        pytest.param({"labels": {"column": "cluster"}}, True, id="collecting"),
+        pytest.param(
+            {"labels": {"column": "cluster"}, "states": [0]}, False, id="named-states"
+        ),
+    ],
+)
+def test_label_statistics_depends_on_its_scope_only_while_it_collects(
+    params: dict[str, JsonValue], scope_dependent: bool
+) -> None:
+    assert (
+        _assert_rule_instance_and_plan_agree("label-statistics", params)
+        == scope_dependent
+    )
+
+
+def test_params_the_rule_cannot_read_leave_label_statistics_scope_dependent() -> None:
+    """A step reference below a labels source leaves an unchecked, raw dict."""
+    params: dict[str, JsonValue] = {
+        "labels": {"kind": "behavior", "revisions": {"step": "up"}}
+    }
+    declared = builtin_declaration_catalog()["label-statistics"]
+
+    assert declared_fit("label-statistics", params, declared) == (False, True)
 
 
 class _StubNarrowsWithoutARule:

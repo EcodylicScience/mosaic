@@ -266,15 +266,16 @@ def _scope_dependent_for(cls: type, params: Mapping[str, JsonValue]) -> bool:
 
     True unless the class declares ``scope_dependent_for`` and it answers False.
     """
+    from mosaic.core.params import Params
     from mosaic.core.pipeline.types.feature import NarrowsScopeDependence
 
     if not isinstance(cls, NarrowsScopeDependence):
         return True
     built = written_params(cls, params)
-    if built is None:
+    if not isinstance(built, Params):
         return True
     try:
-        return cls.scope_dependent_for(cast("Params", built)) is not False
+        return cls.scope_dependent_for(built) is not False
     except Exception:
         # A rule that cannot read these params cannot narrow the class value.
         return True

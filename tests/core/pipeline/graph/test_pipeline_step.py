@@ -491,6 +491,59 @@ def test_a_scope_dependent_step_refuses_a_short_upstream(tracked: Dataset) -> No
     assert raised.value.target == 3
 
 
+def test_collecting_statistics_refuse_a_short_upstream_unless_partial_is_allowed(
+    tracked: Dataset,
+) -> None:
+    """Named states are computed per entry, so they are not refused.
+
+    The column is the ``id`` that ``speed-angvel`` keeps, a class per individual.
+    """
+    statistics: dict[str, object] = {
+        "type": "feature",
+        "feature": "label-statistics",
+        "inputs": [{"step": "speed"}],
+    }
+    recipe = Recipe.model_validate(
+        {
+            "schema_version": 1,
+            "name": "speed then statistics",
+            "steps": [
+                {
+                    "id": "speed",
+                    "type": "feature",
+                    "feature": "speed-angvel",
+                    "inputs": ["tracks"],
+                },
+                {
+                    **statistics,
+                    "id": "collected",
+                    "params": {"labels": {"column": "id"}},
+                },
+                {
+                    **statistics,
+                    "id": "named",
+                    "params": {"labels": {"column": "id"}, "states": [0, 1]},
+                },
+            ],
+        }
+    )
+    uncomputable = Scope(entries=[("", "seq_a"), ("", "seq_b"), ("", "seq_gone")])
+    refusing = submit_request(tracked, recipe, scope=uncomputable).request
+    _ = execute_step(tracked, refusing, "speed")
+
+    with pytest.raises(CoverageShortfall) as raised:
+        _ = execute_step(tracked, refusing, "collected")
+    named = execute_step(tracked, refusing, "named")
+    allowing = submit_request(
+        tracked, recipe, scope=uncomputable, allow_partial=True
+    ).request
+    collected = execute_step(tracked, allowing, "collected")
+
+    assert (raised.value.covered, raised.value.target) == (2, 3)
+    assert named.run_id
+    assert collected.run_id
+
+
 def test_a_step_attempt_reads_the_card_its_run_log_records(tracked: Dataset) -> None:
     request = submit_request(tracked, Recipe.model_validate(_chain())).request
     with JsonlRunLog(

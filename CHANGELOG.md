@@ -8,6 +8,43 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
+## Unreleased: label-statistics reads pairs and finds its states
+
+No existing run id, recipe hash, op version, feature version, entry name or golden line
+moves, and no existing output changes, except the run id of one kind of feature
+definition (below).
+
+- New: `label-statistics` reads a table of pair rows and writes one row per `id1`, `id2`
+  and `perspective`.
+- New: a `labels` column without `states`, refused before, collects the states from every
+  entry in scope that its input has and saves them as `states.json` in the run root. Such
+  a run depends on its scope: an added sequence computes every entry again, one unreadable
+  entry fails the run, and two runs can differ in columns. When a run named in `labels` is
+  computed again under its run id, the states stay; `refit` collects them again,
+  `overwrite` does not.
+- New: `transitions: false` leaves out the `p__<a>__<b>` columns.
+- Fixed: an `evaluate-labels` step that failed because no entry in scope had rows read
+  `complete` on the next run. It now fails again, as a step that fits does, and so does
+  a `label-statistics` step that collects its states.
+- Changed: the step catalog reports `label-statistics` as `scope_dependent`; a plan reads
+  from the step's params whether it is. mosaic-queue reads the class alone, so it refuses
+  to split a `label-statistics` job (`--chunk-size`, or more than one worker) until it
+  reads the params, also for a step that names `states` or reads ground truth.
+- Changed: a feature definition that subclasses `label-statistics` with its own `Params`
+  is refused if it keeps or calls the inherited `__init__`. With its own `__init__` that
+  does not call it, and no `scope_dependent` of its own, it is accepted, inherits
+  `scope_dependent = True` and so gets a new run id. A stored definition of either kind
+  no longer loads, and defining it again takes a changed source.
+- Changed: `subgroup_col` refuses `id1`, `id2` and `perspective`.
+- Changed: the caution for a step that takes its level from a first input without an
+  identity says "may name nobody" where that input may have an identity column.
+- Changed: below `label-statistics` without `subgroup_col`, group-level statistics
+  included, a step that reads `id1`, `id2` or `perspective` gets a caution that the
+  column may be missing, where it was a problem. The run still refuses it.
+- Changed: validation accepts a recipe that merges statistics without `subgroup_col` with
+  a summary by bin or arena and reads them beside a table of individuals. The run refuses
+  it as before.
+
 ## Unreleased: stored camera calibrations
 
 No run id, recipe hash, op version, feature version, entry name or golden line moves.

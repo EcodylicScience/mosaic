@@ -71,10 +71,14 @@ def feature_index_path(ds: DatasetRoots, feature_name: str) -> Path:
 def _may_fit(ds: Dataset, storage: str, params: RunParams) -> bool:
     """Whether the run that recorded *params* fits, as far as can be told.
 
-    A feature that is not installed, or whose recorded params build none, may. A
-    definition is read as its sidecar declares it, so none of its code is loaded.
+    A run that depends on its scope counts as one, because it can save what it reads
+    from its entries (:func:`~.fit_scope.records_fit_inputs`). A definition counts
+    only when it declares ``fits``, because one that depends on its scope may save
+    nothing. It is read as its sidecar declares it, so none of its code is loaded. A
+    feature that is not installed, or whose recorded params build none, may fit.
     """
     from mosaic.core.pipeline.definitions.scope import definition_scope
+    from mosaic.core.pipeline.fit_scope import records_fit_inputs
     from mosaic.core.pipeline.graph.resolve import build_feature
 
     slug = feature_slug_of(storage)
@@ -83,7 +87,9 @@ def _may_fit(ds: Dataset, storage: str, params: RunParams) -> bool:
             feature = build_feature(slug, params.inputs, params.params)
     except Exception:  # any failure to build leaves the question open
         return True
-    return bool(getattr(feature, "fits", False))
+    if params.definition is not None:
+        return bool(getattr(feature, "fits", False))
+    return records_fit_inputs(feature)
 
 
 def _empty_by_params(ds: Dataset, storage: str, params: RunParams | None) -> bool:
@@ -1501,14 +1507,20 @@ class DriftReads:
         )
 
     def _fit_unfinished(self, storage: str, run_id: str, params: RunParams) -> bool:
-        """Is the run one that fits and holds no record of a finished fit?"""
+        """Is the run one that fits and shows no sign of a finished fit?
+
+        The sign is ``fit_scope.json``, or an index row, which a run writes only
+        after its fit.
+        """
         from mosaic.core.pipeline.fit_scope import FIT_SCOPE_NAME
 
         known = self._unfinished.get((storage, run_id))
         if known is None:
-            known = self._unfinished[storage, run_id] = feature_run_file(
-                self._ds, storage, run_id, FIT_SCOPE_NAME
-            ) is None and _may_fit(self._ds, storage, params)
+            known = self._unfinished[storage, run_id] = (
+                not self._rows_by_entry(storage, run_id)
+                and feature_run_file(self._ds, storage, run_id, FIT_SCOPE_NAME) is None
+                and _may_fit(self._ds, storage, params)
+            )
         return known
 
     def holds_output(self, storage: str, run_id: str, entry: Entry) -> bool:

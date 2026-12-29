@@ -356,6 +356,24 @@ Without `hide_unlabeled`, an individual with no cluster label at a frame draws
 in gray instead of being skipped. Cluster `k` takes the same color in every video
 of the run.
 
+## Summarize the states
+
+`label-statistics` turns the states into one row per individual, or per `id1`, `id2` and
+`perspective` for pair features: the usage, bouts and transitions of each state. As the
+step after `kmeans` in a recipe:
+
+```json
+{"id": "statistics", "type": "feature", "feature": "label-statistics",
+ "inputs": [{"step": "kmeans"}],
+ "params": {"labels": {"column": "cluster"}, "transitions": false}}
+```
+
+Without `states` the step collects the clusters from every entry in scope, so its columns
+and its run depend on that scope. Name `states` where summaries of several runs are
+compared. `transitions: false` leaves out the `k (k - 1)` transition columns of `k`
+clusters. [A label sequence as a fingerprint](features.md#what-the-library-holds)
+describes the states, the pair rows and when to refit.
+
 ## Score the result
 
 When you do have annotations, `compute_cluster_label_agreement` scores clusters against

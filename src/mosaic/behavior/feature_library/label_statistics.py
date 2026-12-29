@@ -12,18 +12,21 @@ It reads labels, not coordinates, so it computes in every track space.
 
 from __future__ import annotations
 
+import json
 import numbers
 import re
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
-from typing import Annotated, Any, ClassVar, Final, Self, cast, final, override
+from typing import Annotated, ClassVar, Final, Self, cast, final, override
 
 import numpy as np
 import pandas as pd
 from numpy.typing import NDArray
-from pydantic import Field, model_validator
+from pydantic import Field, TypeAdapter, model_validator
 
+from mosaic.core.pipeline._utils import atomic_write
 from mosaic.core.pipeline.behavior_reads import BEHAVIOR_ROOT
 from mosaic.core.pipeline.feature_levels import RelatesLevel
 
@@ -90,13 +93,16 @@ _STATES_DESCRIPTION = (
     "columns -- a state an entry never shows reads as zero usage and zero "
     "bouts rather than as a missing column. An integer names a label id or "
     "a numeric column value, a string a label name or a text column value. "
-    "Required for a ResultColumn source. Unset for ground truth, it is the "
-    "label file's label_names in file order, less those in ignore, so it can "
-    "differ between entries whose files were converted with different "
-    "vocabularies; a file that declares no label_ids has no vocabulary to "
-    "default to and is refused. A label or value in neither states nor "
-    "ignore is refused. A label file's quality_label_ids join ignore, "
-    "unless states names them."
+    "Unset for a ResultColumn, it is the distinct values of the column over "
+    "every entry in scope, less those in ignore, integers ascending and then "
+    "strings in code-point order, so the run depends on its scope. A "
+    "fractional value, a scope without a value and more than 1,000 distinct "
+    "values are refused. Unset for ground truth, it is the label file's "
+    "label_names in file order, less those in ignore, so it can differ between "
+    "entries whose files were converted with different vocabularies; a file "
+    "that declares no label_ids has no vocabulary to default to and is "
+    "refused. A label or value in neither states nor ignore is refused. A "
+    "label file's quality_label_ids join ignore, unless states names them."
 )
 
 _FPS_DESCRIPTION = (
@@ -155,6 +161,14 @@ _STATE_PREFIXES: Final = (
 )
 _TRANSITION_PREFIX: Final = "p__"
 _STATISTIC_PREFIXES: Final = (*_STATE_PREFIXES, _TRANSITION_PREFIX)
+
+_STATES_FILE: Final = "states.json"
+"""The states a run collected over its scope, in its run root."""
+
+_SAVED_STATES: Final = TypeAdapter(list[int | str])
+
+_MAX_COLLECTED_STATES: Final = 1000
+"""The most states a column is collected into before it reads as a measurement."""
 
 _UNLABELLED: Final = -1
 """The code of a frame no state names: unlabelled, ignored, or outside the labels."""
@@ -254,10 +268,13 @@ def _code_table(
     states: Sequence[str | int],
     ignore: _Ignore,
     shown: Sequence[object],
+    unmatched: Callable[[object], str] | None = None,
 ) -> NDArray[np.int32]:
     """Each key's state index, or ``_UNLABELLED`` for an ignored one.
 
-    One pass over the distinct labels or values, never over frames.
+    One pass over the distinct labels or values, never over frames. *unmatched*
+    words the refusal of one that no state and no ignore entry names, for states
+    the user did not name.
     """
     table = np.empty(len(keys), dtype=np.int32)
     for position, key in enumerate(keys):
@@ -271,6 +288,8 @@ def _code_table(
             table[position] = hits[0]
         elif any(_matches(ref, key) for ref in ignore.refs):
             table[position] = _UNLABELLED
+        elif unmatched is not None:
+            raise ValueError(unmatched(shown[position]))
         else:
             raise ValueError(
                 f"{LabelStatistics.name}: {shown[position]!r} is in neither states "
@@ -278,6 +297,13 @@ def _code_table(
                 "statistics say what was done with it."
             )
     return table
+
+
+def _factorized(values: pd.Series) -> tuple[NDArray[np.int64], list[object]]:
+    """A code per row, ``-1`` for a null, and the distinct values the codes index."""
+    codes, uniques = pd.factorize(values)
+    distinct: list[object] = np.asarray(uniques, dtype=object).tolist()
+    return np.asarray(codes, dtype=np.int64), distinct
 
 
 def _value_key(value: object) -> _Key:
@@ -512,6 +538,13 @@ class LabelStatistics:
     (``GroundTruthLabelsSource``) or a categorical column of a feature's output
     (``ResultColumn``), such as ``arhmm``'s ``syllable`` or a cluster id.
 
+    **Collected states.** A ``ResultColumn`` without ``states`` collects them:
+    the distinct values of the column over every entry in scope, less those in
+    ``ignore``, integers ascending and then strings in code-point order. The
+    run saves them as ``states.json`` in its run root and every entry has the
+    same columns. The run depends on its scope, so a run over other entries is
+    another run. ``states`` set, or ground truth, depends on no other entry.
+
     Output columns, with ``s`` each state's suffix (:func:`state_suffix`) and
     ``fps`` the frame rate:
 
@@ -601,7 +634,11 @@ class LabelStatistics:
     name = "label-statistics"
     version = "0.2"
     parallelizable = True
-    scope_dependent = False
+    # True for the class, which a step's params can only narrow: an instance
+    # depends on its scope only while it collects its states.
+    scope_dependent = True
+    # A summary learns nothing that is applied to other data.
+    fits = False
     # A summary has no frame axis for the overlap trim to work on, and an entry's
     # labels are looked up by the one (group, sequence) its frame carries.
     relates: RelatesLevel = "none"
@@ -738,12 +775,6 @@ class LabelStatistics:
             entry and carries on, so a vocabulary that can never work would
             otherwise fail every entry one at a time.
             """
-            if isinstance(self.labels, ResultColumn) and self.states is None:
-                raise ValueError(
-                    "label-statistics needs states for a ResultColumn source: a "
-                    "column carries no vocabulary of its own, and without one "
-                    "two entries showing different states get different columns"
-                )
             if self.states is not None:
                 if not self.states:
                     raise ValueError("states must name at least one state")
@@ -765,9 +796,30 @@ class LabelStatistics:
     ):
         self.inputs = inputs
         self.params = self.Params.from_overrides(params)
+        self.scope_dependent = self.scope_dependent_for(self.params)
         self._labels_lookup: DependencyLookup | None = None
+        self._states: tuple[str | int, ...] | None = None
 
-    # --- State protocol (stateless per-entry summary) ---
+    @staticmethod
+    def scope_dependent_for(params: LabelStatistics.Params) -> bool:
+        """Whether a run with *params* collects its states over its scope.
+
+        Args:
+            params: Validated params, or unchecked ones that a plan builds. A
+                labels source that is not ground truth, such as one the plan
+                could not validate, reads as a column.
+
+        Returns:
+            True when ``states`` is unset and the labels are not ground truth.
+        """
+        return params.states is None and not isinstance(
+            params.labels, GroundTruthLabelsSource
+        )
+
+    # --- State protocol ---
+    #
+    # Only a run that collects its states has any: the other runs are stateless
+    # per-entry summaries.
 
     def load_state(
         self,
@@ -775,16 +827,109 @@ class LabelStatistics:
         artifact_paths: dict[str, Path],
         dependency_lookups: dict[str, DependencyLookup],
     ) -> bool:
+        """Take the labels lookup, and read the states a collecting run saved.
+
+        Args:
+            run_root: The run root that holds ``states.json``.
+            artifact_paths: Unused.
+            dependency_lookups: Holds ``labels`` when the labels are read from
+                files.
+
+        Returns:
+            False only for a run that collects its states and has saved none.
+        """
         # Present for ground truth, and for a ResultColumn naming a feature;
         # absent for one that reads its column off the input.
         self._labels_lookup = dependency_lookups.get("labels")
+        self._states = None
+        if not self.scope_dependent:
+            return True
+        path = run_root / _STATES_FILE
+        if not path.exists():
+            return False
+        self._states = tuple(_SAVED_STATES.validate_json(path.read_bytes()))
         return True
 
     def fit(self, inputs: InputStream) -> None:
-        pass
+        """Collect the states of a class column over the entries of *inputs*.
+
+        Does nothing unless the run collects its states.
+
+        Args:
+            inputs: The entries of the scope.
+
+        Raises:
+            ValueError: A value is fractional or not a number or a string, the
+                scope holds no value to make a state of, two values would share
+                a column suffix, or there are more than 1,000 distinct values.
+        """
+        labels = self.params.labels
+        if not self.scope_dependent or not isinstance(labels, ResultColumn):
+            return
+        integers: set[int] = set()
+        strings: set[str] = set()
+        for _, df in inputs():
+            if df.empty:
+                continue
+            ensure_columns(df, [C.frame_col])
+            entry = (
+                self._single_text(df, C.group_col),
+                self._single_text(df, C.seq_col),
+            )
+            values = self._column_values(df, labels, entry, self._series_keys(df))
+            for value in _factorized(values)[1]:
+                key = _value_key(value)
+                if key == (None, None):
+                    raise ValueError(
+                        f"{self.name}: column {labels.column!r} of entry {entry} "
+                        f"holds {value!r}, which is no whole number and no string, "
+                        "so it names no state. Name a column of classes"
+                    )
+                if any(_matches(ref, key) for ref in self.params.ignore):
+                    continue
+                integer, text = key
+                if integer is not None:
+                    integers.add(integer)
+                if text is not None:
+                    strings.add(text)
+            if len(integers) + len(strings) > _MAX_COLLECTED_STATES:
+                raise ValueError(
+                    f"{self.name}: column {labels.column!r} holds more than "
+                    f"{_MAX_COLLECTED_STATES:,} distinct values, so it looks like a "
+                    "measurement. Name the states with states, or leave values out "
+                    "with ignore"
+                )
+        states = (*sorted(integers), *sorted(strings))
+        if not states:
+            raise ValueError(
+                f"{self.name}: no value of column {labels.column!r} in the scope "
+                f"is a state: it holds none, or only values in ignore "
+                f"{self.params.ignore}"
+            )
+        _ = _suffixes(states)
+        self._states = states
 
     def save_state(self, run_root: Path) -> None:
-        pass
+        """Write the collected states to ``states.json``, if the run has any.
+
+        Args:
+            run_root: The run root that ``load_state`` reads them from.
+        """
+        if self._states is None:
+            return
+        text = json.dumps(list(self._states)) + "\n"
+        atomic_write(
+            run_root / _STATES_FILE,
+            lambda temporary: temporary.write_text(text, encoding="utf-8"),
+        )
+
+    def _column_states(self) -> tuple[str | int, ...]:
+        """The states a column is coded with: ``states``, or those collected."""
+        if not self.scope_dependent:
+            return tuple(self.params.states or ())
+        if self._states is None:
+            raise RuntimeError(f"{self.name} has not collected its states yet")
+        return self._states
 
     # --- Apply ---
 
@@ -808,7 +953,7 @@ class LabelStatistics:
 
         labels = self.params.labels
         if isinstance(labels, ResultColumn):
-            states: tuple[str | int, ...] = tuple(self.params.states or ())
+            states = self._column_states()
             source: _PerFrame | _Events | _Intervals = self._column_source(
                 df, labels, (group, sequence), states, keys
             )
@@ -954,7 +1099,7 @@ class LabelStatistics:
 
     def _series_codes(
         self, df: pd.DataFrame, keys: Sequence[str]
-    ) -> tuple[NDArray[np.int64], list[tuple[Any, ...]]]:
+    ) -> tuple[NDArray[np.int64], list[tuple[object, ...]]]:
         """A dense code per row for its series, and each series' key values.
 
         The codes follow the sorted order of the key tuples. Without *keys* the
@@ -966,7 +1111,7 @@ class LabelStatistics:
         if not keys:
             return np.zeros(len(df), dtype=np.int64), [()]
         codes: list[NDArray[np.int64]] = []
-        uniques: list[list[Any]] = []
+        uniques: list[list[object]] = []
         for key in keys:
             column_codes, column_uniques = pd.factorize(df[key], sort=True)
             column_array = np.asarray(column_codes, dtype=np.int64)
@@ -976,15 +1121,17 @@ class LabelStatistics:
                     "per series"
                 )
             codes.append(column_array)
-            uniques.append(
-                cast("list[Any]", np.asarray(column_uniques, dtype=object).tolist())
-            )
+            distinct_values: list[object] = np.asarray(
+                column_uniques, dtype=object
+            ).tolist()
+            uniques.append(distinct_values)
         distinct, inverse = np.unique(
             np.stack(codes, axis=1), axis=0, return_inverse=True
         )
+        rows: list[list[int]] = distinct.tolist()
         values = [
             tuple(column[code] for column, code in zip(uniques, row, strict=True))
-            for row in cast("list[list[int]]", distinct.tolist())
+            for row in rows
         ]
         return np.asarray(inverse, dtype=np.int64).reshape(-1), values
 
@@ -1014,6 +1161,51 @@ class LabelStatistics:
     ) -> _PerFrame:
         """A state code per input row from a categorical column.
 
+        Raises:
+            ValueError: The column cannot be read, or holds a value that is in
+                neither *states* nor ``ignore``.
+        """
+        row_codes, distinct = _factorized(
+            self._column_values(df, labels, entry, series)
+        )
+        table = _code_table(
+            [_value_key(value) for value in distinct],
+            states,
+            _Ignore(tuple(self.params.ignore)),
+            distinct,
+            partial(self._not_collected, labels, len(states))
+            if self.scope_dependent
+            else None,
+        )
+        codes = np.full(row_codes.size, _UNLABELLED, dtype=np.int32)
+        present = row_codes >= 0
+        codes[present] = table[row_codes[present]]
+        return _PerFrame(codes=codes)
+
+    def _not_collected(self, labels: ResultColumn, count: int, value: object) -> str:
+        """Why *value* is refused where the run collected *count* states."""
+        source = (
+            f"The {labels.feature!r} run named in labels"
+            if labels.feature
+            else "The step's input"
+        )
+        return (
+            f"{self.name}: column {labels.column!r} holds {value!r}, which this run "
+            f"did not collect: it is none of its {count:,} states and is not in "
+            f"ignore {self.params.ignore}. {source} was probably recomputed since. "
+            "A refit (refit=True, or --refit on the command line) collects the "
+            "states again, or name the states with states"
+        )
+
+    def _column_values(
+        self,
+        df: pd.DataFrame,
+        labels: ResultColumn,
+        entry: tuple[str, str],
+        series: Sequence[str],
+    ) -> pd.Series:
+        """The value of the labels column on each row of *df*, null where none is.
+
         A column of another feature's output is joined on ``frame`` and the
         *series* keys when that output has all of them, on ``frame`` alone when
         it lacks them.
@@ -1026,42 +1218,28 @@ class LabelStatistics:
         column = labels.column
         if not labels.feature:
             ensure_columns(df, [column])
-            values = df[column]
-        else:
-            path = self._entry_label_path(entry, f"{labels.feature!r} output")
-            names = read_parquet_column_names(path) or ()
-            if column not in names or C.frame_col not in names:
-                raise ValueError(
-                    f"{self.name}: {labels.feature!r} output for {entry} has no "
-                    f"{column!r} or no {C.frame_col!r} column"
-                )
-            keys = [C.frame_col, *self._join_keys(series, names, labels, entry)]
-            upstream = read_parquet_table_columns(path, [*keys, column])
-            if upstream.duplicated(keys).any():
-                raise ValueError(
-                    f"{self.name}: {labels.feature!r} output for {entry} has more "
-                    f"than one row per {keys}, so its {column!r} cannot be read "
-                    "as one value per frame"
-                )
-            # The join keys take the input's dtypes, so an int frame meets an
-            # int frame however either parquet stored it.
-            for key in keys:
-                upstream[key] = upstream[key].astype(df[key].dtype)
-            joined = df[keys].merge(upstream, on=keys, how="left")
-            values = joined[column]
-        factor_codes, uniques = pd.factorize(values)
-        distinct = cast("list[object]", np.asarray(uniques, dtype=object).tolist())
-        table = _code_table(
-            [_value_key(value) for value in distinct],
-            states,
-            _Ignore(tuple(self.params.ignore)),
-            distinct,
-        )
-        row_codes = np.asarray(factor_codes, dtype=np.int64)
-        codes = np.full(row_codes.size, _UNLABELLED, dtype=np.int32)
-        present = row_codes >= 0
-        codes[present] = table[row_codes[present]]
-        return _PerFrame(codes=codes)
+            return df[column]
+        path = self._entry_label_path(entry, f"{labels.feature!r} output")
+        names = read_parquet_column_names(path) or ()
+        if column not in names or C.frame_col not in names:
+            raise ValueError(
+                f"{self.name}: {labels.feature!r} output for {entry} has no "
+                f"{column!r} or no {C.frame_col!r} column"
+            )
+        keys = [C.frame_col, *self._join_keys(series, names, labels, entry)]
+        upstream = read_parquet_table_columns(path, [*keys, column])
+        if upstream.duplicated(keys).any():
+            raise ValueError(
+                f"{self.name}: {labels.feature!r} output for {entry} has more "
+                f"than one row per {keys}, so its {column!r} cannot be read "
+                "as one value per frame"
+            )
+        # The join keys take the input's dtypes, so an int frame meets an
+        # int frame however either parquet stored it.
+        for key in keys:
+            upstream[key] = upstream[key].astype(df[key].dtype)
+        joined = df[keys].merge(upstream, on=keys, how="left")
+        return joined[column]
 
     def _join_keys(
         self,

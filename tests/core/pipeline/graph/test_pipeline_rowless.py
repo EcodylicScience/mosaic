@@ -181,6 +181,16 @@ class Passes(Echo):
         return df.reset_index(drop=True)
 
 
+class FitsPasses(Fits):
+    """A global fit that writes the rows it reads, whatever their columns."""
+
+    name = "test-rowless-fit-passes"
+
+    @override
+    def apply(self, df: pd.DataFrame) -> pd.DataFrame:
+        return df.reset_index(drop=True)
+
+
 class Stacks(Fits):
     """A global step that reads its inputs as runs over disjoint entries."""
 
@@ -217,6 +227,7 @@ def registered(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
         Raises,
         Renames,
         Passes,
+        FitsPasses,
         Stacks,
         NeedsRows,
         PairRowsFeature,
@@ -733,6 +744,45 @@ def test_an_interrupted_fit_over_rowless_entries_is_not_complete(
     )
     monkeypatch.setattr(NeedsRows, "interrupted", False)
     assert "no rows to fit" in _failure(ds, recipe, scope)
+
+
+@pytest.mark.parametrize(
+    ("empty", "scope"),
+    [(NAMES, None), ((DROPPED,), Scope(entries=[("", DROPPED)]))],
+    ids=["every table", "the scope's tables"],
+)
+def test_states_collected_over_rowless_entries_fail_every_run(
+    tmp_path: Path, empty: tuple[str, ...], scope: Scope | None
+) -> None:
+    """``label-statistics`` declares no fit, and its run still needs its states."""
+    ds = _dataset(tmp_path, empty_tables=empty)
+    statistics = _step("b", "label-statistics", "a")
+    statistics["params"] = {"labels": {"column": "X"}}
+    recipe = _recipe(_step("a", "test-rowless-echo"), statistics)
+
+    for _attempt in range(3):
+        with pytest.raises(ValueError, match="no value of column 'X' in the scope"):
+            _ = run_pipeline(ds, recipe, scope=scope)
+
+    plan = plan_pipeline(ds, recipe, scope=scope, refuse=False)
+    assert plan.step("b").status != "complete"
+
+
+@pytest.mark.parametrize("empty", [(DROPPED,), NAMES], ids=["one table", "every table"])
+@pytest.mark.parametrize("below", ["test-rowless-passes", "test-rowless-fit-passes"])
+def test_a_scope_dependent_definition_that_saves_nothing_settles(
+    tmp_path: Path, empty: tuple[str, ...], below: str
+) -> None:
+    """Its run never records a fit, and the step below it is not refused."""
+    source = MINIMAL_SOURCE.replace("scope_dependent = False", "scope_dependent = True")
+    assert source != MINIMAL_SOURCE
+    ds = _dataset(tmp_path, empty_tables=empty)
+    _ = define_feature(ds, MINIMAL_NAME, source)
+    recipe = _recipe(_step("a", f"def:{MINIMAL_NAME}"), _step("b", below, "a"))
+
+    assert _states(run_pipeline(ds, recipe)) == {"a": "ran", "b": "ran"}
+    assert _states(run_pipeline(ds, recipe)) == {"a": "cached", "b": "cached"}
+    assert _statuses(ds, recipe) == {"a": "complete", "b": "complete"}
 
 
 def test_a_fit_runs_once_its_inputs_gain_rows(tmp_path: Path) -> None:

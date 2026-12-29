@@ -614,10 +614,11 @@ request, and `drivers/<rid>.log` the output of that driver and its steps
   for. The empty tables of a run that writes no rows under its params (`writes_no_rows`,
   an unmapped `global-tsne`) settle nothing (`_empty_by_params`). Those of a
   definition that sets `empty_output_when` do, because its sidecar does not record the
-  attribute. A missing row, a blank count or a missing file settles nothing. A run of a
-  fitting feature settles nothing until it holds `fit_scope.json` (`_may_fit` builds the
-  feature from `params.json`, a definition from its sidecar, and counts one that cannot
-  be built as fitting). The inventory and
+  attribute. A missing row, a blank count or a missing file settles nothing. A run that
+  fits or depends on its scope settles nothing until it holds `fit_scope.json` or an
+  index row, which is written after the fit. `_may_fit` builds the feature from
+  `params.json` and counts one that cannot be built as fitting. A definition is built
+  from its sidecar and counts only when it declares `fits`. The inventory and
   `run_coverage` count a settled entry as present, so the plan, `_measured` and the
   preflight read one answer, and `run_feature` finishes the run without it.
   `build_manifest` keeps such an entry in the scope of the run below

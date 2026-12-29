@@ -10,8 +10,10 @@ shows reported as zero rather than as a missing column.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping, Sequence
 from pathlib import Path
+from typing import override
 
 import numpy as np
 import pandas as pd
@@ -45,11 +47,12 @@ from mosaic.core.pipeline.graph import (
     declaration_catalog,
     resolved_levels,
 )
+from mosaic.core.pipeline.graph.resolve import step_type_detail
 from mosaic.core.pipeline.index import feature_run_root
 from mosaic.core.pipeline.graph.columns import output_columns
 from mosaic.core.pipeline.labels_identity import labels_variant_root
 from mosaic.core.pipeline.labels_index import write_labels_row
-from mosaic.core.pipeline.run import run_feature
+from mosaic.core.pipeline.run import AllEntriesFailed, run_feature
 from mosaic.core.pipeline.tracks_identity import tracks_variant_root
 from mosaic.core.pipeline.tracks_index import write_tracks_row
 from mosaic.core.params import Params
@@ -57,6 +60,7 @@ from mosaic.core.pipeline.types import (
     DependencyLookup,
     Inputs,
     InputStream,
+    Result,
     ResultColumn,
     TrackInput,
 )
@@ -65,10 +69,13 @@ from mosaic.core.pipeline.writers import write_parquet_atomic
 from mosaic.core.schema import ensure_track_schema
 
 from tests.helpers import (
+    add_tracks_table,
     add_tracks_variant,
+    drifted,
     assert_writes_declared_columns,
     make_dataset,
     result_outputs,
+    track_table,
     write_multi_label_labels,
     write_segments_only_labels,
 )
@@ -435,6 +442,32 @@ def test_a_value_in_neither_states_nor_ignore_is_refused() -> None:
         _ = _column_feature(states=[0, 1]).apply(table)
 
 
+def test_a_value_the_run_did_not_collect_names_a_refit_and_states(
+    tmp_path: Path,
+) -> None:
+    """The user named no states, so the refusal points at none and lists none."""
+    feature = _collected(tmp_path, _entry("a", list(range(100, 1100))), ignore=[9])
+
+    with pytest.raises(ValueError) as raised:
+        _ = feature.apply(_entry("a", [8]))
+
+    message = str(raised.value)
+    for part in (
+        "column 'state'",
+        "holds 8",
+        "did not collect",
+        "1,000 states",
+        "ignore [9]",
+        "recomputed",
+        "refit=True",
+        "--refit",
+        "name the states with states",
+    ):
+        assert part in message
+    assert "neither" not in message
+    assert "101" not in message
+
+
 def test_the_frame_rate_is_read_from_the_time_column() -> None:
     table = _column_table({0: [0, 0, 1, 1]})
     table["time"] = table["frame"] / 25.0
@@ -663,7 +696,6 @@ def test_the_params_survive_the_dict_a_worker_rebuilds_them_from(
 @pytest.mark.parametrize(
     ("params", "match"),
     [
-        ({"labels": ResultColumn(column="state")}, "needs states"),
         ({"states": [0, 1], "ignore": [1]}, "both states and ignore"),
         ({"states": ["rear up", "rear_up"]}, "both be spelled"),
         ({"states": [0, 0]}, "repeats"),
@@ -1959,3 +1991,493 @@ def test_group_metrics_run_through_states_to_one_row_per_entry(
     assert "id" not in out.columns
     assert (out["n_frames"] == 120).all()
     assert np.allclose(out["usage__0"] + out["usage__1"], 1.0)
+
+
+# --- collected states -----------------------------------------------------------
+
+
+def _stream(*tables: pd.DataFrame) -> InputStream:
+    """The fit stream over *tables*, one entry each."""
+    entries = [(f"entry-{index}", table) for index, table in enumerate(tables)]
+    return InputStream(lambda: iter(entries), n_entries=len(entries))
+
+
+def _entry(sequence: str, states: Sequence[object]) -> pd.DataFrame:
+    """The column table of one individual over the entry *sequence*."""
+    return _column_table({0: states}).assign(sequence=sequence)
+
+
+def _collecting(run_root: Path, **params: object) -> LabelStatistics:
+    """A feature that collects its states, with nothing saved under *run_root*."""
+    feature = LabelStatistics(
+        params={"labels": ResultColumn(column="state"), "fps": FPS, **params}
+    )
+    assert not feature.load_state(run_root, {}, {})
+    return feature
+
+
+def _collected(
+    run_root: Path, *tables: pd.DataFrame, **params: object
+) -> LabelStatistics:
+    """A collecting feature fitted on *tables*, its states saved under *run_root*."""
+    feature = _collecting(run_root, **params)
+    feature.fit(_stream(*tables))
+    feature.save_state(run_root)
+    return feature
+
+
+def _state_columns(out: pd.DataFrame) -> list[str]:
+    return [
+        name.removeprefix("usage__")
+        for name in map(str, out.columns)
+        if name.startswith("usage__")
+    ]
+
+
+def test_entries_that_show_different_states_get_the_same_columns(
+    tmp_path: Path,
+) -> None:
+    first, second = _entry("a", [2, 2, 0]), _entry("b", [1, 1, 1])
+    feature = _collected(tmp_path, first, second)
+
+    one, two = feature.apply(first), feature.apply(second)
+
+    assert one.columns.tolist() == two.columns.tolist()
+    assert _state_columns(one) == ["0", "1", "2"]
+    assert _row(one, 0)["usage__1"] == 0.0
+    assert _row(two, 0)["usage__0"] == 0.0
+    assert _row(two, 0)["usage__1"] == pytest.approx(1.0)
+
+
+def test_collected_states_are_integers_then_strings_in_order(tmp_path: Path) -> None:
+    """A float column holds ``2.0``, which reads as the state 2."""
+    feature = _collected(tmp_path, _entry("a", [10, "b"]), _entry("b", [2.0, "a", "B"]))
+
+    out = feature.apply(_entry("a", [10, "b"]))
+
+    assert _state_columns(out) == ["2", "10", "B", "a", "b"]
+
+
+def test_an_ignored_value_gives_no_column_and_a_null_lowers_coverage(
+    tmp_path: Path,
+) -> None:
+    table = _entry("a", [0.0, 1.0, np.nan, 9.0])
+    feature = _collected(tmp_path, table, ignore=[9])
+
+    row = _row(feature.apply(table), 0)
+
+    assert [name for name in row.index if str(name).startswith("usage__")] == [
+        "usage__0",
+        "usage__1",
+    ]
+    assert row["coverage"] == pytest.approx(0.5)
+
+
+def test_an_empty_entry_adds_no_state(tmp_path: Path) -> None:
+    table = _entry("a", [1])
+    feature = _collected(tmp_path, table.iloc[:0], table)
+
+    assert _state_columns(feature.apply(table)) == ["1"]
+
+
+@pytest.mark.parametrize(
+    ("values", "match"),
+    [
+        pytest.param(
+            [0.0, 1.5], r"'state'.*\('', 'a'\).*holds 1\.5", id="a-fractional-value"
+        ),
+        pytest.param([np.nan, np.nan], "no value", id="no-value"),
+        pytest.param([9, 9], "no value", id="only-ignored-values"),
+        pytest.param(["rear up", "rear_up"], "both be spelled", id="one-suffix"),
+        pytest.param([1, "1"], "both be spelled", id="an-integer-and-its-text"),
+        pytest.param(
+            list(range(10, 1011)), "looks like a measurement", id="a-measurement"
+        ),
+    ],
+)
+def test_a_scope_without_a_usable_vocabulary_is_refused(
+    values: list[object], match: str, tmp_path: Path
+) -> None:
+    feature = _collecting(tmp_path, ignore=[9])
+
+    with pytest.raises(ValueError, match=match):
+        feature.fit(_stream(_entry("a", values)))
+
+
+def test_a_thousand_states_are_collected_beside_ignored_values(tmp_path: Path) -> None:
+    """The limit counts the states, so ``ignore`` can bring a column under it."""
+    table = _entry("a", list(range(1001)))
+    feature = _collected(tmp_path, table, ignore=[1000], transitions=False)
+
+    assert len(_state_columns(feature.apply(table))) == 1000
+
+
+def test_pair_rows_collect_their_states(tmp_path: Path) -> None:
+    table = _pair_table(_PAIR_SERIES)
+    feature = _collected(tmp_path, table)
+
+    pd.testing.assert_frame_equal(
+        feature.apply(table), _column_feature(states=[0, 1]).apply(table)
+    )
+
+
+def test_a_second_object_reads_the_saved_states(tmp_path: Path) -> None:
+    table = _entry("a", [3, "x", 3])
+    first = _collected(tmp_path, table)
+
+    second = LabelStatistics(
+        params={"labels": ResultColumn(column="state"), "fps": FPS}
+    )
+    assert second.load_state(tmp_path, {}, {})
+
+    assert json.loads((tmp_path / "states.json").read_text()) == [3, "x"]
+    pd.testing.assert_frame_equal(second.apply(table), first.apply(table))
+
+
+def test_an_empty_root_after_a_load_holds_no_states(tmp_path: Path) -> None:
+    """A fit run again offers an empty root, which forgets the loaded states."""
+    table = _entry("a", [0])
+    _ = _collected(tmp_path / "saved", table)
+    feature = LabelStatistics(
+        params={"labels": ResultColumn(column="state"), "fps": FPS}
+    )
+    assert feature.load_state(tmp_path / "saved", {}, {})
+
+    assert not feature.load_state(tmp_path / "empty", {}, {})
+    with pytest.raises(RuntimeError, match="not collected"):
+        _ = feature.apply(table)
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        pytest.param({}, id="ground-truth"),
+        pytest.param({"labels": {"column": "state"}, "states": [0]}, id="named-states"),
+    ],
+)
+def test_a_step_that_does_not_collect_keeps_no_state(
+    params: dict[str, object], tmp_path: Path
+) -> None:
+    feature = LabelStatistics(params=params)
+
+    assert feature.load_state(tmp_path, {}, {})
+    feature.fit(_stream(_entry("a", [0, 1])))
+    feature.save_state(tmp_path)
+
+    assert not feature.scope_dependent
+    assert list(tmp_path.iterdir()) == []
+
+
+def _outputs(dataset: Dataset, feature: LabelStatistics) -> pd.DataFrame:
+    result = run_feature(dataset, feature)
+    assert result.run_id
+    assert not result.failed_entries
+    (parquet,) = feature_run_root(dataset, result.feature, result.run_id).glob(
+        "*.parquet"
+    )
+    return pd.read_parquet(parquet)
+
+
+def test_a_run_that_collects_equals_the_run_that_names_the_states(
+    tmp_path: Path,
+) -> None:
+    """A column of a named feature, collected and named."""
+    dataset = _dataset(tmp_path)
+    upstream = run_feature(dataset, _Syllables())
+    column = ResultColumn(column="syllable").from_result(upstream)
+
+    collected = _outputs(
+        dataset, LabelStatistics(params={"labels": column, "fps": FPS})
+    )
+    named = _outputs(
+        dataset,
+        LabelStatistics(params={"labels": column, "states": [3, 4], "fps": FPS}),
+    )
+
+    pd.testing.assert_frame_equal(collected, named)
+
+
+class _States(_Syllables):
+    """A stand-in upstream whose output carries its entry, with the values given."""
+
+    name = "test-states"
+
+    def __init__(self, values: Sequence[object]) -> None:
+        super().__init__()
+        self._values = tuple(values)
+
+    @override
+    def apply(self, df: pd.DataFrame) -> pd.DataFrame:
+        frame = df["frame"].to_numpy()
+        values = [self._values[int(at) % len(self._values)] for at in frame]
+        return df[["frame", "time", "id", "group", "sequence"]].assign(
+            state=pd.Series(values, index=df.index)
+        )
+
+
+@pytest.mark.parametrize("named", [True, False], ids=["a-named-feature", "the-input"])
+def test_a_column_of_the_input_and_of_a_named_feature_collect_alike(
+    named: bool, tmp_path: Path
+) -> None:
+    dataset = _dataset(tmp_path)
+    upstream = run_feature(dataset, _States([5, 7, 7, 5]))
+    feature = (
+        LabelStatistics(
+            params={"labels": ResultColumn(column="state").from_result(upstream)}
+        )
+        if named
+        else LabelStatistics(
+            LabelStatistics.Inputs((upstream,)),
+            params={"labels": ResultColumn(column="state")},
+        )
+    )
+
+    out = _outputs(dataset, feature)
+
+    assert _state_columns(out) == ["5", "7"]
+    assert _row(out, 0)["usage__5"] == pytest.approx(0.5)
+
+
+@pytest.mark.parametrize(
+    ("values", "match"),
+    [
+        pytest.param([0.5], "holds 0\\.5", id="a-fractional-value"),
+        pytest.param([np.nan], "no value", id="no-value"),
+        pytest.param(["rear up", "rear_up"], "both be spelled", id="one-suffix"),
+    ],
+)
+def test_a_refused_vocabulary_writes_no_output(
+    values: list[object], match: str, tmp_path: Path
+) -> None:
+    dataset = _dataset(tmp_path)
+    upstream = run_feature(dataset, _States(values))
+    feature = LabelStatistics(
+        params={"labels": ResultColumn(column="state").from_result(upstream)}
+    )
+
+    with pytest.raises(ValueError, match=match):
+        _ = run_feature(dataset, feature)
+
+    features = dataset.get_root("features")
+    assert list(features.glob("label-statistics*/**/*.parquet")) == []
+
+
+class _PerSequence(_Syllables):
+    """A stand-in upstream whose values differ by sequence, given per sequence."""
+
+    name = "test-per-sequence"
+
+    def __init__(self, values: Mapping[str, Sequence[object]]) -> None:
+        super().__init__()
+        self._values = {name: tuple(of) for name, of in values.items()}
+
+    @override
+    def apply(self, df: pd.DataFrame) -> pd.DataFrame:
+        values = self._values[str(df["sequence"].iloc[0])]
+        state = [values[int(at) % len(values)] for at in df["frame"]]
+        return df[["frame", "time", "id", "group", "sequence"]].assign(
+            state=pd.Series(state, index=df.index)
+        )
+
+
+_PER_SEQUENCE: dict[str, Sequence[object]] = {"a": [5], "b": [7, 9]}
+
+_FIRST_TRACKS = "convert-trex.0.2-1111111111"
+_SECOND_TRACKS = "convert-trex.0.2-2222222222"
+
+
+def _two_sequences(base: Path) -> Dataset:
+    """A dataset of the tracks of the sequences ``a`` and ``b``."""
+    dataset = make_dataset(base / "two")
+    add_tracks_variant(dataset, _FIRST_TRACKS, "a", "b", std_format="mosaic_v1")
+    return dataset
+
+
+def _over_input(upstream: Result[str]) -> LabelStatistics:
+    """A collecting step over the ``state`` column of *upstream*, its input."""
+    return LabelStatistics(
+        LabelStatistics.Inputs((upstream,)),
+        params={"labels": ResultColumn(column="state")},
+    )
+
+
+def test_process_workers_give_the_output_of_one_worker(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    alone = _two_sequences(tmp_path / "alone")
+    one = run_feature(
+        alone, _over_input(run_feature(alone, _PerSequence(_PER_SEQUENCE)))
+    )
+    pooled = _two_sequences(tmp_path / "pooled")
+    upstream = run_feature(pooled, _PerSequence(_PER_SEQUENCE))
+
+    def apply_here(_self: LabelStatistics, _df: pd.DataFrame) -> pd.DataFrame:
+        raise AssertionError("an entry was computed outside the worker processes")
+
+    # A spawned worker imports the class afresh, so it does not see the patch.
+    monkeypatch.setattr(LabelStatistics, "apply", apply_here)
+    two = run_feature(
+        pooled, _over_input(upstream), parallel_workers=2, parallel_mode="process"
+    )
+
+    assert not two.failed_entries
+    assert two.run_id == one.run_id
+    expected, got = result_outputs(alone, one), result_outputs(pooled, two)
+    assert got.keys() == expected.keys()
+    assert len(got) == 2
+    for stem, out in got.items():
+        assert _state_columns(out) == ["5", "7", "9"]
+        pd.testing.assert_frame_equal(out, expected[stem])
+
+
+def _refuse_to_fit(_self: LabelStatistics, _inputs: InputStream) -> None:
+    raise AssertionError("the scope was read again")
+
+
+def test_a_repeated_run_is_served_and_collects_nothing_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dataset = _two_sequences(tmp_path)
+    upstream = run_feature(dataset, _PerSequence(_PER_SEQUENCE))
+    first = run_feature(dataset, _over_input(upstream))
+    monkeypatch.setattr(LabelStatistics, "fit", _refuse_to_fit)
+
+    again = run_feature(dataset, _over_input(upstream))
+
+    assert again.cache_hit
+    assert again.run_id == first.run_id
+
+
+def test_a_run_stopped_after_its_states_were_saved_reuses_them(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dataset = _two_sequences(tmp_path)
+    upstream = run_feature(dataset, _PerSequence(_PER_SEQUENCE))
+
+    def stop(_self: LabelStatistics, _df: pd.DataFrame) -> pd.DataFrame:
+        raise ValueError("stopped")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(LabelStatistics, "apply", stop)
+        with pytest.raises(AllEntriesFailed):
+            _ = run_feature(dataset, _over_input(upstream))
+    (saved,) = dataset.get_root("features").glob("label-statistics*/*/states.json")
+    assert json.loads(saved.read_text()) == [5, 7, 9]
+
+    monkeypatch.setattr(LabelStatistics, "fit", _refuse_to_fit)
+    result = run_feature(dataset, _over_input(upstream))
+
+    outputs = result_outputs(dataset, result)
+    assert len(outputs) == 2
+    for out in outputs.values():
+        assert _state_columns(out) == ["5", "7", "9"]
+
+
+def _labels_run(dataset: Dataset) -> Result[str]:
+    """A run over the first tracks variant, state 5 in ``a`` and 7 in ``b``."""
+    values = _PerSequence({"a": [5], "b": [7]})
+    return run_feature(dataset, values, tracks_run_id=_FIRST_TRACKS)
+
+
+def _recompute_in_place(dataset: Dataset, upstream: Result[str]) -> None:
+    """Convert ``b`` again, and compute *upstream* again with the state 8 in it.
+
+    The run keeps its id, and the cells it records for ``b`` move.
+    """
+    add_tracks_table(
+        dataset,
+        _FIRST_TRACKS,
+        track_table("", "b", n_ids=2),
+        std_format="mosaic_v1",
+        consumed_composition="again",
+    )
+    values = _PerSequence({"a": [5], "b": [7, 8]})
+    again = run_feature(dataset, values, tracks_run_id=_FIRST_TRACKS)
+    assert again.run_id == upstream.run_id
+    assert set(result_outputs(dataset, again)["b"]["state"]) == {7, 8}
+
+
+@pytest.mark.parametrize("named", [False, True], ids=["collected", "named-states"])
+def test_a_named_run_recomputed_in_place_leaves_the_states_and_rows(
+    named: bool, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A limit of the step: a run that ``labels`` names is not compared.
+
+    Its recompute in place, under its run id, neither marks the step as drifted
+    nor recomputes a row. The step serves what it saved until an entry is
+    computed again. Then the new value is refused, also with ``overwrite``,
+    which loads the stored states. A refit collects it.
+
+    The step reads its own tracks from another variant than the run it names,
+    so only that run changes.
+    """
+    dataset = _two_sequences(tmp_path)
+    add_tracks_variant(dataset, _SECOND_TRACKS, "a", "b", std_format="mosaic_v1")
+    upstream = _labels_run(dataset)
+    params: dict[str, object] = {
+        "labels": ResultColumn(column="state").from_result(upstream)
+    }
+    if named:
+        params["states"] = [5, 7]
+
+    def statistics(*, overwrite: bool = False, refit: bool = False) -> Result[str]:
+        return run_feature(
+            dataset,
+            LabelStatistics(params=params),
+            tracks_run_id=_SECOND_TRACKS,
+            overwrite=overwrite,
+            refit=refit,
+        )
+
+    first = statistics()
+    stored = result_outputs(dataset, first)
+    _recompute_in_place(dataset, upstream)
+
+    served = statistics()
+
+    assert served.cache_hit
+    assert served.run_id == first.run_id
+    assert drifted(dataset, served) == ()
+    for stem, out in result_outputs(dataset, served).items():
+        assert _state_columns(out) == ["5", "7"]
+        pd.testing.assert_frame_equal(out, stored[stem])
+
+    _ = capsys.readouterr()
+    overwritten = statistics(overwrite=True)
+
+    assert len(overwritten.failed_entries) == 1
+    refusal = capsys.readouterr().err
+    if named:
+        assert "8 is in neither states [5, 7] nor ignore []" in refusal
+        return
+    assert "holds 8" in refusal
+    assert "'test-per-sequence__from__tracks' run named in labels" in refusal
+
+    refitted = statistics(refit=True)
+
+    assert refitted.run_id == first.run_id
+    assert not refitted.failed_entries
+    for out in result_outputs(dataset, refitted).values():
+        assert _state_columns(out) == ["5", "7", "8"]
+
+
+def test_the_input_run_recomputed_in_place_is_collected_again(tmp_path: Path) -> None:
+    """The control of the limit above: a run read as the input is compared."""
+    dataset = _two_sequences(tmp_path)
+    upstream = _labels_run(dataset)
+    first = run_feature(dataset, _over_input(upstream))
+    _recompute_in_place(dataset, upstream)
+
+    again = run_feature(dataset, _over_input(upstream))
+
+    assert not again.cache_hit
+    assert again.run_id == first.run_id
+    for out in result_outputs(dataset, again).values():
+        assert _state_columns(out) == ["5", "7", "8"]
+
+
+def test_the_step_detail_says_the_step_can_depend_on_its_scope() -> None:
+    detail = step_type_detail("label-statistics")
+
+    assert detail.scope_dependent
+    assert not detail.fits

@@ -484,8 +484,8 @@ ALLOWED: Final[tuple[Group, ...]] = (
             ),
             *_in(
                 "behavior/feature_library/label_statistics.py",
-                "LabelStatistics._column_source: read_parquet_column_names",
-                "LabelStatistics._column_source: read_parquet_table_columns",
+                "LabelStatistics._column_values: read_parquet_column_names",
+                "LabelStatistics._column_values: read_parquet_table_columns",
             ),
             *_in(
                 "behavior/feature_library/local_order_metrics.py",

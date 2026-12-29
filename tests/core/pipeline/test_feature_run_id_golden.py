@@ -1315,6 +1315,22 @@ CASES: tuple[Case, ...] = (
         feature="label-statistics",
         params={"transitions": False},
     ),
+    # --- states collected over the scope ---
+    #
+    # A class column without ``states`` makes the step depend on its scope, so the
+    # two cases differ in their entries alone and in their identifier.
+    Case(
+        case_id="label-statistics/collected-states-one-entry",
+        feature="label-statistics",
+        params={"labels": {"column": "cluster"}},
+        scope=(("train", "s1"),),
+    ),
+    Case(
+        case_id="label-statistics/collected-states-two-entries",
+        feature="label-statistics",
+        params={"labels": {"column": "cluster"}},
+        scope=(("train", "s1"), ("train", "s2")),
+    ),
     Case(
         case_id="evaluate-labels/behavior-revision",
         feature="evaluate-labels",
@@ -1431,6 +1447,32 @@ def test_transitions_names_a_label_statistics_run_only_when_off() -> None:
 
     assert _identifier(written) == _identifier(plain)
     assert _identifier(off) != _identifier(plain)
+
+
+@pytest.mark.parametrize(
+    ("params", "moves"),
+    [
+        pytest.param({"labels": {"column": "cluster"}}, True, id="collected-states"),
+        pytest.param(
+            {"labels": {"column": "cluster"}, "states": [0, 1]},
+            False,
+            id="named-states",
+        ),
+        pytest.param(None, False, id="ground-truth"),
+    ],
+)
+def test_the_scope_names_a_label_statistics_run_only_when_it_collects(
+    params: dict[str, object] | None, moves: bool
+) -> None:
+    one = Case(
+        case_id="one",
+        feature="label-statistics",
+        params=params,
+        scope=(("train", "s1"),),
+    )
+    two = replace(one, scope=(("train", "s1"), ("train", "s2")))
+
+    assert (_identifier(one) != _identifier(two)) is moves
 
 
 def test_a_source_with_and_without_revisions_has_one_identifier() -> None:

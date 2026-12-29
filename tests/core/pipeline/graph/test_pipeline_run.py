@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import ClassVar, Final
 
+import numpy as np
 import pandas as pd
 import pytest
 from typer.testing import CliRunner, Result
@@ -41,6 +42,7 @@ from mosaic.core.pipeline.graph import (
     StepOutcome,
     StepRefused,
     build_step_feature,
+    check_recipe,
     driver_lease_path,
     execute_step,
     plan_pipeline,
@@ -68,6 +70,8 @@ from mosaic.core.pipeline.run_log import (
 )
 from mosaic.core.scope import Scope
 from tests.helpers import (
+    PAIR_STATISTICS_RECIPE,
+    add_tracks_table,
     add_raw_track_files,
     add_tracks_variant,
     catalog_without_contract,
@@ -76,6 +80,8 @@ from tests.helpers import (
     convert_tracks_from_raw,
     in_pid_namespace,
     make_dataset,
+    run_id_of,
+    track_table,
     write_driver_lease,
 )
 
@@ -434,14 +440,17 @@ def test_run_feature_refuses_a_params_reference_to_unwritten_rows(
     assert not list(Path(tracked.get_root("features")).glob("global-kmeans*"))
 
 
-def test_run_feature_refuses_a_column_of_an_unmapped_run(tracked: Dataset) -> None:
+@pytest.mark.parametrize("states", [[0, 1], None], ids=["named", "collected"])
+def test_run_feature_refuses_a_column_of_an_unmapped_run(
+    tracked: Dataset, states: list[int] | None
+) -> None:
     """A labels field that holds a ``ResultColumn`` reads that run per entry."""
     unmapped = _run_mapping_chain(tracked, map_rows=False)
     statistics = LabelStatistics(
         inputs=LabelStatistics.Inputs((unmapped.derived,)),
         params={
             "labels": {**unmapped.tsne.model_dump(), "column": "tsne_x"},
-            "states": [0, 1],
+            "states": states,
         },
     )
 
@@ -579,6 +588,57 @@ def test_a_clustering_fits_only_the_named_measurements(tracked: Dataset) -> None
     assert len(found) == 1
     model = GlobalKMeansClustering.ModelArtifact().from_path(found[0])
     assert model["feature_columns"] == named
+
+
+def test_pair_clusters_are_summarized_with_one_set_of_columns(
+    tmp_path: Path,
+) -> None:
+    """A plan and a run of a recipe that collects the states of pair clusters.
+
+    Every entry has one row per ``id1``, ``id2`` and ``perspective``, and the
+    same columns. A second run computes nothing.
+    """
+    dataset = make_dataset(tmp_path / "pairs")
+    for sequence in ("seq_a", "seq_b"):
+        # Each individual turns and changes speed, so the pair features vary.
+        table = track_table("", sequence, n_rows=60, n_ids=2)
+        frame = table["frame"].to_numpy(dtype=np.float64)
+        identity = table["id"].to_numpy(dtype=np.float64)
+        table["X"] += 3.0 * np.sin(frame / 7.0 + identity)
+        table["Y"] += 3.0 * np.cos(frame / 11.0 - identity)
+        table["ANGLE"] = frame / 9.0 + identity
+        add_tracks_table(dataset, VARIANT, table, n_rows=60, std_format="mosaic_v1")
+    recipe = Recipe.model_validate(PAIR_STATISTICS_RECIPE)
+
+    assert check_recipe(recipe) == ()
+    planned = plan_pipeline(dataset, recipe)
+    assert planned.problems == ()
+    done = run_pipeline(dataset, recipe)
+
+    assert [outcome.state for outcome in done.outcomes] == ["ran"] * 5
+    statistics_run = run_id_of(done, "statistics")
+    assert statistics_run == planned.run_ids["statistics"]
+    first = _table(dataset, statistics_run, "seq_a.parquet")
+    second = _table(dataset, statistics_run, "seq_b.parquet")
+    for table in (first, second):
+        keys = table[["id1", "id2", "perspective"]]
+        assert keys.to_numpy().tolist() == [[0, 1, 0], [1, 0, 1]]
+        assert "id" not in table.columns
+    assert list(first.columns) == list(second.columns)
+    kmeans_run = run_id_of(done, "kmeans")
+    clusters = sorted(
+        {
+            int(value)
+            for sequence in ("seq_a", "seq_b")
+            for value in _table(dataset, kmeans_run, f"{sequence}.parquet")["cluster"]
+        }
+    )
+    usages = [name for name in first.columns if name.startswith("usage__")]
+    assert usages == [f"usage__{cluster}" for cluster in clusters]
+
+    again = run_pipeline(dataset, recipe)
+
+    assert [outcome.state for outcome in again.outcomes] == ["cached"] * 5
 
 
 def test_a_run_records_the_identifiers_the_plan_resolved(tracked: Dataset) -> None:

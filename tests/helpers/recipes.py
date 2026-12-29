@@ -135,6 +135,57 @@ a pose training. It validates with no problem and no caution.
 """
 
 
+PAIR_STATISTICS_RECIPE: dict[str, object] = {
+    "schema_version": 1,
+    "name": "pair clusters and their statistics",
+    "steps": [
+        {
+            "id": "pairs",
+            "type": "feature",
+            "feature": "pair-position",
+            "inputs": ["tracks"],
+        },
+        {
+            "id": "templates",
+            "type": "feature",
+            "feature": "extract-templates",
+            "inputs": [{"step": "pairs"}],
+            "params": {"n_templates": 100},
+        },
+        {
+            "id": "scaler",
+            "type": "feature",
+            "feature": "global-scaler",
+            "inputs": [{"step": "pairs"}],
+            "params": {"templates": {"step": "templates"}},
+        },
+        {
+            "id": "kmeans",
+            "type": "feature",
+            "feature": "global-kmeans",
+            "inputs": [{"step": "scaler"}],
+            "params": {
+                "templates": {"step": "scaler", "pattern": "scaled_templates.parquet"},
+                "k": 3,
+                "n_init": 1,
+            },
+        },
+        {
+            "id": "statistics",
+            "type": "feature",
+            "feature": "label-statistics",
+            "inputs": [{"step": "kmeans"}],
+            "params": {"labels": {"column": "cluster"}},
+        },
+    ],
+}
+"""A clustering of pair features, summarized per pair by ``label-statistics``.
+
+``label-statistics`` names no ``states``, so it collects the clusters over every
+entry. The k-means step fits on the templates that the scaler wrote.
+"""
+
+
 GUPPIES_RECIPE = "guppies_pipeline_v5.recipe.json"
 """The guppies recipe's file under ``tests/data/``."""
 

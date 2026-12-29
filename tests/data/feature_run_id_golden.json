@@ -75,6 +75,8 @@
   "label-predictions/default": "0.1-255c6d47c6",
   "label-statistics/behavior-revision": "0.2-1afb2962a5",
   "label-statistics/behavior-revision-fields-unset": "0.2-1afb2962a5",
+  "label-statistics/collected-states-one-entry": "0.2-bde719e47d",
+  "label-statistics/collected-states-two-entries": "0.2-a7a054329e",
   "label-statistics/default": "0.2-fdec8babe5",
   "label-statistics/no-transitions": "0.2-916b5e1b63",
   "lightning-action/templates": "0.8-9b93159045",

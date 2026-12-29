@@ -1251,6 +1251,16 @@ The rules are in https://ecodylicscience.github.io/mosaic/concepts/tracks/.
 
 ### Behavior models, pairs and spectra
 
+- `label-statistics` writes one row per individual, or per `(id1, id2, perspective)` of a
+  pair table without `id`. A `labels` column (`{"column": "cluster"}`) without `states`
+  collects them from every entry in scope that the input has (a pipeline step refuses a
+  missing one without `--allow-partial`, a direct run does not warn): an added sequence
+  recomputes the whole step, one unreadable entry fails the run, and two runs can differ
+  in columns. Name `states` where runs are compared. Set `transitions: false` for many
+  states, since `k` states add `k (k - 1)` columns. When `labels` names a run that was
+  computed again under its run id, refit (`refit=True`, `--refit`); `overwrite` keeps the
+  old states
+  (https://ecodylicscience.github.io/mosaic/guides/analysis/features/#what-the-library-holds).
 - `arhmm` reads each individual, or each ordered pair and perspective of a pair table,
   as its own sequence, and writes `id1`, `id2`, `perspective`, `group` and `sequence`
   beside its states, so `fit-label-map` can score them (`prediction_column: syllable`).

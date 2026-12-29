@@ -263,6 +263,7 @@ _FILE_SITES: Final = _listing(
     behavior/feature_library/hidra_feature.py | HidraFeature._record_provenance | atomic_write | record | a feature's saved state, report or staged table
     behavior/feature_library/hidra_feature.py | HidraFeature.apply | .to_csv | staged / 'metadata.csv' | a feature's saved state, report or staged table
     behavior/feature_library/kpms.py | KpmsFeature.save_state | atomic_write | model_path | a feature's saved state, report or staged table
+    behavior/feature_library/label_statistics.py | LabelStatistics.save_state | atomic_write | run_root / _STATES_FILE | a feature's saved state, report or staged table
     behavior/feature_library/lightning_action_feature.py | LightningActionFeature._write_training_csvs | .to_csv | labels_dir / f'{stem}.csv' | a feature's saved state, report or staged table
     behavior/feature_library/nn_delta_bins.py | _maybe_make_category | .rename | series | a pandas series renamed, which writes no file
     behavior/feature_library/pairposedistancepca.py | PairPoseDistancePCA.save_state | atomic_write | run_root / VARIANCE_FILE | a feature's saved state, report or staged table

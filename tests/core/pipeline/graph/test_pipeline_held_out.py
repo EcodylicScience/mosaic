@@ -39,8 +39,10 @@ from tests.helpers import (
     SPEED_OF_TREX_STEP,
     TEMPLATES_OF_SPEED_STEP,
     TREX_STEP,
+    add_tracks_variant,
     calms21_dataset,
     dataset_of_cameras,
+    make_dataset,
     recipe_of,
     without_column_cautions,
     write_cameras,
@@ -472,7 +474,7 @@ def _labelled(base: Path) -> Dataset:
     return ds
 
 
-def _classifier_recipe() -> Recipe:
+def _classifier_recipe(*after: dict[str, JsonValue]) -> Recipe:
     return _recipe(
         CONVERT_TRACKS_STEP,
         CONVERT_LABELS_STEP,
@@ -516,6 +518,7 @@ def _classifier_recipe() -> Recipe:
                 "average_over": [0, 1, 2],
             },
         },
+        *after,
     )
 
 
@@ -537,6 +540,98 @@ def test_scoring_the_test_group_passes_and_the_labeled_templates_are_the_fit(
     assert passing.step("classifier").fits
     assert not passing.step("classifier").scope_dependent
     assert _problems(leaking) == [("labeled", "scope")]
+
+
+def _statistics(step_id: str, read: str, **params: JsonValue) -> dict[str, JsonValue]:
+    return {
+        "id": step_id,
+        "type": "feature",
+        "feature": "label-statistics",
+        "inputs": [{"step": read}],
+        "params": params,
+    }
+
+
+def test_statistics_with_collected_states_pass_over_the_test_group(
+    tmp_path: Path,
+) -> None:
+    """A summary applies nothing it learned, unlike the fit beside it."""
+    ds = _labelled(tmp_path / "ds")
+    recipe = _classifier_recipe(
+        _statistics("statistics", "classifier", labels={"column": "predicted_label"})
+    )
+    scored = {"classifier": BOTH, "evaluate": TEST, "statistics": TEST}
+
+    passing = plan_pipeline(ds, recipe, step_scopes={"labeled": TRAIN, **scored})
+    leaking = plan_pipeline(ds, recipe, step_scopes=scored, refuse=False)
+
+    assert passing.problems == ()
+    assert _problems(leaking) == [("labeled", "scope")]
+    statistics = leaking.step("statistics")
+    assert (statistics.scope_dependent, statistics.fits) == (True, False)
+    assert statistics.coverage.target == {("test", "t1")}
+
+
+# The three kinds of statistics step, over a column that a k-means step writes.
+NAMED_STATES = _statistics(
+    "named", "kmeans", labels={"column": "cluster"}, states=[0, 1]
+)
+GROUND_TRUTH = _statistics("truth", "kmeans")
+COLLECTED_STATES = _statistics("collected", "kmeans", labels={"column": "cluster"})
+_STATISTICS_STEPS = ("named", "truth", "collected")
+
+
+def _unresolved_statistics() -> Recipe:
+    return _recipe(
+        CONVERT_TRACKS_STEP,
+        {**SPEED, "tracks": {"step": "tracks"}},
+        TEMPLATES,
+        KMEANS,
+        NAMED_STATES,
+        GROUND_TRUTH,
+        COLLECTED_STATES,
+    )
+
+
+def test_only_collecting_statistics_depend_on_their_scope_before_they_resolve(
+    tmp_path: Path,
+) -> None:
+    ds = _converting(tmp_path)
+
+    plan = plan_pipeline(ds, _unresolved_statistics(), refuse=False)
+    facts = step_facts(plan)
+
+    assert [plan.step(step).run_id for step in _STATISTICS_STEPS] == [None] * 3
+    assert [
+        (plan.step(step).scope_dependent, plan.step(step).fits)
+        for step in _STATISTICS_STEPS
+    ] == [(False, False), (False, False), (True, False)]
+    assert [facts[step] for step in _STATISTICS_STEPS] == [
+        StepFacts("named"),
+        StepFacts("truth"),
+        StepFacts("collected", scope_dependent=True),
+    ]
+
+
+def test_a_narrowed_scope_names_only_the_collecting_statistics_as_dependent(
+    tmp_path: Path,
+) -> None:
+    """Two tracks variants and no pin leave every step unresolved over named entries."""
+    ds = make_dataset(tmp_path / "ds")
+    for variant in ("convert-trex.0.2-1111111111", "convert-trex.0.2-2222222222"):
+        add_tracks_variant(ds, variant, "s1", "s2", std_format="mosaic_v1")
+    recipe = _recipe(
+        SPEED, TEMPLATES, KMEANS, NAMED_STATES, GROUND_TRUTH, COLLECTED_STATES
+    )
+
+    plan = plan_pipeline(
+        ds, recipe, step_scopes={"kmeans": Scope(sequences=["s1"])}, refuse=False
+    )
+
+    assert [plan.step(step).run_id for step in _STATISTICS_STEPS] == [None] * 3
+    (message,) = [p.message for p in plan.problems if p.step == "named"]
+    assert "'kmeans': 'named', 'truth' and 'collected', or widen" in message
+    assert "'collected' is scope-dependent" in message
 
 
 # --- the whole-dataset caution -------------------------------------------------

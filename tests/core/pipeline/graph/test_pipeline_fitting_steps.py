@@ -192,7 +192,7 @@ def test_a_feature_without_the_rule_keeps_the_class_value() -> None:
     for cls in FEATURES.values():
         if hasattr(cls, "scope_dependent_for"):
             continue
-        slug = str(getattr(cls, "name"))  # noqa: B009
+        slug = cls.name
         expected = (catalog[slug].fits, bool(getattr(cls, "scope_dependent", False)))
         if declared_fit(slug, {}, catalog[slug]) != expected:
             changed.append(slug)

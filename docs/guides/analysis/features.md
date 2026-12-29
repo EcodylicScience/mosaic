@@ -328,9 +328,38 @@ a sequence:
 individual: how much of the time each state occupies, how often it starts, how long its
 bouts last and what tends to follow it. It reads ground-truth labels or a categorical
 column such as AR-HMM's `syllable`, so the same row compares annotated and discovered
-behavior. A group-level table without an `id`, such as `collective-motion-metrics`
-writes, gives one row per entry; set `subgroup_col` to split it by a column such as
-`event`.
+behavior. A table of pair rows without an `id`, such as a clustering of pair features,
+gives one row per `id1`, `id2` and `perspective`, each a series of its own. Ground truth
+over pairs takes scene-level labels: a file with a segment or an event that names an
+individual is refused. A group-level table without an `id` or pair columns, such as
+`collective-motion-metrics` writes, gives one row per entry; set `subgroup_col` to split
+it by a column such as `event`.
+
+`states` names the states to report, and with them the columns. Unset over ground truth,
+they are the label file's `label_names`. Unset over a column, the step collects the
+column's values from every entry in scope, less those in `ignore`, and every entry gets
+the same columns. More than 1,000 distinct values, a fractional value and a scope without
+a value are refused. A step that collects behaves as follows:
+
+- Its run depends on its scope. A run over other entries has another run id, so an added
+  sequence computes the step again for every entry.
+- It reads every entry before it writes any. One entry that cannot be read fails the run,
+  not that entry.
+- A pipeline step whose input lacks an entry of the scope is refused unless partial
+  input is allowed (`--allow-partial`). A direct run (`run_feature`, `mosaic run`)
+  collects over the entries its input has, without a warning.
+- Two runs over different entries can differ in columns. Name `states` where summaries of
+  several runs are compared, such as a fit and its later application to new sequences.
+- When `labels` names another feature's run and that run is computed again under the same
+  run id, the saved states and the rows stay as they were, and the step is not marked as
+  drifted. A new value is refused when an entry is next computed. Refit to collect again:
+  `refit=True` in Python, `--refit` on `mosaic run`, or `--refit STEP` on the `mosaic
+  pipeline` commands. `overwrite` reuses the saved states, and so refuses the new value
+  too. A column of the step's own input has no such gap.
+
+With `k` states the transition probabilities are `k (k - 1)` columns, 9,900 for 100
+clusters. Set `transitions` to false for a clustering with many classes;
+`transition_entropy` is still written.
 
 **Models fitted over a collection.** t-SNE, k-means, Ward, AR-HMM, keypoint-MoSeq,
 VAME and the supervised classifiers. See [Find behaviors without

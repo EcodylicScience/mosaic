@@ -114,6 +114,7 @@ from tests.helpers import (
     reconvert_entry,
     refit_kmeans,
     refusals,
+    result_outputs,
     result_run_root,
     run_step,
     scored_classifier_recipe,
@@ -1021,6 +1022,50 @@ def test_a_fit_whose_entry_was_converted_again_is_fitted_again(
     assert (
         _again_line("global-kmeans", chain.fit.run_id, "fitted again: templates") in err
     )
+
+
+def _classed_tracks(
+    ds: Dataset, sequence: str, states: tuple[int, ...], composition: str = "first"
+) -> None:
+    """Write the tracks of *sequence* with a ``state`` column cycling *states*."""
+    table = track_table("", sequence, n_rows=40, n_ids=2)
+    table["state"] = [states[int(frame) % len(states)] for frame in table["frame"]]
+    add_tracks_table(
+        ds,
+        VARIANT,
+        table,
+        n_rows=40,
+        std_format="mosaic_v1",
+        consumed_composition=composition,
+    )
+
+
+def test_a_collected_state_added_by_one_entry_recomputes_every_entry(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from mosaic.behavior.feature_library.label_statistics import LabelStatistics
+
+    ds = make_dataset(tmp_path / "classed")
+    _classed_tracks(ds, "seq_a", (0,))
+    _classed_tracks(ds, "seq_b", (1,))
+    params: dict[str, object] = {"labels": {"column": "state"}}
+    first = run_feature(ds, LabelStatistics(params=params), track=False)
+    started = index_cells(ds, first, "started_at")
+    _classed_tracks(ds, "seq_a", (0, 2), "again")
+    _ = capsys.readouterr()
+
+    again = run_feature(ds, LabelStatistics(params=params), track=False)
+
+    assert again.run_id == first.run_id
+    assert not again.cache_hit
+    assert AGAIN in capsys.readouterr().err
+    states = result_run_root(ds, again) / "states.json"
+    assert json.loads(states.read_text()) == [0, 1, 2]
+    outputs = result_outputs(ds, again)
+    assert len(outputs) == 2
+    assert all("usage__2" in out.columns for out in outputs.values())
+    started_now = index_cells(ds, again, "started_at")
+    assert all(started_now[sequence] != started[sequence] for sequence in SEQUENCES)
 
 
 def test_a_fit_whose_inputs_did_not_change_is_served_and_keeps_its_record(

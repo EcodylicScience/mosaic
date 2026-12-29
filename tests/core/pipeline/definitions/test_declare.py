@@ -26,6 +26,7 @@ from pydantic import (
 )
 
 from mosaic.behavior.feature_library.heading import HeadingFeature
+from mosaic.behavior.feature_library.label_statistics import LabelStatistics
 from mosaic.behavior.feature_library.registry import FEATURES
 from mosaic.behavior.feature_library.types import SamplingConfig
 from mosaic.behavior.visualization_library.egocentric_crop import EgocentricCrop
@@ -41,6 +42,7 @@ from mosaic.core.params import (
 from mosaic.core.params import Params as ParamsBase
 import mosaic.core.pipeline.definitions.declare as declare_module
 import mosaic.core.pipeline.definitions.sidecar as sidecar_module
+from mosaic.core.pipeline.column_contract import Provides
 from mosaic.core.pipeline.definitions.declare import declare_class
 from mosaic.core.pipeline.definitions.scope import declared_class
 from mosaic.core.pipeline.definitions.sidecar import (
@@ -595,6 +597,50 @@ def test_each_check_refuses_with_its_finding(
     classes: tuple[type, ...], expected: list[tuple[DefinitionCheck, str | None]]
 ) -> None:
     assert findings_of(*classes) == expected
+
+
+class LabelsAndStatesParams(ParamsBase):
+    labels: str = "ground"
+    states: list[str] | None = None
+
+
+class StatesOnlyParams(ParamsBase):
+    states: list[str] | None = None
+
+
+def extends_label_statistics(params: type[ParamsBase]) -> type:
+    """A definition that subclasses ``label-statistics`` and keeps its ``__init__``."""
+    base = feature(
+        Params=params,
+        requires=(),
+        provides=Provides(),
+        apply=Methods.apply,
+    )
+    namespace = {
+        key: value for key, value in vars(base).items() if not key.startswith("__")
+    }
+    namespace["__doc__"] = base.__doc__
+    return type("Demo", (LabelStatistics,), namespace)
+
+
+@pytest.mark.parametrize(
+    ("params", "expected"),
+    [
+        pytest.param(
+            LabelsAndStatesParams,
+            [("flag_in_init", "scope_dependent")],
+            id="the fields the rule reads",
+        ),
+        pytest.param(
+            StatesOnlyParams, [("construction", None)], id="without a labels field"
+        ),
+    ],
+)
+def test_a_subclass_of_label_statistics_is_refused(
+    params: type[ParamsBase], expected: list[tuple[DefinitionCheck, str | None]]
+) -> None:
+    """Its ``__init__`` sets ``scope_dependent``, which planning reads off a class."""
+    assert findings_of(extends_label_statistics(params)) == expected
 
 
 def recorded_attributes(sidecar: DefinitionSidecar) -> Mapping[str, object]:
