@@ -4082,7 +4082,8 @@ class Dataset:
                 size per camera.
             CalibrationMismatch: A camera's image size differs from that of its
                 videos.
-            CameraIndexError: Two keys have one file name.
+            CameraIndexError: Two keys have one file name, or another root has
+                the directory of the ``cameras`` root.
         """
         keys = tuple(recordings)
         for camera in system.cameras:
@@ -4112,7 +4113,9 @@ class Dataset:
 
         Raises:
             CameraIndexError: A file is missing, unreadable or differs from its
-                row, or the stored rig is incomplete. Set the calibration again.
+                row, or the stored rig is incomplete: set the calibration again.
+                Also raised while another root has the directory of the
+                ``cameras`` root, whose calibrations are then unknown.
             CalibrationMismatch: The cameras belong to more than one rig.
         """
         return read_entry_calibration(self, group, sequence)
@@ -4122,7 +4125,7 @@ class Dataset:
 
         Raises:
             CameraIndexError: A file is missing, unreadable or differs from its
-                row.
+                row, or another root has the directory of the ``cameras`` root.
         """
         return read_calibrations(self)
 

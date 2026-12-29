@@ -15,6 +15,11 @@ match, which a read detects by ``file_digest`` and the same write completes.
 
 A row of a kind that this version does not know is kept by each write and is not
 read.
+
+A ``cameras`` root whose directory another root declares too is unusable: the two
+would own one ``index.csv``. Each read and write of rows refuses it, and
+:func:`~mosaic.core.pipeline.dataset_indexes.iter_dataset_indexes` leaves the
+index to the other root.
 """
 
 from __future__ import annotations
@@ -34,7 +39,10 @@ from mosaic.core.entry import Entry, validate_entry_name
 from mosaic.core.file_names import file_identity, folded_name
 from mosaic.core.json_value import JsonValue
 from mosaic.core.pipeline._utils import fill_temporary
-from mosaic.core.pipeline.dataset_indexes import register_reconcilable_index
+from mosaic.core.pipeline.dataset_indexes import (
+    register_reconcilable_index,
+    roots_sharing_directory,
+)
 from mosaic.core.pipeline.index_commit import (
     IndexBuild,
     read_committed_index,
@@ -251,6 +259,25 @@ def camera_index_path(ds: Dataset) -> Path:
     return ds.get_root(CAMERAS_ROOT) / "index.csv"
 
 
+def _refuse_shared_root(ds: Dataset) -> None:
+    """Refuse a cameras root whose directory another root declares too."""
+    others = roots_sharing_directory(ds, CAMERAS_ROOT)
+    if not others:
+        return
+    named = " and ".join(repr(other) for other in others)
+    directory = ds.get_root(CAMERAS_ROOT)
+    message = (
+        f"the root {CAMERAS_ROOT!r} and the root {named} are one directory, "
+        f"{directory}, and would share its index.csv. Calibrations are neither "
+        "read nor written while they are. Give the cameras root a directory of "
+        'its own, for example Dataset.set_root("cameras", "camera_files") and '
+        "then Dataset.save(). Calibrations stored in the old directory are not "
+        "moved, so set them again. If the calibrations were in this directory "
+        f"first, set the root {named} back to its earlier directory instead."
+    )
+    raise CameraIndexError(message)
+
+
 def camera_file_name(key: CameraKey, kind: CameraFileKind) -> str:
     """Return the name of the file of *kind* that *key* stores."""
     stem = recording_storage_name(key.recording)
@@ -291,10 +318,12 @@ def write_camera_files(
     Raises:
         ValueError: A camera name cannot be one path component.
         CameraIndexError: A key is named twice, or two keys have one file name,
-            letter case and Unicode normalization ignored.
+            letter case and Unicode normalization ignored, or another root has
+            the directory of the cameras root.
         OSError: A file could not be written. A failure after the commit leaves
             rows that their files do not match, which the same write completes.
     """
+    _refuse_shared_root(ds)
     keys = [file.key for file in files]
     for key in keys:
         _ = validate_entry_name(key.camera, "camera")
@@ -563,11 +592,12 @@ def read_camera_rows(
     :func:`~mosaic.core.pipeline.index_csv.read_declared_rows` says.
 
     Raises:
-        CameraIndexError: If the index cannot be read or two rows declare one
-            key.
+        CameraIndexError: If the index cannot be read, two rows declare one
+            key, or another root has the directory of the cameras root.
     """
     if not ds.has_root(CAMERAS_ROOT):
         return {}
+    _refuse_shared_root(ds)
 
     def parse(record: Mapping[str, str]) -> IndexedCameraFile | None:
         if record.get("kind", "") != kind:

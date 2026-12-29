@@ -710,6 +710,12 @@ importing `mosaic.tracking` registers none.
   `camera_index` and `cameras.py`. `camera_index` does not import `calibration_index`.
   `Dataset.set_calibration`, `calibration`, `calibrations` and the scan report go
   through them.
+- A `cameras` root whose directory another root declares too is unusable
+  (`roots_sharing_directory`, `pipeline/dataset_indexes.py`, which compares the
+  directories as the file system resolves them). Every read and write of rows refuses
+  with `CameraIndexError`, the scan report is empty, and `iter_dataset_indexes` leaves
+  `index.csv` to the other root. A new pass over the indexes takes them from
+  `iter_dataset_indexes`.
 - A write checks everything, stages every file, commits all rows in one write of the
   index, then renames each file under its lock only while its row has the file's
   `file_digest`. A process killed between the commit and the last rename leaves rows
@@ -721,7 +727,8 @@ importing `mosaic.tracking` registers none.
   out of run ids.
 - Storage tests: `tests/core/pipeline/test_camera_index.py`,
   `tests/core/pipeline/test_calibration_index.py`,
-  `tests/core/test_calibration_storage.py`, `tests/core/test_camera_names.py`,
+  `tests/core/test_calibration_storage.py`,
+  `tests/core/test_calibration_shared_root.py`, `tests/core/test_camera_names.py`,
   `tests/core/media/test_calibration_scan.py` and `tests/cli/test_cli_calibration.py`.
 - Tests: `tests/core/test_cameras.py`, `test_undistortion.py`,
   `test_world_transform.py`, `test_triangulation.py`, `test_triangulation_order.py`,

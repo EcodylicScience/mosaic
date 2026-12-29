@@ -66,6 +66,7 @@ __all__ = [
     "reconcilable_index",
     "register_reconcilable_index",
     "root_subdirectories",
+    "roots_sharing_directory",
 ]
 
 IndexShape = Literal["root", "per_subdir", "label_series", "media_kind"]
@@ -198,6 +199,33 @@ def label_kinds(ds: Dataset) -> list[str]:
     return root_subdirectories(ds, "labels", require_index=True)
 
 
+def roots_sharing_directory(ds: Dataset, root_key: str) -> tuple[str, ...]:
+    """Return the other declared roots whose directory is that of *root_key*.
+
+    Directories are compared as the file system resolves them, so another
+    spelling, a symlink and, on a disk that ignores it, another letter case name
+    one directory. Empty when *root_key* is unset.
+    """
+    if not ds.has_root(root_key):
+        return ()
+    directory = ds.get_root(root_key)
+    return tuple(
+        other
+        for other in sorted(ds.roots)
+        if other != root_key
+        and ds.has_root(other)
+        and _same_directory(directory, ds.get_root(other))
+    )
+
+
+def _same_directory(first: Path, second: Path) -> bool:
+    try:
+        return first.samefile(second)
+    except OSError:
+        # One of them is not there.
+        return first.resolve() == second.resolve()
+
+
 def iter_dataset_indexes(
     ds: Dataset,
     path_columns: Mapping[str, Sequence[str]] | None = None,
@@ -212,6 +240,10 @@ def iter_dataset_indexes(
     the passes each decide what an absent file means, and for the reconciler it
     means "nothing to reconcile" rather than "error".
 
+    A ``cameras`` root whose directory another root declares too has no index of
+    its own: the ``index.csv`` there is the other root's, and no pass may open it
+    as the camera files' index (:mod:`~mosaic.core.pipeline.camera_index`).
+
     *path_columns* is a mapping rather than a callback so that a root it does not
     mention yields ``()`` instead of whatever ``Mapping.get`` hands back. Passing
     the bare ``.get`` was the first spelling here, and it returns ``None``.
@@ -221,6 +253,8 @@ def iter_dataset_indexes(
     for key, shape in _ROOT_SHAPES:
         root_key = MEDIA_ROOT_KEY if shape == "media_kind" else key
         if not ds.has_root(root_key):
+            continue
+        if root_key == "cameras" and roots_sharing_directory(ds, root_key):
             continue
         root = ds.get_root(root_key)
         if not root.exists():

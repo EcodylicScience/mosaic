@@ -47,6 +47,7 @@ from mosaic.core.json_value import JsonValue
 from mosaic.core.media.facts_columns import displayed_size, row_facts_or_none
 from mosaic.core.pipeline.arena_index import media_cameras
 from mosaic.core.pipeline.camera_index import (
+    CAMERAS_ROOT,
     CameraFile,
     CameraFileKind,
     CameraIndexError,
@@ -60,6 +61,7 @@ from mosaic.core.pipeline.camera_index import (
     unmatched_camera_rows,
     write_camera_files,
 )
+from mosaic.core.pipeline.dataset_indexes import roots_sharing_directory
 from mosaic.core.pipeline.generations import IndexGenerationStale
 from mosaic.core.pipeline.index_commit import read_committed_index
 from mosaic.core.pipeline.index_csv import index_records
@@ -533,12 +535,17 @@ def unmatched_calibration_findings(ds: Dataset) -> tuple[ScanFinding, ...]:
     informs. An unreadable index is therefore named on stderr, and the report is
     empty.
 
+    A cameras root that shares another root's directory has no calibrations to
+    compare, and the report is empty.
+
     Both indexes are read as their latest generation records vouch for them. An
     older generation that a lookup by path still shows is waited on and refused.
     The findings therefore include the rows that the caller has written. Each of the two
     reads waits up to :data:`_REPORT_WAIT_SECONDS`, or the visibility limit when
     that is shorter. The call can therefore take twice that.
     """
+    if roots_sharing_directory(ds, CAMERAS_ROOT):
+        return ()
     try:
         wait = min(visibility_limit_seconds(), _REPORT_WAIT_SECONDS)
         with visibility_limit(wait):

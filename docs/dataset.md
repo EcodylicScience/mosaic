@@ -1599,6 +1599,10 @@ reads the recording's calibration.
 records the digest of each. Do not edit them: a file that changed in any byte,
 reformatted ones included, is refused. `set` again to repair it.
 
+While another root, such as `media_raw`, names the directory of the `cameras` root,
+calibrations are refused until `Dataset.set_root("cameras", ...)` gives it a directory of
+its own and `Dataset.save()` records it.
+
 A cut-off `set` can leave index rows whose files are missing or old. Reads then say
 `Set the calibration again`, and the same command repairs it.
 

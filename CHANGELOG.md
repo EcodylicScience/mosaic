@@ -17,6 +17,10 @@ No run id, recipe hash, op version, feature version, entry name or golden line m
   `kind`, `digest`, `width`, `height`, `provenance`, `n_points`, `residual_cm`,
   `cm_per_pixel`, `rig`, `error_px` and `file_digest`. A manifest without the root reads
   as having it.
+- A dataset with another root in the directory `cameras/`, such as `media_raw: cameras`,
+  has no usable `cameras` root: calibrations are refused until
+  `Dataset.set_root("cameras", ...)` and `Dataset.save()` give it another directory. The
+  index in `cameras/` stays that of the other root, and nothing else changes for it.
 - Added: `Dataset.set_calibration`, `Dataset.calibration` and `Dataset.calibrations` for
   the intrinsics and poses of a camera rig, `rename_cameras` in `mosaic.core.cameras`,
   and the commands `mosaic calibration set` and `mosaic calibration show`. No step reads
