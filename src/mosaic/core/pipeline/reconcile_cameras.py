@@ -63,10 +63,13 @@ from mosaic.core.pipeline.run_commands import camera_run_clause
 from mosaic.core.pipeline.sequence_index import media_compositions_for
 from mosaic.core.pipeline.tracking_roots import TRACKING_ROOTS, reads_media
 from mosaic.core.pipeline.tracks_identity import (
+    CHAINED_OPS,
+    chained_variant_payload,
     convert_variant_payload,
     converted_format,
     recorded_camera,
     recorded_media,
+    recorded_source,
 )
 from mosaic.core.pipeline.variant_sidecar import VariantSidecar
 
@@ -144,14 +147,31 @@ class CameraReaddress:
     reason: str
 
 
-def tracks_terms(sidecar: VariantSidecar) -> dict[str, object]:
+def tracks_terms(
+    sidecar: VariantSidecar, *, unrecorded_source: str | None = None
+) -> dict[str, object]:
     """Return the hashed payload behind a tracks variant, rebuilt from its sidecar.
 
     A converter records the inner params and wraps them at mint time, so it is
-    re-wrapped here. Every other producer (a tracker or an inference op) records
-    the payload already assembled, so the sidecar params are it. See the mint
-    sites in ``tracks_identity``'s callers.
+    re-wrapped here. An op of :data:`~.tracks_identity.CHAINED_OPS` does the same
+    and adds the variant it read as ``upstream``. Its record names that variant
+    in ``source_tracks_run_id``. Every other producer (a tracker or an inference
+    op) records the payload already assembled, so the sidecar params are it. See
+    the mint sites in ``tracks_identity``'s callers.
+
+    Args:
+        sidecar: The variant's ``params.json``.
+        unrecorded_source: The source of a chained variant whose record names
+            none, and ``None`` when nothing tells it.
     """
+    if sidecar.op in CHAINED_OPS:
+        terms = chained_variant_payload(sidecar.params)
+        source = recorded_source(sidecar)
+        if source is None:
+            source = unrecorded_source
+        if source is not None:
+            terms["upstream"] = source
+        return terms
     if converted_format(sidecar.op) is not None:
         return convert_variant_payload(sidecar.params, sidecar.correction)
     return dict(sidecar.params)

@@ -921,6 +921,14 @@ are in `graph/AGENTS.md`.
   is withdrawn from the state and its artifact blocked (`retract_move`). No run above
   follows it until a pass has finished it
   (`tests/core/pipeline/test_reconcile_camera_moves.py`).
+- The `tracks` pass recomputes the variant of an op of `CHAINED_OPS`
+  (`tracks_identity.py`) with its source as `upstream`: the recorded
+  `source_tracks_run_id`, `""` included, or for a record that names none the variant
+  that the `source_abs_path` of every index row names. A source read from the rows
+  confirms an exact digest and moves nothing. The pass visits each variant after the
+  one it read, and a move of that source is named in its reason; its own id does not
+  follow the source. A new op that chains one variant into another joins `CHAINED_OPS`
+  (`tests/meta/test_chained_ops_listed.py`).
 - The `tracks` pass moves a tracker or `infer-*` variant that names no camera to the id
   of a run that names the camera it read, and only when recorded evidence confirms that
   camera for every entry (the routes of `reconcile_cameras.py`). `remap_run_id` sets the

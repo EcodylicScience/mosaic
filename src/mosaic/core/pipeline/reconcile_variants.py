@@ -15,11 +15,14 @@ having changed -- a pure re-address. A digest that moves under the *current* sch
 is a recorded recipe not reproducing its own identifier, which is declined rather
 than guessed at.
 
-``resample-tracks``, ``assign-arenas`` and ``assign-identities`` pass the
-``upstream`` term, the source variant, and their sidecars do not record it. The
-recompute here omits the term. The digest of such a variant then moves under the
-current scheme, and the variant is reported and not moved. These reconcilers
-declare no upstream.
+``resample-tracks``, ``assign-arenas`` and ``assign-identities`` hash the source
+variant as ``upstream``. Their sidecars record it as ``source_tracks_run_id``. A
+run that named no source records none, and the source is then the variant that the
+``source_abs_path`` of every index row names, accepted only when it reproduces the
+digest. Such a variant is never moved on that source. The id of a variant does not
+follow a move of its source, since that move changes neither its tables nor its
+record. The tracks pass visits each variant after the one it read, so that its reason
+names the move.
 
 A tracker or ``infer-*`` variant made before a run named its camera is decided by the
 camera that it read (:func:`~mosaic.core.pipeline.reconcile_cameras.camera_readdress`)
@@ -39,6 +42,7 @@ from typing import TYPE_CHECKING
 
 from mosaic.core.index_backup import backup_index
 from mosaic.core.entry import Entry
+from mosaic.core.helpers import text_cell
 from mosaic.core.pipeline.converted_table import drop_rows_lines
 from mosaic.core.pipeline.dataset_indexes import label_kinds, reconcilable_index
 from mosaic.core.pipeline.entry_cameras import indexed_cameras
@@ -87,8 +91,10 @@ from mosaic.core.pipeline.promotion import correction_revision
 from mosaic.core.pipeline.rows_file import IndexMutation
 from mosaic.core.pipeline.tracking_roots import reads_media, tracking_root_default
 from mosaic.core.pipeline.tracks_identity import (
+    CHAINED_OPS,
     read_variant_sidecar,
     recorded_camera,
+    recorded_source,
     variant_params_record,
     write_tracks_variant,
 )
@@ -161,9 +167,9 @@ def _classify_variant(
     """Classify a variant by comparing recorded and recomputed digests.
 
     The digest is machinery-governed; the version is a visible bump. A moved digest
-    is a re-address only when the scheme moved, because the recompute reads no
-    ``upstream`` term that could explain it otherwise. A digest that moved under
-    the current scheme is declined.
+    is a re-address only when the scheme moved, because the recompute reads the
+    recorded recipe and nothing that could explain the move otherwise. A digest
+    that moved under the current scheme is declined.
     """
     old = parse_op_run_id(recorded_run_id)
     new = parse_op_run_id(new_run_id)
@@ -336,9 +342,7 @@ class _VariantReconciler:
             site, sidecar, state, builder, apply=apply
         ):
             return
-        verdict, address, reason = _classify_variant(
-            site.run_id, new_run_id, sidecar.identity_scheme, self.current_scheme
-        )
+        verdict, address, reason = self._classify(site, sidecar, new_run_id, state)
         taken = ""
         if verdict == "identity_shift_relocatable":
             if (site.parent / address).exists():
@@ -370,6 +374,19 @@ class _VariantReconciler:
             builder.add(finding)
             return
         builder.add(self._apply(site, sidecar, finding, builder))
+
+    def _classify(
+        self,
+        site: _VariantSite,
+        sidecar: VariantSidecar,
+        new_run_id: str,
+        state: ReconcileState,
+    ) -> tuple[Verdict, str, str]:
+        """Return the verdict, the address and the reason of a recomputed variant."""
+        del state
+        return _classify_variant(
+            site.run_id, new_run_id, sidecar.identity_scheme, self.current_scheme
+        )
 
     def _rows_in_use(self, index: MovableIndex, address: str) -> str:
         """Return why the rows of *index* keep *address* from being moved to, or ``""``."""
@@ -544,6 +561,65 @@ def _camera_cells(record: MoveRecord) -> dict[str, str]:
     return {"camera": camera, "producer_run_id": record.new_address}
 
 
+def _sources_first(sources: Mapping[str, str | None]) -> list[str]:
+    """Return the run ids of *sources*, each after the variant it was made from.
+
+    Args:
+        sources: Each variant and the variant it read, or ``None``. A source that
+            is no key of *sources* orders nothing, and a cycle is cut.
+    """
+    ordered: dict[str, None] = {}
+    for run_id in sorted(sources):
+        chain: dict[str, None] = {}
+        current: str | None = run_id
+        while (
+            current is not None
+            and current in sources
+            and current not in ordered
+            and current not in chain
+        ):
+            chain[current] = None
+            current = sources[current]
+        ordered.update(dict.fromkeys(reversed(chain)))
+    return list(ordered)
+
+
+def _source_of_rows(rows: pd.DataFrame) -> str | None:
+    """Return the tracks variant that the source cell of every one of *rows* names.
+
+    A chained table records the table it read, ``tracks/<variant>/<key>.parquet``.
+    An unlabeled one lies outside every variant directory, which is ``""``. The
+    cell can be an absolute path written on another host. ``None`` when a cell is
+    blank or the rows name different variants.
+    """
+    named: set[str] = set()
+    for cell in rows["source_abs_path"]:
+        source = text_cell(cell)
+        if not source:
+            return None
+        # PureWindowsPath splits on both separators, whichever host wrote the cell.
+        parent = PureWindowsPath(source).parent.name
+        named.add(parent if parse_op_run_id(parent) else "")
+    return named.pop() if len(named) == 1 else None
+
+
+def _source_read(variant_root: Path, rows: pd.DataFrame) -> str | None:
+    """Return the variant that the chained variant at *variant_root* read.
+
+    The recorded one, or else the one its *rows* name. ``None`` for a variant of
+    another op, and where neither names one or the record cannot be read. The pass
+    reports a directory that cannot be entered when it comes to that variant.
+    """
+    try:
+        sidecar = read_variant_sidecar(variant_root / "params.json")
+    except OSError:
+        return None
+    if sidecar is None or sidecar.op not in CHAINED_OPS:
+        return None
+    source = recorded_source(sidecar)
+    return _source_of_rows(rows) if source is None else source
+
+
 def _labels_terms(sidecar: VariantSidecar) -> dict[str, object]:
     """The hashed payload behind a label variant, rebuilt from its sidecar.
 
@@ -596,8 +672,17 @@ class TracksReconciler(_VariantReconciler):
             return
         index_path = tracks_index_path(self._ds)
         frame = read_tracks_index(self._ds)
-        for run_id in sorted({str(value) for value in frame["run_id"] if str(value)}):
-            rows = frame.loc[frame["run_id"] == run_id]
+        rows_of = {
+            run_id: frame.loc[frame["run_id"] == run_id]
+            for run_id in {str(value) for value in frame["run_id"] if str(value)}
+        }
+        sources = {
+            run_id: _source_read(root / run_id, rows)
+            for run_id, rows in rows_of.items()
+        }
+        # A source first, so that its move is decided before what reads it.
+        for run_id in _sources_first(sources):
+            rows = rows_of[run_id]
             revision = max(
                 (
                     correction_revision(str(source))
@@ -621,11 +706,56 @@ class TracksReconciler(_VariantReconciler):
         ``correction`` key, and its index rows name the promoted file it converted.
         The file is not written.
         """
+        if sidecar.op in CHAINED_OPS:
+            assert site.rows is not None
+            return tracks_terms(sidecar, unrecorded_source=_source_of_rows(site.rows))
         if sidecar.correction or not site.source_revision:
             return tracks_terms(sidecar)
         return tracks_terms(
             sidecar.model_copy(update={"correction": site.source_revision})
         )
+
+    def _classify(
+        self,
+        site: _VariantSite,
+        sidecar: VariantSidecar,
+        new_run_id: str,
+        state: ReconcileState,
+    ) -> tuple[Verdict, str, str]:
+        """Classify a variant, and a chained one by its source as well.
+
+        A chained variant whose record names no source is current only when the
+        source its rows name reproduces its digest, and it is never moved. A move
+        of its source in this pass does not change its id, and its reason names
+        that move.
+        """
+        verdict, address, reason = super()._classify(site, sidecar, new_run_id, state)
+        if sidecar.op not in CHAINED_OPS:
+            return verdict, address, reason
+        assert site.rows is not None
+        source = recorded_source(sidecar)
+        if source is None:
+            source = _source_of_rows(site.rows)
+            if source is None or verdict not in ("ok", "scheme_stale"):
+                found = (
+                    "the index rows name no single one"
+                    if source is None
+                    else "the source that the index rows name does not reproduce "
+                    "its identifier"
+                )
+                unsettled = f"the record names no source variant, and {found}"
+                return "unresolvable_pre_provenance", site.run_id, unsettled
+        moved = state.remap.get((self.key, source))
+        if moved is not None and verdict in (
+            "ok",
+            "scheme_stale",
+            "identity_shift_relocatable",
+        ):
+            reason = (
+                f"{reason}; its source {source} moved to {moved} in this pass, and "
+                f"a new run of {sidecar.op} from {moved} makes a new variant"
+            )
+        return verdict, address, reason
 
     # -- the camera of a variant that names none ---------------------------
 

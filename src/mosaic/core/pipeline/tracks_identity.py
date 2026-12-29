@@ -42,6 +42,7 @@ from .rows_file import IndexMutation, VariantCorrection, VariantParams
 from .variant_sidecar import VariantSidecar
 
 __all__ = [
+    "CHAINED_OPS",
     "SET_ONLY_TERMS",
     "TracksRecipe",
     "convert_variant_payload",
@@ -56,6 +57,7 @@ __all__ = [
     "recorded_media",
     "recorded_model_id",
     "recorded_op_params",
+    "recorded_source",
     "chained_variant_payload",
     "tracker_variant_payload",
     "variant_params_record",
@@ -201,6 +203,28 @@ def chained_variant_payload(
     there instead of moving every such directory on disk.
     """
     return {"params": dict(params_identity)}
+
+
+CHAINED_OPS: Final = frozenset(
+    {"assign-arenas", "assign-identities", "resample-tracks"}
+)
+"""The op kinds whose tracks variant :func:`chained_variant_payload` names.
+
+Each of them reads the variant that its ``source_tracks_run_id`` param names, or
+the one that its scope resolves to when the param is unset, and passes it to
+:func:`tracks_run_id` as ``upstream``. The ops live outside ``core``, so their
+kinds are listed here.
+"""
+
+
+def recorded_source(sidecar: VariantSidecar) -> str | None:
+    """Return the source variant that a chained variant's record names.
+
+    ``""`` names the unlabeled tables. ``None`` is a record that names no source,
+    as the record of a run with ``source_tracks_run_id`` unset.
+    """
+    source = sidecar.params.get("source_tracks_run_id")
+    return source if isinstance(source, str) else None
 
 
 _CONVERT_PREFIX: Final = "convert-"

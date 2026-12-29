@@ -8,6 +8,23 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
+## Unreleased: reconcile reads a resampled, arena or identity variant as current
+
+No run id, recipe hash, op version, feature version, entry name or golden line moves,
+and no file changes its format.
+
+- Fixed: `mosaic reconcile` reported every tracks variant of `resample-tracks`,
+  `assign-arenas` and `assign-identities` as `unresolvable_pre_provenance`, also one
+  made a moment earlier, and every feature run that read one as
+  `identity_shift_recompute`. It recomputes the id from the recorded params and the
+  source variant.
+- A record that names no source, as that of a run with `source_tracks_run_id` unset,
+  is recomputed with the variant that the source path of every index row names. Where
+  the rows name none, disagree or do not reproduce the id, the variant is reported as
+  `unresolvable_pre_provenance` and is not moved.
+- A variant whose source variant moves does not take a new id for that. Its reason
+  names the move, and a new run from the moved source makes a new variant.
+
 ## Unreleased: load_values keeps unmatched rows and adds tags
 
 No run id, recipe hash, op version, feature version, entry name or golden line moves,

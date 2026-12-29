@@ -26,11 +26,13 @@ from pydantic import Field
 from mosaic.behavior.feature_library.individual_wavelet import IndividualWavelet
 from mosaic.behavior.feature_library.speed_angvel import SpeedAngvel
 from mosaic.core.annotations.tag_table import TagRead
+from mosaic.core.arenas import ArenaLayout
 from mosaic.core.dataset import Dataset, TrackVariantRecord
 from mosaic.core.pipeline import parquet_reader
 from mosaic.core.pipeline.error_kind import ClassifiedError
 from mosaic.core.pipeline.parquet_reader import ParquetUnreadable
 from mosaic.core.pipeline import reconcile_features as reconcile_features_module
+from mosaic.core.pipeline import reconcile_variants as reconcile_variants_module
 from mosaic.core.pipeline._utils import LabelRevisionTerm, ResolvedScope
 from mosaic.core.pipeline.appearance import appearance_path, read_appearance
 from mosaic.core.pipeline.identity_scheme import (
@@ -97,7 +99,7 @@ from mosaic.core.pipeline.tracks_index import (
     tracks_index,
     tracks_index_path,
 )
-from mosaic.core.pipeline.variant_sidecar import TRACKS_IDENTITY_SCHEME
+from mosaic.core.pipeline.variant_sidecar import TRACKS_IDENTITY_SCHEME, VariantSidecar
 from mosaic.core.pipeline.types import (
     DependencyLookup,
     Feature,
@@ -142,6 +144,9 @@ from tests.helpers import (
     converted_sleap_entries,
     add_labels,
     add_tracks_variant,
+    make_dataset,
+    add_tracks_table,
+    track_table,
     binned_run,
     converted_source,
     copy_of,
@@ -857,10 +862,10 @@ def test_reconcile_registers_no_appearance_table_as_a_variant(
     pd.testing.assert_frame_equal(_tracks_cells(ds, variant), before)
 
 
-def test_an_assign_identities_variant_is_reported_and_not_moved(
+def test_an_assign_identities_variant_reconciles_ok(
     scenario_dataset: Dataset,
 ) -> None:
-    """The sidecar records no upstream, and the recompute without it is declined."""
+    """Its sidecar records the source, which is hashed as the upstream."""
     ds = scenario_dataset
     source = _make_tracks_variant(ds, appearance_dim=4)
     params = {
@@ -879,10 +884,363 @@ def test_an_assign_identities_variant_is_reported_and_not_moved(
 
     verdicts = {finding.old_address: finding for finding in report.findings}
     assert verdicts[source].verdict == "ok"
-    assert verdicts[relabeled].verdict == "unresolvable_pre_provenance"
-    assert verdicts[relabeled].action != "relocated"
+    assert verdicts[relabeled].verdict == "ok", verdicts[relabeled]
     assert (ds.get_root("tracks") / relabeled).is_dir()
     pd.testing.assert_frame_equal(_tracks_cells(ds, relabeled), before)
+
+
+# --- variants that an op computed from another variant ----------------------
+
+
+def _chain_dataset(tmp_path: Path, *, labeled: bool) -> tuple[Dataset, str]:
+    """A dataset with one pixel-space source, and arenas for its two sequences.
+
+    Returns the dataset and the source variant, ``""`` for unlabeled tables.
+    """
+    ds = make_dataset(tmp_path / "chain", name="chain")
+    source = (
+        tracks_run_id(
+            _TRACKS_OP, _TRACKS_VERSION, convert_variant_payload(_TRACKS_PARAMS)
+        )
+        if labeled
+        else ""
+    )
+    for sequence in ("seq_a", "seq_b"):
+        table = track_table("", sequence, n_ids=2)
+        add_tracks_table(ds, source, table, std_format="mosaic_v1")
+    if labeled:
+        _ = write_tracks_variant(
+            ds.get_root("tracks"), source, _TRACKS_OP, _TRACKS_VERSION, _TRACKS_PARAMS
+        )
+    layout = ArenaLayout.grid(xs=(0, 50), ys=(0, 50), capacity=None)
+    for sequence in ("seq_a", "seq_b"):
+        _ = ds.set_arena_layout(layout, group="", sequence=sequence)
+    return ds, source
+
+
+def _run_chained(ds: Dataset, kind: str, source: str | None) -> str:
+    """Run the chained op *kind* over *source*, unset when None, and return its variant."""
+    params: dict[str, object] = {}
+    if kind == "resample-tracks":
+        params["target_fps"] = 15.0
+    if source is not None:
+        params["source_tracks_run_id"] = source
+    index = tracks_index(tracks_index_path(ds))
+    before = {str(run_id) for run_id in index.read()["run_id"]}
+    _ = run_op(ds, kind, params, track=False)
+    (variant,) = {str(run_id) for run_id in index.read()["run_id"]} - before
+    return variant
+
+
+def _tracks_findings(report: object) -> dict[str, ReconcileFinding]:
+    """The tracks finding of each variant of *report*, by the address it had."""
+    assert isinstance(report, ReconcileReport)
+    return {
+        finding.old_address: finding
+        for finding in report.findings
+        if finding.key == "tracks"
+    }
+
+
+_CHAINED_KINDS = ["resample-tracks", "assign-arenas"]
+
+
+@pytest.mark.parametrize(
+    ("labeled", "asked"),
+    [(True, "source"), (True, None), (False, None), (False, "")],
+    ids=["named", "unset", "unset-unlabeled", "empty"],
+)
+@pytest.mark.parametrize("kind", _CHAINED_KINDS)
+def test_a_chained_variant_and_the_run_that_reads_it_reconcile_ok(
+    tmp_path: Path,
+    registered_feature: type[Feature],
+    kind: str,
+    labeled: bool,
+    asked: str | None,
+) -> None:
+    del registered_feature
+    ds, source = _chain_dataset(tmp_path, labeled=labeled)
+    given = source if asked == "source" else asked
+    chained = _run_chained(ds, kind, given)
+    sidecar = json.loads((ds.get_root("tracks") / chained / "params.json").read_text())
+    assert sidecar["params"].get("source_tracks_run_id") == given
+    run_id = run_feature(ds, _ReconcileFeature(), tracks_run_id=chained).run_id
+    assert run_id is not None
+    before = _tracks_cells(ds, chained)
+
+    for apply in (False, True):
+        report = ds.reconcile(apply=apply, only=("tracks", "features"))
+
+        finding = _tracks_findings(report)[chained]
+        assert finding.verdict == "ok", finding
+        assert _feature_verdicts(report) == {run_id: "ok"}
+    assert (ds.get_root("tracks") / chained).is_dir()
+    pd.testing.assert_frame_equal(_tracks_cells(ds, chained), before)
+
+
+def _set_source_cells(ds: Dataset, variant: str, cells: list[str]) -> None:
+    """Set the ``source_abs_path`` of the rows of *variant*, in index order."""
+    path = tracks_index_path(ds)
+    frame = pd.read_csv(path, dtype=str, keep_default_na=False)
+    frame.loc[frame["run_id"] == variant, "source_abs_path"] = cells
+    frame.to_csv(path, index=False)
+
+
+@pytest.mark.parametrize("scheme", [TRACKS_IDENTITY_SCHEME, "1"])
+@pytest.mark.parametrize(
+    "cells",
+    [
+        ["tracks/{source}/seq_a.parquet", "tracks/seq_b.parquet"],
+        ["tracks/{source}/seq_a.parquet", ""],
+        ["", ""],
+        ["tracks/{other}/seq_a.parquet", "tracks/{other}/seq_b.parquet"],
+    ],
+    ids=["disagree", "one-blank", "blank", "other-variant"],
+)
+def test_a_record_without_a_source_that_the_rows_do_not_settle_is_unresolvable(
+    tmp_path: Path,
+    registered_feature: type[Feature],
+    cells: list[str],
+    scheme: str,
+) -> None:
+    del registered_feature
+    ds, source = _chain_dataset(tmp_path, labeled=True)
+    chained = _run_chained(ds, "resample-tracks", None)
+    run_id = run_feature(ds, _ReconcileFeature(), tracks_run_id=chained).run_id
+    assert run_id is not None
+    other = "convert-trex_npz.0.2-bbbbbbbbbb"
+    _set_source_cells(
+        ds, chained, [cell.format(source=source, other=other) for cell in cells]
+    )
+    _set_variant_scheme(ds.get_root("tracks") / chained, scheme)
+
+    report = ds.reconcile(apply=True, only=("tracks", "features"))
+
+    finding = _tracks_findings(report)[chained]
+    assert finding.verdict == "unresolvable_pre_provenance", finding
+    assert finding.new_address == chained
+    assert "the record names no source variant" in finding.reason
+    settled = cells == ["tracks/{other}/seq_a.parquet", "tracks/{other}/seq_b.parquet"]
+    assert ("does not reproduce its identifier" in finding.reason) is settled
+    assert ("name no single one" in finding.reason) is not settled
+    assert "predates" not in finding.reason
+    assert not finding.reason.startswith("recompute failed:")
+    assert "does not reproduce its own identifier" not in finding.reason
+    assert (ds.get_root("tracks") / chained).is_dir()
+    assert _feature_verdicts(report) == {run_id: "identity_shift_recompute"}
+
+
+@pytest.mark.parametrize(
+    ("labeled", "cell"),
+    [
+        (True, "/other/host/tracks/{source}/{sequence}.parquet"),
+        (True, "C:\\data\\tracks\\{source}\\{sequence}.parquet"),
+        (False, "/other/host/tracks/{sequence}.parquet"),
+        (False, "C:\\data\\tracks\\{sequence}.parquet"),
+    ],
+    ids=["posix", "windows", "posix-unlabeled", "windows-unlabeled"],
+)
+def test_the_source_is_read_from_a_path_written_on_another_host(
+    tmp_path: Path, labeled: bool, cell: str
+) -> None:
+    ds, source = _chain_dataset(tmp_path, labeled=labeled)
+    chained = _run_chained(ds, "resample-tracks", None)
+    _set_source_cells(
+        ds,
+        chained,
+        [cell.format(source=source, sequence=name) for name in ("seq_a", "seq_b")],
+    )
+
+    finding = _tracks_findings(ds.reconcile(only=("tracks",)))[chained]
+
+    assert finding.verdict == "ok", finding
+
+
+@pytest.mark.parametrize("apply", [False, True], ids=["dry-run", "apply"])
+def test_an_old_scheme_chained_variant_moves_to_the_id_of_its_recorded_source(
+    tmp_path: Path, apply: bool
+) -> None:
+    ds, source = _chain_dataset(tmp_path, labeled=True)
+    true_id = _run_chained(ds, "resample-tracks", source)
+    shifted = _fabricate_tracks_shift(ds, true_id, scheme="1")
+
+    finding = _tracks_findings(ds.reconcile(apply=apply, only=("tracks",)))[shifted]
+
+    assert finding.verdict == "identity_shift_relocatable", finding
+    assert finding.new_address == true_id
+    assert (ds.get_root("tracks") / true_id).is_dir() is apply
+
+
+def test_an_old_scheme_record_without_a_source_is_refreshed(tmp_path: Path) -> None:
+    ds, _ = _chain_dataset(tmp_path, labeled=True)
+    chained = _run_chained(ds, "resample-tracks", None)
+    _set_variant_scheme(ds.get_root("tracks") / chained, "1")
+
+    report = ds.reconcile(apply=True, only=("tracks",))
+
+    finding = _tracks_findings(report)[chained]
+    assert finding.verdict == "scheme_stale", finding
+    assert finding.action == "marker_refreshed"
+    later = _tracks_findings(ds.reconcile(only=("tracks",)))[chained]
+    assert later.verdict == "ok", later
+
+
+@pytest.mark.parametrize("apply", [False, True], ids=["dry-run", "apply"])
+@pytest.mark.parametrize(
+    ("middle_kind", "top_kind", "top_sorts_first"),
+    [
+        ("resample-tracks", "assign-arenas", True),
+        ("assign-arenas", "resample-tracks", False),
+    ],
+)
+def test_a_chained_variant_over_a_chained_one_that_moves_says_so(
+    tmp_path: Path,
+    middle_kind: str,
+    top_kind: str,
+    top_sorts_first: bool,
+    apply: bool,
+) -> None:
+    ds, source = _chain_dataset(tmp_path, labeled=True)
+    true_id = _run_chained(ds, middle_kind, source)
+    middle = _fabricate_tracks_shift(ds, true_id, scheme="1")
+    top = _run_chained(ds, top_kind, middle)
+    assert (top < middle) is top_sorts_first
+
+    findings = _tracks_findings(ds.reconcile(apply=apply, only=("tracks",)))
+
+    assert findings[middle].verdict == "identity_shift_relocatable"
+    assert findings[top].verdict == "ok", findings[top]
+    assert f"its source {middle} moved to {true_id}" in findings[top].reason
+
+
+def test_every_link_of_a_chain_names_the_move_below_it(tmp_path: Path) -> None:
+    ds, source = _chain_dataset(tmp_path, labeled=True)
+    ids = [source]
+    for kind in ("resample-tracks", "assign-arenas", "resample-tracks"):
+        true_id = _run_chained(ds, kind, ids[-1])
+        ids.append(_fabricate_tracks_shift(ds, true_id, scheme="1"))
+
+    findings = _tracks_findings(ds.reconcile(only=("tracks",)))
+
+    for below, above in zip(ids[1:], ids[2:], strict=False):
+        assert findings[above].verdict == "identity_shift_relocatable"
+        assert f"its source {below} moved to" in findings[above].reason
+
+
+@pytest.mark.parametrize("apply", [False, True], ids=["dry-run", "apply"])
+def test_a_chained_variant_that_moves_with_its_source_says_so(
+    tmp_path: Path, apply: bool
+) -> None:
+    ds, true_id = _chain_dataset(tmp_path, labeled=True)
+    source = _fabricate_tracks_shift(ds, true_id, scheme="1")
+    chained_id = _run_chained(ds, "resample-tracks", source)
+    chained = _fabricate_tracks_shift(ds, chained_id, scheme="1")
+
+    findings = _tracks_findings(ds.reconcile(apply=apply, only=("tracks",)))
+
+    finding = findings[chained]
+    assert finding.verdict == "identity_shift_relocatable", finding
+    assert finding.new_address == chained_id
+    assert f"its source {source} moved to {true_id}" in finding.reason
+
+
+def test_chained_records_that_cannot_be_ordered_are_all_reported(
+    tmp_path: Path,
+) -> None:
+    ds, source = _chain_dataset(tmp_path, labeled=True)
+    first = _run_chained(ds, "resample-tracks", source)
+    second = _run_chained(ds, "assign-arenas", first)
+    third = _run_chained(ds, "resample-tracks", second)
+    record = ds.get_root("tracks") / first / "params.json"
+    loop = json.loads(record.read_text())
+    loop["params"]["source_tracks_run_id"] = second
+    record.write_text(json.dumps(loop))
+    (ds.get_root("tracks") / third / "params.json").write_text("{")
+
+    report = ds.reconcile(only=("tracks",))
+
+    assert not report.errors
+    assert set(_tracks_findings(report)) == {source, first, second, third}
+
+
+def test_a_record_with_a_source_that_does_not_reproduce_its_id_says_so(
+    tmp_path: Path,
+) -> None:
+    ds, source = _chain_dataset(tmp_path, labeled=True)
+    chained = _run_chained(ds, "resample-tracks", source)
+    path = ds.get_root("tracks") / chained / "params.json"
+    record = json.loads(path.read_text())
+    record["params"]["target_fps"] = 16.0
+    path.write_text(json.dumps(record))
+
+    finding = _tracks_findings(ds.reconcile(only=("tracks",)))[chained]
+
+    assert finding.verdict == "unresolvable_pre_provenance"
+    assert "does not reproduce its own identifier" in finding.reason
+
+
+@pytest.mark.parametrize("apply", [False, True], ids=["dry-run", "apply"])
+@pytest.mark.parametrize("named", [True, False], ids=["named", "unset"])
+@pytest.mark.parametrize(
+    ("kind", "sorts_before_source"),
+    [("assign-arenas", True), ("resample-tracks", False)],
+)
+def test_a_chained_variant_whose_source_moves_stays_and_says_so(
+    tmp_path: Path,
+    registered_feature: type[Feature],
+    kind: str,
+    sorts_before_source: bool,
+    named: bool,
+    apply: bool,
+) -> None:
+    del registered_feature
+    ds, true_id = _chain_dataset(tmp_path, labeled=True)
+    source = _fabricate_tracks_shift(ds, true_id, scheme="1")
+    chained = _run_chained(ds, kind, source if named else None)
+    assert (chained < source) is sorts_before_source
+    run_id = run_feature(ds, _ReconcileFeature(), tracks_run_id=chained).run_id
+    assert run_id is not None
+
+    report = ds.reconcile(apply=apply, only=("tracks", "features"))
+
+    findings = _tracks_findings(report)
+    assert findings[source].verdict == "identity_shift_relocatable"
+    assert findings[source].new_address == true_id
+    assert findings[chained].verdict == "ok", findings[chained]
+    assert findings[chained].new_address == chained
+    assert f"its source {source} moved to {true_id}" in findings[chained].reason
+    assert f"a new run of {kind} from {true_id}" in findings[chained].reason
+    assert _feature_verdicts(report) == {run_id: "ok"}
+
+    again = ds.reconcile(apply=apply, only=("tracks", "features"))
+
+    finding = _tracks_findings(again)[chained]
+    assert finding.verdict == "ok", finding
+    assert ("moved to" in finding.reason) is not apply
+    assert _feature_verdicts(again) == {run_id: "ok"}
+    assert (ds.get_root("tracks") / chained).is_dir()
+
+
+def test_a_variant_directory_that_cannot_be_entered_is_reported_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A refused directory is an error of its own variant and ends no sweep."""
+    ds, source = _chain_dataset(tmp_path, labeled=True)
+    refused = _run_chained(ds, "resample-tracks", source)
+    read_sidecar = reconcile_variants_module.read_variant_sidecar
+
+    def refuse(path: Path) -> VariantSidecar | None:
+        if path.parent.name == refused:
+            raise PermissionError(13, "Permission denied", str(path))
+        return read_sidecar(path)
+
+    monkeypatch.setattr(reconcile_variants_module, "read_variant_sidecar", refuse)
+
+    report = ds.reconcile(only=("tracks",))
+
+    assert _tracks_findings(report)[source].verdict == "ok"
+    (error,) = report.errors
+    assert refused in error and "Permission denied" in error
 
 
 def test_tracks_missing_sidecar_is_unresolvable(scenario_dataset: Dataset) -> None:
