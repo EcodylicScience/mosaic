@@ -26,6 +26,7 @@ from mosaic.core.pipeline.generations import (
     commit_generation,
     generation_directory,
     index_is_foreign,
+    sidecars_differ,
     verified_index_read,
 )
 from mosaic.core.pipeline.index_commit import IndexBuild, write_index_file
@@ -818,3 +819,111 @@ def test_a_commit_beside_a_sidecar_that_differs_still_names_the_command(
 
     assert refused.value.command is not None
     assert "--accept-current" in refused.value.command
+
+
+def _edited_sidecar(root: Path, index: Path) -> Path:
+    """The sidecar of a tracked index, edited so that no record names its digest."""
+    _tracked_with_a_sidecar(root, index)
+    sidecar = root / _SIDECAR
+    _ = sidecar.write_bytes(b'{"a": 2}')
+    return sidecar
+
+
+def _accept_sidecars(
+    view: SharedView, root: Path, index: Path, clock: SteppedClock
+) -> list[str]:
+    """Commit as a commit that accepts sidecars alone, and return those it took up."""
+    adopted: list[str] = []
+
+    def note(names: tuple[str, ...]) -> None:
+        adopted[:] = names
+
+    _ = commit_generation(
+        view,
+        root,
+        index,
+        lambda _base: GenerationBuild(None, 0),
+        WRITER,
+        clock=clock,
+        sleep=clock.sleep,
+        rules=NO_SIDECAR_RULES,
+        wall_clock=wall_clock_of(clock),
+        on_foreign=lambda _base, _finishes: GenerationBuild(None, 0),
+        on_sidecars=lambda: 0,
+        on_adopted=note,
+    )
+    return adopted
+
+
+@pytest.mark.parametrize("foreign", [False, True])
+def test_an_accepting_commit_takes_up_a_sidecar_after_a_refused_open(
+    tmp_path: Path, index: Path, foreign: bool
+) -> None:
+    sidecar = _edited_sidecar(tmp_path, index)
+    if foreign:
+        _ = index.write_bytes(index_text("s", "a", "hand"))
+    host = SimulatedShare(tmp_path).host("writer")
+    host.faults.read_outcomes[sidecar] = ["einval"]
+    clock = SteppedClock()
+
+    adopted = _accept_sidecars(host, tmp_path, index, clock)
+
+    assert adopted == [_SIDECAR]
+    assert clock.sleeps == [1.0]
+    assert sidecar.read_bytes() == b'{"a": 2}'
+
+
+def test_an_accepting_commit_beside_a_refused_sidecar_takes_nothing(
+    tmp_path: Path, index: Path
+) -> None:
+    sidecar = _edited_sidecar(tmp_path, index)
+    records = records_of(tmp_path, index)
+    host = SimulatedShare(tmp_path).host("writer")
+    host.faults.read_outcomes[sidecar] = ["einval"] * 100
+
+    with (
+        visibility_limit(5),
+        pytest.raises(IndexGenerationStale, match="refused to open") as refused,
+    ):
+        _ = _accept_sidecars(host, tmp_path, index, SteppedClock())
+
+    assert refused.value.command is None
+    assert refused.value.path == sidecar
+    assert records_of(tmp_path, index) == records
+
+
+@pytest.mark.parametrize("edited", [False, True])
+def test_a_refused_open_does_not_decide_whether_a_sidecar_differs(
+    tmp_path: Path, index: Path, edited: bool
+) -> None:
+    if edited:
+        sidecar = _edited_sidecar(tmp_path, index)
+    else:
+        _tracked_with_a_sidecar(tmp_path, index)
+        sidecar = tmp_path / _SIDECAR
+    host = SimulatedShare(tmp_path).host("writer")
+    host.faults.read_outcomes[sidecar] = ["einval"] * 2
+    clock = SteppedClock()
+
+    found = sidecars_differ(host, tmp_path, index, clock=clock, sleep=clock.sleep)
+
+    assert found == ((_SIDECAR,) if edited else ())
+    assert clock.sleeps == [1.0, 2.0]
+
+
+def test_a_sidecar_that_stays_refused_is_not_called_different(
+    tmp_path: Path, index: Path
+) -> None:
+    sidecar = _edited_sidecar(tmp_path, index)
+    host = SimulatedShare(tmp_path).host("writer")
+    host.faults.read_outcomes[sidecar] = ["einval"] * 100
+    clock = SteppedClock()
+
+    with (
+        visibility_limit(5),
+        pytest.raises(IndexGenerationStale, match="refused to open") as refused,
+    ):
+        _ = sidecars_differ(host, tmp_path, index, clock=clock, sleep=clock.sleep)
+
+    assert refused.value.command is None
+    assert refused.value.path == sidecar

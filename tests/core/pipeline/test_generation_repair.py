@@ -564,30 +564,54 @@ def test_a_sidecar_that_stays_refused_is_not_repaired(
     assert _tree(tmp_path) == before
 
 
-def test_a_refused_open_at_the_repair_read_of_a_sidecar_rebuilds_nothing(
+def _refusing_the_repair_read(
+    clock: SteppedClock, sidecar: Path, times: int
+) -> SharedView:
+    """A view that refuses *times* reads of *sidecar* which follow the check of a look."""
+    view = RecordingView(OsView())
+    checked_at: list[float] = []
+    refusals: list[float] = []
+
+    def refuse_the_second_read_of_a_look(operation: str, path: Path) -> None:
+        if operation != "read_bytes" or path != sidecar or len(refusals) == times:
+            return
+        if checked_at and checked_at[-1] == clock.now:
+            refusals.append(clock.now)
+            raise OSError(errno.EINVAL, "Invalid argument", str(path))
+        checked_at.append(clock.now)
+
+    view.hook = refuse_the_second_read_of_a_look
+    return view
+
+
+def test_a_repair_waits_when_it_cannot_open_the_sidecar(
+    tmp_path: Path, index: Path
+) -> None:
+    _ = _sidecar_only(tmp_path, index, "x")
+    clock = SteppedClock()
+    view = _refusing_the_repair_read(clock, tmp_path / SIDECAR, times=1)
+
+    _ = _repair_with(view, tmp_path, index, clock, "b")
+
+    assert (tmp_path / SIDECAR).read_bytes() == asked_bytes("x")
+    assert index.read_bytes() == index_text("s", "b")
+
+
+def test_a_refused_open_at_every_repair_read_of_a_sidecar_rebuilds_nothing(
     tmp_path: Path, index: Path
 ) -> None:
     (tmp_path / SIDECAR).parent.mkdir(parents=True)
     _ = (tmp_path / SIDECAR).write_bytes(asked_bytes("w"))
     _ = _sidecar_only(tmp_path, index, "x")
     before = _tree(tmp_path)
-    view = RecordingView(OsView())
     clock = SteppedClock()
-    checked_at: list[float] = []
+    view = _refusing_the_repair_read(clock, tmp_path / SIDECAR, times=500)
 
-    def refuse_the_second_read_of_a_look(operation: str, path: Path) -> None:
-        if operation != "read_bytes" or path != tmp_path / SIDECAR:
-            return
-        if checked_at and checked_at[-1] == clock.now:
-            raise OSError(errno.EINVAL, "Invalid argument", str(path))
-        checked_at.append(clock.now)
-
-    view.hook = refuse_the_second_read_of_a_look
-
-    with pytest.raises(OSError) as refused:
+    with pytest.raises(IndexGenerationStale, match="refused to open") as refused:
         _ = _repair_with(view, tmp_path, index, clock, "b")
 
-    assert refused.value.errno == errno.EINVAL
+    assert refused.value.command is None
+    assert refused.value.path == tmp_path / SIDECAR
     assert _tree(tmp_path) == before
 
 

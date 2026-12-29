@@ -169,6 +169,9 @@ and no file changes its format.
 - Fixed: a commit beside a `params.json` whose open stayed refused proposed
   `--accept-current`, or failed with `Invalid argument`. It now waits, and its refusal
   names the file and no command.
+- Fixed: `mosaic runs commit --accept-current` and `--repair` failed with
+  `Invalid argument` when the open of a `params.json` was refused as they read it. They
+  now wait in the same way, and refuse with the name of the file.
 - Fixed: when the open of an arena layout, a calibration file, or an arenas or cameras
   index without a generation record was refused in this way, the error advised to set
   the file again, or to remove the index first. It now says that the content is not

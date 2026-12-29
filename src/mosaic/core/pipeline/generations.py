@@ -738,9 +738,9 @@ class _Refused:
 
     Attributes:
         latest: The newest generation seen.
-        sidecar: The sidecar of the latest record whose open was refused, beside an
-            index that holds the record's digest, or ``None`` when the open of the
-            index was refused.
+        sidecar: The sidecar whose open was refused, or ``None`` when the open of the
+            index was. In a look of :meth:`_Observer.observe` the index beside it holds
+            the digest of the latest record.
     """
 
     latest: int
@@ -921,6 +921,14 @@ class _Linked[V]:
 
 class _NotYetVisible(Exception):
     """The rows a replay needs are not all readable on this host yet."""
+
+
+class _SidecarRefused(Exception):
+    """The open of the sidecar *name* was refused, so its content is not known."""
+
+    def __init__(self, name: str) -> None:
+        super().__init__(name)
+        self.name: str = name
 
 
 def _write_synced(path: Path, data: bytes, *, mode: int = 0o644) -> None:
@@ -1196,6 +1204,9 @@ class _Observer:
         One read of each. A sidecar of a folder this host does not see is left out,
         as :meth:`_unwritten_sidecars` leaves it. The bytes are ``None`` for a file
         that is gone from a folder that exists.
+
+        Raises:
+            _SidecarRefused: The open of a sidecar was refused.
         """
         newest: dict[str, GenerationRecord] = {}
         for number in range(latest, self.lowest - 1, -1):
@@ -1209,13 +1220,28 @@ class _Observer:
             if not self.folder_visible(path.parent):
                 continue
             record = newest[name]
-            try:
-                data: bytes | None = self.view.read_bytes(path)
-            except FileNotFoundError:
-                data = None
+            data = self.sidecar_bytes(name)
             if data is None or content_digest(data) != record.sidecars[name]:
                 found[name] = (record, data)
         return found
+
+    def refused(self, last: _Refused) -> IndexGenerationStale:
+        """The error for a wait that ended while an open was refused."""
+        path = None if last.sidecar is None else self.base_dir / last.sidecar
+        return _stale(last, self.index, self.relative, path=path)
+
+    def sidecar_bytes(self, name: str) -> bytes | None:
+        """The bytes of the sidecar *name*, ``None`` for a file that is gone.
+
+        Raises:
+            _SidecarRefused: The open of the file was refused.
+        """
+        try:
+            return read_visible(self.view, self.base_dir / name)
+        except OpenRefused:
+            raise _SidecarRefused(name) from None
+        except FileNotFoundError:
+            return None
 
     def shown_sidecar(self, name: str, latest: int) -> ShownSidecar:
         """The sidecar *name* and the newest record numbered *latest* or less naming it."""
@@ -1578,15 +1604,15 @@ class _Fence[V](_Observer):
         self.since: tuple[tuple[object, ...], float] | None = None
         self.episodes = 0
         self.restarts: dict[tuple[object, ...], int] = {}
-        self.rows_wait_extended = False
+        self.repair_wait_extended = False
 
     def progress(self) -> int:
         """The newest record seen, and each new damaged state this commit met.
 
         A commit that finds the index damaged waits the whole limit from that
         look before it repairs, so the limit of the wait restarts there. A
-        repair that cannot read the rows yet gets one more limit, and a damage
-        that came back :data:`EPISODES_PER_DAMAGE` times restarts it no more.
+        repair that cannot read the rows or a sidecar yet gets one more limit, and
+        a damage that came back :data:`EPISODES_PER_DAMAGE` times restarts it no more.
         """
         return self.seen + self.episodes
 
@@ -1605,6 +1631,8 @@ class _Fence[V](_Observer):
                     if self.linked is not None and not self.linked.taken:
                         return self._read_winner(self.linked)
                     return self._pass()
+                except _SidecarRefused as refused:
+                    return Observation(_Refused(self.seen, refused.name), False)
                 finally:
                     if absent:
                         remove_empty_index(self.index)
@@ -1839,6 +1867,7 @@ class _Fence[V](_Observer):
         Raises:
             IndexGenerationStale: A rows file that a record names is not readable, or
                 a sidecar is gone and the retained records cannot rebuild it.
+            _SidecarRefused: The open of a sidecar was refused. Nothing was written.
         """
         taken: dict[str, str] = {}
         rebuilt: dict[str, bytes] = {}
@@ -1967,11 +1996,18 @@ class _Fence[V](_Observer):
             waits_writer = False
         if waits_writer and self._writer_is_live(seen.record):
             return Observation(seen, False)
-        if not self._repair(seen):
-            if not self.rows_wait_extended:
-                self.rows_wait_extended = True
+        waiting: _Damaged | _Refused = seen
+        try:
+            repaired = self._repair(seen)
+        except _SidecarRefused as refused:
+            # The damage stays known, so the next look tries the repair again.
+            waiting = _Refused(seen.latest, refused.name)
+            repaired = False
+        if not repaired:
+            if not self.repair_wait_extended:
+                self.repair_wait_extended = True
                 self.episodes += 1
-            return Observation(seen, False)
+            return Observation(waiting, False)
         self.repaired = True
         self.since = None
         return self._pass()
@@ -2024,6 +2060,7 @@ class _Fence[V](_Observer):
             IndexGenerationStale: The replay does not give the digest that the
                 latest record holds, or a sidecar cannot be rebuilt to its
                 recorded digest.
+            _SidecarRefused: The open of a sidecar was refused. Nothing was written.
         """
         first = 0 if seen.matched is None else seen.matched.generation + 1
         numbers = (
@@ -2114,6 +2151,7 @@ class _Fence[V](_Observer):
 
         Raises:
             _NotYetVisible: A rows file that the rebuild reads is not readable yet.
+            _SidecarRefused: The open of a sidecar was refused.
         """
         newest: dict[str, GenerationRecord] = {}
         for record, _ in chain:
@@ -2126,10 +2164,7 @@ class _Fence[V](_Observer):
             path = self.base_dir / name
             if not self.folder_visible(path.parent):
                 continue
-            try:
-                current: bytes | None = self.view.read_bytes(path)
-            except FileNotFoundError:
-                current = None
+            current = self.sidecar_bytes(name)
             if name in newest[name].adopted_sidecars:
                 if (
                     current is not None
@@ -2610,9 +2645,9 @@ class _Fence[V](_Observer):
 
     def stale(self, last: _Look[V]) -> IndexGenerationStale:
         """The error for a commit that ran out of its limit at the look *last*."""
-        sidecar = last.sidecar if isinstance(last, _Refused) else None
-        path = None if sidecar is None else self.base_dir / sidecar
-        return _stale(last, self.index, self.relative, path=path)
+        if isinstance(last, _Refused):
+            return self.refused(last)
+        return _stale(last, self.index, self.relative)
 
 
 class _Reader(_Observer):
@@ -2988,21 +3023,54 @@ def index_is_foreign(
     return isinstance(seen, _Behind) and seen.readable and seen.latest >= 0
 
 
-def sidecars_differ(view: SharedView, base_dir: Path, index: Path) -> tuple[str, ...]:
+def sidecars_differ(
+    view: SharedView,
+    base_dir: Path,
+    index: Path,
+    *,
+    clock: Callable[[], float] = boot_seconds,
+    sleep: Callable[[float], None] = time.sleep,
+) -> tuple[str, ...]:
     """The sidecars of *index* that differ from the newest record that names them.
 
-    One look, with no wait, over the retained records. A sidecar that a repair
-    would put right is included, which ``accept_current`` leaves to the repair.
-    Writes nothing.
+    The first look that opens each sidecar decides, over the retained records. A
+    sidecar whose open is refused is looked at again within the visibility limit. A
+    sidecar that a repair would put right is included, which ``accept_current`` leaves
+    to the repair. Writes nothing.
+
+    Args:
+        view: The file operations of this host's view of the mount.
+        base_dir: The dataset root.
+        index: The index file, under *base_dir*.
+        clock: The boot clock, in seconds.
+        sleep: The pause between looks, in seconds.
 
     Raises:
+        IndexGenerationStale: The open of a sidecar was refused until the visibility
+            limit.
         ValueError: *index* is outside *base_dir*.
     """
     observer = _Observer(view, base_dir, index)
-    view.refresh_directory(observer.directory)
-    view.refresh_directory(index.parent)
-    seen = observer.observe(check_sidecars=False, clock=boot_seconds)
-    return tuple(observer.sidecar_differences(seen.latest))
+
+    def look() -> Observation[tuple[str, ...] | _Refused]:
+        seen = observer.observe(check_sidecars=False, clock=clock)
+        try:
+            return Observation(tuple(observer.sidecar_differences(seen.latest)), True)
+        except _SidecarRefused as refused:
+            return Observation(_Refused(seen.latest, refused.name), False)
+
+    found = wait_until(
+        look,
+        what=f"the sidecars of {index} to open",
+        progress=None,
+        directories=(observer.directory, index.parent),
+        view=view,
+        clock=clock,
+        sleep=sleep,
+    ).value
+    if isinstance(found, _Refused):
+        raise observer.refused(found)
+    return found
 
 
 def retained_generations(

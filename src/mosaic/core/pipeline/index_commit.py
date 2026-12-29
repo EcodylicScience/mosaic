@@ -1243,8 +1243,8 @@ def accept_current(base_dir: Path, index: Path) -> Accepted | None:
     Raises:
         DatasetLockHeld: A pass holds the dataset lock exclusive.
         IndexGenerationStale: A record or a rows file it names does not read, the
-            open of the index was refused until the visibility limit, or a sidecar
-            is gone and the retained records cannot rebuild it.
+            open of the index or of a sidecar was refused until the visibility
+            limit, or a sidecar is gone and the retained records cannot rebuild it.
         ValueError: *index* is outside *base_dir*.
     """
     with _dataset_hold(base_dir, index):
