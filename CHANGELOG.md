@@ -8,7 +8,9 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
-## Unreleased: an entry whose inputs hold no rows
+## 0.34.0: camera sets in one sequence, features from installed packages, t-SNE maps that do not depend on the order of the entries, source tracks read without a stored copy, entries without rows that no longer block a recipe, index writes that survive a refused rename, and DeepLabCut files from PyTables 3.12
+
+### An entry whose inputs hold no rows
 
 No recipe hash, op version, feature version, entry name, index column or golden line
 moves. Some run ids move:
@@ -51,7 +53,7 @@ moves. Some run ids move:
 - A queued or batch run no longer lists such an entry in `entries_dropped`, and writes no
   `EntryDropped` error for it. The entry ends with `no_row` `no_input`.
 
-## Unreleased: DeepLabCut .h5 files written with PyTables 3.12
+### DeepLabCut `.h5` files written with PyTables 3.12
 
 No run id, recipe hash, op version, feature version, entry name or golden line moves.
 
@@ -65,7 +67,7 @@ No run id, recipe hash, op version, feature version, entry name or golden line m
   `OSError`. It loads with `MOSAIC_TRUST_PICKLED_FILES=1`, as one from an earlier
   version does.
 
-## Unreleased: global-tsne maps rows into one frame
+### `global-tsne` maps rows into one frame
 
 `global-tsne` moves to 0.7. Its run ids, and those of the steps that read it, move.
 No op version, entry name or other golden line moves.
@@ -102,7 +104,7 @@ No op version, entry name or other golden line moves.
   `extract-labeled-templates`). A stored recipe whose `pair_filter` names a template
   step is refused now. Before, the filter was silently ignored and every row was kept.
 
-## Unreleased: a refused rename on a network mount no longer deletes a file
+### A refused rename on a network mount no longer deletes a file
 
 No run id, recipe hash, op version, feature version, entry name or golden line moves,
 and no file changes its format.
@@ -120,7 +122,7 @@ and no file changes its format.
   that only show a dataset do not wait. `input-size` and `settle` report
   `not_yet_verified` (exit 75) when their deadline comes first.
 
-## Unreleased: a k above the template rows is refused
+### A `k` above the template rows is refused
 
 No run id, recipe hash, op version, feature version, entry name or golden line moves.
 
@@ -132,7 +134,7 @@ No run id, recipe hash, op version, feature version, entry name or golden line m
   recipe that worked only because a request bound its template step to a larger run is
   now refused. Change that step's params to match the run.
 
-## Unreleased: camera sets, an entry pattern and the lone-store rule
+### Camera sets, an entry pattern and the lone-store rule
 
 No run id, recipe hash, op version, feature version, index column or golden line moves.
 
@@ -171,7 +173,7 @@ No run id, recipe hash, op version, feature version, index column or golden line
   at manifest version 10, which an older mosaic refuses to open. No other dataset needs
   it.
 
-## Unreleased: features from installed packages
+### Features from installed packages
 
 No run id, recipe hash, op version, feature version, entry name or golden line moves.
 
@@ -202,7 +204,7 @@ No run id, recipe hash, op version, feature version, entry name or golden line m
   hashed. An index without the column reads it blank, and a served entry keeps the cell
   its row records.
 
-## Unreleased: a model without a run id is refused when there are several fits
+### A model without a run id is refused when there are several fits
 
 No run id, recipe hash, op version, feature version, entry name, index column, table or
 golden line moves. No error code, CLI flag or public name is new.
@@ -229,7 +231,7 @@ golden line moves. No error code, CLI flag or public name is new.
 - `Pipeline.status()`, `load()`, `clean()` and `run()` of a notebook pipeline with such a
   reference raise `DefinitionModelMissing` from the first call where two fits exist.
 
-## Unreleased: conversions can leave the tracks table unstored
+### Conversions can leave the tracks table unstored
 
 No run id, recipe hash, op version, feature version, entry name or golden line moves.
 
@@ -308,7 +310,7 @@ No run id, recipe hash, op version, feature version, entry name or golden line m
 - Changed: `select-frames` refuses a tracks row that records no frame axis, as a converted
   row does, from the row, and no longer converts a row of storage `source` first.
 
-## Unreleased: a run that applied a model is refused as a model
+### A run that applied a model is refused as a model
 
 No run id, recipe hash, op version, feature version, entry name, index column, table or
 golden line moves. No error code, CLI flag or public name is new.
