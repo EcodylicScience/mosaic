@@ -49,6 +49,7 @@ from .rows_file import (
     rows_frame,
 )
 from .verified_view import index_present
+from .visibility import is_refused_open, refused_open_cause
 
 if TYPE_CHECKING:
     from ..dataset import Dataset
@@ -1073,9 +1074,12 @@ def read_declared_records[S: SchemaRowBase, R](
             row for record in index_records(frame) if (row := parse(record)) is not None
         ]
     except (OSError, ValueError) as exc:
-        message = (
-            f"{path} cannot be read: {terse(exc)}. Remove it and set the {noun} again."
+        cause = (
+            refused_open_cause("the file")
+            if is_refused_open(exc)
+            else f"{terse(exc)}. Remove it and set the {noun} again"
         )
+        message = f"{path} cannot be read: {cause}."
         raise error(message) from exc
 
 

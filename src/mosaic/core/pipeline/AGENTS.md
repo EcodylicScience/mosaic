@@ -134,8 +134,11 @@ are in `graph/AGENTS.md`.
   `InventoryCache` holds the view with an unknown stamp for each such index, so the
   next `revalidate()` reads it again. A
   shared-mode writer of an untracked index reads it without a digest to check against
-  and does not retry it
-  (`tests/core/pipeline/test_refused_open_retry.py`, `test_display_read_caches.py`).
+  and does not retry it. The errors of `read_declared_records`, `read_arena_layout` and
+  `read_calibration_file` advise to set the file again, except where `is_refused_open`
+  holds: the content may be good, so they give `refused_open_cause`. A new message that
+  advises a repair does the same (`tests/core/pipeline/test_refused_open_retry.py`,
+  `test_display_read_caches.py`, `test_refused_open_messages.py`).
 - **A record lock belongs to the process.** Closing any descriptor of a lock file drops
   the process's lock, so code never opens a `*.lock` file of an index or of the dataset
   lock, and `sidecar_inode_key` reads a sidecar's `(st_dev, st_ino)` by `os.stat`. The

@@ -9,6 +9,7 @@ operating system view of the files.
 
 from __future__ import annotations
 
+import errno
 import tempfile
 import threading
 from collections.abc import Callable
@@ -24,11 +25,13 @@ from mosaic.core.pipeline.visibility import (
     FileStat,
     Judgement,
     Observation,
+    OpenRefused,
     OsView,
     SharedView,
     backoff_seconds,
     change_directories,
     directory_changes_allowed,
+    is_refused_open,
     settled_outcomes,
     visibility_limit,
     visibility_limit_seconds,
@@ -503,6 +506,22 @@ def test_the_os_view_refreshes_a_directory_that_is_absent(tmp_path: Path) -> Non
 
 
 # --- The outcomes of things another host may still be changing ---------------------
+
+
+@pytest.mark.parametrize(
+    ("error", "refused"),
+    [
+        (OSError(errno.EINVAL, "Invalid argument"), True),
+        (OpenRefused(errno.ENOENT, "No such file or directory"), True),
+        (FileNotFoundError(errno.ENOENT, "No such file or directory"), False),
+        (PermissionError(errno.EACCES, "Permission denied"), False),
+        (ValueError("no layout"), False),
+    ],
+)
+def test_a_refused_open_is_told_from_any_other_error(
+    error: Exception, refused: bool
+) -> None:
+    assert is_refused_open(error) is refused
 
 
 def always(outcome: str, *, at_once: bool) -> Callable[[str], Judgement[str]]:

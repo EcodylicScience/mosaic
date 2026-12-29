@@ -143,6 +143,7 @@ from .visibility import (
     OpenRefused,
     SharedView,
     read_visible,
+    refused_open_cause,
     resolved_path,
     stat_visible,
     visibility_limit_seconds,
@@ -1353,15 +1354,6 @@ class GenerationLedger:
         return written is not None and written < cutoff
 
 
-def _refused_open(what: str) -> str:
-    """The cause of a wait that ended while the open of *what* was refused."""
-    return (
-        f"the system refused to open {what} (EINVAL), so its content is not "
-        "known. A CIFS client that caches refuses a file that another host "
-        "has just replaced, for about a second. Run the command again"
-    )
-
-
 def _describe(last: object, index: Path, command: str) -> str:
     """The cause of a wait that ran out of its limit at the look *last*.
 
@@ -1369,11 +1361,11 @@ def _describe(last: object, index: Path, command: str) -> str:
     """
     match last:
         case _Refused(sidecar=None):
-            detail = _refused_open("the file")
+            detail = refused_open_cause("the file")
         case _Refused(sidecar=str() as name):
-            detail = _refused_open(f"the sidecar {name}")
+            detail = refused_open_cause(f"the sidecar {name}")
         case _SidecarBehind(name=name, refused=True):
-            detail = _refused_open(f"the sidecar {name}")
+            detail = refused_open_cause(f"the sidecar {name}")
         case _Behind(digest=digest, latest=latest, readable=True, data=data):
             held = "is absent or empty" if not data else f"has the digest {digest}"
             detail = (

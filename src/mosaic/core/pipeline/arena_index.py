@@ -48,6 +48,7 @@ from mosaic.core.pipeline.row_families import register_row_family
 from mosaic.core.pipeline.index_lock import index_lock
 from mosaic.core.pipeline.index_stamp import FileStamp, file_stamp
 from mosaic.core.pipeline.verified_view import ReadMode, read_mode, refused_opens
+from mosaic.core.pipeline.visibility import is_refused_open, refused_open_cause
 from mosaic.core.pipeline.sequence_index import (
     compositions_within,
     read_entry_compositions,
@@ -402,9 +403,14 @@ def read_arena_layout(ds: Dataset, row: IndexedLayout) -> ArenaLayout:
     try:
         layout = ArenaLayout.model_validate(json.loads(file.read_text("utf-8")))
     except (OSError, ValueError) as exc:
+        cause = (
+            refused_open_cause("the file")
+            if is_refused_open(exc)
+            else f"{terse(exc)}. Set the layout again"
+        )
         message = (
             f"{file}, which {index} records for {row.key}, cannot be read as a "
-            f"layout: {terse(exc)}. Set the layout again."
+            f"layout: {cause}."
         )
         raise ArenaIndexError(message) from exc
     if layout.digest() != row.digest:

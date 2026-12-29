@@ -302,6 +302,26 @@ class OpenRefused(FileNotFoundError):
     """
 
 
+def is_refused_open(error: Exception) -> bool:
+    """Whether *error* is a refused open, which says nothing of the file's content."""
+    return isinstance(error, OpenRefused) or (
+        isinstance(error, OSError) and error.errno == errno.EINVAL
+    )
+
+
+def refused_open_cause(what: str) -> str:
+    """The clause of an error message for a refused open of *what*.
+
+    It has no final period, and it advises no repair, because the content of *what*
+    may be good.
+    """
+    return (
+        f"the system refused to open {what} (EINVAL), so its content is not "
+        "known. A CIFS client that caches refuses a file that another host "
+        "has just replaced, for about a second. Run the command again"
+    )
+
+
 def _refused_as_absent(path: Path, error: OSError) -> OSError:
     """:class:`OpenRefused` for ``EINVAL``, and any other error as it is."""
     if error.errno != errno.EINVAL:

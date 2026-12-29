@@ -68,7 +68,12 @@ from mosaic.core.pipeline.index_commit import read_committed_index
 from mosaic.core.pipeline.index_csv import index_records
 from mosaic.core.pipeline.refusal import Refusal
 from mosaic.core.pipeline.run_commands import MANIFEST_PLACEHOLDER
-from mosaic.core.pipeline.visibility import visibility_limit, visibility_limit_seconds
+from mosaic.core.pipeline.visibility import (
+    is_refused_open,
+    refused_open_cause,
+    visibility_limit,
+    visibility_limit_seconds,
+)
 from mosaic.core.recording import RecordingKey, recording_name
 from mosaic.core.scan_findings import MISSED_SAMPLE, ScanFinding
 from mosaic.core.strict_model import StrictModel, located
@@ -298,6 +303,9 @@ def read_calibration_file(path: Path, row: IndexedCameraFile) -> CalibrationFile
     try:
         data = path.read_bytes()
     except OSError as error:
+        if is_refused_open(error):
+            message = f"{path}: it cannot be read: {refused_open_cause('the file')}."
+            raise CameraIndexError(message) from error
         raise _unusable(path, f"it cannot be read: {error}") from error
     if hashlib.sha256(data).hexdigest() != row.file_digest:
         problem = "it differs from the file that its row was written with"

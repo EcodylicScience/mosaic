@@ -4113,7 +4113,8 @@ class Dataset:
 
         Raises:
             CameraIndexError: A file is missing, unreadable or differs from its
-                row, or the stored rig is incomplete: set the calibration again.
+                row, or the stored rig is incomplete: set the calibration again,
+                unless the message says that the system refused to open the file.
                 Also raised while another root has the directory of the
                 ``cameras`` root, whose calibrations are then unknown.
             CalibrationMismatch: The cameras belong to more than one rig.
