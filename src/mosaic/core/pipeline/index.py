@@ -86,6 +86,39 @@ def _may_fit(ds: Dataset, storage: str, params: RunParams) -> bool:
     return bool(getattr(feature, "fits", False))
 
 
+def _empty_by_params(ds: Dataset, storage: str, params: RunParams | None) -> bool:
+    """Whether the run's tables are empty by what it is, not by what it read.
+
+    A run whose feature writes no rows under its params
+    (:func:`~.column_contract.writes_no_rows`), as an unmapped ``global-tsne``,
+    writes an empty table for an entry whose inputs hold rows. A run without
+    readable *params* counts as one when its feature can be such a run. A feature
+    that is not installed counts as none.
+    """
+    from mosaic.core.json_object import JSON_OBJECT
+    from mosaic.core.pipeline.column_contract import (
+        empty_output_condition,
+        writes_no_rows,
+    )
+    from mosaic.core.pipeline.definitions.scope import definition_scope
+    from mosaic.core.pipeline.graph.resolve import feature_class_for_slug
+
+    slug = feature_slug_of(storage)
+    if params is not None and params.definition is not None:
+        slug = params.definition.slug
+    try:
+        with definition_scope(ds, load=False):
+            cls = feature_class_for_slug(slug)
+    except Exception:  # an unreadable definition leaves the question open
+        return True
+    if cls is None:
+        return False
+    if params is None and empty_output_condition(cls) is not None:
+        return True
+    recorded = {} if params is None else JSON_OBJECT.validate_python(params.params)
+    return writes_no_rows(cls, recorded)
+
+
 def missing_outputs_error(
     feature_name: str, run_id: str, missing: list[Path], total: int
 ) -> FileNotFoundError:
@@ -924,6 +957,7 @@ class DriftReads:
         self._table_rows: dict[Entry, list[Mapping[str, object]]] | None = None
         self._settled: dict[tuple[str, str, Entry], bool] = {}
         self._unfinished: dict[tuple[str, str], bool] = {}
+        self._by_params: dict[tuple[str, str], bool] = {}
 
     @property
     def dataset(self) -> Dataset:
@@ -1401,7 +1435,9 @@ class DriftReads:
         ``params.json`` names holds zero rows of it: a tracks table whose row
         records a count of zero and exists, an upstream run's row that records a
         count of zero beside its output, or an upstream run that *entry* is
-        settled for in turn. Anything unknown settles nothing: an unreadable
+        settled for in turn. A run that writes no rows under its params, as an
+        unmapped ``global-tsne``, says nothing about its inputs, so its empty
+        tables settle nothing. Anything unknown settles nothing: an unreadable
         ``params.json``, a run without per-entry inputs, a blank count, a missing
         row or a missing file. A run of a fitting feature settles nothing either
         until it holds ``fit_scope.json``, the record of a finished fit: a fit
@@ -1533,7 +1569,20 @@ class DriftReads:
         from .tracks_index import count_cell
 
         n_rows, abs_path = row
-        return count_cell(n_rows) == 0 and self._ds.resolve_path(abs_path).exists()
+        return (
+            count_cell(n_rows) == 0
+            and self._ds.resolve_path(abs_path).exists()
+            and not self._writes_no_rows(storage, run_id)
+        )
+
+    def _writes_no_rows(self, storage: str, run_id: str) -> bool:
+        """Are the run's tables empty by its params (:func:`_empty_by_params`)?"""
+        known = self._by_params.get((storage, run_id))
+        if known is None:
+            known = self._by_params[storage, run_id] = _empty_by_params(
+                self._ds, storage, self.upstream_params(storage, run_id)
+            )
+        return known
 
     def _table_holds_no_rows(self, variants: AbstractSet[str], entry: Entry) -> bool:
         """Does the tracks table of *entry* that a run over *variants* reads hold no rows?"""

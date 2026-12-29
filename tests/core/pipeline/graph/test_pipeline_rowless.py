@@ -20,6 +20,7 @@ import pytest
 from mosaic.core.dataset import Dataset
 from mosaic.core.entry import Entry
 from mosaic.core.json_value import JsonValue
+from mosaic.core.pipeline.column_contract import ParamIs
 from mosaic.core.pipeline.commit import commit_batch
 from mosaic.core.pipeline.definitions.define import define_feature
 from mosaic.core.pipeline.expected_entries import write_expected_entries
@@ -40,7 +41,11 @@ from mosaic.core.pipeline.index import (
 )
 from mosaic.core.pipeline.index_commit import forget_pending
 from mosaic.core.pipeline.inventory.scan import run_coverage
-from mosaic.core.pipeline.run import AllEntriesFailed, run_feature
+from mosaic.core.pipeline.run import (
+    AllEntriesFailed,
+    InputWritesNoColumns,
+    run_feature,
+)
 from mosaic.core.pipeline.run_matrix import load_run_matrix
 from mosaic.core.pipeline.tracks_identity import tracks_variant_root
 from mosaic.core.pipeline.tracks_index import write_tracks_row
@@ -57,6 +62,7 @@ from tests.helpers import (
     AsInputFeature,
     FilteredEcho,
     PairRowsFeature,
+    TracksFeature,
     add_pair_tracks,
     add_tracks_variant,
     all_logged_events,
@@ -186,6 +192,21 @@ class Stacks(Fits):
         return df.reset_index(drop=True)
 
 
+class Unmapped(TracksFeature):
+    """Writes the rows it reads, and an empty table per entry with ``map_rows`` off."""
+
+    name = "test-rowless-unmapped"
+    empty_output_when: ClassVar[ParamIs] = ParamIs("map_rows", negated=True)
+
+    class Params(TracksFeature.Params):
+        map_rows: bool = True
+
+    def apply(self, df: pd.DataFrame) -> pd.DataFrame:
+        kept = df[["frame", "id", "sequence", "X"]].reset_index(drop=True)
+        mapped = self.params.model_dump()["map_rows"]
+        return kept if mapped else kept.iloc[0:0]
+
+
 @pytest.fixture(autouse=True)
 def registered(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setattr(Echo, "failing", "")
@@ -200,6 +221,7 @@ def registered(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
         NeedsRows,
         PairRowsFeature,
         FilteredEcho,
+        Unmapped,
     ):
         yield
 
@@ -496,6 +518,94 @@ def test_one_of_two_inputs_without_rows_is_still_refused(tmp_path: Path) -> None
 
     with pytest.raises(CoverageShortfall, match="coverage did not move"):
         _ = run_pipeline(ds, recipe)
+
+
+def _reader_of_an_unmapped_run(
+    ds: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> tuple[Result, Result]:
+    """An unmapped run, and a run that read it before such a read was refused."""
+    unmapped = run_feature(ds, Unmapped(params={"map_rows": False}))
+    with monkeypatch.context() as before:
+        before.setattr(Unmapped, "empty_output_when", None)
+        reader = _direct(ds, Echo, unmapped)
+    return unmapped, reader
+
+
+def _settled(ds: Dataset, result: Result) -> set[str]:
+    reads = DriftReads(ds)
+    return {
+        name
+        for name in NAMES
+        if reads.owes_nothing(result.feature, str(result.run_id), ("", name))
+    }
+
+
+@pytest.mark.parametrize("recorded", [True, False])
+def test_the_empty_tables_of_an_unmapped_run_settle_no_reader(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, recorded: bool
+) -> None:
+    """Its tables are empty by its params, whatever rows its inputs hold.
+
+    Without a ``params.json`` it cannot be told from a mapped run, and an unknown
+    settles nothing.
+    """
+    ds = _dataset(tmp_path)
+    unmapped, reader = _reader_of_an_unmapped_run(ds, monkeypatch)
+    if not recorded:
+        root = feature_run_root(ds, unmapped.feature, str(unmapped.run_id))
+        (root / "params.json").unlink()
+
+    assert _settled(ds, reader) == set()
+    target = frozenset(("", name) for name in NAMES)
+    coverage = run_coverage(ds, reader.feature, str(reader.run_id), target)
+    assert not coverage.is_satisfied
+
+
+def test_an_empty_table_of_a_mapped_run_settles_its_reader(tmp_path: Path) -> None:
+    ds = _dataset(tmp_path, empty_tables=(DROPPED,))
+    reader = _direct(ds, Echo, run_feature(ds, Unmapped()))
+    assert _settled(ds, reader) == {DROPPED}
+
+
+@pytest.mark.parametrize("empty", [(DROPPED,), NAMES], ids=["one entry", "every entry"])
+def test_an_unmapped_run_settles_its_own_entries_and_refuses_a_reader(
+    tmp_path: Path, empty: tuple[str, ...]
+) -> None:
+    ds = _dataset(tmp_path, empty_tables=empty)
+    step = _step("u", "test-rowless-unmapped")
+    step["params"] = {"map_rows": False}
+    recipe = _recipe(step)
+
+    assert _states(run_pipeline(ds, recipe)) == {"u": "ran"}
+    assert _states(run_pipeline(ds, recipe)) == {"u": "cached"}
+    assert _outputs(ds, recipe, "u") == set(NAMES) - set(empty)
+    planned = plan_pipeline(ds, recipe, refuse=False).step("u")
+    unmapped = Result(feature=planned.storage_name, run_id=planned.run_id)
+    with pytest.raises(InputWritesNoColumns, match="map_rows false"):
+        _ = _direct(ds, Echo, unmapped)
+
+
+def test_an_empty_output_of_a_definition_settles_its_reader(tmp_path: Path) -> None:
+    ds = _dataset(tmp_path)
+    _ = define_feature(ds, MINIMAL_NAME, MINIMAL_SOURCE)
+    recipe = _recipe(
+        _step("d", f"def:{MINIMAL_NAME}"), _step("b", "test-rowless-passes", "d")
+    )
+    _ = run_pipeline(ds, recipe)
+    plan = plan_pipeline(ds, recipe, refuse=False)
+    source, reader = plan.step("d"), plan.step("b")
+    index = Path(ds.get_root("features")) / source.storage_name / "index.csv"
+    rows = pd.read_csv(index, dtype=str, keep_default_na=False)
+    rows.loc[rows["sequence"] == DROPPED, "n_rows"] = "0"
+    rows.to_csv(index, index=False)
+    lost = feature_run_root(ds, reader.storage_name, reader.run_id or "")
+    (lost / f"{DROPPED}.parquet").unlink()
+    index = Path(ds.get_root("features")) / reader.storage_name / "index.csv"
+    rows = pd.read_csv(index, dtype=str, keep_default_na=False)
+    rows[rows["sequence"] != DROPPED].to_csv(index, index=False)
+
+    read = Result(feature=reader.storage_name, run_id=reader.run_id)
+    assert _settled(ds, read) == {DROPPED}
 
 
 WINDOW: Final[dict[str, JsonValue]] = {"filter_start_frame": 400}
