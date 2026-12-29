@@ -107,6 +107,13 @@ and no row that `load_values` returned before changes.
 - New: `load_values` issues one `RowsUnmatchedWarning` per call when a join leaves rows
   out, with the source, the rows and the entries. It left them out without a word before.
 
+## Unreleased: helper files of a feature definition
+
+No identifier, index column or name on disk moves.
+
+- Fixed: a feature definition refused for changing a registry was accepted when the same
+  process loaded it again.
+
 ## Unreleased: claims that a holder releases while another run takes them
 
 No identifier, index column or name on disk moves.

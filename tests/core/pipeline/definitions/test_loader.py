@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import importlib
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import replace
 from pathlib import Path
 from typing import Final
@@ -34,6 +34,7 @@ from mosaic.core.pipeline.definitions.sidecar import DefinitionRef, sidecar_json
 from mosaic.core.pipeline.definitions.store import (
     DEFINITIONS_ROOT,
     DefinitionCorrupt,
+    DefinitionFinding,
     DefinitionInvalid,
     DefinitionMismatch,
     definition_module_name,
@@ -45,12 +46,15 @@ from tests.helpers import (
     APPLYING_NAME,
     APPLYING_STORAGE,
     APPLYING_SOURCE,
+    CANARY_PREFIX,
+    CANARY_VARIABLE,
     MINIMAL_NAME,
     MINIMAL_SOURCE,
     MULTI_LABEL_SOURCE,
     PlainFeature,
     built_by_class,
     defined_dataset,
+    definitions_forgotten,
     label_field,
     redeclare_field,
 )
@@ -80,6 +84,29 @@ if os.environ.get("{REGISTER_VARIABLE}"):
 
     FEATURES.setdefault("{STRAY_FEATURE}", OriginDistance)
 """
+)
+RAISING_ERROR: Final = "raised after registering"
+RAISING_SOURCE: Final = (
+    REGISTERING_SOURCE + f'    raise RuntimeError("{RAISING_ERROR}")\n'
+)
+_PARAMS_LINE: Final = "        self.params = self.Params.from_overrides(params)\n"
+INIT_REGISTERING_SOURCE: Final = OS_SOURCE.replace(
+    _PARAMS_LINE,
+    _PARAMS_LINE
+    + f"""        if os.environ.get("{REGISTER_VARIABLE}"):
+            from mosaic.behavior.feature_library.registry import FEATURES
+
+            FEATURES.setdefault("{STRAY_FEATURE}", type(self))
+""",
+    1,
+)
+INIT_RAISING_SOURCE: Final = INIT_REGISTERING_SOURCE.replace(
+    f"""            FEATURES.setdefault("{STRAY_FEATURE}", type(self))
+""",
+    f"""            FEATURES.setdefault("{STRAY_FEATURE}", type(self))
+            raise RuntimeError("{RAISING_ERROR}")
+""",
+    1,
 )
 REACH_SOURCE: Final = MINIMAL_SOURCE.replace(
     "    consumed_roots = ()\n",
@@ -257,7 +284,8 @@ def test_versions_and_datasets_load_side_by_side(tmp_path: Path) -> None:
 def test_a_sidecar_altered_on_disk_is_a_mismatch(tmp_path: Path) -> None:
     dataset = defined_dataset(tmp_path, {MINIMAL_NAME: MINIMAL_SOURCE})
     path = _version_file(dataset, MINIMAL_NAME, MINIMAL_SOURCE, "json")
-    recorded = json.loads(path.read_text(encoding="utf-8"))
+    intact = path.read_bytes()
+    recorded = json.loads(intact)
     recorded["flags"]["scope_dependent"] = True
     _ = path.write_text(json.dumps(recorded, sort_keys=True), encoding="utf-8")
 
@@ -266,6 +294,8 @@ def test_a_sidecar_altered_on_disk_is_a_mismatch(tmp_path: Path) -> None:
 
     assert caught.value.fields == ("flags.scope_dependent",)
     assert caught.value.error_reason() == "definition_mismatch"
+    _ = path.write_bytes(intact)
+    _ = load_definition(_root(dataset), MINIMAL_NAME, _digest(MINIMAL_SOURCE))
 
 
 def test_a_class_read_from_the_environment_is_a_mismatch(
@@ -291,6 +321,8 @@ def test_a_source_edited_on_disk_is_corrupt(tmp_path: Path) -> None:
 
     assert caught.value.path == path
     assert caught.value.error_reason() == "definition_corrupt"
+    _ = path.write_text(MINIMAL_SOURCE, encoding="utf-8")
+    _ = load_definition(_root(dataset), MINIMAL_NAME, _digest(MINIMAL_SOURCE))
 
 
 @pytest.mark.parametrize(
@@ -467,26 +499,103 @@ def test_a_sidecar_of_another_version_is_corrupt(tmp_path: Path, key: str) -> No
     assert caught.value.path == path
 
 
+def _registering_dataset(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source: str
+) -> Dataset:
+    """A dataset defining *source*, whose next load then registers."""
+    monkeypatch.delenv(REGISTER_VARIABLE, raising=False)
+    dataset = defined_dataset(tmp_path, {MINIMAL_NAME: source})
+    monkeypatch.setenv(REGISTER_VARIABLE, "1")
+    return dataset
+
+
+def _refusal(dataset: Dataset, source: str) -> tuple[DefinitionFinding, ...]:
+    """The findings that loading the version of *source* is refused with."""
+    with pytest.raises(DefinitionInvalid) as caught:
+        _ = load_definition(_root(dataset), MINIMAL_NAME, _digest(source))
+    return caught.value.findings
+
+
+def _checks(findings: tuple[DefinitionFinding, ...]) -> list[tuple[str, str | None]]:
+    return [(each.check, each.field) for each in findings]
+
+
+@pytest.fixture
+def stray_feature_removed() -> Iterator[None]:
+    """Remove the key that a registering source adds to ``FEATURES``."""
+    from mosaic.behavior.feature_library.registry import FEATURES
+
+    try:
+        yield
+    finally:
+        _ = FEATURES.pop(STRAY_FEATURE, None)
+
+
+@pytest.mark.usefixtures("stray_feature_removed")
 def test_a_registration_made_at_load_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = CANARY_PREFIX + REGISTERING_SOURCE
+    dataset = _registering_dataset(tmp_path, monkeypatch, source)
+    canary = tmp_path / "canary"
+    monkeypatch.setenv(CANARY_VARIABLE, str(canary))
+
+    first = _refusal(dataset, source)
+    second = _refusal(dataset, source)
+
+    assert _checks(first) == [("registry", "FEATURES")]
+    assert second == first
+    assert len(canary.read_text(encoding="utf-8").splitlines()) == 1
+
+
+@pytest.mark.usefixtures("stray_feature_removed")
+def test_a_source_that_registers_and_raises_is_refused_from_the_next_load(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dataset = _registering_dataset(tmp_path, monkeypatch, RAISING_SOURCE)
+
+    with pytest.raises(RuntimeError, match=RAISING_ERROR):
+        _ = load_definition(_root(dataset), MINIMAL_NAME, _digest(RAISING_SOURCE))
+
+    assert _checks(_refusal(dataset, RAISING_SOURCE)) == [("registry", "FEATURES")]
+
+
+@pytest.mark.parametrize(
+    ("source", "other_checks"),
+    [(INIT_REGISTERING_SOURCE, []), (INIT_RAISING_SOURCE, [("construction", None)])],
+    ids=["returns", "raises"],
+)
+@pytest.mark.usefixtures("stray_feature_removed")
+def test_a_registration_made_by_init_is_refused_at_every_load(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    source: str,
+    other_checks: list[tuple[str, str | None]],
+) -> None:
+    dataset = _registering_dataset(tmp_path, monkeypatch, source)
+
+    first = _refusal(dataset, source)
+    second = _refusal(dataset, source)
+
+    assert _checks(first) == [*other_checks, ("registry", "FEATURES")]
+    assert _checks(second) == [("registry", "FEATURES")]
+
+
+def test_a_remembered_refusal_is_gone_once_definitions_are_forgotten(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from mosaic.behavior.feature_library.registry import FEATURES
 
-    monkeypatch.delenv(REGISTER_VARIABLE, raising=False)
-    dataset = defined_dataset(tmp_path, {MINIMAL_NAME: REGISTERING_SOURCE})
-    monkeypatch.setenv(REGISTER_VARIABLE, "1")
+    dataset = _registering_dataset(tmp_path, monkeypatch, REGISTERING_SOURCE)
 
-    try:
-        with pytest.raises(DefinitionInvalid) as caught:
-            _ = load_definition(
-                _root(dataset), MINIMAL_NAME, _digest(REGISTERING_SOURCE)
-            )
-    finally:
-        _ = FEATURES.pop(STRAY_FEATURE, None)
+    with definitions_forgotten():
+        try:
+            _ = _refusal(dataset, REGISTERING_SOURCE)
+        finally:
+            _ = FEATURES.pop(STRAY_FEATURE, None)
+    monkeypatch.delenv(REGISTER_VARIABLE)
 
-    assert [(each.check, each.field) for each in caught.value.findings] == [
-        ("registry", "FEATURES")
-    ]
+    _ = load_definition(_root(dataset), MINIMAL_NAME, _digest(REGISTERING_SOURCE))
 
 
 # --- an instance given a model fits nothing ----------------------------------

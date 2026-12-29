@@ -623,7 +623,8 @@ def imported_definitions() -> list[str]:
 
 
 def forget_imported_definitions() -> None:
-    """Remove every definition module from ``sys.modules``."""
+    """Remove every definition module from ``sys.modules``, and every refusal."""
+    loader.forget_registry_refusals()
     for name in imported_definitions():
         del sys.modules[name]
 
@@ -667,14 +668,18 @@ def plan_refused(
 def definitions_forgotten() -> Generator[None]:
     """Remove the definition modules imported inside, and the caches filled inside.
 
+    The loader's registry refusals are forgotten on entry and on exit.
+
     Two datasets that define one source share a module name. A module left in
     ``sys.modules`` answers a later test's load without reading its files.
     """
     before = set(imported_definitions())
+    loader.forget_registry_refusals()
     clear_definition_caches()
     try:
         yield
     finally:
+        loader.forget_registry_refusals()
         clear_definition_caches()
         for name in set(imported_definitions()) - before:
             _ = sys.modules.pop(name)

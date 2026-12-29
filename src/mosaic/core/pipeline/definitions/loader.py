@@ -8,6 +8,10 @@ is refused. Every import of a definition's module, a worker's by name included,
 goes through :meth:`_DefinitionLoader.exec_module`. The class it yields therefore
 has ``name = "def:<name>"`` and ``__mosaic_definition__``.
 
+A module refused for changing a registry stays refused for the life of the process.
+The changed key stays in the registry, where a second run of the source would find
+it on both sides of the comparison and pass.
+
 At import the module loads the standard library and the store and sidecar modules
 only. Executing a definition imports the checks, the registries and the feature
 library inside :meth:`_DefinitionLoader.exec_module`.
@@ -38,6 +42,7 @@ from mosaic.core.pipeline.definitions.store import (
     MODEL_FIELD,
     DefinitionCorrupt,
     DefinitionInvalid,
+    DefinitionFinding,
     DefinitionMismatch,
     DefinitionNameInvalid,
     definition_digest,
@@ -47,6 +52,7 @@ from mosaic.core.pipeline.definitions.store import (
 
 if TYPE_CHECKING:
     from mosaic.core.json_value import JsonValue
+    from mosaic.core.pipeline.graph.resolve import RegistrySnapshot
     from mosaic.core.pipeline.types.feature import Feature
     from mosaic.core.pipeline.types.results import DefinitionModel
 
@@ -55,6 +61,7 @@ __all__ = [
     "DefinitionFinder",
     "applied_definition",
     "definition_ref_of",
+    "forget_registry_refusals",
     "load_definition",
     "narrow_to_apply",
     "register_definitions_root",
@@ -82,6 +89,8 @@ definition was stored.
 _METHODS: Final = ("load_state", "fit", "save_state", "apply")
 _DIGEST_SEPARATOR: Final = "__"
 _INSTALL_LOCK: Final = threading.Lock()
+_REGISTRY_REFUSALS: Final[dict[str, tuple[DefinitionFinding, ...]]] = {}
+"""The ``registry`` findings of each module name refused in this process."""
 
 
 class _PackageLoader(importlib.abc.Loader):
@@ -123,6 +132,9 @@ class _DefinitionLoader(importlib.abc.Loader):
         the definition owns must equal its sidecar's. The class then gets
         ``name = "def:<name>"`` and ``__mosaic_definition__``.
 
+        A module that changed a registry is refused again at every later import,
+        without running. Every other refusal is decided anew, from the files.
+
         Raises:
             DefinitionCorrupt: The source does not hash to its digest, or the
                 sidecar is unreadable or describes another version.
@@ -133,12 +145,15 @@ class _DefinitionLoader(importlib.abc.Loader):
             DefinitionToolkitModelMissing: The class names a toolkit model this
                 installation lacks.
         """
+        refused = _REGISTRY_REFUSALS.get(module.__name__)
+        if refused is not None:
+            raise DefinitionInvalid(self.name, refused)
+
         from functools import partial
 
         from mosaic.core.pipeline.definitions.declare import (
             declare_class,
             definition_class,
-            registry_findings,
         )
         from mosaic.core.pipeline.graph.resolve import (
             fill_builtin_registries,
@@ -157,18 +172,28 @@ class _DefinitionLoader(importlib.abc.Loader):
             )
         fill_builtin_registries()
         before = registry_snapshot()
-        exec(compile(source, str(self.path), "exec", dont_inherit=True), vars(module))
-        changed = registry_findings(before, registry_snapshot())
+        try:
+            exec(
+                compile(source, str(self.path), "exec", dont_inherit=True),
+                vars(module),
+            )
+        finally:
+            changed = _note_registry_changes(module.__name__, before)
         if changed:
             raise DefinitionInvalid(self.name, changed)
-        loaded = declare_class(
-            module,
-            self.name,
-            self.digest,
-            stored.defined_on,
-            partial(toolkit_model_for_ref, definition=self.name),
-        )
-        changed = registry_findings(before, registry_snapshot())
+        try:
+            loaded = declare_class(
+                module,
+                self.name,
+                self.digest,
+                stored.defined_on,
+                partial(toolkit_model_for_ref, definition=self.name),
+            )
+        except DefinitionInvalid as exc:
+            changed = _note_registry_changes(module.__name__, before)
+            raise DefinitionInvalid(self.name, [*exc.findings, *changed]) from None
+        finally:
+            changed = _note_registry_changes(module.__name__, before)
         if changed:
             raise DefinitionInvalid(self.name, changed)
         differing = _differing_fields(loaded, stored)
@@ -260,6 +285,27 @@ def _installed_finder() -> DefinitionFinder:
         finder = DefinitionFinder()
         sys.meta_path.insert(0, finder)
         return finder
+
+
+def _note_registry_changes(
+    module_name: str, before: RegistrySnapshot
+) -> list[DefinitionFinding]:
+    """The registry changes since *before*, remembered as *module_name*'s refusal."""
+    from mosaic.core.pipeline.definitions.declare import registry_findings
+    from mosaic.core.pipeline.graph.resolve import registry_snapshot
+
+    changed = registry_findings(before, registry_snapshot())
+    if changed:
+        _REGISTRY_REFUSALS[module_name] = tuple(changed)
+    return changed
+
+
+def forget_registry_refusals() -> None:
+    """Let every module refused for changing a registry run again.
+
+    For tests, which remove the keys that their sources register.
+    """
+    _REGISTRY_REFUSALS.clear()
 
 
 def register_definitions_root(path: Path) -> None:
