@@ -59,7 +59,8 @@ has verified, the frame, the generation and the digest, and reads that index thr
 
 - :func:`refused_opens` collects the indexes that a block read without their file,
   because its open was refused. Such an answer is not of the file whose stamp it would
-  be kept under, so a process cache does not keep it.
+  be kept under, so ``cached_arena_lookup``, ``cached_series_revision`` and
+  ``overlaid_index`` do not keep it.
 
 A read writes nothing and never repairs an index.
 """
