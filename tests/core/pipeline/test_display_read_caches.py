@@ -21,6 +21,7 @@ from mosaic.core.arenas import Arena, ArenaLayout, Rect
 from mosaic.core.dataset import Dataset
 from mosaic.core.entry import Entry
 from mosaic.core.media.store_division import MediaRowKey
+from mosaic.core.pipeline import label_series_index
 from mosaic.core.pipeline.arena_index import arena_index_path, cached_arena_lookup
 from mosaic.core.pipeline.generations import IndexGenerationStale
 from mosaic.core.pipeline.index_commit import (
@@ -295,6 +296,21 @@ def test_a_tag_table_from_a_refused_open_is_not_cached(
         again = cached_tag_table(ds, None)
 
     assert again is not None
+
+
+def test_a_tag_table_whose_payload_was_refused_is_not_cached(
+    ds: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _ = write_tags(ds, tag_table({A: {"site": "x"}}, {"site": "text"}))
+
+    def refuse(path: Path) -> str:
+        raise OSError(errno.EINVAL, "Invalid argument", str(path))
+
+    with monkeypatch.context() as patched:
+        patched.setattr(label_series_index, "file_digest", refuse)
+        assert cached_tag_table(ds, None) is None
+
+    assert cached_tag_table(ds, None) is not None
 
 
 def test_an_arena_lookup_from_a_good_read_is_cached(ds: Dataset) -> None:

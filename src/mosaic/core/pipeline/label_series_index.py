@@ -16,6 +16,7 @@ together are serialized.
 from __future__ import annotations
 
 import datetime
+import errno
 import hashlib
 import json
 import os
@@ -1208,11 +1209,12 @@ def cached_series_revision[T](
     """What *resolve* reads of a revision, resolved again only when a file changed.
 
     The value is held per process, keyed by the series, the revision named and the
-    stamps (modification time, size and inode) of the series index of *ds* and of
-    each dataset it links, with the mode the context reads each in
-    (:func:`~mosaic.core.pipeline.verified_view.read_mode`), and of the payload
-    read. A value resolved while the open of an index was refused is returned and not
-    held. A read writes nothing and takes no lock of the dataset.
+    stamps (modification time, size and inode) of the series index of *ds* and of each
+    dataset it links, with the mode the context reads each in
+    (:func:`~mosaic.core.pipeline.verified_view.read_mode`), and of the payload read. A
+    value resolved while the open of an index was refused is returned and not held, and
+    neither is the ``None`` of a refused payload. A read writes nothing and takes no
+    lock of the dataset.
 
     Args:
         ds: The dataset whose *series* is read.
@@ -1254,8 +1256,10 @@ def cached_series_revision[T](
         with refused_opens() as refused:
             try:
                 payload, value = resolve()
-            except (ValueError, KeyError, OSError, IdentityDeferred):
+            except (ValueError, KeyError, OSError, IdentityDeferred) as error:
                 entry = _CachedRevision(stamps, None, None, None)
+                if isinstance(error, OSError) and error.errno == errno.EINVAL:
+                    return None
             else:
                 entry = _CachedRevision(stamps, payload, file_stamp(payload), value)
         if not refused:
