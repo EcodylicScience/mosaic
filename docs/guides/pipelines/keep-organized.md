@@ -266,7 +266,15 @@ process or a full disk, or could not move or write a run, run `--apply` again. I
 finishes the move, reports it as relocated and leaves the run where its new identifier
 says. A run that could not be moved or written is listed as an error, and the command
 still exits 0 without `--stop-on-error`. Read `errors` in the `--json` report from a
-script. Until a move is finished, `mosaic reindex` leaves its index as it is.
+script. Until the folder and rows of a run have moved, `mosaic reindex` leaves its index
+as it is.
+
+A rename is made once the run's folder and index rows have moved. The rename history, the
+failure records and the run logs follow it. When one of these cannot be written, for
+example a run log that your user may not write, the run reads as relocated, the runs
+that read it follow in the same pass, and `errors` names what is left. Fix the cause and
+apply again. Until then, a pass refuses to move another run from or to the ids that the
+unfinished rename holds, and lists that as an error too.
 
 One thing it cannot repair: a pipeline request still in flight. `Request.entries`
 became `Request.scope`, request models forbid unknown fields, and there is no

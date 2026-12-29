@@ -14,8 +14,9 @@ No run id, recipe hash, op version, feature version, entry name, index column or
 line moves. A dataset gains a file, `.mosaic/reconcile/renames.json`, at its first rename,
 and reconcile adds lines to run logs.
 
-- New: `mosaic reconcile --apply` adds each finished rename of a feature run, a tracks
-  variant or a labels variant to the file, with the time and the mosaic version.
+- New: `mosaic reconcile --apply` adds each rename of a feature run, a tracks variant or
+  a labels variant to the file once its folder and index rows have moved, with the time
+  and the mosaic version.
   `mosaic.core.pipeline.rename_history` reads it, and `RenameHistory.current` gives the
   present id of a stored one. Each dataset records its own renames. An apply refuses
   before its first change when the file cannot be read.
@@ -31,6 +32,19 @@ and reconcile adds lines to run logs.
   job now resolves the ids through the history.
 - New: such a job is refused with `parent_uncommitted` and the `state`
   `rename_history_unreadable` when it needs the history and cannot read it.
+- Changed: a rename counts as done once the run's folder and index rows have moved. A
+  history, failure record or run log that cannot be written is listed in `errors`, the
+  run reads as relocated, and the runs that read it follow in the same pass. The record
+  under `.mosaic/reconcile/moves/` stays, and a later apply repeats what is left. A move
+  from or to the ids that the record holds is refused until then.
+- Changed: a feature run whose feature or labels input moved in an earlier pass follows
+  it through the history. A history that stops reading during an apply is listed in
+  `errors`, and nothing is looked up in that pass.
+- Fixed: a feature run whose own move was left unfinished did not hold the record of the
+  tracks move to a camera that it had still to follow. It was then left naming a variant
+  that is gone, and read `ok`.
+- Fixed: a record of a move that was never made, and that cannot be deleted, ended the
+  apply with an error. It is now listed in `errors`, and the pass goes on.
 - Renames made before this change, or by an older release, are not in the history.
 
 ## Unreleased: local-order-metrics takes no velocity heading without tracklets

@@ -923,13 +923,33 @@ are in `graph/AGENTS.md`.
   `.mosaic/reconcile/renames.json`, moves the failure records of a feature run
   (`move_failure_records`, `graph/claims.py`) and appends the new id to each ended run
   log that names the run (`run_log_renames.py`). The history comes first, because the
-  run logs are read against it. The record is deleted last. A record stores the paths
-  inside the dataset relative to its root. A dataset opened at another place therefore
-  finishes the move.
-- A pass that stops leaves the record, and the next apply repeats every step, each safe
-  to repeat. The history entry is added again. A rename can then be listed twice, which
-  changes no id that `current` gives
-  (`tests/core/pipeline/test_reconcile_renames.py`).
+  run logs are read against it, and the last two run whether or not the other fails.
+  The record is deleted last. A record stores the paths inside the dataset relative to
+  its root. A dataset opened at another place therefore finishes the move.
+- A rename counts as done once the directory, the sidecar and the index rows have moved.
+  A step that fails after that is listed in `errors`, the finding reads relocated, and the
+  runs above follow in the same pass. With `stop_on_error` the pass stops after that
+  rename's finding, and the next apply takes the runs above.
+- The record then stays. Without the history entry it is unmarked, and the next apply
+  repeats every step, each safe to repeat. With the entry it is marked `finished`, and
+  the next apply repeats only the failure records and the run logs
+  (`repeat_follow`). The repeat goes to the last id of the chain that starts at this
+  rename's entry, whatever id the old name has been given since. When the old directory
+  exists again, the logs that started since the rename and the failure records stay.
+  A marked record whose entry is not in the history is an error that names it.
+- A record reserves its ids (`ReconcileState.reserved`): both while it is unmarked, the
+  old one alone once it is marked. A move from or to a reserved id of the same kind and
+  storage is refused before anything is written, the summary marks and the index backup
+  included. A dry run refuses nothing. A rename can be listed twice, which changes no id
+  that `current` gives (`tests/core/pipeline/test_reconcile_renames.py`).
+- A run whose feature or labels input moved in an earlier pass, so that its own move was
+  refused or failed then, finds the new id in the history: the input has no directory,
+  here or in a linked dataset, the history gives another id that has one, and every link
+  of the kind can be opened. A history that stops reading here, after the check at the
+  start of the apply, is listed and nothing is looked up; with `stop_on_error` the pass
+  stops there, after the `features` records it resumed. The id counts for that run alone,
+  never in `state.remap`, which has no storage. A tracks input is not looked up, because
+  `reading_of_move` decides what a link read.
 - A pass reads the run logs once, at its first rename (`RunLogs` on `ReconcileState`),
   and updates the ids that it holds as it appends.
 - A run log has one writer, and the one exception is the line that reconcile appends to
@@ -956,11 +976,11 @@ are in `graph/AGENTS.md`.
   (`target_rows`). `remap_run_id` keeps a row under the new id that is a `source` row or
   whose file exists, in place of the restamped row of the same entry, so a conversion
   that measured entries there after a cut-off move loses nothing.
-- A move that raises is listed in the report's `errors`, and the pass goes on. The move
-  is withdrawn from the state and its artifact blocked (`retract_move`). No run above
-  follows it until a pass has finished it
-  (`tests/core/pipeline/test_reconcile_camera_moves.py`). A step of `follow_rename`
-  that raises is such an error, an unreadable run log or `params.json` included.
+- A move of the directory, sidecar or rows that raises is listed in the report's
+  `errors`, and the pass goes on. The move is withdrawn from the state and its artifact
+  blocked (`retract_move`). No run above follows it until a pass has finished it
+  (`tests/core/pipeline/test_reconcile_camera_moves.py`). A step of `follow_move` that
+  raises does not withdraw the move, an unreadable run log or `params.json` included.
 - The `tracks` pass recomputes the variant of an op of `CHAINED_OPS`
   (`tracks_identity.py`) with its source as `upstream`: the recorded
   `source_tracks_run_id`, `""` included, or for a record that names none the variant
@@ -985,7 +1005,12 @@ are in `graph/AGENTS.md`.
   moves (`reconcile_scorings.py`), and reads the revisions only when one moves. It is no
   finding and not in `--json`.
 - A done `tracking` record is marked `finished` and stays while a feature run needs it,
-  and the `features` pass deletes it after that. A run follows a tracks move by the rows
+  and the `features` pass deletes it after that. It also stays while the `tracks` record
+  of the same move is unmarked: the resume of that record names the tracks move alone, and
+  only the `tracking` record says that it was a camera move, which a run over linked rows
+  does not follow. A feature run that is left to its own move record counts as needing
+  what it read, which is read where its directory is now, and every record stays while
+  that cannot be read. A run follows a tracks move by the rows
   it read (the table of `reading_of_move`), and rows read through a link do not move
   with the variant of the same id here. An entry with no row left, as after a link was
   removed, does not hold back a run that also read moved rows. A run needs the record

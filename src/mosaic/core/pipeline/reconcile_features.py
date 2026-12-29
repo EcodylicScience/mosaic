@@ -18,9 +18,9 @@ from __future__ import annotations
 
 import shutil
 import sys
-from collections.abc import Generator, Sequence
+from collections.abc import Generator, Mapping, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, TypeGuard
 
@@ -60,6 +60,7 @@ from mosaic.core.pipeline.index import (
     feature_index,
     feature_index_path,
     feature_run_root,
+    feature_run_roots,
 )
 from mosaic.core.pipeline.parquet_reader import ParquetUnreadable
 from mosaic.core.pipeline.reconcile import (
@@ -72,6 +73,11 @@ from mosaic.core.pipeline.reconcile import (
     register_identity_reconciler,
 )
 from mosaic.core.pipeline.reconcile_cameras import tracks_terms
+from mosaic.core.pipeline.rename_history import (
+    RenameHistory,
+    RenameHistoryUnreadable,
+    read_rename_history,
+)
 from mosaic.core.pipeline.reconcile_moves import (
     MoveRecord,
     RunReading,
@@ -242,6 +248,10 @@ class _RunRead:
     # Set by ``_summary_marks``: why the marker of the run is not raised, when the
     # inputs of an unmarked entry cannot be read.
     unread: str = ""
+    # Set by ``_look_up_moved_inputs``: the new id of each input that moved in an
+    # earlier pass, by ``(kind, storage, id)``, the storage of a label blank. These
+    # are moves of this run's inputs alone, so they never enter ``state.remap``.
+    moved_inputs: dict[tuple[ReconcileKey, str, str], str] = field(default_factory=dict)
 
 
 def _recorded_scope(read: _RunRead) -> ResolvedScope:
@@ -283,16 +293,46 @@ def _covered(
 type _Recorded = tuple[tuple[str, ...], set[tuple[str, str]]]
 
 
-def _recorded(ds: "Dataset", storage_name: str, run_id: str) -> _Recorded | None:
+def _recorded(
+    ds: "Dataset", storage_name: str, run_id: str, run_root: Path | None = None
+) -> _Recorded | None:
     """What a run read, ``None`` when its record is unreadable.
 
-    A run with no record at all can never be relocated, and reads no variant.
+    A run with no record at all can never be relocated, and reads no variant. The
+    record is read from *run_root*, by default the directory of *run_id*.
     """
-    read = read_run_params(feature_run_root(ds, storage_name, run_id))
+    read = read_run_params(run_root or feature_run_root(ds, storage_name, run_id))
     if read.params is None:
         return None if read.state == "unreadable" else ((), set())
     latest = read.params.entry_scope()
     return read.params.variant_ids()[0], _covered(ds, storage_name, run_id, latest)
+
+
+def _recorded_mid_move(
+    ds: "Dataset", storage_name: str, run_id: str
+) -> _Recorded | None:
+    """What a run read whose own move is recorded and not finished.
+
+    The move may have taken the directory to the new id already, while the index
+    rows still name *run_id*, so the record is read where the directory is now.
+    ``None`` when nothing there can be read.
+    """
+    roots = [feature_run_root(ds, storage_name, run_id)]
+    roots.extend(
+        ds.resolve_path(record.new_root)
+        for record in pending_moves(ds.base_dir)
+        if record.key == "features"
+        and record.old_address == run_id
+        and ds.resolve_path(record.index_path).parent.name == storage_name
+    )
+    found = [
+        _recorded(ds, storage_name, run_id, root) for root in roots if root.is_dir()
+    ]
+    readable = [recorded for recorded in found if recorded is not None]
+    if not readable or len(readable) != len(found):
+        return None
+    variants = tuple(dict.fromkeys(old for read, _ in readable for old in read))
+    return variants, {entry for _, entries in readable for entry in entries}
 
 
 def runs_by_reading(ds: "Dataset", old: str, new: str) -> dict[RunReading, list[str]]:
@@ -542,6 +582,12 @@ class FeatureReconciler:
         for storage_name in feature_storages(self._ds):
             for run_id in _run_ids(self._ds, storage_name):
                 if state.is_pending("features", run_id):
+                    # Left to its record, and still a run that may need a move.
+                    recorded = _recorded_mid_move(self._ds, storage_name, run_id)
+                    if recorded is None:
+                        unknown = True
+                    else:
+                        needed |= self._needed_moves(recorded, state, variants)
                     continue
                 try:
                     reads.append(self._read_run(storage_name, run_id))
@@ -552,6 +598,13 @@ class FeatureReconciler:
                         unknown = True
                     else:
                         needed |= self._needed_moves(recorded, state, variants)
+        unread = _look_up_moved_inputs(self._ds, reads, state)
+        if unread and apply:
+            # A dry run lists such a history itself.
+            builder.error(
+                "features: the inputs that moved in an earlier pass are not looked "
+                f"up: {unread}"
+            )
         for read in _topo_order(reads):
             with _moves_of(self._ds, read, state, variants) as readings:
                 followed = self._process(read, state, builder, apply=apply)
@@ -609,9 +662,18 @@ class FeatureReconciler:
         followed it. A run that did not follow keeps it: another process, which has its
         feature, may relocate the run, or else each pass reports it until the run is
         removed. So does a pass without the ``tracking`` pass, and one that could not
-        complete the tracks move.
+        complete the tracks move. Nor does a pass that leaves the tracks move's own
+        record unmarked: the next apply resumes that move, and only the ``tracking``
+        record says that it was a camera move, which a run over linked rows does not
+        follow.
         """
-        for record in pending_moves(self._ds.base_dir):
+        records = pending_moves(self._ds.base_dir)
+        unmarked = {
+            (record.old_address, record.new_address)
+            for record in records
+            if record.key == "tracks" and not record.finished
+        }
+        for record in records:
             old = record.old_address
             if (
                 record.key == "tracking"
@@ -619,6 +681,7 @@ class FeatureReconciler:
                 and ("tracks", old) in state.remap
                 and ("tracking", old) in state.remap
                 and not state.is_blocked("tracks", old)
+                and (old, record.new_address) not in unmarked
                 and old not in needed
             ):
                 delete_move_record(self._ds, record)
@@ -687,15 +750,21 @@ class FeatureReconciler:
             builder.add(finding)
             return False
         try:
+            if verdict == "identity_shift_relocatable":
+                state.refuse_reserved(
+                    "features", read.storage_name, read.run_id, new_run_id
+                )
             if marks:
                 self._write_summary_marks(read, marks, builder)
-            applied = self._apply(read, finding, state, builder)
+            applied, unfollowed = self._apply(read, finding, state, builder)
         except Exception as exc:  # noqa: BLE001 - a run that cannot be written must not lose the report of the moves made; the error is listed and the next pass finishes it (rw-losses-reported)
             if ("features", read.run_id) in state.remap:
                 retract_move(state, "features", read.run_id)
             builder.error(f"features/{read.storage_name}/{read.run_id}: {exc}")
             return False
         builder.add(applied)
+        for message in unfollowed:
+            builder.error(message)
         return applied.action == "relocated"
 
     def _block_unreadable(
@@ -768,8 +837,10 @@ class FeatureReconciler:
         if not blank:
             return {}
         tracks = set(read.tracks_old)
+        # An input that moved in an earlier pass is read at its new id in a dry run
+        # too, because that move has been made.
+        _remap_feature_refs(feature, read.moved_inputs, state if apply else None)
         if apply:
-            _remap_feature_refs(feature, state)
             tracks = {state.resolved("tracks", variant) for variant in tracks}
         marks: dict[Entry, str] = {}
         unread = set(blank)
@@ -890,12 +961,19 @@ class FeatureReconciler:
         # Substitute every upstream's new address (features, tracks, labels) into
         # this run's inputs before recomputing. Mutates the rebuilt feature in
         # place, the same idiom `resolve_references` uses.
-        _remap_feature_refs(read.feature, state)
+        _remap_feature_refs(read.feature, read.moved_inputs, state)
         tracks_new = tuple(
             sorted({state.resolved("tracks", v) for v in read.tracks_old})
         )
         labels_new = tuple(
-            sorted({state.resolved("labels", v) for v in read.labels_old})
+            sorted(
+                {
+                    state.resolved(
+                        "labels", read.moved_inputs.get(("labels", "", v), v)
+                    )
+                    for v in read.labels_old
+                }
+            )
         )
         scope = replace(
             _recorded_scope(read),
@@ -1011,6 +1089,8 @@ class FeatureReconciler:
 
     def _upstream_moved(self, read: _RunRead, state: ReconcileState) -> bool:
         """True if any upstream this run reads was re-addressed this pass."""
+        if read.moved_inputs:
+            return True
         if any(("features", old) in state.remap for old in read.upstream_feature_runs):
             return True
         if any(("tracks", old) in state.remap for old in read.tracks_old):
@@ -1093,12 +1173,13 @@ class FeatureReconciler:
         finding: ReconcileFinding,
         state: ReconcileState,
         builder: PassBuilder,
-    ) -> ReconcileFinding:
+    ) -> tuple[ReconcileFinding, tuple[str, ...]]:
+        """Apply *finding*, and return what was done and what did not follow."""
         if finding.verdict == "scheme_stale":
             write_identity_scheme(read.run_root, FEATURE_IDENTITY_SCHEME)
-            return finding.with_action("marker_refreshed")
+            return finding.with_action("marker_refreshed"), ()
         if finding.verdict != "identity_shift_relocatable":
-            return finding.with_action("reported")
+            return finding.with_action("reported"), ()
         return self._relocate(read, finding, state, builder)
 
     def _relocate(
@@ -1107,7 +1188,7 @@ class FeatureReconciler:
         finding: ReconcileFinding,
         state: ReconcileState,
         builder: PassBuilder,
-    ) -> ReconcileFinding:
+    ) -> tuple[ReconcileFinding, tuple[str, ...]]:
         ds = self._ds
         new_run_root = feature_run_root(ds, read.storage_name, finding.new_address)
         builder.backed_up(backup_index(read.index_path))
@@ -1120,7 +1201,14 @@ class FeatureReconciler:
             new_root=str(new_run_root),
             params_payload=self._provenance_payload(read),
         )
-        return relocate_by_record(ds, record, finding, self._finish_move, state)
+        return relocate_by_record(
+            ds,
+            record,
+            finding,
+            self._finish_move,
+            state,
+            stop_on_error=builder.stop_on_error,
+        )
 
     def _finish_move(self, record: MoveRecord) -> None:
         """The steps of a relocation, each safe to repeat from its record.
@@ -1231,38 +1319,47 @@ def _has_footers(file_specs: Sequence[tuple[TableReference, LoadSpec]]) -> bool:
     return True
 
 
+def _feature_refs(feature: "Feature") -> Generator["Result[str]"]:
+    """Every upstream feature reference of *feature*, pinned or not.
+
+    Read from the ``Result``-shaped references in ``inputs`` and in the top-level
+    ``params`` fields -- the same places ``resolve_references`` pins.
+    """
+    for item in feature.inputs.root:
+        if isinstance(item, Result):
+            yield item
+    for name in type(feature.params).model_fields:
+        value: object = getattr(feature.params, name)
+        if _is_result(value) and value.feature:
+            yield value
+
+
 def _upstream_feature_runs(feature: "Feature") -> tuple[str, ...]:
     """Every concrete upstream feature run id this feature reads.
 
-    Read from the ``Result``-shaped references in ``inputs`` and in the top-level
-    ``params`` fields -- the same places ``resolve_references`` pins. Used to order
-    the runs bottom-up and to detect a blocked upstream.
+    Used to order the runs bottom-up and to detect a blocked upstream.
     """
-    runs: list[str] = []
-    for item in feature.inputs.root:
-        if isinstance(item, Result) and item.run_id is not None:
-            runs.append(item.run_id)
-    for name in type(feature.params).model_fields:
-        value: object = getattr(feature.params, name)
-        if _is_result(value) and value.feature and value.run_id is not None:
-            runs.append(value.run_id)
-    return tuple(runs)
+    return tuple(ref.run_id for ref in _feature_refs(feature) if ref.run_id is not None)
 
 
-def _remap_feature_refs(feature: "Feature", state: ReconcileState) -> None:
+def _remap_feature_refs(
+    feature: "Feature",
+    moved_inputs: Mapping[tuple[ReconcileKey, str, str], str],
+    state: ReconcileState | None,
+) -> None:
     """Point every upstream feature reference at its new address, in place.
 
-    Mutates ``run_id`` on each ``Result`` in ``inputs`` and top-level ``params``,
-    the same in-place idiom ``resolve_references`` uses -- ``Result`` is a mutable
-    ``StrictModel``. An upstream that did not move resolves to its own id.
+    Mutates ``run_id`` on each ``Result``, the same in-place idiom
+    ``resolve_references`` uses -- ``Result`` is a mutable ``StrictModel``. A
+    reference takes the id that it was looked up at (*moved_inputs*), and then the
+    move of this pass in *state*, when one is given. An upstream that did not move
+    keeps its id.
     """
-    for item in feature.inputs.root:
-        if isinstance(item, Result) and item.run_id is not None:
-            item.run_id = state.resolved("features", item.run_id)
-    for name in type(feature.params).model_fields:
-        value: object = getattr(feature.params, name)
-        if _is_result(value) and value.run_id is not None:
-            value.run_id = state.resolved("features", value.run_id)
+    for ref in _feature_refs(feature):
+        if ref.run_id is None:
+            continue
+        found = moved_inputs.get(("features", ref.feature, ref.run_id), ref.run_id)
+        ref.run_id = found if state is None else state.resolved("features", found)
 
 
 def _topo_order(reads: list[_RunRead]) -> list[_RunRead]:
@@ -1282,7 +1379,10 @@ def _topo_order(reads: list[_RunRead]) -> list[_RunRead]:
         if read.run_id in placed:
             return
         placed.add(read.run_id)  # mark first so a cycle terminates
-        for upstream in read.upstream_feature_runs:
+        looked_up = (
+            new for (kind, _, _), new in read.moved_inputs.items() if kind == "features"
+        )
+        for upstream in (*read.upstream_feature_runs, *looked_up):
             parent = by_run.get(upstream)
             if parent is not None:
                 place(parent)
@@ -1291,6 +1391,103 @@ def _topo_order(reads: list[_RunRead]) -> list[_RunRead]:
     for read in reads:
         place(read)
     return ordered
+
+
+def _look_up_moved_inputs(
+    ds: "Dataset", reads: list[_RunRead], state: ReconcileState
+) -> str:
+    """Find the inputs of *reads* that moved in an earlier pass.
+
+    A run can miss the pass in which its feature or label input moved, because
+    its own move was refused or failed. It would then read as current while it
+    names an id that is gone. Such an input has no directory, here or in a
+    linked dataset, and the rename history gives it another id that has one. It
+    is then treated as moved in this pass, for that run alone. While a link
+    that provides its kind cannot be opened, nothing of the kind is looked up,
+    because the linked dataset may hold it.
+
+    Tracks inputs are left out, because a run can have read the old id through
+    a link, which :func:`~.reconcile_moves.reading_of_move` decides.
+
+    Returns:
+        Why the history does not read, or ``""``. Nothing is looked up then. An
+        apply reads the history before its first change, but this read is later
+        and can fail on its own.
+    """
+    try:
+        history = read_rename_history(ds.base_dir)
+    except RenameHistoryUnreadable as exc:
+        return str(exc)
+    if not history.entries:
+        return ""
+    offline = {
+        kind for kind in ("features", "labels") if ds.fresh_unreachable_links(kind)
+    }
+    for read in reads:
+        if read.feature is None:
+            continue
+        if "features" not in offline:
+            for ref in _feature_refs(read.feature):
+                if ref.run_id is None:
+                    continue
+                new = _moved_feature_run(ds, history, state, ref.feature, ref.run_id)
+                if new is not None:
+                    read.moved_inputs[("features", ref.feature, ref.run_id)] = new
+        if "labels" not in offline:
+            for old in read.labels_old:
+                new = _moved_labels(ds, history, state, old)
+                if new is not None:
+                    read.moved_inputs[("labels", "", old)] = new
+    return ""
+
+
+def _moved_feature_run(
+    ds: "Dataset",
+    history: RenameHistory,
+    state: ReconcileState,
+    storage: str,
+    old: str,
+) -> str | None:
+    """The id of the feature run that *old* of *storage* moved to earlier."""
+    if ("features", old) in state.remap or feature_run_roots(ds, storage, old):
+        return None
+    new = history.current("features", storage, old)
+    if new == old or not feature_run_roots(ds, storage, new):
+        return None
+    return new
+
+
+def _moved_labels(
+    ds: "Dataset", history: RenameHistory, state: ReconcileState, old: str
+) -> str | None:
+    """The id of the labels variant that *old* moved to in an earlier pass.
+
+    A run does not record the kind of a label input, so every kind that the
+    history names for *old* is asked, and they must agree.
+    """
+    kinds = {
+        entry.storage
+        for entry in history.entries
+        if entry.kind == "labels" and entry.old_run_id == old
+    }
+    if not kinds or ("labels", old) in state.remap:
+        return None
+    roots = [
+        linked.dataset.get_root("labels")
+        for linked in ds.lookup_order("labels")
+        if linked.dataset.has_root("labels")
+    ]
+    if any(path.is_dir() for root in roots for path in root.glob(f"*/{old}")):
+        return None
+    targets = {history.current("labels", kind, old) for kind in kinds}
+    if len(targets) != 1:
+        return None
+    (new,) = targets
+    if new == old or not any(
+        (root / kind / new).is_dir() for root in roots for kind in kinds
+    ):
+        return None
+    return new
 
 
 def _build(ds: Dataset) -> FeatureReconciler:

@@ -259,6 +259,8 @@ What lives where:
 - ``stored_tables`` -- the file specs of parquet tables at given paths, and a
   stand-in that answers a table reference from a copy of its file, for the tests
   of what reads through the reference.
+- ``run_references`` -- the check that no feature run names a directory that is
+  gone, and a run log that a rename cannot append to.
 - ``shifted_runs`` -- runs and variants, with their run logs, moved onto a
   wrong id under an old scheme, and a remap of an index that fails once.
 - ``spies`` -- a function with its own signature that calls a watcher first,
@@ -1209,6 +1211,10 @@ from tests.helpers.shards import (
     parse_shard,
     shard_of,
 )
+from tests.helpers.run_references import (
+    assert_no_run_names_a_gone_directory,
+    make_logs_unwritable,
+)
 from tests.helpers.shifted_runs import (
     SHIFTED_KINDS,
     ShiftedRun,
@@ -1632,6 +1638,8 @@ from tests.helpers.variants import (
 )
 
 __all__ = [
+    "assert_no_run_names_a_gone_directory",
+    "make_logs_unwritable",
     "CompanionReadConverter",
     "GroupValuedConverter",
     "ListedConverter",

@@ -217,8 +217,8 @@ how to retry one entry instead.
 ### Renamed ids
 
 `mosaic reconcile --apply` gives a stored run a new id when mosaic computes another id
-from unchanged inputs. It adds each rename that it finishes to
-`.mosaic/reconcile/renames.json`:
+from unchanged inputs. It adds each rename to `.mosaic/reconcile/renames.json` once the
+run's folder and index rows have moved:
 
 ```json
 {
@@ -242,15 +242,16 @@ from unchanged inputs. It adds each rename that it finishes to
 | `kind`                     | `features`, `tracks` or `labels`                             |
 | `storage`                  | The feature storage name, the label kind, or `""` for tracks |
 | `old_run_id`, `new_run_id` | The id before and after the rename                           |
-| `renamed_at`               | When the rename was finished, UTC, ISO 8601                  |
+| `renamed_at`               | When the entry was added, UTC, ISO 8601                      |
 | `mosaic_version`           | The mosaic version that made it                              |
 
-Entries are in the order the renames finished, and the file only grows. A rename can be
+Entries are in the order the renames were added, and the file only grows. A rename can be
 listed twice when a pass was cut off, which changes no answer. A newer field needs no new
 `format`: readers ignore a field that they do not know, and a write keeps it. A change
 that an older reader would misread raises `format`. A higher `format`, or a file that
 cannot be read, makes `mosaic reconcile --apply` refuse before it changes anything, and a
-dry run lists the problem. A pass that renames nothing does not create the file.
+dry run lists the problem. A file that stops reading after that is listed in `errors`, and
+the pass goes on without looking up the inputs that moved in an earlier one. A pass that renames nothing does not create the file.
 
 The history starts with the first apply of a release that writes it. A rename made
 before that, or by an older release, is not in it. Each dataset records its own renames,

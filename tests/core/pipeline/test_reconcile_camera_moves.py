@@ -40,7 +40,12 @@ from mosaic.core.pipeline import (
     run_log_renames,
 )
 from mosaic.core.pipeline._utils import hash_params
-from mosaic.core.pipeline.graph import Recipe, run_pipeline, submit_request
+from mosaic.core.pipeline.graph import (
+    FileFailureStore,
+    Recipe,
+    run_pipeline,
+    submit_request,
+)
 from mosaic.core.pipeline.identity_scheme import (
     read_identity_scheme,
     write_identity_scheme,
@@ -69,7 +74,11 @@ from mosaic.core.pipeline.reconcile_moves import (
     reading_of_move,
     write_move_record,
 )
-from mosaic.core.pipeline.rename_history import read_rename_history
+from mosaic.core.pipeline.rename_history import (
+    RenameHistory,
+    read_rename_history,
+    rename_history_path,
+)
 from mosaic.core.pipeline.run import AllEntriesFailed, load_values, run_feature
 from mosaic.core.pipeline.tracking_roots import TRACKING_ROOTS
 from mosaic.core.pipeline.run_commands import camera_run_clause
@@ -83,11 +92,13 @@ from mosaic.core.pipeline.types import GroundTruthLabelsSource, Result, TracksCo
 from mosaic.core.pipeline.variant_sidecar import TRACKS_IDENTITY_SCHEME
 from mosaic.core.scope import Scope
 from mosaic.runlog import (
+    JsonlRunLog,
     RunLogSnapshot,
     append_to_ended_log,
     read_run,
     read_runs_by_run_id,
     run_log_dir,
+    run_log_path,
 )
 from mosaic.tracking import reconcile_runs, register_ops
 from mosaic.tracking.reconcile_runs import TrackingReconciler
@@ -106,6 +117,7 @@ from tests.helpers import (
     MediaClip,
     PreCameraEntry,
     add_tracks_table,
+    assert_no_run_names_a_gone_directory,
     assert_tree_unchanged,
     install_fake_localizer,
     install_fake_point_inference,
@@ -113,11 +125,13 @@ from tests.helpers import (
     invoke_ok,
     latest_events,
     make_dataset,
+    make_logs_unwritable,
     old_merged_run,
     registered_features,
     result_run_root,
     scored_event,
     set_tracks_cell,
+    shift_feature_run,
     shift_tracks_variant,
     summary_cells,
     take_link_offline,
@@ -2089,7 +2103,7 @@ def test_the_command_lists_the_moves_beside_a_feature_run_that_fails_to_move(
     ]
 
 
-def test_an_error_after_the_tracks_record_is_gone_keeps_the_move(
+def test_a_delete_that_fails_leaves_a_marked_record_and_the_runs_follow(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     ds = _dataset(tmp_path)
@@ -2107,17 +2121,19 @@ def test_an_error_after_the_tracks_record_is_gone_keeps_the_move(
         failed = ds.reconcile(apply=True)
 
     assert len(failed.errors) == 1
-    assert _speed_ids(ds) == {before}
-    assert [record.key for record in pending_moves(ds.base_dir)] == ["tracking"]
+    (feature,) = _found(failed, "features")
+    assert (feature.old_address, feature.action) == (before, "relocated")
+    assert [(record.key, record.finished) for record in pending_moves(ds.base_dir)] == [
+        ("tracks", True)
+    ]
 
     report = ds.reconcile(apply=True)
 
-    (feature,) = _found(report, "features")
-    assert (feature.old_address, feature.action) == (before, "relocated")
+    assert report.errors == ()
     assert pending_moves(ds.base_dir) == []
 
 
-def test_a_blocked_move_without_runs_keeps_its_record_for_one_pass(
+def test_a_delete_that_fails_without_runs_leaves_only_the_tracks_record(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     ds = _dataset(tmp_path)
@@ -2133,7 +2149,10 @@ def test_a_blocked_move_without_runs_keeps_its_record_for_one_pass(
         patch.setattr(reconcile_moves, "delete_move_record", late)
         _ = ds.reconcile(apply=True)
 
-    assert [record.key for record in pending_moves(ds.base_dir)] == ["tracking"]
+    # The move stands, so the working root has followed it in the same pass.
+    assert [(record.key, record.finished) for record in pending_moves(ds.base_dir)] == [
+        ("tracks", True)
+    ]
     assert ds.reconcile(apply=True).errors == ()
     assert pending_moves(ds.base_dir) == []
 
@@ -2427,11 +2446,11 @@ def test_a_stop_between_the_two_lines_of_a_log_is_finished_by_the_next_pass(
     assert any("stopped here" in error for error in stopped.errors)
     between = _feature_log(ds, old_run)
     assert between["tracks_variant"] == variant.named("right")
+    finding = _relocated_feature(stopped)
 
     report = ds.reconcile(apply=True)
 
     assert report.errors == ()
-    finding = _relocated_feature(report)
     log = _feature_log(ds, finding.new_address)
     assert log["tracks_variant"] == variant.named("right")
     assert (
@@ -2506,11 +2525,11 @@ def test_a_run_whose_params_do_not_read_keeps_the_move(
     assert "not a mapping" in error
     assert "features" in [record.key for record in pending_moves(ds.base_dir)]
     assert _feature_log(ds, old_run)["tracks_variant"] == variant.old
+    finding = _relocated_feature(refused)
 
     report = ds.reconcile(apply=True)
 
     assert report.errors == ()
-    finding = _relocated_feature(report)
     log = _feature_log(ds, finding.new_address)
     assert log["tracks_variant"] == variant.named("right")
 
@@ -2565,3 +2584,538 @@ def test_the_logs_of_a_tracker_follow_a_rename_that_is_no_camera_move(
         for field_name in ("heartbeat_at", "status", "finished_at"):
             assert after[field_name] == earlier[field_name]
     assert first.request_id != second.request_id
+
+
+# --- a second rename while the first is not finished --------------------------
+
+_SPEED_STORAGE = "speed-angvel__from__tracks"
+_STACKED_STORAGE = f"temporal-stack__from__{_SPEED_STORAGE}"
+_MOVED_KINDS = ("features", "tracks")
+
+
+def _stacked(ds: Dataset, speed_run_id: str) -> str:
+    """Run temporal stacking over the speed run *speed_run_id*."""
+    upstream = Result(feature=_SPEED_STORAGE, run_id=speed_run_id)
+    feature = TemporalStackingFeature(TemporalStackingFeature.Inputs((upstream,)))
+    run_id = run_feature(ds, feature).run_id
+    assert run_id is not None
+    return run_id
+
+
+def _stacked_ids(ds: Dataset) -> set[str]:
+    frame = feature_index(feature_index_path(ds, _STACKED_STORAGE)).read()
+    return {str(run_id) for run_id in frame["run_id"]}
+
+
+@dataclass(frozen=True)
+class _TwoMoves:
+    """A run or variant at *first* that moves to *second* and then on."""
+
+    variant: _Variant
+    kind: str
+    first: str
+    second: str
+
+    @property
+    def ds(self) -> Dataset:
+        return self.variant.ds
+
+    @property
+    def camera(self) -> str:
+        return self.variant.named("right")
+
+    def move_once(self, *, stop_on_error: bool = False) -> ReconcileReport:
+        """Apply the pass that renames *first* to *second*."""
+        only = ("features",) if self.kind == "features" else ()
+        return self.ds.reconcile(apply=True, only=only, stop_on_error=stop_on_error)
+
+    def last(self) -> str:
+        """The id that a new run of the moved artifact mints."""
+        if self.kind == "tracks":
+            return self.camera
+        return _speed(self.ds, self.camera)
+
+    def log(self, storage: str = _SPEED_STORAGE) -> Path:
+        """The log that names *first*, or the run of *storage* above it."""
+        if self.kind == "tracks" and storage == _SPEED_STORAGE:
+            return run_log_path(self.ds.base_dir, "tracked")
+        run_id = self.first
+        if storage == _STACKED_STORAGE:
+            (run_id,) = _stacked_ids(self.ds)
+        logs = run_log_dir(self.ds.base_dir)
+        (found,) = [
+            log for log in read_runs_by_run_id(logs, run_id) if log["target"] == storage
+        ]
+        return run_log_path(self.ds.base_dir, found["execution_id"])
+
+    def renames(self) -> list[tuple[str, str]]:
+        """The renames of the artifact in the history, each once, in order."""
+        storage = _SPEED_STORAGE if self.kind == "features" else ""
+        found = [
+            (entry.old_run_id, entry.new_run_id)
+            for entry in read_rename_history(self.ds.base_dir).entries
+            if (entry.kind, entry.storage) == (self.kind, storage)
+        ]
+        return list(dict.fromkeys(found))
+
+    def stays_at_second(self) -> bool:
+        """Whether the second rename has not been made."""
+        if self.kind == "features":
+            return _speed_ids(self.ds) == {self.second}
+        return (
+            self.variant.tracks(self.second).is_dir()
+            and not self.variant.tracks(self.camera).exists()
+        )
+
+    def assert_finished(self) -> None:
+        """Assert that both renames were made and nothing is left of them."""
+        ds = self.ds
+        assert pending_moves(ds.base_dir) == []
+        assert_no_run_names_a_gone_directory(ds)
+        last = self.last()
+        assert self.renames() == [(self.first, self.second), (self.second, last)]
+        (speed,) = _speed_ids(ds)
+        assert _stacked_ids(ds) == {_stacked(ds, speed)}
+
+
+def _two_moves(tmp_path: Path, kind: str) -> _TwoMoves:
+    """A speed run and a stacked run over a variant that names no camera."""
+    ds = _dataset(tmp_path)
+    variant = _variant(ds, {"seq_a": "right", "seq_b": "right"})
+    if kind == "features":
+        second = _speed(ds, variant.old)
+        first = shift_feature_run(ds, _SPEED_STORAGE, second).old_id
+        _ = _stacked(ds, first)
+        return _TwoMoves(variant, kind, first, second)
+    first = shift_tracks_variant(ds, variant.old).old_id
+    _ = _stacked(ds, _speed(ds, first))
+    with JsonlRunLog(run_log_path(ds.base_dir, "tracked"), "tracked") as log:
+        log.started(kind="trex", target="")
+        log.set_run_id(first)
+        log.finished()
+    return _TwoMoves(variant, kind, first, variant.old)
+
+
+def _logged_id(path: Path) -> str:
+    snapshot = read_run(path.parent, path.stem)
+    assert snapshot is not None
+    return snapshot["run_id"]
+
+
+def _history_fails(patch: pytest.MonkeyPatch, *storages: str) -> None:
+    """Refuse the history entry of a rename in *storages*, or of each rename."""
+    record = reconcile_renames.record_rename
+
+    def refuse(
+        base_dir: Path, *, kind: str, storage: str, old_run_id: str, new_run_id: str
+    ) -> RenameHistory:
+        if not storages or storage in storages:
+            raise OSError("the history cannot be written")
+        return record(
+            base_dir,
+            kind=kind,
+            storage=storage,
+            old_run_id=old_run_id,
+            new_run_id=new_run_id,
+        )
+
+    patch.setattr(reconcile_renames, "record_rename", refuse)
+
+
+@pytest.mark.parametrize("kind", _MOVED_KINDS)
+def test_a_log_that_stays_unwritable_takes_the_last_id_once_it_can(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    two = _two_moves(tmp_path, kind)
+    ds = two.ds
+    path = two.log()
+
+    with monkeypatch.context() as patch:
+        make_logs_unwritable(patch, path)
+        for report in (two.move_once(), ds.reconcile(apply=True)):
+            assert report.errors
+            assert_no_run_names_a_gone_directory(ds)
+    assert ds.reconcile(apply=True).errors == ()
+
+    assert _logged_id(path) == two.last()
+    two.assert_finished()
+
+
+@pytest.mark.parametrize("kind", _MOVED_KINDS)
+def test_the_log_of_a_run_above_takes_the_id_a_new_run_mints(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    two = _two_moves(tmp_path, kind)
+    ds = two.ds
+    path = two.log(_STACKED_STORAGE)
+
+    with monkeypatch.context() as patch:
+        make_logs_unwritable(patch, path)
+        for report in (two.move_once(), ds.reconcile(apply=True)):
+            assert report.errors
+    assert ds.reconcile(apply=True).errors == ()
+
+    (speed,) = _speed_ids(ds)
+    assert _logged_id(path) == _stacked(ds, speed)
+    two.assert_finished()
+
+
+@pytest.mark.parametrize("kind", _MOVED_KINDS)
+def test_a_second_rename_waits_while_the_history_cannot_be_written(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    two = _two_moves(tmp_path, kind)
+    ds = two.ds
+
+    with monkeypatch.context() as patch:
+        _history_fails(patch)
+        _ = two.move_once()
+        refused = ds.reconcile(apply=True)
+    assert any("not finished" in error for error in refused.errors)
+    assert two.stays_at_second()
+
+    for _ in range(2):
+        _ = ds.reconcile(apply=True)
+
+    two.assert_finished()
+
+
+@pytest.mark.parametrize("kind", _MOVED_KINDS)
+def test_a_run_above_refused_while_its_input_moves_looks_it_up(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    two = _two_moves(tmp_path, kind)
+    ds = two.ds
+
+    with monkeypatch.context() as patch:
+        _history_fails(patch, _STACKED_STORAGE)
+        _ = two.move_once()
+        refused = ds.reconcile(apply=True)
+    assert any("not finished" in error for error in refused.errors)
+
+    for _ in range(2):
+        _ = ds.reconcile(apply=True)
+
+    two.assert_finished()
+
+
+@pytest.mark.parametrize("cause", ["outcome", "both", "backup", "finish"])
+@pytest.mark.parametrize("kind", _MOVED_KINDS)
+def test_a_record_that_stays_keeps_the_second_id_where_it_is(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str, cause: str
+) -> None:
+    two = _two_moves(tmp_path, kind)
+    ds = two.ds
+    with monkeypatch.context() as patch:
+        _history_fails(patch)
+        _ = two.move_once()
+    root = (
+        ds.get_root("features") / _SPEED_STORAGE
+        if kind == "features"
+        else ds.get_root("tracks")
+    )
+    exists = Path.exists
+    write = reconcile_features.write_identity_scheme
+    mark = reconcile_variants.mark_tracks_moved
+
+    # Each fault hits the record of the first rename and nothing else.
+    def unreadable(path: Path) -> bool:
+        if path == root / two.first:
+            raise OSError("the directory cannot be read")
+        return exists(path)
+
+    def refused_marker(run_root: Path, scheme: str) -> None:
+        if run_root == root / two.second:
+            raise PermissionError("read-only")
+        write(run_root, scheme)
+
+    def refused_mark(dataset: Dataset, old: str, new: str) -> None:
+        if old == two.first:
+            raise PermissionError("read-only")
+        mark(dataset, old, new)
+
+    def no_backup(path: Path) -> Path:
+        raise OSError(f"no space for a backup of {path}")
+
+    with monkeypatch.context() as patch:
+        if cause == "outcome":
+            patch.setattr(Path, "exists", unreadable)
+        elif cause == "backup":
+            patch.setattr(reconcile_moves, "backup_index", no_backup)
+        elif cause == "finish" and kind == "features":
+            patch.setattr(reconcile_features, "write_identity_scheme", refused_marker)
+        elif cause == "finish":
+            patch.setattr(reconcile_variants, "mark_tracks_moved", refused_mark)
+        else:
+            (root / two.first).mkdir()
+            if kind == "tracks":
+                table = next((root / two.second).glob("*.parquet"))
+                _ = shutil.copy(table, root / two.first)
+        refused = ds.reconcile(apply=True)
+    assert refused.errors
+    assert two.stays_at_second()
+    if cause == "both":
+        shutil.rmtree(root / two.first)
+
+    for _ in range(2):
+        _ = ds.reconcile(apply=True)
+
+    two.assert_finished()
+
+
+def test_a_run_above_follows_after_the_second_move_of_its_input_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    two = _two_moves(tmp_path, "features")
+    ds = two.ds
+    above = _stacked_ids(ds)
+    with monkeypatch.context() as patch:
+        _history_fails(patch)
+        # Stopped, so that the run above still names the first id.
+        with pytest.raises(ReconcileStopped):
+            _ = two.move_once(stop_on_error=True)
+    assert _stacked_ids(ds) == above
+    write = reconcile_features.write_identity_scheme
+
+    def refuse_the_next(run_root: Path, scheme: str) -> None:
+        if run_root.parent.name == _SPEED_STORAGE and run_root.name != two.second:
+            raise PermissionError("read-only")
+        write(run_root, scheme)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(reconcile_features, "write_identity_scheme", refuse_the_next)
+        failed = ds.reconcile(apply=True)
+    assert failed.errors
+    # The run above took the finished move in the pass that refused the next one.
+    assert _stacked_ids(ds) != above
+
+    for _ in range(2):
+        _ = ds.reconcile(apply=True)
+
+    two.assert_finished()
+
+
+@pytest.mark.parametrize("kind", _MOVED_KINDS)
+def test_a_stopped_pass_over_two_moves_is_finished_by_the_next_ones(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    two = _two_moves(tmp_path, kind)
+    ds = two.ds
+    path = two.log()
+
+    with monkeypatch.context() as patch:
+        make_logs_unwritable(patch, path)
+        with pytest.raises(ReconcileStopped) as stopped:
+            _ = two.move_once(stop_on_error=True)
+    assert (two.first, two.second) in [
+        (f.old_address, f.new_address) for f in stopped.value.applied
+    ]
+
+    for _ in range(3):
+        assert ds.reconcile(apply=True).errors == ()
+
+    assert _logged_id(path) == two.last()
+    two.assert_finished()
+
+
+def test_a_stopped_tracks_move_is_marked_by_the_next_pass_that_cannot_log(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    two = _two_moves(tmp_path, "tracks")
+    ds = two.ds
+    path = two.log()
+
+    with monkeypatch.context() as patch:
+        make_logs_unwritable(patch, path)
+        with pytest.raises(ReconcileStopped):
+            _ = two.move_once(stop_on_error=True)
+        failed = ds.reconcile(apply=True)
+        assert failed.errors
+        assert two.stays_at_second()
+        assert [record.finished for record in pending_moves(ds.base_dir)] == [True]
+        assert_no_run_names_a_gone_directory(ds)
+
+    for _ in range(2):
+        assert ds.reconcile(apply=True).errors == ()
+
+    assert _logged_id(path) == two.last()
+    two.assert_finished()
+
+
+@pytest.mark.parametrize("kind", _MOVED_KINDS)
+def test_an_id_written_again_keeps_its_later_log_and_failure_records(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    two = _two_moves(tmp_path, kind)
+    ds = two.ds
+    path = two.log()
+    store = FileFailureStore(ds.base_dir)
+
+    def note(run_id: str, execution_id: str) -> None:
+        _ = store.note_entry_failure(
+            (_SPEED_STORAGE, run_id, "", "seq_a"),
+            error="boom",
+            execution_id=execution_id,
+        )
+
+    def attempts(run_id: str) -> int:
+        return store.entry_record((_SPEED_STORAGE, run_id, "", "seq_a")).attempts
+
+    if kind == "features":
+        note(two.first, "E1")
+        note(two.first, "E2")
+    with monkeypatch.context() as patch:
+        make_logs_unwritable(patch, path)
+        _ = two.move_once()
+        _ = ds.reconcile(apply=True)
+    last = two.last()
+    later = run_log_path(ds.base_dir, "LATER")
+    with JsonlRunLog(later, "LATER") as log:
+        if kind == "features":
+            log.started(kind="feature", target=_SPEED_STORAGE)
+        else:
+            log.started(kind="trex", target="")
+        log.set_run_id(two.first)
+        log.finished()
+    if kind == "features":
+        root = ds.get_root("features") / _SPEED_STORAGE
+        _ = shutil.copytree(root / last, root / two.first)
+        note(two.first, "E3")
+    else:
+        two.variant.tracks(two.first).mkdir()
+    before = later.read_bytes()
+
+    report = ds.reconcile(apply=True)
+
+    assert report.errors == ()
+    assert _logged_id(path) == last
+    assert later.read_bytes() == before
+    (finding,) = [
+        f for f in report.findings if f.old_address == two.first and f.verdict == "ok"
+    ]
+    assert "written again" in finding.reason
+    if kind == "features":
+        assert (attempts(two.first), attempts(last)) == (1, 2)
+
+
+def test_a_camera_move_over_a_marked_record_keeps_the_tracking_record(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = _dataset(tmp_path)
+    variant = _variant(ds, {"seq_a": "right", "seq_b": "right"})
+    old, elsewhere = variant.old, "trex.0.1-000000000a"
+    history = rename_history_path(ds.base_dir)
+    history.parent.mkdir(parents=True, exist_ok=True)
+    entry = {
+        "kind": "tracks",
+        "storage": "",
+        "old_run_id": old,
+        "new_run_id": elsewhere,
+        # After the log started, so that the repeat takes the log as its own.
+        "renamed_at": "2999-01-01T00:00:00+00:00",
+        "mosaic_version": "0.1.0",
+    }
+    _ = history.write_text(json.dumps({"format": 1, "renames": [entry]}))
+    variant.tracks(elsewhere).mkdir()
+    record = MoveRecord(
+        key="tracks",
+        old_address=old,
+        new_address=elsewhere,
+        index_path=str(ds.get_root("tracks") / "index.csv"),
+        old_root=str(variant.tracks(old)),
+        new_root=str(variant.tracks(elsewhere)),
+        finished=True,
+    )
+    write_move_record(ds, record)
+    tracking = replace(
+        record,
+        key="tracking",
+        index_path=str(variant.work(old).parent / "index.csv"),
+        old_root=str(variant.work(old)),
+        new_root=str(variant.work(elsewhere)),
+        variant_kind="trex",
+        params_payload=variant.settings("right"),
+    )
+    write_move_record(ds, tracking)
+    stored = move_record_path(ds, tracking).read_bytes()
+    path = run_log_path(ds.base_dir, "tracked")
+    with JsonlRunLog(path, "tracked") as log:
+        log.started(kind="trex", target="")
+        log.set_run_id(old)
+        log.finished()
+
+    with monkeypatch.context() as patch:
+        make_logs_unwritable(patch, path)
+        refused = ds.reconcile(apply=True)
+
+    assert any(old in e and "not finished" in e for e in refused.errors)
+    assert variant.tracks(old).is_dir()
+    assert not variant.tracks(variant.named("right")).exists()
+    assert move_record_path(ds, tracking).read_bytes() == stored
+
+
+@pytest.mark.parametrize("cause", ["history", "mark"])
+def test_a_resumed_camera_move_leaves_a_run_over_linked_rows_where_it_is(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cause: str
+) -> None:
+    both = _linking(tmp_path)
+    ds = both.ds
+    linked = both.speed("seq_c")
+    log = run_log_path(ds.base_dir, "tracked")
+    with JsonlRunLog(log, "tracked") as writer:
+        writer.started(kind="trex", target="")
+        writer.set_run_id(both.variant.old)
+        writer.finished()
+    write = reconcile_moves.write_move_record
+
+    def unmarked(dataset: Dataset, record: MoveRecord) -> None:
+        if record.key == "tracks" and record.finished:
+            raise OSError("the record cannot be marked")
+        write(dataset, record)
+
+    with monkeypatch.context() as patch:
+        if cause == "history":
+            _history_fails(patch)
+        else:
+            make_logs_unwritable(patch, log)
+            patch.setattr(reconcile_moves, "write_move_record", unmarked)
+        assert ds.reconcile(apply=True).errors
+    dry = ds.reconcile()
+    report = ds.reconcile(apply=True)
+
+    for found in (dry, report):
+        (feature,) = _found(found, "features")
+        assert (feature.old_address, feature.verdict) == (linked, "ok")
+    assert report.errors == ()
+    assert _speed_ids(ds) == {linked}
+    assert pending_moves(ds.base_dir) == []
+
+
+def test_a_run_whose_own_move_stays_keeps_the_record_of_its_tracks_move(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = _dataset(tmp_path)
+    variant = _variant(ds, {"seq_a": "right", "seq_b": "right"})
+    second = _speed(ds, variant.old)
+    _ = shift_feature_run(ds, _SPEED_STORAGE, second)
+    write = reconcile_features.write_identity_scheme
+
+    def refused(run_root: Path, scheme: str) -> None:
+        if run_root.parent.name == _SPEED_STORAGE:
+            raise PermissionError("read-only")
+        write(run_root, scheme)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(reconcile_features, "write_identity_scheme", refused)
+        # The run directory moves and its marker fails, so its record stays.
+        assert ds.reconcile(apply=True, only=("features",)).errors
+        assert ds.reconcile(apply=True).errors
+
+    assert "tracking" in [record.key for record in pending_moves(ds.base_dir)]
+
+    for _ in range(2):
+        assert ds.reconcile(apply=True).errors == ()
+
+    assert_no_run_names_a_gone_directory(ds)
+    assert _speed_ids(ds) == {_speed(ds, variant.named("right"))}
+    assert pending_moves(ds.base_dir) == []

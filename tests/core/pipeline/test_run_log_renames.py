@@ -20,7 +20,7 @@ from mosaic.runlog import (
     run_log_dir,
     run_log_path,
 )
-from tests.helpers import exited_pid
+from tests.helpers import exited_pid, make_logs_unwritable
 
 OLD = "0.1-aaaa"
 NEW = "0.1-bbbb"
@@ -293,18 +293,50 @@ def _make_unreadable(monkeypatch: pytest.MonkeyPatch, log: Path) -> None:
     monkeypatch.setattr(Path, "read_bytes", refuse)
 
 
-def test_a_log_that_cannot_be_read_is_an_error_of_the_read(
+def test_a_log_that_cannot_be_read_is_an_error_of_each_rename_that_follows(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     path = _write(tmp_path, "E1")
 
     with monkeypatch.context() as patched:
         _make_unreadable(patched, path)
+        logs = RunLogs.read(tmp_path)
         with pytest.raises(PermissionError, match="refused"):
-            _ = RunLogs.read(tmp_path)
-    _follow(RunLogs.read(tmp_path))
+            _follow(logs)
+        with pytest.raises(PermissionError, match="refused"):
+            _follow(logs)
+    _follow(logs)
 
     assert _run_id(tmp_path, "E1") == NEW
+
+
+@pytest.mark.parametrize("failing", ["read", "write"])
+@pytest.mark.parametrize(
+    ("kind", "op"),
+    [("features", ""), ("tracks", "convert-tracks"), ("labels", "convert-labels")],
+)
+def test_a_log_that_fails_does_not_hold_up_the_next(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    kind: str,
+    op: str,
+    failing: str,
+) -> None:
+    log_kind, target = ("feature", "speed") if kind == "features" else (op, op)
+    first = _write(tmp_path, "AAA", kind=log_kind, target=target)
+    _ = _write(tmp_path, "BBB", kind=log_kind, target=target)
+    rename = _rename(kind=kind, storage="speed" if kind == "features" else "")
+
+    with monkeypatch.context() as patched:
+        if failing == "read":
+            _make_unreadable(patched, first)
+        else:
+            make_logs_unwritable(patched, first)
+        with pytest.raises(OSError, match="AAA"):
+            _follow(RunLogs.read(tmp_path), rename, op=op)
+
+    assert _run_id(tmp_path, "BBB") == NEW
+    assert _run_id(tmp_path, "AAA") == OLD
 
 
 def test_a_matched_log_that_cannot_be_read_again_is_an_error(

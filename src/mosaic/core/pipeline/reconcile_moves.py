@@ -6,7 +6,12 @@ raised, between the first and the last leaves the run at its new root and its ro
 naming the old one, and the next pass finds no directory under the old name.
 
 A reconciler therefore writes a :class:`MoveRecord` before it moves anything, runs
-the three steps from the record, and deletes the record last. Every step is
+the three steps from the record, and deletes the record last. The move is done with
+those three. The rename history, the failure records and the run logs follow it
+(:func:`follow_move`), and a step of those that fails leaves the record, marked
+``finished`` once the history holds the rename, so that the next apply repeats only
+what is left. While a record stays, a later move from or to its ids is refused
+(:attr:`~mosaic.core.pipeline.reconcile.ReconcileState.reserved`). Every step is
 idempotent from the record alone, so :func:`resume_recorded_moves`, which each
 reconciler calls first, finishes a move that was cut off: the new root exists, the
 old one does not, and the rows may still name the old id. A record whose old root
@@ -36,13 +41,18 @@ from mosaic.core.entry import Entry
 from mosaic.core.index_backup import backup_index
 from mosaic.core.pipeline._utils import atomic_write
 from mosaic.core.pipeline.dataset_indexes import reconcilable_index
-from mosaic.core.pipeline.reconcile_renames import follow_rename
+from mosaic.core.pipeline.reconcile_renames import (
+    RenameNotRecorded,
+    follow_rename,
+    repeat_follow,
+    storage_of,
+)
 from mosaic.core.pipeline.reconcile import (
     PassBuilder,
     ReconcileFinding,
     ReconcileKey,
     ReconcileState,
-    ReconcileStopped,
+    Verdict,
 )
 from mosaic.core.pipeline.linked_rows import LINK_ID_COLUMN
 from mosaic.core.pipeline.op_identity import parse_op_run_id
@@ -68,6 +78,7 @@ __all__ = [
     "VariantEntries",
     "delete_move_record",
     "drop_rows_of_deleted_target",
+    "follow_move",
     "holds_table",
     "mark_tracks_moved",
     "movable_run_index",
@@ -101,8 +112,10 @@ class MoveRecord:
             run whose recorded upstream ids change. For a camera move of a tracks
             variant or a working root, the run's params with ``camera`` added.
             Else ``None``.
-        finished: Whether the steps of a ``tracking`` move are done. Such a record
-            stays until the runs over the old variant are relocated.
+        finished: For a ``tracking`` move, whether its steps are done. Such a
+            record stays until the runs over the old variant are relocated. For
+            any other move, whether the move and its history entry are done, so
+            that only the failure records and run logs are left.
         tracks_moved: Whether the tracks move that a ``tracking`` record follows
             has been made. Such a record is not discarded when a variant of the
             old id is written again.
@@ -187,7 +200,10 @@ def delete_move_record(ds: Dataset, record: MoveRecord) -> None:
 
 
 def pending_moves(base_dir: Path) -> list[MoveRecord]:
-    """The recorded moves not yet finished, in name order.
+    """The recorded moves still on disk, in name order.
+
+    A move stays while it is not finished, or while something that follows it is
+    left.
 
     A path stored relative to the dataset root is returned under *base_dir*.
     """
@@ -509,37 +525,117 @@ def _has_moved_linked(
 type _Finish = Callable[[MoveRecord], None]
 
 
+def _ids_of(record: MoveRecord, *run_ids: str) -> set[tuple[ReconcileKey, str, str]]:
+    """*run_ids* of *record*, as :attr:`ReconcileState.reserved` holds them."""
+    storage = storage_of(record)
+    return {(record.key, storage, run_id) for run_id in run_ids}
+
+
+@dataclass(frozen=True, slots=True)
+class _Followed:
+    """How far the follow steps of a move came.
+
+    Attributes:
+        recorded: Whether the history holds the rename.
+        errors: A message for each step that failed, empty when the record is
+            deleted.
+    """
+
+    recorded: bool
+    errors: tuple[str, ...] = ()
+
+
+def follow_move(
+    ds: Dataset, record: MoveRecord, state: ReconcileState, *, stop_on_error: bool
+) -> _Followed:
+    """Run the follow steps of the done move *record*, and delete the record.
+
+    The move stands whatever fails here, so nothing is retracted. A step that fails
+    leaves the record, and *state* then reserves the ids that a later move must not
+    take (:attr:`~mosaic.core.pipeline.reconcile.ReconcileState.reserved`). Without
+    the history entry the record stays as it is, and the next apply resumes the
+    move. When only the later steps failed, the record is marked ``finished``, and
+    the next apply repeats those steps alone. Under *stop_on_error* it is not
+    marked, so that the next apply resumes the move and takes the runs above it
+    along.
+
+    Args:
+        ds: The dataset.
+        record: A move whose directory and index rows are done.
+        state: The state of the pass.
+        stop_on_error: Whether the caller stops at the first error.
+
+    Returns:
+        How far the steps came.
+    """
+    old, new = record.old_address, record.new_address
+    moved = f"{record.key}/{old}: moved to {new}, but"
+    try:
+        follow_rename(ds, record, state)
+        delete_move_record(ds, record)
+    except RenameNotRecorded as exc:
+        state.reserved |= _ids_of(record, old, new)
+        return _Followed(False, (f"{moved} the rename is not recorded: {exc}",))
+    except Exception as exc:  # the move is made; the record stays and the error is listed (rw-losses-reported)
+        errors = [f"{moved} the steps that follow the move did not finish: {exc}"]
+        if stop_on_error:
+            state.reserved |= _ids_of(record, old, new)
+        else:
+            state.reserved |= _ids_of(record, old)
+            try:
+                write_move_record(ds, replace(record, finished=True))
+            except Exception as mark:  # listed beside what failed first
+                state.reserved |= _ids_of(record, new)
+                errors.append(
+                    f"{moved} {move_record_path(ds, record)} is not marked: {mark}"
+                )
+        return _Followed(True, tuple(errors))
+    return _Followed(True)
+
+
 def relocate_by_record(
     ds: Dataset,
     record: MoveRecord,
     finding: ReconcileFinding,
     finish: _Finish,
     state: ReconcileState,
-) -> ReconcileFinding:
-    """Make the relocation *record* describes: record it, move, delete the record.
+    *,
+    stop_on_error: bool = False,
+) -> tuple[ReconcileFinding, tuple[str, ...]]:
+    """Make the relocation *record* describes: record it, move, follow it.
 
     The record is written before anything moves, so a stop anywhere after the move
     leaves what a later pass needs to finish it, and it is deleted only after
     *finish* has completed every step and the rename is followed
-    (:func:`~mosaic.core.pipeline.reconcile_renames.follow_rename`). *finish* runs
-    outside the index lock: it is filesystem work of unbounded duration, and the
-    lock's atomic write must be the only write held under it.
+    (:func:`follow_move`). *finish* runs outside the index lock: it is filesystem
+    work of unbounded duration, and the lock's atomic write must be the only write
+    held under it.
 
     Args:
         ds: The dataset.
         record: The move.
         finding: The finding being applied.
         finish: The reconciler's idempotent steps of a move, from its record.
-        state: The pass state, which the rename is followed with.
+        state: The pass state.
+        stop_on_error: Whether the caller stops at the first error.
 
     Returns:
-        *finding* recording the action ``relocated``.
+        *finding* recording the action ``relocated``, and the errors of the steps
+        that follow the move. The caller adds the finding first and then records
+        each error, so that stopping on one lists the move.
+
+    Raises:
+        Exception: *finish* failed. The move is not done, and both of its ids are
+            reserved.
     """
     write_move_record(ds, record)
-    finish(record)
-    follow_rename(ds, record, state)
-    delete_move_record(ds, record)
-    return finding.with_action("relocated")
+    try:
+        finish(record)
+    except Exception:
+        state.reserved |= _ids_of(record, record.old_address, record.new_address)
+        raise
+    followed = follow_move(ds, record, state, stop_on_error=stop_on_error)
+    return finding.with_action("relocated"), followed.errors
 
 
 type _Outcome = Literal["finish", "discard", "missing", "both"]
@@ -558,6 +654,68 @@ def _outcome(ds: Dataset, record: MoveRecord) -> _Outcome:
     return "both" if old_exists else "missing"
 
 
+def _record_finding(
+    record: MoveRecord, verdict: Verdict, reason: str
+) -> ReconcileFinding:
+    """A finding about the move that *record* holds."""
+    return ReconcileFinding(
+        key=record.key,
+        verdict=verdict,
+        old_address=record.old_address,
+        new_address=record.new_address,
+        index_path=Path(record.index_path),
+        run_root=record.new_root,
+        reason=reason,
+    )
+
+
+def _repeat_marked(
+    ds: Dataset,
+    record: MoveRecord,
+    state: ReconcileState,
+    builder: PassBuilder,
+    *,
+    apply: bool,
+) -> None:
+    """Make the follow steps that the marked *record* is left with.
+
+    A repeat that finishes deletes the record and is an ``ok`` finding, which
+    counts as no rename. A dry run says that steps are left.
+    """
+    if not apply:
+        builder.add(
+            _record_finding(
+                record,
+                "ok",
+                "the rename is made, and steps that follow it are left for apply",
+            )
+        )
+        return
+    old = record.old_address
+    try:
+        repeated = repeat_follow(ds, record, state)
+        delete_move_record(ds, record)
+    except (
+        Exception
+    ) as exc:  # the record stays and the error is listed (rw-losses-reported)
+        state.reserved |= _ids_of(record, old)
+        builder.error(
+            f"{record.key}/{old}: cannot follow the rename of the recorded move "
+            f"{move_record_path(ds, record)}: {exc}"
+        )
+        return
+    reason = f"the run logs follow the rename to {repeated.new_id}"
+    features = record.key == "features"
+    if repeated.written_again:
+        reason += f"; {old} was written again, so the logs started since stay"
+        if features:
+            reason += f", and so do the failure records under {old}"
+    elif features:
+        reason += ", and so do the failure records"
+    finding = _record_finding(record, "ok", reason)
+    builder.add(replace(finding, new_address=repeated.new_id, action="reported"))
+
+
 def resume_recorded_moves(
     ds: Dataset,
     key: ReconcileKey,
@@ -567,13 +725,17 @@ def resume_recorded_moves(
     apply: bool,
     finish: _Finish,
 ) -> None:
-    """Finish the cut-off moves recorded for *key*, before the pass reads anything.
+    """Finish the recorded moves of *key*, before the pass reads anything.
 
-    A move to finish is reported as a ``relocated`` finding that says it was
-    interrupted, and enters *state* as a move so the kinds above this one read the
-    new address. A dry run reports it and writes nothing. A move whose both roots
-    exist, or neither, is an error that leaves the record where it is for a person
-    to read.
+    A marked record has moved and is recorded in the history, so only the steps
+    after it are repeated, and it adds nothing to the moves of the pass. Any other
+    record is a move to finish. It is reported as a ``relocated`` finding that says
+    it was interrupted, and enters *state* as a move so the kinds above this one
+    read the new address. A dry run reports it and writes nothing. A move whose
+    both roots exist, or neither, is an error that leaves the record where it is
+    for a person to read. The ids of each record that stays are reserved. For
+    tracks and labels, the new id of a move finished here is pending for the rest
+    of the pass, so that it does not move on in the pass that finishes it.
 
     Args:
         ds: The dataset.
@@ -583,10 +745,8 @@ def resume_recorded_moves(
         apply: Whether to make the changes.
         finish: The reconciler's idempotent steps of a move, from its record.
     """
-    for record in pending_moves(ds.base_dir):
-        if record.key != key:
-            continue
-        record = replace(
+    records = [
+        replace(
             record,
             index_path=str(ds.resolve_path(record.index_path))
             if record.index_path
@@ -594,11 +754,22 @@ def resume_recorded_moves(
             old_root=str(ds.resolve_path(record.old_root)),
             new_root=str(ds.resolve_path(record.new_root)),
         )
-        old = record.old_address
+        for record in pending_moves(ds.base_dir)
+        if record.key == key
+    ]
+    for record in records:
+        if record.finished:
+            _repeat_marked(ds, record, state, builder, apply=apply)
+    for record in records:
+        if record.finished:
+            continue
+        old, new = record.old_address, record.new_address
+        held = _ids_of(record, old, new)
         try:
             outcome = _outcome(ds, record)
         except (OSError, ValueError) as exc:
             # The outcome is unknown, so the record stays and nothing is touched.
+            state.reserved |= held
             state.record_blocked(key, old)
             builder.error(
                 f"{key}/{old}: cannot tell what the recorded move "
@@ -607,55 +778,71 @@ def resume_recorded_moves(
             continue
         if outcome == "discard":
             if apply:
-                delete_move_record(ds, record)
+                try:
+                    delete_move_record(ds, record)
+                except Exception as exc:  # the record stays, holds its ids and is listed (rw-losses-reported)
+                    state.reserved |= held
+                    builder.error(
+                        f"{key}/{old}: cannot delete the record "
+                        f"{move_record_path(ds, record)} of a move to {new} that "
+                        f"was not made: {exc}"
+                    )
             continue
         if outcome == "both":
+            state.reserved |= held
             state.record_blocked(key, old)
             builder.error(
-                f"{key}/{old}: a recorded move to {record.new_address} left both "
+                f"{key}/{old}: a recorded move to {new} left both "
                 f"{record.old_root} and {record.new_root}; move the incomplete "
                 "one out of the way and run `mosaic reconcile --apply` again"
             )
             continue
         state.pending.add((key, old))
         if outcome == "missing":
+            state.reserved |= held
             state.record_blocked(key, old)
             builder.error(
-                f"{key}/{old}: a recorded move to {record.new_address} left "
-                f"neither {record.old_root} nor {record.new_root}; delete the "
-                f"record {move_record_path(ds, record)} once the run is "
-                f"accounted for"
+                f"{key}/{old}: a recorded move to {new} left neither "
+                f"{record.old_root} nor {record.new_root}; delete the record "
+                f"{move_record_path(ds, record)} once the run is accounted for"
             )
             continue
-        state.record_move(key, old, record.new_address)
-        finding = ReconcileFinding(
-            key=key,
-            verdict="identity_shift_relocatable",
-            old_address=old,
-            new_address=record.new_address,
-            index_path=Path(record.index_path),
-            run_root=record.new_root,
-            reason=(
-                "an interrupted move is recorded and "
-                + ("completed" if apply else "is completed by apply")
-            ),
+        state.record_move(key, old, new)
+        finding = _record_finding(
+            record,
+            "identity_shift_relocatable",
+            "an interrupted move is recorded and "
+            + ("completed" if apply else "is completed by apply"),
         )
         if not apply:
+            _hold_back(state, key, new)
             builder.add(finding)
             continue
         try:
             require_index(record)
             builder.backed_up(backup_index(Path(record.index_path)))
             finish(record)
-            follow_rename(ds, record, state)
-        except ReconcileStopped:
-            raise
         except Exception as exc:  # noqa: BLE001 - a bad record must not abort the sweep; the record stays and the error is listed (rw-losses-reported)
+            state.reserved |= held
             retract_move(state, key, old)
             builder.error(
                 f"{key}/{old}: cannot finish the recorded move "
                 f"{move_record_path(ds, record)}: {exc}"
             )
             continue
-        delete_move_record(ds, record)
         builder.add(finding.with_action("relocated"))
+        followed = follow_move(ds, record, state, stop_on_error=builder.stop_on_error)
+        if followed.recorded:
+            _hold_back(state, key, new)
+        for message in followed.errors:
+            builder.error(message)
+
+
+def _hold_back(state: ReconcileState, key: ReconcileKey, new_id: str) -> None:
+    """Leave the variant at *new_id*, moved there in this pass, to a later one.
+
+    A feature run can move on in the same pass, because the run above it follows
+    both moves.
+    """
+    if key != "features":
+        state.pending.add((key, new_id))

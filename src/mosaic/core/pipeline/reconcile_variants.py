@@ -227,6 +227,19 @@ def _drop_source_rows_code(manifest_path: Path, run_id: str) -> str:
     return "\n".join(lines)
 
 
+def _add_with_errors(
+    builder: PassBuilder, applied: tuple[ReconcileFinding, tuple[str, ...]]
+) -> None:
+    """Add the finding of *applied*, then record what did not follow it.
+
+    The finding comes first, so that stopping at an error lists the move.
+    """
+    finding, errors = applied
+    builder.add(finding)
+    for message in errors:
+        builder.error(message)
+
+
 class _VariantReconciler:
     """Shared forward pass for tracks and label variants."""
 
@@ -373,7 +386,7 @@ class _VariantReconciler:
         if not apply:
             builder.add(finding)
             return
-        builder.add(self._apply(site, sidecar, finding, state, builder))
+        _add_with_errors(builder, self._apply(site, sidecar, finding, state, builder))
 
     def _classify(
         self,
@@ -467,12 +480,13 @@ class _VariantReconciler:
         finding: ReconcileFinding,
         state: ReconcileState,
         builder: PassBuilder,
-    ) -> ReconcileFinding:
+    ) -> tuple[ReconcileFinding, tuple[str, ...]]:
+        """Apply *finding*, and return what was done and what did not follow."""
         if finding.verdict == "scheme_stale":
             self._write_variant(site, site.run_id, sidecar)
-            return finding.with_action("marker_refreshed")
+            return finding.with_action("marker_refreshed"), ()
         if finding.verdict != "identity_shift_relocatable":
-            return finding.with_action("reported")
+            return finding.with_action("reported"), ()
         return self._relocate(site, finding, state, builder)
 
     def _relocate(
@@ -482,7 +496,8 @@ class _VariantReconciler:
         state: ReconcileState,
         builder: PassBuilder,
         params_payload: dict[str, object] | None = None,
-    ) -> ReconcileFinding:
+    ) -> tuple[ReconcileFinding, tuple[str, ...]]:
+        state.refuse_reserved(self.key, site.kind, site.run_id, finding.new_address)
         builder.backed_up(backup_index(site.index_path))
         record = MoveRecord(
             key=self.key,
@@ -494,7 +509,14 @@ class _VariantReconciler:
             variant_kind=site.kind,
             params_payload=params_payload,
         )
-        return relocate_by_record(self._ds, record, finding, self._finish_move, state)
+        return relocate_by_record(
+            self._ds,
+            record,
+            finding,
+            self._finish_move,
+            state,
+            stop_on_error=builder.stop_on_error,
+        )
 
     def _finish_move(self, record: MoveRecord) -> None:
         """The steps of a relocation, each safe to repeat from its record.
@@ -937,6 +959,9 @@ class TracksReconciler(_VariantReconciler):
         if not apply:
             builder.add(finding)
             return
+        # Before the record of the working root, which a refused move must not
+        # overwrite.
+        state.refuse_reserved(self.key, site.kind, old, new)
         old_work = self._working_root(sidecar.op, old)
         # An inference op keeps no run index, and none is registered for it.
         index_path = (
@@ -957,7 +982,10 @@ class TracksReconciler(_VariantReconciler):
                 params_payload=found.new_params,
             ),
         )
-        builder.add(self._relocate(site, finding, state, builder, found.new_params))
+        _add_with_errors(
+            builder,
+            self._relocate(site, finding, state, builder, found.new_params),
+        )
 
     def _working_root(self, producer: str, run_id: str) -> Path:
         """Return the working root of the run *run_id* of *producer*."""

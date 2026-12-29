@@ -144,8 +144,39 @@ class ReconcileState:
     earlier: set[tuple[ReconcileKey, str]] = field(default_factory=set)
     """The moves in ``remap`` that an earlier pass finished, by their old id."""
 
+    reserved: set[tuple[ReconcileKey, str, str]] = field(default_factory=set)
+    """The ids of each rename that is not yet followed, as ``(kind, storage, id)``.
+
+    The storage is the feature storage name, the label kind, or ``""`` for tracks.
+    A move from or to one of them would break the order of the rename history, or
+    overwrite the record that finishes the rename, so
+    :meth:`refuse_reserved` refuses it.
+    """
+
     run_logs: RunLogs | None = None
     """The run logs of the dataset, read at the first rename of the pass."""
+
+    def refuse_reserved(
+        self, key: ReconcileKey, storage: str, old_id: str, new_id: str
+    ) -> None:
+        """Refuse a move from or to an id that an unfinished rename holds.
+
+        Args:
+            key: The artifact kind.
+            storage: The feature storage name, the label kind, or ``""`` for tracks.
+            old_id: The id the move starts from.
+            new_id: The id it gives.
+
+        Raises:
+            ValueError: *old_id* or *new_id* is reserved.
+        """
+        for used in (old_id, new_id):
+            if (key, storage, used) in self.reserved:
+                msg = (
+                    f"cannot move {old_id} -> {new_id} while the rename of {used} "
+                    "is not finished; a later apply makes the move"
+                )
+                raise ValueError(msg)
 
     def record_move(self, key: ReconcileKey, old_id: str, new_id: str) -> None:
         self.remap[(key, old_id)] = new_id
