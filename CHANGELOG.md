@@ -8,6 +8,20 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
+## Unreleased: arhmm reads a missing value as the column mean
+
+`arhmm` with `standardize: false` and `series: "entry"` read a missing value as 0 in the
+column's unit. It reads the mean of the column's finite values, as it does with
+`standardize: true`.
+
+- Moved: the run id of an `arhmm` fit with `standardize: false` and `series: "entry"`,
+  through a `missing_fill` term. The version stays 0.5. Existing golden lines stay. The model bundle of such a fit has a new `fill_means` key.
+- Recompute: those fits whose input has missing values, and everything computed from
+  them. The first speed of every track of `speed-angvel` is one. `mosaic reconcile`
+  reports such a run as `identity_shift_recompute` and does not move it.
+- A stored model without `fill_means` still loads. It reads a missing value as 0 and
+  warns, and the run that applies it keeps its id.
+
 ## Unreleased: replaced videos are noticed by extract-frames and by a tracker's rerun
 
 No run id, recipe hash, op version, feature version, entry name or golden line moves,

@@ -575,6 +575,27 @@ CASES: tuple[Case, ...] = (
             ),
         )
     ),
+    # With standardize off, a fit under series: "entry" reads a missing value as
+    # the column mean, which names it. A recording fit and an apply do not.
+    *(
+        Case(
+            case_id=f"arhmm/from-pair-wavelet/unstandardized-{label}",
+            feature="arhmm",
+            inputs=[{"feature": "pair-wavelet"}],
+            params={**params, "standardize": False},
+            scope=scope,
+        )
+        for label, params, scope in (
+            ("scope-a", {}, (("", "seq_a"),)),
+            ("scope-ab", {}, (("", "seq_a"), ("", "seq_b"))),
+            ("series-recording-scope-a", {"series": "recording"}, (("", "seq_a"),)),
+            (
+                "model-scope-a",
+                {"model": {"feature": "arhmm", "run_id": "0.1-0123456789"}},
+                (("", "seq_a"),),
+            ),
+        )
+    ),
     # The default sweep cannot construct vame, which requires its two reference
     # keypoints.
     Case(

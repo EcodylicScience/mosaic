@@ -23,6 +23,7 @@ import pandas as pd
 import pytest
 from pydantic import Field
 
+from mosaic.behavior.feature_library.arhmm import ArHmmFeature
 from mosaic.behavior.feature_library.individual_wavelet import IndividualWavelet
 from mosaic.behavior.feature_library.speed_angvel import SpeedAngvel
 from mosaic.core.annotations.tag_table import TagRead
@@ -143,6 +144,7 @@ from tests.helpers import (
     as_source_rows,
     converted_sleap_entries,
     add_labels,
+    add_moving_tracks,
     add_tracks_variant,
     make_dataset,
     add_tracks_table,
@@ -521,6 +523,42 @@ def test_a_morlet_run_of_either_kernel_reconciles_ok(
     _ = run_feature(ds, IndividualWavelet(inputs, params))
 
     _only_finding(ds.reconcile(), "ok")
+
+
+@pytest.mark.parametrize("scheme", ["6", FEATURE_IDENTITY_SCHEME])
+def test_an_unstandardized_arhmm_fit_of_zero_filled_rows_is_not_moved(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scheme: str
+) -> None:
+    """Such a fit without a ``missing_fill`` term read a missing value as 0."""
+    ds = make_dataset(tmp_path / "dataset")
+    add_moving_tracks(ds, "convert-test.0.1-aaaaaaaaaa", "s1", "s2")
+    speeds = run_feature(ds, SpeedAngvel())
+    current = ArHmmFeature.Params.identity_dump
+    params: dict[str, object] = {"standardize": False, "n_states": 3, "n_iter": 5}
+
+    def without_fill(self: ArHmmFeature.Params) -> dict[str, object]:
+        return {k: v for k, v in current(self).items() if k != "missing_fill"}
+
+    def fit() -> str:
+        feature = ArHmmFeature(ArHmmFeature.Inputs((speeds,)), params)
+        run_id = run_feature(ds, feature).run_id
+        assert run_id is not None
+        return run_id
+
+    with monkeypatch.context() as earlier:
+        earlier.setattr(ArHmmFeature.Params, "identity_dump", without_fill)
+        old_run_id = fit()
+    old_root = feature_run_root(
+        ds, "arhmm__from__speed-angvel__from__tracks", old_run_id
+    )
+    write_identity_scheme(old_root, scheme)
+
+    report = ds.reconcile(apply=True)
+
+    (finding,) = [f for f in report.findings if f.old_address == old_run_id]
+    assert finding.verdict == "identity_shift_recompute", finding
+    assert old_root.exists()
+    assert fit() != old_run_id
 
 
 def test_missing_provenance_is_never_relocated(

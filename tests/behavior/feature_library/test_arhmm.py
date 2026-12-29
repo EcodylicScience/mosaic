@@ -7,10 +7,12 @@ import logging
 from collections.abc import Iterable, Sequence
 from pathlib import Path
 
+import joblib
 import numpy as np
 import pandas as pd
 import pytest
 from pydantic import ValidationError
+from sklearn.metrics import adjusted_rand_score
 
 from mosaic.behavior.feature_library.arhmm import ArHmmFeature
 from mosaic.behavior.feature_library.arhmm_model import ARHMM, IterationCallback
@@ -473,17 +475,6 @@ class TestNonFinite:
 
         pd.testing.assert_frame_equal(feat.apply(gappy), feat.apply(filled))
 
-    def test_an_unstandardized_missing_value_reads_as_zero(self) -> None:
-        feat = _fit(
-            _make_feature("numpy", standardize=False), [_make_sequence_df("s1")]
-        )
-        gappy = _make_sequence_df("s1")
-        gappy.loc[100:119, "f1"] = np.nan
-        zeroed = gappy.copy()
-        zeroed.loc[100:119, "f1"] = 0.0
-
-        pd.testing.assert_frame_equal(feat.apply(gappy), feat.apply(zeroed))
-
     def test_a_column_without_a_finite_value_is_left_unscaled(
         self, tmp_path: Path
     ) -> None:
@@ -496,6 +487,167 @@ class TestNonFinite:
 
         assert (mean[1], std[1]) == (0.0, 1.0)
         assert len(feat.apply(df)) == len(df)
+
+
+# One row per state, in columns far from 0.
+_OFFSET_LEVELS = np.array([[30.0, 20.0, -25.0], [36.0, 14.0, -25.0], [30, 14, -31]])
+_OFFSET_COLUMNS = ["f0", "f1", "f2"]
+
+
+def _offset_table(
+    seed: int, n: int = 1000, share: float = 0.02
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Return a table of three states, and the same table with gaps of 5 rows."""
+    rng = np.random.default_rng(seed)
+    states: list[int] = []
+    while len(states) < n:
+        states += [int(rng.integers(3))] * int(rng.integers(50, 150))
+    values = _OFFSET_LEVELS[np.array(states[:n])] + rng.normal(0, 1, (n, 3))
+    table = pd.DataFrame(values, columns=_OFFSET_COLUMNS).assign(
+        frame=np.arange(n), id=0, group="g", sequence=f"s{seed}"
+    )
+    missing = np.zeros(n, dtype=bool)
+    while missing.mean() < share:
+        at = int(rng.integers(10, n - 10))
+        missing[at : at + 5] = True
+    gappy = table.copy()
+    gappy.loc[missing, _OFFSET_COLUMNS] = np.nan
+    return table, gappy
+
+
+def _offset_feature(**params: object) -> ArHmmFeature:
+    settings: dict[str, object] = {
+        "n_states": 3,
+        "n_iter": 100,
+        "n_restarts": 3,
+        "standardize": False,
+    }
+    return ArHmmFeature(inputs=_INPUTS, params=settings | params)
+
+
+def _bundle_path(run_root: Path) -> Path:
+    return run_root / "arhmm_model.joblib"
+
+
+class TestUnstandardizedFill:
+    """With ``standardize`` off, a missing value reads as its column's mean."""
+
+    @pytest.mark.parametrize("pca_dim", [None, 2])
+    def test_gaps_leave_the_states_of_the_rows_with_a_value(
+        self, pca_dim: int | None
+    ) -> None:
+        pairs = [_offset_table(0), _offset_table(1)]
+        states: list[np.ndarray] = []
+        for tables in ([clean for clean, _ in pairs], [gappy for _, gappy in pairs]):
+            feat = _fit(_offset_feature(pca_dim=pca_dim), tables)
+            states.append(
+                np.concatenate([feat.apply(t)["syllable"].to_numpy() for t in tables])
+            )
+        present = np.concatenate([gappy["f0"].notna().to_numpy() for _, gappy in pairs])
+
+        score = adjusted_rand_score(states[0][present], states[1][present])
+
+        assert score > 0.99
+
+    @pytest.mark.parametrize("given_as_model", [False, True])
+    def test_a_stored_model_reads_the_means_of_its_fit(
+        self, tmp_path: Path, given_as_model: bool
+    ) -> None:
+        clean, gappy = _offset_table(0)
+        _fit(_offset_feature(), [gappy]).save_state(tmp_path)
+        means = gappy[_OFFSET_COLUMNS].mean().to_numpy()
+        other = clean.copy()
+        other[_OFFSET_COLUMNS] += np.array([4.0, -4.0, 2.0])
+        other.loc[100:299, "f0"] = np.nan
+        other.loc[400:599, "f1"] = np.inf
+        filled = other.copy()
+        filled.loc[100:299, "f0"] = means[0]
+        filled.loc[400:599, "f1"] = means[1]
+
+        if given_as_model:
+            model = {"feature": "arhmm", "run_id": "0.5-0123456789"}
+            stored = _make_feature(model=model)
+            paths = {"model": _bundle_path(tmp_path)}
+            assert stored.load_state(tmp_path / "apply", paths, {})
+        else:
+            stored = _make_feature(standardize=False)
+            assert stored.load_state(tmp_path, {}, {})
+
+        pd.testing.assert_frame_equal(stored.apply(other), stored.apply(filled))
+        bundle = ArHmmFeature.ModelArtifact().from_path(_bundle_path(tmp_path))
+        fill_means = bundle.get("fill_means")
+        assert fill_means is not None
+        np.testing.assert_allclose(fill_means, means)
+
+    @pytest.mark.parametrize("fitted_series", ["entry", "recording"])
+    def test_a_bundle_without_means_reads_zero_and_warns_once(
+        self,
+        tmp_path: Path,
+        caplog: pytest.LogCaptureFixture,
+        fitted_series: str,
+    ) -> None:
+        clean, gappy = _offset_table(0)
+        fitted = _offset_feature(series=fitted_series)
+        fitted.fit(_stream([("g__s0", clean)], ["p"]))
+        fitted.save_state(tmp_path)
+        bundle = joblib.load(_bundle_path(tmp_path))
+        _ = bundle.pop("fill_means", None)
+        joblib.dump(bundle, _bundle_path(tmp_path))
+        zeroed = gappy.fillna(dict.fromkeys(_OFFSET_COLUMNS, 0.0))
+        older = _make_feature(standardize=False)
+        assert older.load_state(tmp_path, {}, {})
+        two_series = pd.concat([gappy, gappy.assign(id=1)], ignore_index=True)
+
+        with caplog.at_level(logging.WARNING):
+            complete = older.apply(clean)
+            assert not caplog.records
+            states = older.apply(gappy)
+            _ = older.apply(two_series)
+
+        assert len(complete) == len(clean)
+        pd.testing.assert_frame_equal(states, older.apply(zeroed))
+        (record,) = caplog.records
+        assert "missing value" in record.message
+        assert "Fit the model again" in record.message
+
+    @pytest.mark.parametrize(
+        "params",
+        [{}, {"series": "recording"}, {"standardize": False, "series": "recording"}],
+    )
+    def test_other_bundles_hold_no_means(
+        self, tmp_path: Path, params: dict[str, object]
+    ) -> None:
+        clean, _ = _offset_table(0)
+        feat = _make_feature("numpy", n_states=3, n_iter=5, **params)
+        feat.fit(_stream([("g__s0", clean)], ["p"]))
+        feat.save_state(tmp_path)
+
+        bundle = ArHmmFeature.ModelArtifact().from_path(_bundle_path(tmp_path))
+
+        assert set(bundle) - {"excluded"} == {
+            "model",
+            "pca",
+            "scaler_mean",
+            "scaler_std",
+            "feature_columns",
+            "downsample_rate",
+            "version",
+        }
+
+    def test_the_identity_names_the_fill_of_an_unstandardized_entry_fit(
+        self,
+    ) -> None:
+        model = {"feature": "arhmm", "run_id": "0.5-0123456789"}
+        fit = ArHmmFeature.Params(standardize=False).identity_dump()
+
+        assert fit["missing_fill"] == "column_mean"
+        assert "missing_fill" in ArHmmFeature.Params.value_terms
+        for params in (
+            ArHmmFeature.Params(),
+            ArHmmFeature.Params(standardize=False, series="recording"),
+            ArHmmFeature.Params.from_overrides({"standardize": False, "model": model}),
+        ):
+            assert "missing_fill" not in params.identity_dump()
 
 
 class TestShortSeries:
@@ -1570,7 +1722,7 @@ class TestRecordingExclusions:
     def test_nothing_is_filled_with_zero_in_the_fit_or_in_decoding(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        def refuse(arr: np.ndarray) -> np.ndarray:
+        def refuse(arr: np.ndarray, fill: np.ndarray | float) -> np.ndarray:
             msg = "a missing value was filled"
             raise AssertionError(msg)
 

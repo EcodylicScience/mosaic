@@ -354,7 +354,9 @@ whose `frame` is a sample index, and `k` on a variant decimated by `k`.
 - **`arhmm`** reads a **run**: a maximal stretch of one individual's consecutive rows
   whose model inputs are all finite. A missing frame, a non-finite input and a part's
   end each end a run, and the run does not fill a value in. `"entry"` reads a missing
-  value as 0, which is the column mean while `standardize` is on. A run of `n_lags`
+  value as the mean of its column in the fit. A model fitted with `standardize` off
+  by an earlier release, or under `"recording"`, lacks the means: under `"entry"` it
+  reads a missing value as 0 and warns. A run of `n_lags`
   rows or fewer, after `downsample_rate`, is left out of the fit and stays without a
   state. Each run is decoded whole. The fit and
   the apply print the rows left out per reason, the model bundle records the fit's

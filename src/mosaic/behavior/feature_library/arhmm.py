@@ -120,6 +120,9 @@ class ArHmmModelBundle(TypedDict):
     downsample_rate: int | None
     version: str
     excluded: NotRequired[ArHmmExcluded]
+    # The value each missing input reads as. Only a ``series: "entry"`` fit
+    # with ``standardize`` off stores it.
+    fill_means: NotRequired[np.ndarray]
 
 
 class ArHmmModelArtifact(JoblibArtifact[ArHmmModelBundle]):
@@ -174,7 +177,8 @@ _N_RESTARTS_DESCRIPTION = (
 
 _STANDARDIZE_DESCRIPTION = (
     "Z-score every feature column before fitting. When False, raw "
-    "values are used directly."
+    "values are used directly, and under series entry a missing value still "
+    "reads as the mean of its column."
 )
 
 _DOWNSAMPLE_RATE_DESCRIPTION = (
@@ -193,9 +197,10 @@ _RANDOM_STATE_DESCRIPTION = (
 
 _SERIES_DESCRIPTION = (
     "What a series is. entry reads each individual's rows within one entry, "
-    "joins a gap by reading a missing value as 0, which is the column mean only "
-    "while standardize is on, and decodes each "
-    "entry alone. recording reads each individual's rows across the entries of "
+    "joins a gap by reading a missing value as the mean of its column in the fit, "
+    "and decodes each entry alone. A model fitted with standardize off that "
+    "lacks column means, from an earlier release or a recording fit, reads "
+    "a missing value as 0 and warns. Fit it again. recording reads each individual's rows across the entries of "
     "one recording part, and a run is a stretch of consecutive frames with finite "
     "inputs: a missing frame, a non-finite input and a part's end each end a run, "
     "nothing is filled, and a run of n_lags rows or fewer, after downsample_rate, "
@@ -278,9 +283,9 @@ def _check_spread(columns: list[str], mean: np.ndarray, std: np.ndarray) -> None
         )
 
 
-def _fill_missing(arr: np.ndarray) -> np.ndarray:
-    """Return *arr* with each non-finite value set to 0."""
-    return np.where(np.isfinite(arr), arr, 0.0)
+def _fill_missing(arr: np.ndarray, fill: np.ndarray | float) -> np.ndarray:
+    """Return *arr* with each non-finite value set to *fill*, a value per column."""
+    return np.where(np.isfinite(arr), arr, fill)
 
 
 def _print_exclusions(where: str, excluded: RunExclusions) -> None:
@@ -379,6 +384,14 @@ class ArHmmFeature:
     ``movement-filter-interpolate``, or keep ``"entry"``. The model bundle then
     records the rows left out, as ``excluded``.
 
+    Under ``series: "entry"`` a missing value reads as the mean of its column over
+    the finite values of the fit, with ``standardize`` on or off. With it off, the
+    model bundle records the means as ``fill_means``, and decoding reads them. A
+    bundle of an unstandardized model without ``fill_means``, from an earlier
+    release or a ``"recording"`` fit, reads a missing value as 0. The states of
+    earlier runs that apply it stay the same. It warns once. Fit it again to store
+    the means.
+
     A fit warns about each input column that is nearly constant, and is refused
     when every one is.
 
@@ -448,6 +461,7 @@ class ArHmmFeature:
             "n_lags",
             "sticky_weight",
         )
+        value_terms: ClassVar[tuple[str, ...]] = ("missing_fill",)
 
         model: Annotated[
             ArHmmModelArtifact | None,
@@ -539,8 +553,16 @@ class ArHmmFeature:
 
             A run that reads each entry alone has the identity it had before the
             field existed.
+
+            A fit under ``"entry"`` with ``standardize`` off adds
+            ``missing_fill``: it reads a missing value as the column mean, where
+            it read 0. A run given a ``model`` omits the term, because the model's
+            run id names the values.
             """
-            return self.drop_at_default(super().identity_dump(), ("series",))
+            dumped = self.drop_at_default(super().identity_dump(), ("series",))
+            if not self.standardize and self.series == "entry" and self.model is None:
+                dumped["missing_fill"] = "column_mean"
+            return dumped
 
     def __init__(
         self,
@@ -564,6 +586,8 @@ class ArHmmFeature:
         self._scaler_std: np.ndarray | None = None
         self._feature_columns: list[str] | None = None
         self._excluded: ArHmmExcluded | None = None
+        self._fill_means: np.ndarray | None = None
+        self._warned_zero_fill = False
 
     # --- Feature protocol ---
 
@@ -579,6 +603,8 @@ class ArHmmFeature:
         self._scaler_std = None
         self._feature_columns = None
         self._excluded = None
+        self._fill_means = None
+        self._warned_zero_fill = False
 
         # Branch 1: cached model in run_root
         cached_path = run_root / "arhmm_model.joblib"
@@ -598,6 +624,7 @@ class ArHmmFeature:
 
     def fit(self, inputs: InputStream) -> None:
         p = self.params
+        self._fill_means = None
         if p.series == "recording":
             sequences, excluded = self._recording_sequences(inputs)
             self._excluded = ArHmmExcluded(
@@ -632,14 +659,17 @@ class ArHmmFeature:
         mean, std = _finite_moments(sequences)
         _check_spread(self._feature_columns or [], mean, std)
 
-        # Standardize over the finite values, then read a missing value as 0,
-        # which is the column mean once standardized.
+        # Read a missing value as its column's mean over the finite values,
+        # which is 0 once standardized.
         if p.standardize:
             std[std < _ZERO_SPREAD] = 1.0
             self._scaler_mean, self._scaler_std = mean, std
             sequences = [(s - self._scaler_mean) / self._scaler_std for s in sequences]
         if p.series == "entry":
-            sequences = [_fill_missing(s) for s in sequences]
+            if not p.standardize:
+                self._fill_means = mean
+            fill = 0.0 if self._fill_means is None else self._fill_means
+            sequences = [_fill_missing(s, fill) for s in sequences]
 
         # PCA
         if p.pca_dim is not None and p.pca_dim < D:
@@ -913,6 +943,8 @@ class ArHmmFeature:
         }
         if self._excluded is not None:
             bundle["excluded"] = self._excluded
+        if self._fill_means is not None:
+            bundle["fill_means"] = self._fill_means
         write_bundle(run_root / "arhmm_model.joblib", bundle)
 
     # --- Helpers ---
@@ -938,6 +970,7 @@ class ArHmmFeature:
         self._scaler_mean = bundle["scaler_mean"]
         self._scaler_std = bundle["scaler_std"]
         self._feature_columns = bundle["feature_columns"]
+        self._fill_means = bundle.get("fill_means")
 
     def _warn_if_irregular(self, df: pd.DataFrame) -> None:
         """Warn when the rows the model reads from *df* are unevenly spaced in time.
@@ -1008,15 +1041,16 @@ class ArHmmFeature:
             arr: The model inputs of the rows that downsampling kept, in order.
             length: The rows before downsampling, which the states are repeated
                 up to.
-            fill_missing: Whether a non-finite value reads as 0.
+            fill_missing: Whether a non-finite value reads as its column's
+                mean, or as 0 in an unstandardized model that lacks stored means.
         """
         assert self._model is not None
 
-        # Standardize, then read a missing value as 0
+        # Standardize, then read a missing value as its column's mean
         if self._scaler_mean is not None and self._scaler_std is not None:
             arr = (arr - self._scaler_mean) / self._scaler_std
         if fill_missing:
-            arr = _fill_missing(arr)
+            arr = _fill_missing(arr, self._fill_value(arr))
 
         # PCA
         if self._pca is not None:
@@ -1038,6 +1072,28 @@ class ArHmmFeature:
             syllables = np.repeat(syllables, ds_rate)[:length]
 
         return syllables
+
+    def _fill_value(self, arr: np.ndarray) -> np.ndarray | float:
+        """Return the value that each missing input of *arr* reads as.
+
+        A standardized column has mean 0. An unstandardized model without stored
+        means reads 0 as well. Earlier runs applied it that way. It warns once
+        when it meets a missing value.
+        """
+        if self._fill_means is not None:
+            return self._fill_means
+        if (
+            self._scaler_mean is None
+            and not self._warned_zero_fill
+            and not np.isfinite(arr).all()
+        ):
+            self._warned_zero_fill = True
+            log.warning(
+                "[arhmm] this unstandardized model lacks column means. A missing "
+                "value reads as 0 in the column's unit. Fit the model again with "
+                "series 'entry' to read it as the column mean."
+            )
+        return 0.0
 
     @staticmethod
     def _with_time(result: pd.DataFrame, df: pd.DataFrame) -> pd.DataFrame:
