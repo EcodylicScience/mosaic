@@ -175,8 +175,8 @@ def _row_to_reuse(
             "published, and the kept tracker output cannot be shown to be of the "
             f"current video. {outcome} If the video is read through a transcode, "
             "transcode it again. If it is read through a media variant, run "
-            "preprocess again after that, with overwrite. Then run the tracker with "
-            "overwrite.",
+            "preprocess again after that, with overwrite, first for any variant "
+            "that it was made from. Then run the tracker with overwrite.",
             file=sys.stderr,
         )
     return replace(recorded, media_changed=False)

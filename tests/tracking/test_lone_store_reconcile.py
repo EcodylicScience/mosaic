@@ -162,6 +162,11 @@ def entries(count: int) -> list[tuple[str, str, str, str]]:
 def test_a_tracker_s_variant_moves_to_the_camera_of_the_store(
     recordings: Recordings, track: Track
 ) -> None:
+    """The moved rows record the entry before its second camera, which is drift.
+
+    The next run publishes the tables again from the unchanged output of the camera,
+    and they then record the entry as it is.
+    """
     dataset = recordings.dataset
     recordings.add("A", "rec1", "rec2")
     _ = recordings.scan()
@@ -178,16 +183,21 @@ def test_a_tracker_s_variant_moves_to_the_camera_of_the_store(
 
     new = moves(recordings, run_id, 2)
 
+    def status() -> str:
+        (record,) = [
+            record
+            for record in inventory(dataset, kinds=["tracks-variant"]).records
+            if record.run_id == new
+        ]
+        return record.status
+
+    assert status() == "complete-but-drifted"
     assert new == track("A")
+    assert status() == "complete"
+    assert tables(dataset, new) == before
     for sequence in ("rec1", "rec2"):
         row = entry_tracks_row(dataset, "", sequence, None)
         assert list(row["run_id"]) == [new]
-    (record,) = [
-        record
-        for record in inventory(dataset, kinds=["tracks-variant"]).records
-        if record.run_id == new
-    ]
-    assert record.status == "complete-but-drifted"
 
 
 def test_a_scope_joins_the_second_store_to_the_entry_of_the_tracks(

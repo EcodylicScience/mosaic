@@ -23,6 +23,9 @@ and no file changes its format.
   `convert_to_tracks` off, every later run kept the tracks table of the old video and
   ended `finished`. The next run now publishes the table from the kept tracker output,
   without tracking again. This holds for TRex, SLEAP, Lightning Pose and Ultralytics.
+- The media that a tracks row records is that of every camera of the entry. After a
+  camera is added or replaced, the next run therefore also publishes the tables of the
+  other cameras again, from their unchanged output, and they stop reading as drifted.
 - A changed video alone does not publish a table from kept output that may be of the old
   video: output that records no video uuid, output read through a transcode of the old
   video, or output read from a media variant that was made from a transcode. The table
