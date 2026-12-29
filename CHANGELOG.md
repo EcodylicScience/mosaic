@@ -8,6 +8,24 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
+## Unreleased: claims that a holder releases while another run takes them
+
+No identifier, index column or name on disk moves.
+
+- Fixed: when several runs waited for one entry, clip set or store, a run could remove
+  the claim that another waiting run had just taken. Both then worked on the same output
+  until the other run next checked its claim, and that run published nothing. This could
+  happen when the previous holder released its claim and ended at the moment a waiting
+  run looked at it. The time in which it can happen is now much shorter. It remains
+  possible for a holder whose claim expired, or one on another host that is judged dead
+  by its silence, if that holder releases its claim while another run takes it over.
+- Fixed: `export-store` and `export-joined` could leave a directory with a
+  `.mosaic-inflight.taken-*` file under `media/claims` after a run that waited for
+  another. A directory left by an earlier version does no harm and can be deleted when
+  no export runs.
+- Fixed: a run could fail with `FileExistsError` or `FileNotFoundError` on a claim
+  directory that the previous holder removed at the same moment.
+
 ## Unreleased: pair-wavelet no longer joins across absent frames
 
 `pair-wavelet` moves from `0.4` to `0.5`. Its run ids move, and so do those of

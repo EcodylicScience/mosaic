@@ -49,6 +49,7 @@ __all__ = [
     "holder_on_disk",
     "in_pid_namespace",
     "live_taker_of",
+    "remove_as_it_is_found",
     "renewed_while_silent",
     "taken_by_a_live_process",
     "taken_by_another_process",
@@ -99,6 +100,33 @@ def failing_claim_reads(
 
     monkeypatch.setattr(Path, "read_text", read_text)
     return failed
+
+
+def remove_as_it_is_found(
+    monkeypatch: pytest.MonkeyPatch, directory: Path
+) -> list[Path]:
+    """Remove *directory*, once, as soon as a ``mkdir`` reports that it exists.
+
+    That is the moment between the two calls of ``Path.mkdir(exist_ok=True)``, where
+    the last holder of an empty claimed directory can remove it.
+
+    Returns:
+        The directories removed, filled as it happens.
+    """
+    real = os.mkdir
+    removed: list[Path] = []
+
+    def mkdir(path: str | os.PathLike[str], mode: int = 0o777) -> None:
+        try:
+            real(path, mode)
+        except FileExistsError:
+            if Path(path) == directory and not removed:
+                directory.rmdir()
+                removed.append(directory)
+            raise
+
+    monkeypatch.setattr(os, "mkdir", mkdir)
+    return removed
 
 
 def taker_of(holder: InflightMarker) -> InflightMarker:

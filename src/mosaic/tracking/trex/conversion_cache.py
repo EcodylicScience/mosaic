@@ -382,7 +382,6 @@ def claim_slot(
     import os
     import socket
 
-    slot.mkdir(parents=True, exist_ok=True)
     marker = new_inflight(
         execution_id=ctx.execution_id,
         host=socket.gethostname(),

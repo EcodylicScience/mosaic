@@ -68,11 +68,13 @@ it reuses the :data:`PhaseName` vocabulary the on-disk markers already own.
 from __future__ import annotations
 
 import datetime
+import errno
 import functools
 import hashlib
 import os
 import secrets
 import socket
+import stat
 import time
 from pathlib import Path
 from typing import Final, Literal, TypeVar, final
@@ -256,6 +258,17 @@ failed with ``EINVAL`` on CIFS.
 
 _CLAIM_READ_RETRY_SECONDS: Final = 0.2
 """The pause between tries of a claim file's read, so the tries span under a second."""
+
+_DIRECTORY_ATTEMPTS: Final = 5
+"""How often an exclusive create makes its directory again after another removed it.
+
+A claimed directory is removed by its last holder once it is empty
+(:func:`~mosaic.core.pipeline.entry_claim.discard_if_empty`), so each try but the
+first follows another holder's release.
+"""
+
+_DIRECTORY_RETRY_SECONDS: Final = 0.05
+"""The pause between those tries, four at most, so they span 0.2 seconds."""
 
 PROCESS_START_SLACK_SECONDS: Final = 2.0
 """How far a process's start time may lie after a stamp recorded once it began.
@@ -531,7 +544,9 @@ def create_exclusive(path: Path, text: str) -> bool:
     created and still empty. Of two processes creating one path, exactly one
     succeeds. It is exclusive on one mount, the bound that
     :mod:`~mosaic.core.pipeline.index_lock` documents. The parent directories
-    are created first.
+    are created first, and again when another process removes the empty directory
+    before the temporary file is in it. From then on the directory is not empty
+    and cannot be removed.
 
     When the link fails because of anything but *path* existing, as on a
     filesystem without hard links, *path* is created with ``O_CREAT | O_EXCL``
@@ -541,11 +556,7 @@ def create_exclusive(path: Path, text: str) -> bool:
     temporary file has two links. NFS reports that for a retransmitted link
     whose first reply was lost.
     """
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temp = path.with_name(
-        f"{ATOMIC_TEMP_PREFIX}{path.name}-{os.getpid()}-{secrets.token_hex(4)}{ATOMIC_TEMP_SUFFIX}"
-    )
-    fd = os.open(temp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o666)
+    temp, fd = _open_temp_beside(path)
     with os.fdopen(fd, "w", encoding="utf-8") as handle:
         _ = handle.write(text)
     try:
@@ -557,6 +568,51 @@ def create_exclusive(path: Path, text: str) -> bool:
     finally:
         temp.unlink(missing_ok=True)
     return True
+
+
+def _open_temp_beside(path: Path) -> tuple[Path, int]:
+    """Create a temporary file in *path*'s directory, making the directory first.
+
+    Returns:
+        The file and its open descriptor.
+
+    Raises:
+        OSError: The directory was removed on each of the tries, or the directory or
+            the file could not be created for another reason, which is raised at once.
+    """
+    attempt = 1
+    while True:
+        temp = path.with_name(
+            f"{ATOMIC_TEMP_PREFIX}{path.name}-{os.getpid()}-{secrets.token_hex(4)}{ATOMIC_TEMP_SUFFIX}"
+        )
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            return temp, os.open(temp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o666)
+        except OSError as exc:
+            if attempt == _DIRECTORY_ATTEMPTS or not _directory_was_removed(exc):
+                raise
+        attempt += 1
+        time.sleep(_DIRECTORY_RETRY_SECONDS)
+
+
+def _directory_was_removed(exc: OSError) -> bool:
+    """Did a create fail with *exc* because its directory was removed meanwhile?
+
+    ``Path.mkdir(exist_ok=True)`` raises ``FileExistsError`` for a directory that is
+    removed after its ``mkdir`` found it, as it does for a path that is no directory.
+    The path tells the two apart: it is absent, or a directory again when another
+    process made it since. NFS can report ``ESTALE`` for a directory that another
+    host removed.
+    """
+    if exc.errno in (errno.ENOENT, errno.ESTALE):
+        return True
+    if not isinstance(exc, FileExistsError):
+        return False
+    found = Path(os.fsdecode(exc.filename))
+    try:
+        return stat.S_ISDIR(found.stat().st_mode)
+    except FileNotFoundError:
+        return not found.is_symlink()
 
 
 def _create_then_fill(path: Path, text: str) -> bool:

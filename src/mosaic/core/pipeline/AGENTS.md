@@ -1618,6 +1618,17 @@ are in `graph/AGENTS.md`.
   what a taken claim's directory holds, such as a partial, a staging tree or a shared
   work directory, to its taker. A tool that serves several entries stops only once every
   one of them is taken (`tests/core/pipeline/test_lost_claim.py`).
+- `take_claim` reads a claim again before it takes it over, because its holder can
+  release it after the first read and another execution can then take the directory. A
+  claim that is gone or changed starts another pass, up to `_CLAIM_PASSES`
+  (`tests/core/pipeline/test_claim_liveness.py`). The second read narrows the window
+  and does not close it. A holder can still release between that read and the
+  takeover's unlink when it is judged `expired`, when it is on another host and judged
+  `dead` by its silence, or when it writes its terminal event before it releases, as
+  the holder of a process claim does. The last holder removes an empty
+  claimed directory (`discard_if_empty`), so a taker does not make the directory
+  itself: `create_exclusive` makes it, and again when it is removed before the claim's
+  temporary file is in it (`tests/core/pipeline/test_run_markers.py`).
 - **A claim file that cannot be read is held, not free.** `read_inflight` returns
   `None` only for an absent file. A read that fails or text that does not parse is
   tried again up to five times, 0.2 s apart, because a read of a file being replaced

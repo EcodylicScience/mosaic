@@ -124,6 +124,14 @@ is the wait's usual length.
 """
 
 
+_CLAIM_PASSES: Final = 5
+"""How often :func:`take_claim` tries a claim that changes while it is judged.
+
+Each pass but the first follows a claim that was released or replaced between two
+reads, so the passes need no pause between them.
+"""
+
+
 EXPORT_CLAIMS_DIRECTORY: Final = "claims"
 """Where an export's claims live, under the ``media`` root.
 
@@ -380,9 +388,20 @@ def take_claim(
     token only one taker can create. A ``live`` holder, and a claim whose takeover
     another taker started, are left alone.
 
+    The claim is read again before a takeover, because its holder can release it
+    after the first read and another execution can then take the directory. A claim
+    that is gone or changed starts another pass, up to :data:`_CLAIM_PASSES` in all.
+
+    The second read narrows that window and does not close it: a holder that
+    releases its claim between the second read and the takeover's unlink can cost a
+    new holder its claim. A holder that released before it ended, or whose process is
+    gone from this host, cannot do so. An ``expired`` holder can, and so can one on
+    another host that is judged ``dead`` by its silence, and one that writes its
+    terminal event before it releases, as the holder of a process claim does.
+
     Args:
         ds: The dataset whose run-logs say whether a holder is still running.
-        work_dir: The directory to claim. It must exist.
+        work_dir: The directory to claim, created when it is absent.
         marker: The claim to hold.
         claim_name: The claim file in *work_dir*, for a claim that is not the
             directory's own marker, such as
@@ -390,7 +409,8 @@ def take_claim(
 
     Returns:
         Whether *marker*'s execution holds the claim, and the holder that kept it
-        from this execution (``None`` when it holds the claim). A claim file that
+        from this execution (``None`` when it holds the claim, and when the claim was
+        last seen released after the last pass). A claim file that
         cannot be read keeps the claim from this execution as a ``live`` one and
         comes back as the claim :func:`~mosaic.core.pipeline.markers.read_inflight`
         returns for it, which names no host, pid or execution.
@@ -399,7 +419,7 @@ def take_claim(
     sightings_key = (
         work_dir if claim_name == INFLIGHT_MARKER_NAME else work_dir / claim_name
     )
-    for attempt in (0, 1):
+    for _ in range(_CLAIM_PASSES):
         if try_create_inflight(work_dir, marker, claim_name=claim_name):
             return True, None
         held = read_inflight(work_dir, claim_name=claim_name)
@@ -412,9 +432,13 @@ def take_claim(
         if state == "mine":
             write_inflight(work_dir, marker, claim_name=claim_name)
             return True, None
-        if state == "free" and attempt == 0:
+        if state == "free":
             continue
         if held is not None and state in {"dead", "expired", "orphaned"}:
+            current = read_inflight(work_dir, claim_name=claim_name)
+            if current != held:
+                held = current
+                continue
             taken = take_over(work_dir, held, marker, claim_name=claim_name)
             return taken == "mine", held
         break
@@ -465,7 +489,6 @@ def _try_entry(
 ) -> tuple[tuple[Path, InflightMarker] | None, InflightMarker | None]:
     """Take the entry as :func:`take_entry` does, and name the holder that kept it."""
     work_dir = run_root / key
-    work_dir.mkdir(parents=True, exist_ok=True)
     marker = new_inflight(
         execution_id=ctx.execution_id,
         host=socket.gethostname(),

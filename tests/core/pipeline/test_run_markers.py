@@ -495,6 +495,131 @@ def test_a_claim_without_hard_links_is_still_exclusive(
     assert [p.name for p in tmp_path.iterdir()] == [inflight_marker_path(tmp_path).name]
 
 
+def _remove_before_each_open(
+    monkeypatch: pytest.MonkeyPatch, directory: Path, *, times: int | None = None
+) -> list[Path]:
+    """Remove the empty *directory* before a file is created in it, *times* or always.
+
+    The directories removed are returned in a list that fills as it happens, and the
+    pause between two tries is taken out.
+    """
+    monkeypatch.setattr(markers, "_DIRECTORY_RETRY_SECONDS", 0.0, raising=False)
+    real = os.open
+    removed: list[Path] = []
+
+    def open_after_a_removal(path: Path, flags: int, mode: int = 0o777) -> int:
+        if Path(path).parent == directory and (times is None or len(removed) < times):
+            directory.rmdir()
+            removed.append(directory)
+        return real(path, flags, mode)
+
+    monkeypatch.setattr(os, "open", open_after_a_removal)
+    return removed
+
+
+def test_a_claim_is_created_in_a_directory_removed_under_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    work_dir = tmp_path / "seq"
+    removed = _remove_before_each_open(monkeypatch, work_dir, times=2)
+
+    assert try_create_inflight(work_dir, _marker(_MINE)) is True
+
+    assert len(removed) == 2
+    assert [p.name for p in work_dir.iterdir()] == [INFLIGHT_MARKER_NAME]
+
+
+def test_a_claim_is_created_when_nfs_reports_its_directory_stale(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """NFS can report ESTALE for a directory that another host removed."""
+    monkeypatch.setattr(markers, "_DIRECTORY_RETRY_SECONDS", 0.0)
+    real = os.open
+    stale: list[Path] = []
+
+    def open_stale_once(path: Path, flags: int, mode: int = 0o777) -> int:
+        if not stale:
+            stale.append(path)
+            raise OSError(errno.ESTALE, os.strerror(errno.ESTALE), str(path))
+        return real(path, flags, mode)
+
+    monkeypatch.setattr(os, "open", open_stale_once)
+
+    assert try_create_inflight(tmp_path / "seq", _marker(_MINE)) is True
+    assert len(stale) == 1
+
+
+def test_a_claim_is_created_in_a_directory_that_another_process_made_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The directory is gone when ``Path.mkdir`` checks it and back right after."""
+    monkeypatch.setattr(markers, "_DIRECTORY_RETRY_SECONDS", 0.0)
+    work_dir = tmp_path / "seq"
+    work_dir.mkdir()
+    real = Path.is_dir
+    made_again: list[Path] = []
+
+    def is_dir_while_it_is_gone(self: Path, *, follow_symlinks: bool = True) -> bool:
+        if self != work_dir or made_again:
+            return real(self, follow_symlinks=follow_symlinks)
+        self.rmdir()
+        found = real(self, follow_symlinks=follow_symlinks)
+        self.mkdir()
+        made_again.append(self)
+        return found
+
+    monkeypatch.setattr(Path, "is_dir", is_dir_while_it_is_gone)
+
+    assert try_create_inflight(work_dir, _marker(_MINE)) is True
+    assert made_again == [work_dir]
+
+
+def test_a_claim_whose_directory_never_stays_raises(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    removed = _remove_before_each_open(monkeypatch, tmp_path / "seq")
+
+    with pytest.raises(FileNotFoundError):
+        _ = try_create_inflight(tmp_path / "seq", _marker(_MINE))
+
+    assert 1 < len(removed) < 10
+
+
+@pytest.mark.parametrize("dangling", [False, True])
+def test_a_claim_at_a_path_that_is_no_directory_raises_at_once(
+    dangling: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    work_dir = tmp_path / "seq"
+    if dangling:
+        work_dir.symlink_to(tmp_path / "absent")
+    else:
+        _ = work_dir.write_text("a file")
+    monkeypatch.setattr(markers.time, "sleep", _refuse_to_wait)
+
+    with pytest.raises(FileExistsError):
+        _ = try_create_inflight(work_dir, _marker(_MINE))
+
+
+@pytest.mark.parametrize("code", [errno.EACCES, errno.EROFS])
+def test_a_claim_that_the_filesystem_refuses_raises_at_once(
+    code: int, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refuse(path: Path, *_args: object) -> int:
+        raise OSError(code, os.strerror(code), str(path))
+
+    monkeypatch.setattr(os, "open", refuse)
+    monkeypatch.setattr(markers.time, "sleep", _refuse_to_wait)
+
+    with pytest.raises(OSError) as caught:
+        _ = try_create_inflight(tmp_path / "seq", _marker(_MINE))
+
+    assert caught.value.errno == code
+
+
+def _refuse_to_wait(_seconds: float) -> None:
+    raise AssertionError("a real error was tried again")
+
+
 def test_a_link_reported_failing_on_a_retransmit_is_a_held_claim(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
