@@ -1517,6 +1517,13 @@ tell a rotation from a mirror image, and the output then says that the handednes
 not checked. In Python the three ways are `WorldTransform.from_axes`, `from_up` and
 `from_points` of `mosaic.core.cameras`.
 
+Without points whose positions the calibration tool gave, use the cameras as the points.
+Run `set` with `--dry-run --axes x,y,z --meters-per-unit 1`: it then prints the position
+of each camera in the file's units, although it labels them `m`. Measure where at least
+three of the cameras, not on one line, stand in the arena, right-handed with +Z up, and
+give both positions of each as `--world-points`. The result is as accurate as your
+measurement. With three cameras the handedness is not checked.
+
 ### Check the calibration with image points
 
 A file that was read wrongly can still look right. Mark a few points by hand in your
