@@ -9,11 +9,17 @@ below follows from those five numbers.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+from pathlib import Path
+
 import numpy as np
 import pandas as pd
 import pytest
 
 from mosaic.behavior.feature_library.local_order_metrics import LocalOrderMetrics
+from mosaic.core.entry import Entry
+from mosaic.core.pipeline.run import run_feature
+from tests.helpers import add_tracks_variant, make_dataset, result_run_root
 
 PLUS: list[tuple[float, float]] = [
     (0.0, 0.0),
@@ -475,3 +481,173 @@ def test_two_cameras_with_distinct_ids_keep_each_neighborhood_in_its_view() -> N
 
     assert len(out) == 10
     assert (out["n_local_neighbors"] == 4).sum() == 2
+
+
+# --- tracks without tracklets -------------------------------------------------
+
+# The columns that are built on a unit heading.
+HEADING_COLUMNS: list[str] = [
+    "heading_x",
+    "heading_y",
+    "local_polarization",
+    "local_heading_x",
+    "local_heading_y",
+    "local_rotation",
+    "radial_rotation_self",
+    "shell_radial_rotation",
+]
+
+# The columns that need positions only.
+POSITION_COLUMNS: list[str] = [
+    "frame",
+    "time",
+    "id",
+    "group",
+    "sequence",
+    "local_heading_source",
+    "local_radius",
+    "n_local_neighbors",
+    "dist_to_group_center",
+    "group_outer_radius",
+    "shell_index",
+    "shell_n",
+]
+
+
+def _moving(
+    frames: range, sequence: str = "S1", angles: list[float] | None = None
+) -> pd.DataFrame:
+    """The plus sign moving along +x by one unit per frame."""
+    parts = [
+        _frame([(px + frame, py) for px, py in PLUS], angles, frame=frame)
+        for frame in frames
+    ]
+    return pd.concat(parts, ignore_index=True).assign(sequence=sequence)
+
+
+def _apply_flagged(
+    df: pd.DataFrame, by_entry: Mapping[Entry, bool | None], **params: object
+) -> pd.DataFrame:
+    """Apply with the tracklets hook handed *by_entry*, sorted by (sequence, id, frame)."""
+    base: dict[str, object] = {"radius": 1.5}
+    base.update(params)
+    feature = LocalOrderMetrics(params=base)
+    feature.set_tracklets(by_entry)
+    out = feature.apply(df)
+    return out.sort_values(["sequence", "id", "frame"]).reset_index(drop=True)
+
+
+def _with_a_lost_position() -> pd.DataFrame:
+    df = _moving(range(3))
+    df.loc[(df["frame"] == 2) & (df["id"] == 4), "X"] = np.nan
+    return df
+
+
+@pytest.mark.parametrize("min_neighbors", [0, 1])
+@pytest.mark.parametrize("heading_source", ["velocity", "auto"])
+def test_without_tracklets_velocity_headings_are_nan(
+    heading_source: str, min_neighbors: int
+) -> None:
+    df = _with_a_lost_position()
+    params: dict[str, object] = {
+        "heading_source": heading_source,
+        "min_neighbors": min_neighbors,
+    }
+    plain = _apply_flagged(df, {}, **params)
+    out = _apply_flagged(df, {("G", "S1"): False}, **params)
+
+    assert (out["local_heading_source"] == "velocity").all()
+    for column in HEADING_COLUMNS:
+        assert plain[column].notna().any(), column
+        assert out[column].isna().all(), column
+    positioned = out["n_local_neighbors"] >= 0
+    assert (~positioned).any()
+    np.testing.assert_array_equal(out["n_local_headings"], np.where(positioned, 0, -1))
+    pd.testing.assert_frame_equal(out[POSITION_COLUMNS], plain[POSITION_COLUMNS])
+
+
+@pytest.mark.parametrize("by_entry", [{("G", "S1"): True}, {("G", "S1"): None}, {}])
+@pytest.mark.parametrize(
+    ("heading_source", "angles"),
+    [("velocity", None), ("auto", None), ("orientation", [0.0] * 5)],
+)
+def test_a_tracked_or_unknown_entry_computes_as_before(
+    heading_source: str,
+    angles: list[float] | None,
+    by_entry: dict[Entry, bool | None],
+) -> None:
+    df = _moving(range(3), angles=angles)
+    unflagged = _apply(df, heading_source=heading_source)
+    unflagged = unflagged.sort_values(["sequence", "id", "frame"])
+
+    out = _apply_flagged(df, by_entry, heading_source=heading_source)
+
+    pd.testing.assert_frame_equal(out, unflagged.reset_index(drop=True))
+
+
+@pytest.mark.parametrize("heading_source", ["orientation", "auto"])
+def test_without_tracklets_orientation_headings_are_unchanged(
+    heading_source: str,
+) -> None:
+    df = _moving(range(3), angles=[0.0] * 5)
+    plain = _apply_flagged(df, {}, heading_source=heading_source)
+
+    out = _apply_flagged(df, {("G", "S1"): False}, heading_source=heading_source)
+
+    pd.testing.assert_frame_equal(out, plain)
+
+
+@pytest.mark.parametrize("untracked", ["S0", "S1"])
+def test_only_the_rows_of_an_entry_without_tracklets_and_the_next_one_change(
+    untracked: str,
+) -> None:
+    """Under overlap one table holds the rows of two entries.
+
+    A velocity heading differences the row before, and the first row of ``S1``
+    differences the last row of ``S0``.
+    """
+    df = pd.concat(
+        [_moving(range(3), "S0"), _moving(range(3, 6), "S1")], ignore_index=True
+    )
+    by_entry = {("G", s): s != untracked for s in ("S0", "S1")}
+    plain = _apply_flagged(df, {})
+
+    out = _apply_flagged(df, by_entry)
+
+    blank = out["sequence"] == untracked
+    if untracked == "S0":
+        blank |= out["frame"] == 3
+    assert out.loc[blank, HEADING_COLUMNS].isna().all(axis=None)
+    assert (out.loc[blank, "n_local_headings"] == 0).all()
+    pd.testing.assert_frame_equal(out[~blank], plain[~blank])
+
+
+@pytest.mark.parametrize("mode", ["thread", "process"])
+def test_run_feature_leaves_untracked_velocity_headings_nan(
+    tmp_path: Path, mode: str
+) -> None:
+    ds = make_dataset(tmp_path / "ds")
+    for sequence, flag in (("s_false", False), ("s_true", True), ("s_unknown", None)):
+        add_tracks_variant(
+            ds,
+            "convert-trex.0.2-2222222222",
+            sequence,
+            std_format="mosaic_v1",
+            carries_tracklets=flag,
+        )
+
+    result = run_feature(
+        ds,
+        LocalOrderMetrics(params={"radius": 100.0}),
+        parallel_workers=2,
+        parallel_mode=mode,
+    )
+
+    tables = [
+        pd.read_parquet(path) for path in result_run_root(ds, result).glob("*.parquet")
+    ]
+    measured = {
+        str(table["sequence"].iloc[0]): bool(table["local_polarization"].notna().any())
+        for table in tables
+    }
+    assert measured == {"s_false": False, "s_true": True, "s_unknown": True}

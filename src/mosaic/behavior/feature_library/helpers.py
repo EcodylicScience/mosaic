@@ -19,6 +19,7 @@ import pandas as pd
 
 from mosaic.byte_sizes import format_size
 from mosaic.core.entry import Entry
+from mosaic.core.helpers import text_cell
 from mosaic.core.individuals import (
     id_arenas,
     individual_pairs,
@@ -106,6 +107,7 @@ __all__ = [
     "unwrap_diff",
     "with_frame_times",
     "with_source_time",
+    "without_tracklets",
     "wrap_angle",
     "write_bundle",
 ]
@@ -595,6 +597,33 @@ def entry_identity(df: pd.DataFrame) -> tuple[str, str]:
         if COLUMNS.seq_col in df.columns:
             sequence = str(df[COLUMNS.seq_col].iloc[0])
     return group, sequence
+
+
+def without_tracklets(
+    table: pd.DataFrame, by_entry: Mapping[Entry, bool | None]
+) -> npt.NDArray[np.bool_]:
+    """Return, per row of *table*, whether its entry's tracks carry no tracklets.
+
+    *by_entry* is the map that ``set_tracklets`` takes. A row is flagged only
+    where its entry's answer is ``False``. A table without a ``group`` or a
+    ``sequence`` column has no flagged row.
+    """
+    rows = len(table)
+    columns = {COLUMNS.group_col, COLUMNS.seq_col}
+    if not by_entry or not columns <= set(table.columns):
+        return np.zeros(rows, dtype=bool)
+    return np.fromiter(
+        (
+            by_entry.get((text_cell(group), text_cell(sequence))) is False
+            for group, sequence in zip(
+                table[COLUMNS.group_col].to_numpy(),
+                table[COLUMNS.seq_col].to_numpy(),
+                strict=True,
+            )
+        ),
+        dtype=bool,
+        count=rows,
+    )
 
 
 def identity_columns(df: pd.DataFrame) -> pd.DataFrame:

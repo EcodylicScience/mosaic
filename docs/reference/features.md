@@ -244,7 +244,7 @@ Read a label kind of predictions onto the rows of one input.
 
 ### `local-order-metrics`
 
-Version `0.1` &middot; `mosaic.behavior.feature_library.local_order_metrics.LocalOrderMetrics` &middot; Track spaces `image_px`, `plane_cm`
+Version `0.2` &middot; `mosaic.behavior.feature_library.local_order_metrics.LocalOrderMetrics` &middot; Track spaces `image_px`, `plane_cm`
 
 Per-(frame, id) local order parameters (Tunstrom et al. 2013, Fig 7B/D).
 

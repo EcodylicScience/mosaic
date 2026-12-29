@@ -14,6 +14,7 @@ sizes even as the global state changes.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Annotated, ClassVar, Literal, Self, TypeAlias, final
 
@@ -21,6 +22,7 @@ import numpy as np
 import pandas as pd
 from pydantic import Field, model_validator
 
+from mosaic.core.entry import Entry
 from mosaic.core.pipeline.feature_levels import RelatesLevel
 from mosaic.core.individuals import refuse_pooled_cameras, refuse_repeated_rows
 from mosaic.core.pipeline.column_contract import (
@@ -62,6 +64,7 @@ from .helpers import (
     apply_exclude_cols,
     ensure_columns,
     entry_identity,
+    without_tracklets,
 )
 from .registry import register_feature
 
@@ -268,12 +271,26 @@ class LocalOrderMetrics:
         context removes its NaN on the first frame of every sequence. Under
         ``radius_units="body_scale"`` each neighbourhood resolves its own entry's
         radius, so a neighbour's body scale never scales the core's discs.
+
+        **Tracks without tracklets.** Where the tracks index says an entry's ids
+        restart each frame (``carries_tracklets`` false, handed over by
+        ``set_tracklets``), an id matched across two frames is not one animal.
+        Under velocity headings the rows of that entry have no heading, because a
+        velocity heading is a per-id difference. A row whose difference starts on
+        such a row, as the first row of the next entry can under
+        ``overlap_frames``, has none either. ``heading_x``, ``heading_y``, ``local_polarization``,
+        ``local_heading_x``, ``local_heading_y``, ``local_rotation``,
+        ``radial_rotation_self`` and ``shell_radial_rotation`` are NaN there, and
+        ``n_local_headings`` is 0, or -1 on a row without a position. Distances,
+        neighbor counts and shells are unchanged, and so are orientation
+        headings. An entry whose tracks carry tracklets, or whose answer is
+        unknown, takes the motion of each id between frames.
     """
 
     category = "per-frame"
     keywords: ClassVar[tuple[str, ...]] = ("local polarization",)
     name = "local-order-metrics"
-    version = "0.1"
+    version = "0.2"
     parallelizable = True
     scope_dependent = False
     relates: RelatesLevel = "arena-blind"
@@ -386,6 +403,11 @@ class LocalOrderMetrics:
         self.inputs = inputs
         self.params: LocalOrderMetrics.Params = self.Params.from_overrides(params)
         self._scale_lookup: dict[tuple[str, str], Path] | None = None
+        self._tracklets: dict[Entry, bool | None] = {}
+
+    def set_tracklets(self, by_entry: Mapping[Entry, bool | None]) -> None:
+        """Take each entry's ``carries_tracklets`` answer, read from the tracks index."""
+        self._tracklets = dict(by_entry)
 
     # --- State protocol ---
 
@@ -526,6 +548,15 @@ class LocalOrderMetrics:
         ux, uy = unit_headings(resolved, angle, x, y, same_id)
         ux = np.where(finite, ux, np.nan)
         uy = np.where(finite, uy, np.nan)
+        if resolved == "velocity":
+            # Without tracklets a matched id is not one animal, so a step from or
+            # to such a row is not a heading. Blanked before any neighborhood
+            # reads it.
+            untracked = without_tracklets(df, self._tracklets)
+            from_untracked = np.zeros(len(df), dtype=bool)
+            from_untracked[1:] = same_id[1:] & untracked[:-1]
+            ux = np.where(untracked | from_untracked, np.nan, ux)
+            uy = np.where(untracked | from_untracked, np.nan, uy)
 
         work = df.copy()
         work["_x"] = x

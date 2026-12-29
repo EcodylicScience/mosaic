@@ -22,7 +22,6 @@ import pandas as pd
 from pydantic import Field, model_validator
 
 from mosaic.core.entry import Entry
-from mosaic.core.helpers import text_cell
 from mosaic.core.individuals import refuse_pooled_cameras
 from mosaic.core.pipeline.feature_levels import RelatesLevel
 from mosaic.core.pipeline.column_contract import (
@@ -65,7 +64,7 @@ from .collective_math import (
     unit_radial,
     warn_if_angle_missing,
 )
-from .helpers import apply_exclude_cols, ensure_columns
+from .helpers import apply_exclude_cols, ensure_columns, without_tracklets
 from .registry import register_feature
 
 _HEADING_SOURCE_DESCRIPTION = (
@@ -563,22 +562,6 @@ class CollectiveMotionMetrics:
             perimeter[pos] = hull_perimeter(pts)
         return perimeter
 
-    def _without_tracklets(self, agg: pd.DataFrame) -> np.ndarray:
-        """Per output row, whether its entry's tracks carry no tracklets."""
-        m = len(agg)
-        if not self._tracklets or not {C.group_col, C.seq_col} <= set(agg.columns):
-            return np.zeros(m, dtype=bool)
-        return np.fromiter(
-            (
-                self._tracklets.get((text_cell(group), text_cell(sequence))) is False
-                for group, sequence in zip(
-                    agg[C.group_col].to_numpy(), agg[C.seq_col].to_numpy(), strict=True
-                )
-            ),
-            dtype=bool,
-            count=m,
-        )
-
     def _all_id_centroid_motion(
         self, agg: pd.DataFrame, order_col: str
     ) -> tuple[np.ndarray, np.ndarray]:
@@ -838,7 +821,7 @@ class CollectiveMotionMetrics:
 
         # Tracks without tracklets: a matched id is not one animal, so nothing
         # that differences an id across frames is a measurement.
-        untracked = self._without_tracklets(agg)
+        untracked = without_tracklets(agg, self._tracklets)
         if untracked.any():
             speed, heading = self._all_id_centroid_motion(agg, order_col)
             centroid_speed = np.where(untracked, speed, centroid_speed)
