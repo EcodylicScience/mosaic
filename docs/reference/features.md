@@ -446,7 +446,7 @@ Per-frame directional facing metric for all ordered pairs of individuals.
 
 ### `pair-interaction-filter`
 
-Version `0.3` &middot; `mosaic.behavior.feature_library.pair_interaction_filter.PairInteractionFilter` &middot; Track spaces `image_px`, `plane_cm`
+Version `0.4` &middot; `mosaic.behavior.feature_library.pair_interaction_filter.PairInteractionFilter` &middot; Track spaces `image_px`, `plane_cm`
 
 Detect pairwise interaction segments from trajectory data.
 
@@ -457,7 +457,7 @@ Detect pairwise interaction segments from trajectory data.
 | `require_facing` | Require opposite headings | `boolean` | `true` |  | Also require the two headings to be roughly opposite, within max_inv_orientation_diff_deg. Positions do not enter this test, so it also accepts a back-to-back pair. shift_dist makes the distance check stricter for such a pair. False filters on distance alone. |
 | `max_inv_orientation_diff_deg` | Maximum deviation from opposite headings | `number` | `80.0` |  | A pair passes require_facing when its two headings deviate from opposite by less than this angle. Ignored when require_facing is false. [deg] |
 | `min_run_frames` | Minimum segment length | `integer` | `250` |  | The minimum length a continuous run meeting the interaction criteria needs to count as a segment. [frames] |
-| `frame_padding` | Padding around segments | `integer` | `10` |  | Padding added before and after each detected segment. [frames] |
+| `frame_padding` | Padding around segments | `integer` | `10` |  | Padding added before and after each detected segment. Two segments of one pair that lie fewer than twice this apart split the gap between them, and the earlier one takes the odd frame. [frames] |
 | `morphological_structure_size` | Interaction mask smoothing length | `integer` | `25` |  | Length of the structuring element used to close and open the per-frame interaction mask before segment extraction. 0 disables morphological filtering. [frames] |
 | `px_scale` | Pixel distance scale factor | `number` | `1.0` |  | Scale factor applied to shift_dist and max_dist, for videos recorded at a different pixel resolution. |
 | `use_pixel_coords` | Use pixel coordinates | `boolean` | `true` |  | Use pixel-coordinate columns for the distance calculation. With pose_head_index set, reads that pose keypoint (poseX<i>/poseY<i>). Otherwise reads x_pixels/y_pixels where the table has them and X/Y where it does not, without a message, so a table that lacks the pixel columns is measured on X/Y. False always reads X/Y. Ignored while position_columns is set, and refused as False beside it. |

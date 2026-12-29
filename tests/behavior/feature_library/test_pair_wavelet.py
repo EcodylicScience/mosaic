@@ -754,8 +754,8 @@ def test_a_frame_in_two_interaction_segments_is_refused_with_its_remedy() -> Non
     table = pd.concat([table, again], ignore_index=True)
 
     match = (
-        r"the first at frame 40\..*pair-interaction-filter.*"
-        r"morphological_structure_size to at least twice its frame_padding"
+        r"the first at frame 40\..*Before version 0\.4, "
+        r"pair-interaction-filter.*compute that step again"
     )
     with pytest.raises(ValueError, match=match):
         _ = _feature().apply(table)

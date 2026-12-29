@@ -1,12 +1,16 @@
-"""``pair-interaction-filter`` reads the position columns its params name.
+"""``pair-interaction-filter``: its position columns and its segments.
 
 ``trex_npz`` tracks keep TRex's body centroid in ``X``/``Y`` and its head point in
 ``X#head``/``Y#head``. ``position_columns`` names the pair the distance check reads,
 so the head point can be the position without a pixel column or a keypoint.
+
+``frame_padding`` widens each segment, and two segments of one pair share the
+frames between them where those are fewer than twice the padding.
 """
 
 from __future__ import annotations
 
+import numpy as np
 import pandas as pd
 import pytest
 from pydantic import ValidationError
@@ -162,3 +166,88 @@ def test_the_unset_declaration_is_unchanged() -> None:
     _lacks({}, [*_BASE, "X", "Y"])
     with pytest.raises(MissingInputColumns, match="lacks"):
         _lacks({}, [*_BASE, "X#head", "Y#head"])
+
+
+_PADDING = 4
+
+_SHORT_RUNS: dict[str, object] = {
+    "shift_dist": 0.0,
+    "min_run_frames": 5,
+    "morphological_structure_size": 0,
+    "frame_padding": _PADDING,
+}
+
+
+def _meeting_tracks(
+    close: list[tuple[int, int]], frames: int, first_frame: int = 0
+) -> pd.DataFrame:
+    """Two animals facing each other, close in each inclusive range of rows."""
+    distance = np.full(frames, 500.0)
+    for start, stop in close:
+        distance[start : stop + 1] = 10.0
+    rows: list[dict[str, object]] = []
+    for position in range(frames):
+        frame = first_frame + position
+        base: dict[str, object] = {
+            "frame": frame,
+            "time": frame / 30.0,
+            "Y": 0.0,
+            "group": "g1",
+            "sequence": "s1",
+        }
+        rows.append({**base, "id": 0, "X": 0.0, "ANGLE": 0.0})
+        rows.append({**base, "id": 1, "X": distance[position], "ANGLE": np.pi})
+    return pd.DataFrame(rows)
+
+
+def _segments(out: pd.DataFrame) -> list[tuple[int, int]]:
+    """The first and last written frame of each segment, in segment order.
+
+    Asserts a unique ``(frame, id1, id2)`` key, and both orderings of every frame
+    from ``interaction_start`` to ``interaction_end``.
+    """
+    assert not out.duplicated(["frame", "id1", "id2"]).any()
+    spans: list[tuple[int, int]] = []
+    for segment, rows in out.groupby("interaction_id"):
+        first, last = int(rows["frame"].min()), int(rows["frame"].max())
+        assert set(rows["interaction_start"]) == {first}, segment
+        assert set(rows["interaction_end"]) == {last}, segment
+        assert len(rows) == 2 * (last - first + 1), segment
+        spans.append((first, last))
+    return spans
+
+
+def test_padded_segments_do_not_repeat_a_frame() -> None:
+    table = _meeting_tracks([(100, 399), (430, 749)], frames=900)
+    feature = PairInteractionFilter(params={"shift_dist": 0.0, "frame_padding": 20})
+    assert _segments(feature.apply(table)) == [(80, 414), (415, 769)]
+
+
+def test_the_default_padding_is_kept_whole() -> None:
+    table = _meeting_tracks([(100, 399), (430, 749)], frames=900)
+    assert _segments(PairInteractionFilter().apply(table)) == [(90, 409), (420, 759)]
+
+
+@pytest.mark.parametrize(
+    ("close", "expected"),
+    [
+        ([(10, 19), (28, 37)], [(6, 23), (24, 41)]),
+        ([(10, 19), (27, 36)], [(6, 23), (24, 40)]),
+        ([(10, 19), (23, 32)], [(6, 21), (22, 36)]),
+        ([(10, 19), (23, 32), (38, 47)], [(6, 21), (22, 35), (36, 51)]),
+        ([(10, 19), (23, 24), (30, 39)], [(6, 23), (26, 43)]),
+    ],
+    ids=[
+        "gap-of-twice-the-padding",
+        "gap-one-row-less",
+        "odd-short-gap",
+        "two-short-gaps",
+        "run-too-short-to-keep",
+    ],
+)
+def test_neighboring_segments_split_the_gap_between_them(
+    close: list[tuple[int, int]], expected: list[tuple[int, int]]
+) -> None:
+    table = _meeting_tracks(close, frames=60, first_frame=1000)
+    out = PairInteractionFilter(params=_SHORT_RUNS).apply(table)
+    assert _segments(out) == [(1000 + a, 1000 + b) for a, b in expected]

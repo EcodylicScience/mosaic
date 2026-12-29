@@ -120,8 +120,11 @@ def _find_long_true_runs(
 ) -> list[tuple[int, int]]:
     """Return (start, end) index pairs for True runs >= *min_run* frames.
 
-    Each run is padded by *n_frame_padding* on both sides (clamped to array
-    bounds).  Indices are relative to *arr*.
+    Each run is padded by *n_frame_padding* rows on both sides, clamped to the
+    array bounds. Where the gap between two returned runs is shorter than twice
+    the padding, the two split it and the earlier one takes the odd row, which
+    leaves the returned ranges disjoint. *end* is exclusive. Indices are
+    relative to *arr*.
     """
     if not arr.any():
         return []
@@ -139,12 +142,13 @@ def _find_long_true_runs(
     true_starts = true_starts[keep]
     true_ends = true_ends[keep]
 
-    runs = []
-    for s, e in zip(true_starts, true_ends):
-        padded_start = max(0, s - n_frame_padding)
-        padded_end = min(len(arr), e + 1 + n_frame_padding)
-        runs.append((padded_start, padded_end))
-    return runs
+    # The rows between each run and the next one, and each run's share of them.
+    gaps = true_starts[1:] - true_ends[:-1] - 1
+    before = np.minimum(n_frame_padding, np.r_[true_starts[:1], gaps // 2])
+    after = np.minimum(
+        n_frame_padding, np.r_[(gaps + 1) // 2, len(arr) - 1 - true_ends[-1:]]
+    )
+    return list(zip(true_starts - before, true_ends + 1 + after))
 
 
 # ---------------------------------------------------------------------------
@@ -178,7 +182,11 @@ _MIN_RUN_FRAMES_DESCRIPTION = (
     "criteria needs to count as a segment."
 )
 
-_FRAME_PADDING_DESCRIPTION = "Padding added before and after each detected segment."
+_FRAME_PADDING_DESCRIPTION = (
+    "Padding added before and after each detected segment. Two segments of one "
+    "pair that lie fewer than twice this apart split the gap between them, and "
+    "the earlier one takes the odd frame."
+)
 
 _MORPHOLOGICAL_STRUCTURE_SIZE_DESCRIPTION = (
     "Length of the structuring element used to close and open the "
@@ -239,6 +247,11 @@ class PairInteractionFilter:
     filtering, and extracts continuous interaction segments that meet a
     minimum duration.
 
+    Each segment is padded by ``frame_padding`` frames on both sides. Two
+    segments of one pair that lie fewer than ``2 * frame_padding`` frames apart
+    split the frames between them, the earlier one taking the odd frame. Each
+    frame of a pair therefore belongs to at most one segment.
+
     The position that the distance check reads is, in the order of the checks:
       - ``position_columns``: exactly the two columns it names, x then y, for
         example ``X#head``/``Y#head`` for the head point of a TRex track. A table
@@ -255,7 +268,7 @@ class PairInteractionFilter:
       - perspective: 0 for the ordering with the lower id focal, 1 for its mirror
       - interaction_id: integer label for the segment within this pair
       - interaction_start: first frame of this segment
-      - interaction_end: last frame (exclusive) of this segment
+      - interaction_end: last frame (inclusive) of this segment
 
     The criteria are symmetric in the two individuals, so the mirrored row holds
     the same values. It is written anyway: one shape for every pair feature is
@@ -268,7 +281,7 @@ class PairInteractionFilter:
 
     category = "per-frame"
     name = _NAME
-    version = "0.3"
+    version = "0.4"
     parallelizable = True
     scope_dependent = False
     relates: RelatesLevel = "arena-aware"

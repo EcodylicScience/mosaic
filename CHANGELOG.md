@@ -8,6 +8,20 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
+## Unreleased: pair-interaction-filter writes each frame of a pair once
+
+`pair-interaction-filter` moves from `0.3` to `0.4`. Its run ids move, and so do those
+of everything computed from its runs. Two golden lines move, both
+`pair-interaction-filter/*`. No other feature version, recipe hash, op version, entry
+name or file format moves.
+
+- Fixed: two segments of one pair that lie fewer than `2 * frame_padding` frames apart
+  overlapped, and each frame in the overlap was written once for each of them. They now
+  split the frames between them, the earlier one taking the odd frame, and
+  `(frame, id1, id2)` is unique. The segments and their `interaction_id` stay.
+- The rows differ only where padded segments overlapped. The default settings write the
+  same rows as before.
+
 ## Unreleased: arhmm reads a missing value as the column mean
 
 `arhmm` with `standardize: false` and `series: "entry"` read a missing value as 0 in the
@@ -125,10 +139,8 @@ other feature version, recipe hash, op version, entry name or file format moves,
   a message; its values do not change.
 - Changed: a table with two rows of one pair and perspective at one frame, such as one
   row per camera, is refused, and so is a `frame` that is not a whole number. Both ran
-  before. `pair-interaction-filter` writes such rows where two padded segments of a pair
-  overlap, which needs segments fewer than `2 * frame_padding` frames apart. Set its
-  `morphological_structure_size`, which closes gaps shorter than itself, to at least
-  twice `frame_padding`, as the defaults 25 and 10 are, or set `frame_padding` to 0.
+  before. `pair-interaction-filter` before `0.4` writes such rows where two padded
+  segments of a pair overlap. Compute that step again.
 - Recompute every `pair-wavelet` run, and everything fitted on or computed from one.
   This holds for tables without absent frames too, because the version moves. Values
   differ only where frames are absent, which on a table of every n-th frame is every row.

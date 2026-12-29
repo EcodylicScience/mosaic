@@ -302,9 +302,9 @@ def _series_frames(series: pd.DataFrame) -> IntArray:
         segments = series["interaction_id"].to_numpy()
         if (segments[repeated] != segments[repeated + 1]).any():
             hint += (
-                " pair-interaction-filter writes a frame twice where two of its "
-                "padded segments overlap; set its morphological_structure_size "
-                "to at least twice its frame_padding, or frame_padding to 0."
+                " Before version 0.4, pair-interaction-filter wrote a frame "
+                "twice where two of its padded segments overlapped; compute "
+                "that step again."
             )
     msg = (
         f"{_NAME}: {who} has {repeated.size} repeated {noun}, the first at frame "
