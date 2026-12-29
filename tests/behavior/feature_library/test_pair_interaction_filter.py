@@ -236,6 +236,7 @@ def test_the_default_padding_is_kept_whole() -> None:
         ([(10, 19), (23, 32)], [(6, 21), (22, 36)]),
         ([(10, 19), (23, 32), (38, 47)], [(6, 21), (22, 35), (36, 51)]),
         ([(10, 19), (23, 24), (30, 39)], [(6, 23), (26, 43)]),
+        ([(2, 19), (40, 57)], [(0, 23), (36, 59)]),
     ],
     ids=[
         "gap-of-twice-the-padding",
@@ -243,6 +244,7 @@ def test_the_default_padding_is_kept_whole() -> None:
         "odd-short-gap",
         "two-short-gaps",
         "run-too-short-to-keep",
+        "padding-clamped-at-both-ends",
     ],
 )
 def test_neighboring_segments_split_the_gap_between_them(
