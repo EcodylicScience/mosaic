@@ -17,7 +17,7 @@ import pandas as pd
 import pytest
 
 from mosaic.core.dataset import Dataset
-from mosaic.core.pipeline import generations, verified_view
+from mosaic.core.pipeline import calibration_index, generations, verified_view
 from mosaic.core.pipeline.calibration_index import unmatched_calibration_findings
 from mosaic.core.pipeline.camera_index import camera_index_path
 from mosaic.core.pipeline.index_commit import IndexBuild, write_index_file
@@ -348,9 +348,11 @@ def test_a_foreign_write_of_the_cameras_index_does_not_fail_a_media_write(
 def test_a_media_index_that_cannot_be_read_gives_no_finding(
     dataset: Dataset, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    write_media_index(dataset, camera_clips(("", "s1", ["a"])))
+    _ = dataset.set_calibration(ring_system("a"), [RecordingKey("", "s1")])
     path = dataset.get_root("media_raw") / "index.csv"
-    path.parent.mkdir(parents=True, exist_ok=True)
     _ = path.write_bytes(b"\xff\xfe\x00")
+    _ = capsys.readouterr()
 
     assert unmatched_calibration_findings(dataset) == ()
 
@@ -458,3 +460,17 @@ def test_the_report_waits_a_minute_for_a_record_and_no_longer(
 
     assert stepped.now == pytest.approx(1060.0)
     assert "calibrations were not compared" in capsys.readouterr().err
+
+
+def test_without_a_calibration_the_media_index_is_not_read(
+    dataset: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The committed read of the media index can wait a minute on a slow share."""
+    write_media_index(dataset, camera_clips(("", "s1", ["a"])))
+
+    def read(path: Path) -> pd.DataFrame:
+        pytest.fail(f"read {path}")
+
+    monkeypatch.setattr(calibration_index, "read_committed_index", read)
+
+    assert unmatched_calibration_findings(dataset) == ()

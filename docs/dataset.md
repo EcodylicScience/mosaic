@@ -1610,9 +1610,9 @@ A scan that finds a stored camera gone from its recording reports
 [`calibration_unmatched`](#what-a-scan-reports) and leaves the files as they are. `show`
 marks such a camera `[not in the media index]`. Set the calibration again under the
 present names, or remove it. The report reads only the committed version of the media
-and cameras indexes. On a network share where one of them does not match its record, the
-scan prints that the calibrations were not compared, after a wait of up to a minute per
-index.
+and cameras indexes, and without a stored calibration it does not read the media index.
+On a network share where one of them does not match its record, the scan prints that the
+calibrations were not compared, after a wait of up to a minute per index.
 
 ### Remove a calibration
 

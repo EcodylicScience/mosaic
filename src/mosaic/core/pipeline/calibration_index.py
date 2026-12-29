@@ -541,18 +541,22 @@ def unmatched_calibration_findings(ds: Dataset) -> tuple[ScanFinding, ...]:
 
     Both indexes are read as their latest generation records vouch for them. An
     older generation that a lookup by path still shows is waited on and refused.
-    The findings therefore include the rows that the caller has written. Each of the two
-    reads waits up to :data:`_REPORT_WAIT_SECONDS`, or the visibility limit when
-    that is shorter. The call can therefore take twice that.
+    The findings therefore include the rows that the caller has written. The cameras
+    index is read first, and without a calibration in it the media index is not
+    read. Each of the two reads waits up to :data:`_REPORT_WAIT_SECONDS`, or the
+    visibility limit when that is shorter. The call can therefore take twice that.
     """
     if roots_sharing_directory(ds, CAMERAS_ROOT):
         return ()
     try:
         wait = min(visibility_limit_seconds(), _REPORT_WAIT_SECONDS)
         with visibility_limit(wait):
+            rows = read_camera_rows(ds, _KIND, committed=True)
+            if not rows:
+                return ()
             media = ds.get_root(ds.resolve_media_root()) / "index.csv"
             cameras = media_cameras(ds, index_records(read_committed_index(media)))
-            unmatched = unmatched_camera_rows(ds, _KIND, cameras, committed=True)
+            unmatched = unmatched_camera_rows(ds, _KIND, cameras, rows=rows)
     # A CameraIndexError is a ValueError.
     except (OSError, ValueError, IndexGenerationStale) as error:
         message = f"[WARN] calibrations were not compared with the media: {error}"

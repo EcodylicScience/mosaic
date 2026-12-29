@@ -756,7 +756,7 @@ def unmatched_camera_rows(
     kind: CameraFileKind,
     cameras: Mapping[Entry, Collection[str]],
     *,
-    committed: bool = False,
+    rows: Mapping[CameraKey, IndexedCameraFile] | None = None,
 ) -> dict[RecordingKey, tuple[IndexedCameraFile, ...]]:
     """Return the rows of *kind* whose camera their key does not serve.
 
@@ -764,14 +764,17 @@ def unmatched_camera_rows(
         ds: The dataset.
         kind: The kind of file.
         cameras: The cameras of each entry's media rows.
-        committed: As :func:`read_camera_rows`.
+        rows: The index's rows of *kind*, or without them those of one read,
+            :func:`read_camera_rows`.
 
     Raises:
         CameraIndexError: As :func:`read_camera_rows`.
     """
+    if rows is None:
+        rows = read_camera_rows(ds, kind)
     served: dict[RecordingKey, set[str]] = {}
     unmatched: dict[RecordingKey, list[IndexedCameraFile]] = {}
-    for key, row in sorted(read_camera_rows(ds, kind, committed=committed).items()):
+    for key, row in sorted(rows.items()):
         recording = key.recording
         if recording not in served:
             served[recording] = cameras_served(ds, recording, cameras)
