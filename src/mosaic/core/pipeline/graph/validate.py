@@ -194,6 +194,7 @@ from mosaic.core.pipeline.types.data_config import (
     ALIGN_COLS,
     COLUMNS,
     ID_COLS,
+    PAIR_COLS,
     SUMMARY_KEYS,
 )
 from mosaic.core.params import Params
@@ -1102,7 +1103,14 @@ def _column_problems(
     values = param_values(built, contract_fields(declared.requires, declared.provides))
     merged = walk.merged_columns(step)
     walk.values[step.id] = values
-    walk.columns[step.id] = output_columns(declared.provides, merged, values)
+    columns = output_columns(declared.provides, merged, values)
+    # A registered feature that sets subgroup_col writes a pair key only as a
+    # guaranteed column (behavior/AGENTS.md), so a key that is only possible is
+    # not there. No check holds a definition to that rule.
+    if _subgroup_text(values) is not None and not is_definition_slug(step.feature):
+        absent = PAIR_COLS - columns.guaranteed
+        columns = replace(columns, possible=columns.possible - absent)
+    walk.columns[step.id] = columns
     if declared.pair_rule_column is not None:
         read = _pair_read(merged, built, declared.pair_rule_column)
         if read is not None:
@@ -2004,8 +2012,10 @@ def level_caution(
     A step that emits ``as-input`` takes its level from input 0
     (:func:`~.compatibility.resolve_emits`). Where input 0 has no ``ID_COLS``
     column among its guaranteed columns and a later input guarantees one, the
-    step's rows are keyed by the collective and not by the individuals. The
-    check says nothing for an unbounded input, which may hold any column.
+    step's rows may be keyed by the collective and not by the individuals. The
+    text says "may name nobody" where input 0 may have an identity column, as
+    pair statistics may, and "names nobody" otherwise. The check says nothing
+    for an unbounded input, which may hold any column.
 
     Args:
         step_id: The step, for the message.
@@ -2024,9 +2034,10 @@ def level_caution(
         return None
     if not any(one.columns.guaranteed & ID_COLS for one in later):
         return None
+    nobody = "names nobody" if _names_nobody(first.columns) else "may name nobody"
     return (
         f"{step_id} emits as-input and takes its level from input 0, "
-        f"{first.label}, which names nobody. Put the input with the finest rows "
+        f"{first.label}, which {nobody}. Put the input with the finest rows "
         "first"
     )
 

@@ -3011,3 +3011,62 @@ def test_feature_join_preserves_overlapping_numbered_column_names() -> None:
         20,
         30,
     ]
+
+
+# --- label statistics beside a summary by bin and individual rows ------------
+
+
+@pytest.mark.parametrize(
+    ("statistics", "position", "message"),
+    [
+        (
+            pd.DataFrame({"group": [""], "sequence": ["s"], "coverage": [1.0]}),
+            2,
+            (
+                "cannot merge input 2: the inputs before it names nobody and has "
+                "bin_start, which input 2 lacks. Its bin_start cannot be repeated "
+                "onto rows it does not describe"
+            ),
+        ),
+        (
+            pd.DataFrame(
+                {
+                    "group": [""],
+                    "sequence": ["s"],
+                    "id1": [0],
+                    "id2": [1],
+                    "perspective": [0],
+                    "coverage": [1.0],
+                }
+            ),
+            1,
+            (
+                "cannot merge input 1: input 1 names nobody and has bin_start, "
+                "which the inputs before it lacks. Its bin_start cannot be repeated "
+                "onto rows it does not describe"
+            ),
+        ),
+    ],
+    ids=["no-identity", "pair-keys"],
+)
+def test_the_statistics_and_a_binned_summary_beside_individuals_are_refused(
+    tmp_path: Path, statistics: pd.DataFrame, position: int, message: str
+) -> None:
+    """A plan says nothing of this join once the statistics may name a pair
+    (``test_pipeline_columns.py``), so the run has to refuse it."""
+    bins = pd.DataFrame(
+        {
+            "group": ["", ""],
+            "sequence": ["s", "s"],
+            "bin_start": [0.0, 10.0],
+            "bin_end": [10.0, 20.0],
+            "speed_mean": [1.0, 2.0],
+        }
+    )
+    individuals = _individuals([(0, 0), (0, 1)]).assign(group="", sequence="s")
+    tables = [statistics, bins, individuals]
+
+    with pytest.raises(MultiInputAlignmentError) as raised:
+        _ = load_entry_data([*_specs(tmp_path, tables)])
+
+    assert str(raised.value) == message, position

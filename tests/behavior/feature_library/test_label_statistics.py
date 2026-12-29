@@ -31,14 +31,22 @@ from mosaic.core.helpers import make_entry_key
 from mosaic.core.label_intervals import LabelSegments
 from mosaic.core.multi_label import MultiLabelRefused
 from mosaic.core.pipeline._utils import atomic_savez
-from mosaic.core.pipeline.column_contract import Column, ParamColumn, Prefix
+from mosaic.core.pipeline.column_contract import (
+    Column,
+    ParamColumn,
+    Prefix,
+    contract_fields,
+    param_values,
+)
 from mosaic.core.pipeline.graph import (
+    ColumnSet,
     Recipe,
     check_recipe,
     declaration_catalog,
     resolved_levels,
 )
 from mosaic.core.pipeline.index import feature_run_root
+from mosaic.core.pipeline.graph.columns import output_columns
 from mosaic.core.pipeline.labels_identity import labels_variant_root
 from mosaic.core.pipeline.labels_index import write_labels_row
 from mosaic.core.pipeline.run import run_feature
@@ -58,6 +66,7 @@ from mosaic.core.schema import ensure_track_schema
 
 from tests.helpers import (
     add_tracks_variant,
+    assert_writes_declared_columns,
     make_dataset,
     result_outputs,
     write_multi_label_labels,
@@ -1454,7 +1463,18 @@ def test_a_subgroup_column_the_input_lacks_is_refused() -> None:
 
 
 @pytest.mark.parametrize(
-    "column", ["id", "group", "sequence", "n_frames", "usage__a", "p__a__b"]
+    "column",
+    [
+        "id",
+        "id1",
+        "id2",
+        "perspective",
+        "group",
+        "sequence",
+        "n_frames",
+        "usage__a",
+        "p__a__b",
+    ],
 )
 def test_a_subgroup_column_named_like_an_output_column_is_refused(
     column: str,
@@ -1469,10 +1489,247 @@ def test_a_subgroup_column_named_like_an_output_column_is_refused(
         )
 
 
-def test_pair_rows_are_refused_rather_than_read_as_one_series() -> None:
-    table = _group_table(_GROUP_STATES).assign(id1=0, id2=1, perspective=0)
-    with pytest.raises(ValueError, match="pair"):
+_PAIR_KEYS = ["id1", "id2", "perspective"]
+
+# Two perspectives of one unswapped pair, and the mirrored row of the first.
+_PAIR_SERIES: dict[tuple[int, int, int], list[int]] = {
+    (0, 1, 0): [0, 0, 1, 1, 1, 0],
+    (0, 1, 1): [1, 1, 1, 0, 0, 0],
+    (1, 0, 1): [0, 1, 0, 1, 0, 1],
+}
+
+
+def _pair_table(
+    states: Mapping[tuple[int, int, int], Sequence[object]],
+    frames: Mapping[tuple[int, int, int], list[int]] | None = None,
+) -> pd.DataFrame:
+    """One row per (frame, pair), keyed by ``id1``, ``id2`` and ``perspective``."""
+    parts: list[pd.DataFrame] = []
+    for (first, second, perspective), values in states.items():
+        key = (first, second, perspective)
+        table = _group_table(values)
+        frame = (frames or {}).get(key, list(range(len(values))))
+        table["frame"] = frame
+        table["time"] = [f / FPS for f in frame]
+        parts.append(table.assign(id1=first, id2=second, perspective=perspective))
+    return pd.concat(parts, ignore_index=True)
+
+
+def _series_rows(table: pd.DataFrame, key: tuple[int, int, int]) -> pd.DataFrame:
+    """The rows of the pair series *key*, without its key columns."""
+    first, second, perspective = key
+    chosen = (
+        (table["id1"] == first)
+        & (table["id2"] == second)
+        & (table["perspective"] == perspective)
+    )
+    return table[chosen].drop(columns=_PAIR_KEYS).reset_index(drop=True)
+
+
+def _assert_row_of(out: pd.DataFrame, position: int, alone: pd.DataFrame) -> None:
+    """The row of *out* at *position* holds the statistics of the row of *alone*."""
+    assert len(alone) == 1
+    for column in alone.columns:
+        if column not in ("group", "sequence"):
+            expected = pytest.approx(alone[column].iloc[0], nan_ok=True)
+            assert out[column].iloc[position] == expected, column
+
+
+def test_pair_rows_give_one_row_per_pair_and_perspective() -> None:
+    table = _pair_table(_PAIR_SERIES)
+    feature = _column_feature(states=[0, 1])
+
+    out = feature.apply(table)
+
+    assert list(out.columns[:5]) == ["group", "sequence", *_PAIR_KEYS]
+    assert out[_PAIR_KEYS].to_numpy().tolist() == [[0, 1, 0], [0, 1, 1], [1, 0, 1]]
+    for position, key in enumerate(sorted(_PAIR_SERIES)):
+        _assert_row_of(out, position, feature.apply(_series_rows(table, key)))
+
+
+def test_pair_rows_in_any_order_give_the_same_rows() -> None:
+    table = _pair_table(_PAIR_SERIES)
+    feature = _column_feature(states=[0, 1])
+    shuffled = table.sample(frac=1.0, random_state=1)
+
+    pd.testing.assert_frame_equal(feature.apply(shuffled), feature.apply(table))
+
+
+def test_a_bout_of_interleaved_pairs_lasts_as_it_does_for_the_pair_alone() -> None:
+    """No ``fps``: each pair's seconds come from its own rows' ``time``."""
+    states = {(0, 1, 0): [0, 0, 0, 1, 1, 1], (1, 0, 1): [1, 1, 0, 0, 1, 1]}
+    table = _pair_table(states, {(1, 0, 1): [0, 1, 2, 6, 7, 8]})
+    table = table.sort_values(["frame", "id1"], kind="stable").reset_index(drop=True)
+    feature = LabelStatistics(
+        params={"labels": ResultColumn(column="state"), "states": [0, 1]}
+    )
+    _ = feature.load_state(Path(), {}, {})
+
+    out = feature.apply(table)
+
+    for position, key in enumerate(sorted(states)):
+        alone = feature.apply(_series_rows(table, key))
+        for column in ("bout_mean_s__0", "bout_mean_s__1", "rate_per_min__1"):
+            expected = pytest.approx(alone[column].iloc[0])
+            assert out[column].iloc[position] == expected, column
+
+
+def _pair_input() -> pd.DataFrame:
+    return _pair_table(_PAIR_SERIES).drop(columns="state")
+
+
+def _joined_feature(tmp_path: Path, upstream: pd.DataFrame) -> LabelStatistics:
+    path = tmp_path / "s.parquet"
+    _ = write_parquet_atomic(upstream, path)
+    feature = LabelStatistics(
+        params={
+            "labels": ResultColumn(feature="arhmm", run_id="0.1-x", column="syllable"),
+            "states": [3, 4],
+            "fps": FPS,
+        }
+    )
+    _ = feature.load_state(Path(), {}, {"labels": {ENTRY: path}})
+    return feature
+
+
+def test_a_column_of_a_pair_output_is_joined_on_frame_and_every_pair_key(
+    tmp_path: Path,
+) -> None:
+    upstream = _pair_table(_PAIR_SERIES)
+    upstream = upstream.assign(syllable=upstream["state"] + 3)
+    feature = _joined_feature(tmp_path, upstream[["frame", *_PAIR_KEYS, "syllable"]])
+
+    out = feature.apply(_pair_input())
+
+    expected = [sum(values) / len(values) for _, values in sorted(_PAIR_SERIES.items())]
+    assert out["usage__4"].tolist() == pytest.approx(expected)
+
+
+def test_a_column_without_identity_columns_is_joined_on_frame_for_every_pair(
+    tmp_path: Path,
+) -> None:
+    upstream = pd.DataFrame({"frame": range(6), "syllable": [3, 3, 3, 4, 4, 4]})
+    feature = _joined_feature(tmp_path, upstream)
+
+    out = feature.apply(_pair_input())
+
+    assert out["usage__4"].tolist() == pytest.approx([0.5, 0.5, 0.5])
+
+
+@pytest.mark.parametrize(
+    "keys", [["id"], ["id1", "id2"], ["id1"], ["perspective"]], ids="+".join
+)
+def test_a_column_keyed_unlike_the_pairs_is_refused(
+    tmp_path: Path, keys: list[str]
+) -> None:
+    upstream = pd.DataFrame({"frame": range(6), "syllable": 3})
+    feature = _joined_feature(tmp_path, upstream.assign(**{key: 0 for key in keys}))
+
+    with pytest.raises(ValueError) as raised:
+        _ = feature.apply(_pair_input())
+
+    message = str(raised.value)
+    assert str(keys) in message
+    assert str(_PAIR_KEYS) in message
+
+
+def test_scene_level_segments_count_for_every_pair(tmp_path: Path) -> None:
+    segments = LabelSegments(
+        start_frame=np.array([0, 3]),
+        end_frame=np.array([2, 5]),
+        label=np.array([1, 2]),
+        individual=np.array([-1, -1]),
+    )
+    path = _label_file(tmp_path / "s.npz", segments)
+
+    out = _ground_truth_feature(path, ignore=["none"]).apply(_pair_input())
+
+    assert out["bouts__rest"].tolist() == [1, 1, 1]
+    assert out["bouts__groom"].tolist() == [1, 1, 1]
+
+
+def test_scene_level_events_count_for_every_pair(tmp_path: Path) -> None:
+    path = tmp_path / "s.npz"
+    atomic_savez(
+        path,
+        label_format="individual_pair_v1",
+        frames=np.array([0, 1, 4]),
+        labels=np.array([1, 1, 2]),
+        individual_ids=np.full((3, 2), -1),
+        label_ids=LABEL_IDS,
+        label_names=LABEL_NAMES,
+    )
+
+    out = _ground_truth_feature(path, ignore=["none"]).apply(_pair_input())
+
+    assert out["usage__rest"].tolist() == pytest.approx([2 / 6] * 3)
+    assert out["usage__groom"].tolist() == pytest.approx([1 / 6] * 3)
+
+
+@pytest.mark.parametrize(
+    ("kind", "count"), [("segments", 1), ("events", 6)], ids=["segments", "events"]
+)
+def test_a_label_naming_an_individual_refuses_a_table_of_pairs(
+    tmp_path: Path, kind: str, count: int
+) -> None:
+    if kind == "segments":
+        segments = LabelSegments(
+            start_frame=np.array([0, 3]),
+            end_frame=np.array([2, 5]),
+            label=np.array([1, 2]),
+            individual=np.array([-1, 0]),
+        )
+        path = _label_file(tmp_path / "s.npz", segments)
+    else:
+        path = _event_file(tmp_path / "s.npz")
+    feature = _ground_truth_feature(path, ignore=["none"])
+
+    with pytest.raises(ValueError, match=rf"{count} {kind}.*pairs.*scene-level"):
+        _ = feature.apply(_pair_input())
+
+
+def test_a_subgroup_column_beside_pair_keys_is_refused() -> None:
+    table = _pair_table(_PAIR_SERIES).assign(event=3)
+    with pytest.raises(ValueError, match="subgroup_col.*id1"):
+        _ = _column_feature(states=[0, 1], subgroup_col="event").apply(table)
+
+
+def test_a_null_pair_key_is_refused() -> None:
+    table = _pair_table(_PAIR_SERIES).astype({"id2": "float64"})
+    table.loc[0, "id2"] = np.nan
+    with pytest.raises(ValueError, match="no id2"):
         _ = _column_feature(states=[0, 1]).apply(table)
+
+
+def test_a_table_with_an_id_and_pair_keys_is_keyed_by_id() -> None:
+    plain = _column_table({0: [0, 0, 1, 1], 1: [1, 1, 0, 0]})
+    mixed = plain.assign(id1=0, id2=1, perspective=0)
+    feature = _column_feature(states=[0, 1])
+
+    pd.testing.assert_frame_equal(feature.apply(mixed), feature.apply(plain))
+
+
+@pytest.mark.parametrize(
+    "table",
+    [
+        _pair_table(_PAIR_SERIES),
+        _column_table({0: [0, 0, 1, 1]}),
+        _column_table({0: [0, 0, 1, 1]}).assign(id1=0, id2=1, perspective=0),
+        _group_table([0, 0, 1, 1]),
+    ],
+    ids=["pairs", "individuals", "id-and-pair-keys", "no-identity"],
+)
+def test_the_output_holds_the_declared_columns(table: pd.DataFrame) -> None:
+    feature = _column_feature(states=[0, 1])
+    fields = contract_fields(LabelStatistics.requires, LabelStatistics.provides)
+    columns = frozenset(str(column) for column in table.columns)
+    predicted = output_columns(
+        LabelStatistics.provides,
+        ColumnSet(guaranteed=columns, possible=columns),
+        param_values(feature.params, fields),
+    )
+
+    assert_writes_declared_columns("label-statistics", predicted, feature.apply(table))
 
 
 def test_a_null_subgroup_is_refused() -> None:

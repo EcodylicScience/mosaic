@@ -27,6 +27,7 @@ if TYPE_CHECKING:
     from pandas._typing import Scalar
 
 __all__ = [
+    "PAIR_ORDER",
     "arena_codes",
     "id_arenas",
     "individual_pairs",
@@ -43,7 +44,7 @@ _ID_COLUMN = "id"
 _FRAME_COLUMN = "frame"
 _ARENA_COLUMN = "arena"
 _CAMERA_COLUMN = "camera"
-_PAIR_ORDER = ("id1", "id2", "perspective")
+PAIR_ORDER = ("id1", "id2", "perspective")
 """The columns of a pair row, in the order that a series is keyed and sorted by them."""
 
 
@@ -57,7 +58,7 @@ def series_columns(df: pd.DataFrame) -> list[str]:
     """
     if _ID_COLUMN in df.columns:
         return [_ID_COLUMN]
-    return [column for column in _PAIR_ORDER if column in df.columns]
+    return [column for column in PAIR_ORDER if column in df.columns]
 
 
 def iter_individuals(

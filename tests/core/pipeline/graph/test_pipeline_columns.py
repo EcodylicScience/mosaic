@@ -73,7 +73,8 @@ from mosaic.core.pipeline.graph import (
     resolved_columns,
     validation_report,
 )
-from mosaic.core.pipeline.graph.validate import pair_rules
+from mosaic.core.pipeline.graph.validate import JoinInput, level_caution, pair_rules
+from mosaic.core.pipeline.definitions.scope import definition_scope
 from mosaic.core.pipeline.graph.columns import (
     column_holders,
     measured_columns,
@@ -94,6 +95,9 @@ from mosaic.core.pipeline.graph.wire import ColumnProvider, NeedStatus
 from mosaic.core.pipeline.loading import load_entry_data
 from mosaic.core.regions import CircleShape, Roi
 from tests.helpers import (
+    MINIMAL_NAME,
+    MINIMAL_SOURCE,
+    defined_dataset,
     assert_writes_declared_columns,
     GUPPIES_RECIPE,
     KEYPOINT_CONVERTER_FORMATS,
@@ -3193,3 +3197,352 @@ def test_an_insert_that_would_leave_a_child_unable_to_join_is_refused_by_name() 
         "join cannot read collective beside frame-aggregate: collective's output "
         "names nobody and has bin_start, which frame-aggregate cannot have"
     )
+
+
+# --- pair keys that label-statistics may write --------------------------------
+
+
+_PAIR_KEY_COLUMNS = frozenset({"id1", "id2", "perspective"})
+
+_PAIR_WORLD: dict[str, JsonValue] = {
+    "id": "pairs",
+    "type": "feature",
+    "feature": "pair-egocentric",
+    "params": {"pose": {"pose_n": 3}, "neck_idx": 0, "tail_base_idx": 1},
+}
+
+
+def _statistics_step(
+    step_id: str, source: str, column: str, **params: JsonValue
+) -> dict[str, JsonValue]:
+    """A ``label-statistics`` step over *column* of *source*."""
+    return {
+        "id": step_id,
+        "type": "feature",
+        "feature": "label-statistics",
+        "inputs": [{"step": source}],
+        "params": {"labels": {"column": column}, "states": [0, 1], **params},
+    }
+
+
+def _reads_id1(source: str) -> dict[str, JsonValue]:
+    """A summary of the statistics of *source* that subgroups by ``id1``."""
+    return {
+        "id": "reader",
+        "type": "feature",
+        "feature": "sequence-aggregate",
+        "inputs": [{"step": source}],
+        "params": {"columns": ["coverage"], "aggs": ["mean"], "subgroup_col": "id1"},
+    }
+
+
+_ID1_CAUTION = (
+    "'id1' may be missing from its merged input. An input may contain it, and none "
+    "guarantees it"
+)
+
+
+@pytest.mark.parametrize(
+    "steps",
+    [
+        [_PAIR_WORLD, _statistics_step("stats", "pairs", "frame")],
+        [_SPEED, _statistics_step("stats", "speed", "vx")],
+    ],
+    ids=["pairs", "individuals"],
+)
+def test_a_step_reading_id1_below_label_statistics_is_valid_with_a_caution(
+    steps: list[dict[str, JsonValue]],
+) -> None:
+    recipe: dict[str, JsonValue] = {"steps": [*steps, _reads_id1("stats")]}
+
+    report = validation_report(recipe)
+    stats = resolved_columns(Recipe.model_validate(recipe))["stats"]
+
+    assert report.problems == ()
+    assert [(c.step, c.message) for c in report.cautions if c.step == "reader"] == [
+        ("reader", _ID1_CAUTION)
+    ]
+    assert _PAIR_KEY_COLUMNS <= stats.possible
+    assert not _PAIR_KEY_COLUMNS & stats.guaranteed
+
+
+# --- subgroup statistics have no pair key --------------------------------------
+
+
+def _subgroup_statistics(column: str = "arena") -> list[dict[str, JsonValue]]:
+    """A per-frame aggregate subgrouped by *column*, and its label statistics."""
+    return [
+        {
+            "id": "frames",
+            "type": "feature",
+            "feature": "frame-aggregate",
+            "inputs": [TRACKS_INPUT],
+            "params": {"columns": ["X"], "aggs": ["mean"], "subgroup_col": column},
+        },
+        _statistics_step("stats", "frames", "X_mean", subgroup_col=column),
+    ]
+
+
+def _joins(*inputs: str) -> dict[str, JsonValue]:
+    return {
+        "id": "join",
+        "type": "feature",
+        "feature": "individual-aggregate",
+        "inputs": [{"step": name} for name in inputs],
+        "params": {"columns": ["speed"], "aggs": ["mean"]},
+    }
+
+
+_ARENA_REFUSAL = (
+    "join cannot read stats beside speed: stats's output names nobody and has "
+    "arena, which speed cannot have"
+)
+
+
+def test_subgroup_statistics_cannot_be_joined_beside_rows_without_their_key() -> None:
+    steps = [_SPEED, *_subgroup_statistics(), _joins("speed", "stats")]
+
+    report = validation_report({"steps": steps})
+
+    assert [p.message for p in report.problems if p.step == "join"] == [_ARENA_REFUSAL]
+
+
+def test_a_copy_of_subgroup_statistics_has_no_pair_key_either() -> None:
+    tagged: dict[str, JsonValue] = {
+        "id": "tagged",
+        "type": "feature",
+        "feature": "sequence-tag-columns",
+        "inputs": [{"step": "stats"}],
+        "params": {"fields": ["condition"]},
+    }
+    steps = [_SPEED, *_subgroup_statistics(), tagged, _joins("speed", "tagged")]
+
+    report = validation_report({"steps": steps})
+
+    assert [p.message for p in report.problems if p.step == "join"] == [
+        _ARENA_REFUSAL.replace("stats", "tagged")
+    ]
+
+
+def test_an_insert_below_a_step_beside_subgroup_statistics_is_refused() -> None:
+    """``sequence-aggregate``, declared as rows of individuals without an arena."""
+    steps = [
+        *_subgroup_statistics(),
+        {
+            "id": "first",
+            "type": "feature",
+            "feature": "individual-aggregate",
+            "inputs": [TRACKS_INPUT],
+            "params": {"columns": ["X"], "aggs": ["mean"], "subgroup_col": "arena"},
+        },
+        {
+            "id": "join",
+            "type": "feature",
+            "feature": "individual-aggregate",
+            "inputs": [{"step": "first"}, {"step": "stats"}],
+            "params": {"columns": ["X_mean"], "aggs": ["mean"]},
+        },
+    ]
+    entries = dict(declaration_catalog().entries)
+    entries["sequence-aggregate"] = replace(
+        entries["sequence-aggregate"],
+        provides=Provides(
+            adds=(Column("group"), Column("sequence"), Column("id"), Column("X_mean"))
+        ),
+    )
+
+    report = insert_candidates(
+        read_recipe({"steps": steps}), "first", DeclarationCatalog(entries=entries)
+    )
+
+    refusal = report.candidates["sequence-aggregate"]
+    assert not refusal.allowed
+    assert refusal.reason == (
+        "join cannot read stats beside sequence-aggregate: stats's output names "
+        "nobody and has arena, which sequence-aggregate cannot have"
+    )
+
+
+def _subgroup_text_of(producer: str) -> str:
+    return (
+        f"{producer} sets subgroup_col to vx, with one row per subgroup. The run "
+        "refuses the join where both have more than one row. A subgroup does not join"
+    )
+
+
+def _by_speed(step_id: str) -> list[dict[str, JsonValue]]:
+    """Statistics subgrouped by ``vx``, over a per-frame aggregate of speed."""
+    frames = f"{step_id}_frames"
+    return [
+        {
+            "id": frames,
+            "type": "feature",
+            "feature": "frame-aggregate",
+            "inputs": [{"step": "speed"}],
+            "params": {"columns": ["speed"], "aggs": ["mean"], "subgroup_col": "vx"},
+        },
+        _statistics_step(step_id, frames, "speed_mean", subgroup_col="vx"),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("others", "beside", "texts"),
+    [
+        (
+            [],
+            "speed",
+            ["join reads stats beside speed by the entry, and "],
+        ),
+        (
+            [_PAIR_WORLD],
+            "pairs",
+            ["join reads stats beside pairs by the entry, and "],
+        ),
+        (
+            _by_speed("more"),
+            "more",
+            [
+                "join reads stats beside more by the entry, and ",
+                "join reads more beside stats by the entry, and ",
+            ],
+        ),
+    ],
+    ids=["per-frame-rows", "pair-rows", "subgroup-statistics"],
+)
+def test_subgroup_statistics_joined_by_the_entry_are_cautioned(
+    others: list[dict[str, JsonValue]], beside: str, texts: list[str]
+) -> None:
+    steps = [_SPEED, *_by_speed("stats"), *others, _joins("stats", beside)]
+
+    report = validation_report({"steps": steps})
+
+    cautions = [
+        c.message
+        for c in report.cautions
+        if c.step == "join" and "subgroup" in c.message
+    ]
+    producers = ["stats", "more"]
+    assert cautions == [
+        head + _subgroup_text_of(producer) for head, producer in zip(texts, producers)
+    ]
+
+
+def test_pair_statistics_first_are_said_to_may_name_nobody() -> None:
+    """A step that takes its level from input 0 and reads pair statistics there."""
+    columns = resolved_columns(
+        Recipe.model_validate(
+            {"steps": [_PAIR_WORLD, _statistics_step("stats", "pairs", "frame")]}
+        )
+    )["stats"]
+    speed = resolved_columns(Recipe.model_validate({"steps": [_SPEED]}))["speed"]
+    consumer = declaration_catalog().entries["temporal-stack"]
+
+    caution = level_caution(
+        "stack", [JoinInput("stats", columns), JoinInput("speed", speed)], consumer
+    )
+
+    assert caution == (
+        "stack emits as-input and takes its level from input 0, stats, which may "
+        "name nobody. Put the input with the finest rows first"
+    )
+
+
+def test_statistics_beside_a_binned_summary_and_individuals_are_left_to_the_run() -> (
+    None
+):
+    """The run refuses this join, as
+    ``test_the_statistics_and_a_binned_summary_beside_individuals_are_refused``
+    in ``test_multi_input_alignment.py`` asserts. The statistics may name a pair,
+    so the plan says nothing."""
+    steps = [
+        _SPEED,
+        {
+            "id": "group",
+            "type": "feature",
+            "feature": "collective-motion-metrics",
+            "inputs": [TRACKS_INPUT],
+        },
+        _statistics_step("stats", "group", "polarization"),
+        {
+            "id": "bins",
+            "type": "feature",
+            "feature": "sequence-aggregate",
+            "inputs": [{"step": "speed"}],
+            "params": {"columns": ["speed"], "aggs": ["mean"], "bin_s": 10},
+        },
+        _joins("stats", "bins", "speed"),
+    ]
+
+    report = validation_report({"steps": steps})
+
+    assert [p for p in report.problems if p.step == "join"] == []
+    assert [c for c in report.cautions if c.step == "join"] == []
+
+
+def test_a_guaranteed_pair_key_beside_a_subgroup_column_is_recorded() -> None:
+    steps = [
+        _PAIR_WORLD,
+        {
+            "id": "per_pair",
+            "type": "feature",
+            "feature": "sequence-aggregate",
+            "inputs": [{"step": "pairs"}],
+            "params": {"columns": ["frame"], "aggs": ["mean"], "subgroup_col": "id1"},
+        },
+    ]
+
+    columns = resolved_columns(Recipe.model_validate({"steps": steps}))["per_pair"]
+
+    assert "id1" in columns.guaranteed
+    assert "id1" in columns.possible
+
+
+_PAIR_KEY_DEFINITION: str = (
+    MINIMAL_SOURCE.replace(
+        "        scale: float = 1.0\n",
+        "        scale: float = 1.0\n        subgroup_col: str | None = None\n",
+    )
+    .replace(
+        "    consumed_roots = ()\n",
+        "    consumed_roots = ()\n"
+        '    requires = (ParamColumn("subgroup_col"),)\n'
+        "    provides = Provides(\n"
+        "        conditional=(\n"
+        '            Conditional(Column("id1")),\n'
+        '            Conditional(ParamColumn("subgroup_col"), when_param="subgroup_col"),\n'
+        "        )\n"
+        "    )\n",
+    )
+    .replace(
+        "from mosaic.core.params import Params as ParamsBase\n",
+        "from mosaic.core.params import Params as ParamsBase\n"
+        "from mosaic.core.pipeline.column_contract import (\n"
+        "    Column,\n    Conditional,\n    ParamColumn,\n    Provides,\n)\n",
+    )
+)
+"""A definition with a ``subgroup_col`` that may write ``id1``."""
+
+
+def test_a_definition_s_columns_are_recorded_as_it_declares_them(
+    tmp_path: Path,
+) -> None:
+    """No check holds a definition to the rule on ``subgroup_col`` and pair keys."""
+    dataset = defined_dataset(tmp_path, {MINIMAL_NAME: _PAIR_KEY_DEFINITION})
+    recipe = Recipe.model_validate(
+        {
+            "steps": [
+                {
+                    "id": "defined",
+                    "type": "feature",
+                    "feature": f"def:{MINIMAL_NAME}",
+                    "inputs": [TRACKS_INPUT],
+                    "params": {"subgroup_col": "arena"},
+                }
+            ]
+        }
+    )
+
+    with definition_scope(dataset, load=False):
+        columns = resolved_columns(recipe)["defined"]
+
+    assert "id1" in columns.possible - columns.guaranteed

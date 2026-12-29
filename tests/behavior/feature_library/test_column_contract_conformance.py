@@ -71,6 +71,7 @@ from mosaic.core.pipeline.column_contract import (
 )
 from mosaic.core.pipeline.graph import (
     TRACKS_INPUT,
+    ColumnSet,
     Declaration,
     FeatureStepSpec,
     Recipe,
@@ -83,6 +84,7 @@ from mosaic.core.pipeline.graph import (
     resolved_columns,
     topological_order,
 )
+from mosaic.core.pipeline.graph.columns import output_columns
 from mosaic.core.pipeline.loading import (
     CROSS_JOIN_FEATURES,
     input_projection,
@@ -1170,3 +1172,36 @@ def test_a_feature_without_individual_rows_writes_no_id(
 def _class_name(slug: str) -> str:
     """The registry key of the feature named *slug*."""
     return next(key for key, cls in FEATURES.items() if _slug(cls) == slug)
+
+
+# --- a subgroup table has no pair key -----------------------------------------
+
+SUBGROUPING = [
+    cls
+    for cls in FEATURE_CLASSES
+    if "subgroup_col" in getattr(cls, "Params").model_fields
+]
+
+
+@pytest.mark.parametrize("cls", SUBGROUPING, ids=_slug)
+def test_a_feature_that_subgroups_writes_no_pair_key_that_is_only_possible(
+    cls: type,
+) -> None:
+    """Validation drops those keys from the columns of a step that sets
+    ``subgroup_col``, so no built-in feature may write one that way.
+    ``label-statistics`` declares them for a pair table, and refuses
+    ``subgroup_col`` beside pair keys when it runs."""
+    slug = _slug(cls)
+    params: object = getattr(cls, "Params").from_overrides(
+        {**PARAMS.get(slug, {}), "subgroup_col": "arena"}
+    )
+    declared = _declaration(slug)
+    assert isinstance(params, BaseModel)
+    values = param_values(params, contract_fields(declared.requires, declared.provides))
+
+    pair_keys = {"id1", "id2", "perspective"}
+    merged = ColumnSet(possible=frozenset(pair_keys))
+    columns = output_columns(declared.provides, merged, values)
+
+    only_possible = pair_keys & (columns.possible - columns.guaranteed)
+    assert only_possible == (pair_keys if slug == "label-statistics" else set())

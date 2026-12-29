@@ -148,6 +148,12 @@ own environments.
   whose recording's layout names several while the input names none
   (`core/pipeline/arena_guard.py`, `tests/core/pipeline/test_arena_guard.py`). A
   feature migrated to `individual_pairs` declares `arena-aware`.
+- **A registered feature that sets `subgroup_col` writes a pair key only as a
+  guaranteed column.** Validation drops an `id1`, `id2` or `perspective` that is only
+  possible from the columns of such a step (`_column_problems` in
+  `core/pipeline/graph/validate.py`). `label-statistics` declares all three, and
+  refuses `subgroup_col` beside pair keys when it runs
+  (`test_column_contract_conformance.py`).
 
 ## Category
 

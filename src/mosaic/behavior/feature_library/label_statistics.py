@@ -1,11 +1,11 @@
 """LabelStatistics -- a behavioural fingerprint per series from a label sequence.
 
-Reduces a categorical sequence to one row per ``(group, sequence, id)``, or per
-entry or subgroup for a table without an ``id``: how much of the time each
-state occupies, how often it starts, how long its bouts last, and what follows
-it. That row is what two series are compared by -- a fingerprint -- and it
-means the same thing whatever produced the sequence: annotated ground truth, an
-ARHMM's syllables, a k-means cluster per frame.
+Reduces a categorical sequence to one row per ``(group, sequence, id)``, per
+pair for pair rows, or per entry or subgroup for a table without either: how
+much of the time each state occupies, how often it starts, how long its bouts
+last, and what follows it. That row is what two series are compared by -- a
+fingerprint -- and it means the same thing whatever produced the sequence:
+annotated ground truth, an ARHMM's syllables, a k-means cluster per frame.
 
 It reads labels, not coordinates, so it computes in every track space.
 """
@@ -30,7 +30,7 @@ from mosaic.core.pipeline.feature_levels import RelatesLevel
 # Its argument is a bare ``dict``, so its signature is partly Unknown.
 from mosaic.core.helpers import detect_label_format  # pyright: ignore[reportUnknownVariableType]
 from mosaic.core.helpers import labels_of
-from mosaic.core.individuals import series_columns
+from mosaic.core.individuals import PAIR_ORDER, series_columns
 from mosaic.core.label_intervals import (
     SCENE_LEVEL,
     LabelSegments,
@@ -124,12 +124,12 @@ _IGNORE_DESCRIPTION = (
 )
 
 _SUBGROUP_COL_DESCRIPTION = (
-    "The column that splits a table without an id into series, one row of "
-    "statistics per value, such as the event column that ffgroups adds and "
-    "collective-motion-metrics keeps as its subgroup. A column of another "
-    "feature's output is joined on frame and this column. Unset, a table "
-    "without an id is one series. Refused beside an id, which already keys "
-    "the series."
+    "The column that splits a table without an id or pair columns into series, "
+    "one row of statistics per value, such as the event column that ffgroups "
+    "adds and collective-motion-metrics keeps as its subgroup. A column of "
+    "another feature's output is joined on frame and this column. Unset, such "
+    "a table is one series. Refused beside an id or pair columns (id1, id2, "
+    "perspective), which already key the series."
 )
 
 _STATISTIC_COLUMNS: Final = (
@@ -488,22 +488,27 @@ class LabelStatistics:
     """
     Per-series behavioural statistics of a label sequence: a fingerprint.
 
-    A series is an individual, or the entry or its subgroup for a table without
-    an ``id``.
+    A series is an individual, an ordered pair, or the entry or its subgroup for
+    a table that has neither.
 
-    One row per ``(group, sequence, id)``. A table without an ``id`` or pair
-    columns, such as ``collective-motion-metrics`` writes, is one series per
-    entry and gives one row per ``(group, sequence)``, without an ``id``
-    column. ``subgroup_col`` splits such a table by a column, one row per
+    One row per ``(group, sequence, id)``. A table of pair rows, which has
+    ``id1``, ``id2`` and ``perspective`` (or some of them) and no ``id``, gives
+    one row per combination of them, each a series of its own, sorted by those
+    columns. A table that has ``id`` is keyed by ``id`` whatever else it
+    carries. A table without an ``id`` or pair columns, such as
+    ``collective-motion-metrics`` writes, is one series per entry and gives one
+    row per ``(group, sequence)``, without an ``id`` column. ``subgroup_col``
+    splits such a table by a column, one row per
     ``(group, sequence, <subgroup_col>)``, and each subgroup is a series of
-    its own. Pair rows are refused. The sequence is either ground-truth
-    labels (``GroundTruthLabelsSource``) or a categorical column of a feature's
-    output (``ResultColumn``), such as ``arhmm``'s ``syllable`` or a cluster id.
+    its own. The sequence is either ground-truth labels
+    (``GroundTruthLabelsSource``) or a categorical column of a feature's output
+    (``ResultColumn``), such as ``arhmm``'s ``syllable`` or a cluster id.
 
     Output columns, with ``s`` each state's suffix (:func:`state_suffix`) and
     ``fps`` the frame rate:
 
-      - ``group``, ``sequence``, ``id`` (or ``subgroup_col``, or neither)
+      - ``group``, ``sequence``, then ``id``, the pair columns,
+        ``subgroup_col`` or none
       - ``n_frames``: the distinct frames this series has rows on, which is
         the axis every fraction is over
       - ``coverage``: fraction of ``n_frames`` covered by any retained bout
@@ -614,6 +619,10 @@ class LabelStatistics:
         ),
         conditional=(
             *kept(C.id_col),
+            # Not kept(): a table with an id and pair keys writes id alone, and
+            # no condition says "present, and id absent". Unconditioned, the
+            # keys are possible columns of every output and guaranteed of none.
+            *(Conditional(Column(name)) for name in PAIR_ORDER),
             Conditional(ParamColumn("subgroup_col"), when_param="subgroup_col"),
         ),
     )
@@ -679,13 +688,14 @@ class LabelStatistics:
             """Refuse a ``subgroup_col`` that would repeat a column of the output."""
             name = self.subgroup_col
             if name is not None and (
-                name in {C.group_col, C.seq_col, C.id_col, *_STATISTIC_COLUMNS}
+                name
+                in {C.group_col, C.seq_col, C.id_col, *PAIR_ORDER, *_STATISTIC_COLUMNS}
                 or name.startswith(_STATISTIC_PREFIXES)
             ):
                 raise ValueError(
                     f"subgroup_col={name!r} is a column of the output, which "
                     "would then hold it twice. Name a column of the input that "
-                    "is not one of the statistics, group, sequence or id"
+                    "is not one of the statistics, group, sequence, id or a pair column"
                 )
             return self
 
@@ -762,13 +772,11 @@ class LabelStatistics:
         if df.empty:
             return pd.DataFrame()
         ensure_columns(df, [C.frame_col])
-        key = self._series_key(df)
+        keys = self._series_keys(df)
         group = self._single_text(df, C.group_col)
         sequence = self._single_text(df, C.seq_col)
         try:
-            seconds = row_seconds(
-                df, [key] if key else [], self.name, fps=self.params.fps
-            )
+            seconds = row_seconds(df, keys, self.name, fps=self.params.fps)
         except ValueError as exc:
             raise ValueError(
                 f"{exc} It needs a frame rate to turn bout lengths into seconds "
@@ -776,13 +784,13 @@ class LabelStatistics:
                 f"{C.time_col} column advances with {C.frame_col}."
             ) from exc
         frame = self._frame_numbers(df)
-        id_code, id_values = self._series_codes(df, key)
+        series_code, series_values = self._series_codes(df, keys)
 
         labels = self.params.labels
         if isinstance(labels, ResultColumn):
             states: tuple[str | int, ...] = tuple(self.params.states or ())
             source: _PerFrame | _Events | _Intervals = self._column_source(
-                df, labels, (group, sequence), states, key
+                df, labels, (group, sequence), states, keys
             )
         else:
             states, source = self._ground_truth_source(frame, labels, (group, sequence))
@@ -793,12 +801,12 @@ class LabelStatistics:
         step = int(frame_step(frame.astype(np.float64)))
         min_rows = _min_rows(self.params.min_bout_frames, step)
 
-        order = np.lexsort((frame, id_code))
-        bounds = np.searchsorted(id_code[order], np.arange(len(id_values) + 1))
+        order = np.lexsort((frame, series_code))
+        bounds = np.searchsorted(series_code[order], np.arange(len(series_values) + 1))
         rows: list[dict[str, object]] = []
-        for k, id_value in enumerate(id_values):
+        for k, values in enumerate(series_values):
             at = order[bounds[k] : bounds[k + 1]]
-            individual = id_value if key == C.id_col else None
+            individual = values[0] if keys == [C.id_col] else None
             frames = frame[at]
             first = np.ones(frames.size, dtype=bool)
             first[1:] = frames[1:] != frames[:-1]
@@ -808,9 +816,9 @@ class LabelStatistics:
                 clash = ~first[1:] & (codes[1:] != codes[:-1])
                 if clash.any():
                     raise ValueError(
-                        f"{self.name}: {self._series_name(key, id_value)} has two "
+                        f"{self.name}: {self._series_name(keys, values)} has two "
                         f"rows on frame {int(frames[1:][clash][0])} carrying "
-                        f"different labels{self._subgroup_hint(key)}"
+                        f"different labels{self._subgroup_hint(keys)}"
                     )
                 bouts = _runs(
                     frames[first], codes[first], n_states, min_rows, step, elapsed
@@ -832,55 +840,56 @@ class LabelStatistics:
                 {
                     C.group_col: group,
                     C.seq_col: sequence,
-                    **({key: id_value} if key else {}),
+                    **dict(zip(keys, values, strict=True)),
                     **self._statistics(
                         bouts, int(first.sum()), float(elapsed[-1]), suffixes
                     ),
                 }
             )
-        return self._frame_of(rows, suffixes, key)
+        return self._frame_of(rows, suffixes, keys)
 
     # --- Entry identity and axes ---
 
-    def _series_key(self, df: pd.DataFrame) -> str | None:
-        """The column that splits *df* into the series that get a row each.
+    def _series_keys(self, df: pd.DataFrame) -> list[str]:
+        """The columns that split *df* into the series that get a row each.
 
-        The ``id`` of a table that has one, else ``subgroup_col`` when it is
-        set, else None: the whole table is one series, as ``arhmm`` reads a
-        table with neither. Rows of a pair (``id1``, ``id2``, ``perspective``)
-        are refused, since reading them as one series would interleave the
-        animals.
+        The ``id`` of a table that has one, else its pair columns, else
+        ``subgroup_col`` when it is set, else none: the whole table is one
+        series, as ``arhmm`` reads a table with neither.
+
+        Raises:
+            ValueError: ``subgroup_col`` is set beside an ``id`` or pair
+                columns, or the table lacks it.
         """
         keys = series_columns(df)
         subgroup = self.params.subgroup_col
-        if keys == [C.id_col]:
+        if keys:
             if subgroup is not None:
                 raise ValueError(
                     f"{self.name}: subgroup_col={subgroup!r} is set, but the "
-                    f"input has an {C.id_col} column, which keys each row of "
-                    "statistics. Leave subgroup_col unset for a table with an id"
+                    f"input has {keys}, which already key each row of "
+                    "statistics. Leave subgroup_col unset for a table with an "
+                    "id or pair columns"
                 )
-            return C.id_col
-        if keys:
-            raise ValueError(
-                f"{self.name}: the input holds pair rows ({keys}) and no "
-                f"{C.id_col}, and statistics are not defined for a pair. Give "
-                "it a table keyed by individual or without an id"
-            )
+            return keys
         if subgroup is None:
-            return None
+            return []
         ensure_columns(df, [subgroup])
-        return subgroup
+        return [subgroup]
 
     @staticmethod
-    def _series_name(key: str | None, value: object) -> str:
-        """What an error calls the series *value* of *key*."""
-        return "the table" if key is None else f"{key} {value!r}"
+    def _series_name(keys: Sequence[str], values: Sequence[object]) -> str:
+        """What an error calls the series *values* of *keys*."""
+        if not keys:
+            return "the table"
+        return ", ".join(
+            f"{key} {value!r}" for key, value in zip(keys, values, strict=True)
+        )
 
     @staticmethod
-    def _subgroup_hint(key: str | None) -> str:
+    def _subgroup_hint(keys: Sequence[str]) -> str:
         """The remedy for rows that share a frame in a table without a key."""
-        if key is not None:
+        if keys:
             return ""
         return (
             ". If the rows on a frame are subgroups, set subgroup_col to the "
@@ -920,21 +929,40 @@ class LabelStatistics:
         return raw.astype(np.int64)
 
     def _series_codes(
-        self, df: pd.DataFrame, key: str | None
-    ) -> tuple[NDArray[np.int64], list[Any]]:
-        """A dense code per row for its series, and the key values in sorted order.
+        self, df: pd.DataFrame, keys: Sequence[str]
+    ) -> tuple[NDArray[np.int64], list[tuple[Any, ...]]]:
+        """A dense code per row for its series, and each series' key values.
 
-        Without a *key* the table is one series, whose value is None.
+        The codes follow the sorted order of the key tuples. Without *keys* the
+        table is one series, whose values are empty.
+
+        Raises:
+            ValueError: A row has a null in a key column.
         """
-        if key is None:
-            return np.zeros(len(df), dtype=np.int64), [None]
-        codes, uniques = pd.factorize(df[key], sort=True)
-        code_array = np.asarray(codes, dtype=np.int64)
-        if (code_array < 0).any():
-            raise ValueError(
-                f"{self.name}: some rows carry no {key}; every statistic is per series"
+        if not keys:
+            return np.zeros(len(df), dtype=np.int64), [()]
+        codes: list[NDArray[np.int64]] = []
+        uniques: list[list[Any]] = []
+        for key in keys:
+            column_codes, column_uniques = pd.factorize(df[key], sort=True)
+            column_array = np.asarray(column_codes, dtype=np.int64)
+            if (column_array < 0).any():
+                raise ValueError(
+                    f"{self.name}: some rows carry no {key}; every statistic is "
+                    "per series"
+                )
+            codes.append(column_array)
+            uniques.append(
+                cast("list[Any]", np.asarray(column_uniques, dtype=object).tolist())
             )
-        return code_array, cast("list[Any]", np.asarray(uniques, dtype=object).tolist())
+        distinct, inverse = np.unique(
+            np.stack(codes, axis=1), axis=0, return_inverse=True
+        )
+        values = [
+            tuple(column[code] for column, code in zip(uniques, row, strict=True))
+            for row in cast("list[list[int]]", distinct.tolist())
+        ]
+        return np.asarray(inverse, dtype=np.int64).reshape(-1), values
 
     # --- Label sources ---
 
@@ -958,12 +986,18 @@ class LabelStatistics:
         labels: ResultColumn,
         entry: tuple[str, str],
         states: Sequence[str | int],
-        key: str | None,
+        series: Sequence[str],
     ) -> _PerFrame:
         """A state code per input row from a categorical column.
 
         A column of another feature's output is joined on ``frame`` and the
-        series *key* when that output has it, on ``frame`` alone when not.
+        *series* keys when that output has all of them, on ``frame`` alone when
+        it lacks them.
+
+        Raises:
+            ValueError: The output lacks *column* or ``frame``, has more than one
+                row per join key, or, for a table of pairs, is keyed by ``id`` or
+                by some of the pair keys only.
         """
         column = labels.column
         if not labels.feature:
@@ -977,7 +1011,7 @@ class LabelStatistics:
                     f"{self.name}: {labels.feature!r} output for {entry} has no "
                     f"{column!r} or no {C.frame_col!r} column"
                 )
-            keys = [C.frame_col, key] if key and key in names else [C.frame_col]
+            keys = [C.frame_col, *self._join_keys(series, names, labels, entry)]
             upstream = read_parquet_table_columns(path, [*keys, column])
             if upstream.duplicated(keys).any():
                 raise ValueError(
@@ -1004,6 +1038,27 @@ class LabelStatistics:
         present = row_codes >= 0
         codes[present] = table[row_codes[present]]
         return _PerFrame(codes=codes)
+
+    def _join_keys(
+        self,
+        series: Sequence[str],
+        names: Sequence[str],
+        labels: ResultColumn,
+        entry: tuple[str, str],
+    ) -> list[str]:
+        """The *series* keys that the upstream output named *names* is joined on."""
+        if series and all(key in names for key in series):
+            return list(series)
+        if series and series[0] in PAIR_ORDER:
+            held = [name for name in (C.id_col, *PAIR_ORDER) if name in names]
+            if held:
+                raise ValueError(
+                    f"{self.name}: {labels.feature!r} output for {entry} is keyed "
+                    f"by {held}, and the input holds pairs keyed by {list(series)}. "
+                    "Read a column of an output with all of those, or of one with "
+                    f"neither them nor {C.id_col}"
+                )
+        return []
 
     def _ground_truth_source(
         self,
@@ -1206,7 +1261,8 @@ class LabelStatistics:
             if named:
                 raise ValueError(
                     f"{self.name}: {named} {what} name an individual, and a "
-                    "table without an id takes only scene-level labels"
+                    "table without an id, such as one of pairs, takes only "
+                    "scene-level labels"
                 )
             return scene
         as_int, _ = _value_key(id_value)
@@ -1291,12 +1347,14 @@ class LabelStatistics:
 
     @staticmethod
     def _frame_of(
-        rows: list[dict[str, object]], suffixes: tuple[str, ...], key: str | None
+        rows: list[dict[str, object]],
+        suffixes: tuple[str, ...],
+        keys: Sequence[str],
     ) -> pd.DataFrame:
         """The rows as a frame, counts int64 and measurements float32."""
         out = pd.DataFrame(rows)
         counts = {"n_frames", "n_bouts", *(f"bouts__{s}" for s in suffixes)}
-        identity = {C.group_col, C.seq_col, *([key] if key else [])}
+        identity = {C.group_col, C.seq_col, *keys}
         for column in out.columns:
             name = str(column)
             if name in identity:

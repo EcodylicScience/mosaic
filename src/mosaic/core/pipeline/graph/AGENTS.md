@@ -1169,11 +1169,16 @@ request, and `drivers/<rid>.log` the output of that driver and its steps
   have, where the other side guarantees an `ID_COLS` column or a summary key. It is
   silent for an unbounded input, a shared alignment column or summary key that is only
   possible, and a side that only may be ineligible, and the run decides by rows.
-  `level_caution` is the caution for an `as-input` step whose input 0 names nobody
-  while a later input names individuals. `subgroup_cautions` is the caution for a
-  producer that names nobody and sets `subgroup_col` where the merge joins by the
-  entry: the run refuses the join where both sides have more than one row, so the plan
-  only warns (`test_pipeline_compatibility.py`).
+  `level_caution` is the caution for an `as-input` step whose input 0 names nobody,
+  or may name nobody, while a later input names individuals. `subgroup_cautions` is
+  the caution for a producer that names nobody and sets `subgroup_col` where the merge
+  joins by the entry: the run refuses the join where both sides have more than one
+  row, so the plan only warns (`test_pipeline_compatibility.py`).
+- A registered feature that sets `subgroup_col` has its `id1`, `id2` and
+  `perspective` dropped from the recorded columns where they are only possible
+  (`_column_problems`), so the join checks and every step below read a subgroup
+  table without them. A definition's columns are left as they are
+  (`test_pipeline_columns.py`).
 - `StepRun.join` (`InputJoin`, `core/pipeline/input_join.py`) is a run argument beside
   the frame range and `overlap_frames`, and it enters a step's run identifier. It is
   left out of a dump while unset, which keeps every recipe digest
