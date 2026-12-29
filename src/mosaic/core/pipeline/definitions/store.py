@@ -280,6 +280,24 @@ class DefinitionCorrupt(_Coded, ClassifiedError):
             reason="and its helper files do not give the digest in its name",
         )
 
+    @classmethod
+    def of_uncovered_helper(
+        cls, name: str, digest: str, path: Path
+    ) -> DefinitionCorrupt:
+        """The refusal of a helper file whose bytes the version's digest does not cover.
+
+        *path* is the helper's file.
+        """
+        return cls(
+            name,
+            digest,
+            path,
+            reason=(
+                "holds bytes whose SHA-256 is not the one that the version's digest "
+                "covers"
+            ),
+        )
+
     def error_detail(self) -> dict[str, JsonValue]:
         """Return the name, the digest when the file names one, and the path."""
         return {"name": self.name, "digest": self.digest, "path": str(self.path)}
@@ -829,7 +847,7 @@ def write_definition(
             raise refusal(name, digest, source_path)
         for each, helper_path in helper_paths.items():
             if helper_path.exists() and helper_path.read_bytes() != files[each]:
-                raise DefinitionCorrupt(name, digest, helper_path)
+                raise DefinitionCorrupt.of_uncovered_helper(name, digest, helper_path)
         if not source_path.exists():
             atomic_write(source_path, partial(Path.write_bytes, data=source))
         for each, helper_path in helper_paths.items():

@@ -840,7 +840,11 @@ def test_a_deleted_helper_is_restored_by_the_same_files(tmp_path: Path) -> None:
             "and its helper files do not give the digest in its name",
             id="source",
         ),
-        pytest.param("/b.py", "is corrupt", id="helper"),
+        pytest.param(
+            "/b.py",
+            "holds bytes whose SHA-256 is not the one that the version's digest covers",
+            id="helper",
+        ),
     ],
 )
 def test_an_edited_file_of_a_version_with_helpers_is_refused_before_any_write(

@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import importlib
 import json
+import pickle
 import sys
 from collections.abc import Callable, Iterator
 from dataclasses import replace
@@ -12,6 +13,7 @@ from pathlib import Path
 from textwrap import indent
 from typing import Final
 
+import pandas as pd
 import pytest
 from pydantic import BaseModel
 
@@ -40,6 +42,7 @@ from mosaic.core.pipeline.definitions.store import (
     DefinitionFinding,
     DefinitionInvalid,
     DefinitionMismatch,
+    definition_digest,
     definition_module_name,
     list_versions,
 )
@@ -60,13 +63,21 @@ from tests.helpers import (
     MULTI_LABEL_SOURCE,
     OP_REMOVAL,
     OP_REPLACEMENT,
+    PAIRED_HELPERS,
+    PAIRED_SOURCE,
     REPLACED_OP,
+    SHARED_DISTANCE_NAME,
+    SHARED_DISTANCE_SOURCE,
+    SHARED_HELPER_NAME,
+    SHARED_HELPER_SECOND_SOURCE,
+    SHARED_HELPER_SOURCE,
     PlainFeature,
     built_by_class,
     defined_dataset,
     definitions_forgotten,
     label_field,
     redeclare_field,
+    run_fresh,
 )
 
 SCALED_SOURCE: Final = MINIMAL_SOURCE.replace(
@@ -1094,3 +1105,387 @@ def test_helper_modules_are_forgotten_while_another_module_is_imported(
             forget_helper_modules("mosaic_definitions.demo")
         finally:
             _ = sys.modules.pop(added, None)
+
+
+# --- a version with helper files --------------------------------------------
+
+_POINTS: Final = pd.DataFrame(
+    {
+        "frame": [0, 1],
+        "time": [0.0, 0.1],
+        "id": [0, 0],
+        "group": ["g", "g"],
+        "sequence": ["s", "s"],
+        "X": [3.0, 6.0],
+        "Y": [4.0, 8.0],
+    }
+)
+"""Two rows whose distances from the origin are 5 and 10."""
+
+_APPLY_LINE: Final = (
+    '        out["distance"] = np.hypot(df["X"], df["Y"]) * self.params.scale\n'
+)
+
+
+def _in_apply(statement: str, factor: str) -> str:
+    """``MINIMAL_SOURCE`` whose ``apply`` runs *statement* and multiplies by *factor*."""
+    replaced = (
+        f"        {statement}\n"
+        '        out["distance"] = np.hypot(df["X"], df["Y"]) * self.params.scale'
+        f" * {factor}\n"
+    )
+    assert _APPLY_LINE in MINIMAL_SOURCE
+    return MINIMAL_SOURCE.replace(_APPLY_LINE, replaced, 1)
+
+
+LATE_NAME: Final = "late"
+LATE_SOURCE: Final = _in_apply("from .late import FACTOR", "FACTOR")
+"""A source that imports the helper ``late`` first in ``apply``."""
+
+CHAIN_SOURCE: Final = _in_apply("from .third import tripled", "tripled(FIRST)").replace(
+    "from pathlib import Path\n",
+    "from pathlib import Path\n\nfrom .first import FIRST\n",
+    1,
+)
+CHAIN_HELPERS: Final = {
+    "first": "from .second import SECOND\n\nFIRST = SECOND + 1\n",
+    "second": "SECOND = 1\n",
+    "third": (
+        "from . import second\n\n\n"
+        "def tripled(value):\n    return 3 * value * second.SECOND\n"
+    ),
+}
+
+NAMED_HELPER_SOURCE: Final = SHARED_HELPER_SOURCE.replace(
+    '    version = "1"\n',
+    f'    name = "{SHARED_DISTANCE_NAME}"\n    version = "1"\n',
+    1,
+)
+"""The shared helper whose base class has the name of its subclass."""
+
+
+def _helped_digest(source: str, helpers: dict[str, str]) -> str:
+    return definition_digest(
+        source.encode("utf-8"),
+        {name: text.encode("utf-8") for name, text in helpers.items()},
+    )
+
+
+def _helped_dataset(
+    tmp_path: Path, name: str, source: str, helpers: dict[str, str]
+) -> Dataset:
+    return defined_dataset(tmp_path, {name: source}, {name: helpers})
+
+
+def _load_helped(
+    dataset: Dataset, name: str, source: str, helpers: dict[str, str]
+) -> type[Feature]:
+    return load_definition(_root(dataset), name, _helped_digest(source, helpers))
+
+
+def _helped_file(
+    dataset: Dataset, name: str, source: str, helpers: dict[str, str], helper: str
+) -> Path:
+    """The stored file of *helper*, or the version's ``.py`` for ``""``."""
+    directory = _root(dataset) / name
+    digest = _helped_digest(source, helpers)
+    (version,) = [each for each in list_versions(directory) if each.digest == digest]
+    if not helper:
+        return directory / f"{version.stem}.py"
+    return directory / version.stem / f"{helper}.py"
+
+
+def _distances(cls: type[Feature]) -> list[float]:
+    out = built_by_class(cls, None).apply(_POINTS)
+    return [float(value) for value in out["distance"]]
+
+
+def _modules_of(module_name: str) -> list[str]:
+    return [
+        name
+        for name in sys.modules
+        if name == module_name or name.startswith(f"{module_name}.")
+    ]
+
+
+def test_a_version_with_helpers_loads_as_a_marked_class(tmp_path: Path) -> None:
+    helpers = {SHARED_HELPER_NAME: NAMED_HELPER_SOURCE}
+    dataset = _helped_dataset(
+        tmp_path, SHARED_DISTANCE_NAME, SHARED_DISTANCE_SOURCE, helpers
+    )
+    digest = _helped_digest(SHARED_DISTANCE_SOURCE, helpers)
+
+    cls = load_definition(_root(dataset), SHARED_DISTANCE_NAME, digest)
+
+    assert getattr(cls, "name") == f"def:{SHARED_DISTANCE_NAME}"
+    assert getattr(cls, "__mosaic_definition__") == DefinitionRef(
+        SHARED_DISTANCE_NAME, digest
+    )
+    (base,) = cls.__bases__
+    module_name = definition_module_name(SHARED_DISTANCE_NAME, digest)
+    assert base.__module__ == f"{module_name}.{SHARED_HELPER_NAME}"
+    assert getattr(base, "name") == SHARED_DISTANCE_NAME
+    assert _distances(cls) == [5.0, 10.0]
+
+
+def test_helpers_import_each_other_and_inside_apply(tmp_path: Path) -> None:
+    dataset = _helped_dataset(tmp_path, MINIMAL_NAME, CHAIN_SOURCE, CHAIN_HELPERS)
+
+    cls = _load_helped(dataset, MINIMAL_NAME, CHAIN_SOURCE, CHAIN_HELPERS)
+
+    assert _distances(cls) == [30.0, 60.0]
+
+
+def test_versions_whose_helpers_of_one_name_differ_load_side_by_side(
+    tmp_path: Path,
+) -> None:
+    first = {SHARED_HELPER_NAME: SHARED_HELPER_SOURCE}
+    second = {SHARED_HELPER_NAME: SHARED_HELPER_SECOND_SOURCE}
+    dataset = _helped_dataset(
+        tmp_path, SHARED_DISTANCE_NAME, SHARED_DISTANCE_SOURCE, first
+    )
+    _ = define_feature(dataset, SHARED_DISTANCE_NAME, SHARED_DISTANCE_SOURCE, second)
+
+    loaded = [
+        _load_helped(dataset, SHARED_DISTANCE_NAME, SHARED_DISTANCE_SOURCE, helpers)
+        for helpers in (first, second)
+    ]
+
+    assert [_distances(cls) for cls in loaded] == [[5.0, 10.0], [10.0, 20.0]]
+
+
+_PAIRED_CANARY_SOURCE: Final = CANARY_PREFIX + PAIRED_SOURCE
+_PAIRED_CANARY_HELPERS: Final = {
+    name: CANARY_PREFIX + text for name, text in PAIRED_HELPERS.items()
+}
+
+
+def _edit_first(first: Path, second: Path) -> None:
+    _ = first.write_bytes(first.read_bytes() + b"# edited\n")
+
+
+def _delete_second(first: Path, second: Path) -> None:
+    second.unlink()
+
+
+def _swap(first: Path, second: Path) -> None:
+    held = first.read_bytes()
+    _ = first.write_bytes(second.read_bytes())
+    _ = second.write_bytes(held)
+
+
+_OTHER_BYTES: Final = (
+    "holds bytes whose SHA-256 is not the one that the version's digest covers"
+)
+
+
+@pytest.mark.parametrize(
+    ("damage", "helper", "reason"),
+    [
+        (_edit_first, "first", _OTHER_BYTES),
+        (_delete_second, "second", "is missing"),
+        (_swap, "first", _OTHER_BYTES),
+    ],
+    ids=["edited", "deleted", "swapped"],
+)
+def test_a_damaged_helper_is_refused_before_any_file_runs(
+    damage: Callable[[Path, Path], None],
+    helper: str,
+    reason: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source, helpers = _PAIRED_CANARY_SOURCE, _PAIRED_CANARY_HELPERS
+    dataset = _helped_dataset(tmp_path, MINIMAL_NAME, source, helpers)
+    first, second, named = (
+        _helped_file(dataset, MINIMAL_NAME, source, helpers, each)
+        for each in ("first", "second", helper)
+    )
+    damage(first, second)
+    canary = tmp_path / "canary"
+    monkeypatch.setenv(CANARY_VARIABLE, str(canary))
+
+    with pytest.raises(DefinitionCorrupt) as caught:
+        _ = _load_helped(dataset, MINIMAL_NAME, source, helpers)
+
+    assert caught.value.error_reason() == "definition_corrupt"
+    assert caught.value.path == named
+    assert str(caught.value).endswith(reason)
+    assert not canary.exists()
+
+
+def test_an_edited_source_of_a_version_with_helpers_runs_no_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source, helpers = _PAIRED_CANARY_SOURCE, _PAIRED_CANARY_HELPERS
+    dataset = _helped_dataset(tmp_path, MINIMAL_NAME, source, helpers)
+    path = _helped_file(dataset, MINIMAL_NAME, source, helpers, "")
+    _ = path.write_bytes(path.read_bytes() + b"# edited\n")
+    canary = tmp_path / "canary"
+    monkeypatch.setenv(CANARY_VARIABLE, str(canary))
+
+    with pytest.raises(DefinitionCorrupt) as caught:
+        _ = _load_helped(dataset, MINIMAL_NAME, source, helpers)
+
+    assert caught.value.path == path
+    assert str(caught.value).endswith(
+        "and its helper files do not give the digest in its name"
+    )
+    assert not canary.exists()
+
+
+def test_a_helper_first_imported_late_runs_the_bytes_that_were_checked(
+    tmp_path: Path,
+) -> None:
+    helpers = {LATE_NAME: "FACTOR = 2\n"}
+    dataset = _helped_dataset(tmp_path, MINIMAL_NAME, LATE_SOURCE, helpers)
+    cls = _load_helped(dataset, MINIMAL_NAME, LATE_SOURCE, helpers)
+    path = _helped_file(dataset, MINIMAL_NAME, LATE_SOURCE, helpers, LATE_NAME)
+    _ = path.write_text("FACTOR = 7\n", encoding="utf-8")
+
+    assert _distances(cls) == [10.0, 20.0]
+
+
+def test_a_file_added_to_a_version_is_not_importable(tmp_path: Path) -> None:
+    helpers = {LATE_NAME: "FACTOR = 2\n"}
+    dataset = _helped_dataset(tmp_path, MINIMAL_NAME, LATE_SOURCE, helpers)
+    path = _helped_file(dataset, MINIMAL_NAME, LATE_SOURCE, helpers, LATE_NAME)
+    _ = path.with_name("added.py").write_text("ADDED = 1\n", encoding="utf-8")
+    _ = _load_helped(dataset, MINIMAL_NAME, LATE_SOURCE, helpers)
+    digest = _helped_digest(LATE_SOURCE, helpers)
+    module_name = definition_module_name(MINIMAL_NAME, digest)
+
+    with pytest.raises(ModuleNotFoundError, match="no feature definition"):
+        _ = importlib.import_module(f"{module_name}.added")
+
+
+def test_a_mismatch_leaves_no_module_of_the_version_and_a_retry_loads(
+    tmp_path: Path,
+) -> None:
+    helpers = {SHARED_HELPER_NAME: SHARED_HELPER_SOURCE}
+    dataset = _helped_dataset(
+        tmp_path, SHARED_DISTANCE_NAME, SHARED_DISTANCE_SOURCE, helpers
+    )
+    path = _helped_file(
+        dataset, SHARED_DISTANCE_NAME, SHARED_DISTANCE_SOURCE, helpers, ""
+    ).with_suffix(".json")
+    intact = path.read_bytes()
+    recorded = json.loads(intact)
+    recorded["flags"]["scope_dependent"] = True
+    _ = path.write_text(json.dumps(recorded, sort_keys=True), encoding="utf-8")
+    digest = _helped_digest(SHARED_DISTANCE_SOURCE, helpers)
+    module_name = definition_module_name(SHARED_DISTANCE_NAME, digest)
+
+    with pytest.raises(DefinitionMismatch) as caught:
+        _ = load_definition(_root(dataset), SHARED_DISTANCE_NAME, digest)
+
+    assert caught.value.fields == ("flags.scope_dependent",)
+    assert _modules_of(module_name) == []
+    _ = path.write_bytes(intact)
+    cls = load_definition(_root(dataset), SHARED_DISTANCE_NAME, digest)
+    assert _distances(cls) == [5.0, 10.0]
+
+
+_REGISTERING_HELPER: Final = f"""import os
+
+FACTOR = 2
+
+if os.environ.get("{REGISTER_VARIABLE}"):
+    from mosaic.behavior.feature_library.registry import FEATURES
+
+    FEATURES.setdefault("{STRAY_FEATURE}", dict)
+"""
+_LOAD_IMPORT_SOURCE: Final = MINIMAL_SOURCE + "\nfrom . import late\n"
+_INIT_IMPORT_SOURCE: Final = MINIMAL_SOURCE.replace(
+    _PARAMS_LINE, _PARAMS_LINE + "        from . import late\n", 1
+)
+
+
+def _registering_helper_dataset(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source: str
+) -> tuple[Dataset, dict[str, str]]:
+    """A dataset defining *source* with a helper that registers from now on."""
+    monkeypatch.delenv(REGISTER_VARIABLE, raising=False)
+    helpers = {LATE_NAME: _REGISTERING_HELPER}
+    dataset = _helped_dataset(tmp_path, MINIMAL_NAME, source, helpers)
+    monkeypatch.setenv(REGISTER_VARIABLE, "1")
+    return dataset, helpers
+
+
+@pytest.mark.usefixtures("stray_feature_removed")
+def test_a_helper_that_registers_when_apply_imports_it_is_refused_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dataset, helpers = _registering_helper_dataset(tmp_path, monkeypatch, LATE_SOURCE)
+    cls = _load_helped(dataset, MINIMAL_NAME, LATE_SOURCE, helpers)
+
+    with pytest.raises(DefinitionInvalid) as first:
+        _ = _distances(cls)
+    with pytest.raises(DefinitionInvalid) as second:
+        _ = _distances(cls)
+
+    assert _checks(first.value.findings) == [("registry", "FEATURES")]
+    assert second.value.findings == first.value.findings
+
+
+@pytest.mark.parametrize(
+    "source", [_LOAD_IMPORT_SOURCE, _INIT_IMPORT_SOURCE], ids=["at load", "in init"]
+)
+@pytest.mark.usefixtures("stray_feature_removed")
+def test_a_helper_that_registers_during_a_load_is_refused_at_every_load(
+    source: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dataset, helpers = _registering_helper_dataset(tmp_path, monkeypatch, source)
+    digest = _helped_digest(source, helpers)
+
+    refusals: list[tuple[DefinitionFinding, ...]] = []
+    for _attempt in range(2):
+        with pytest.raises(DefinitionInvalid) as caught:
+            _ = load_definition(_root(dataset), MINIMAL_NAME, digest)
+        refusals.append(caught.value.findings)
+
+    first, second = refusals
+    assert _checks(first).count(("registry", "FEATURES")) == 1
+    assert _checks(second) == [("registry", "FEATURES")]
+    module_name = definition_module_name(MINIMAL_NAME, digest)
+    assert _modules_of(module_name) == []
+
+
+_UNPICKLE_PROGRAM: Final = """
+import pickle
+import sys
+from pathlib import Path
+
+from mosaic.core.pipeline.definitions.loader import register_definitions_root
+
+root, pickled, module_name = sys.argv[1:4]
+register_definitions_root(Path(root))
+assert module_name not in sys.modules
+origin = pickle.loads(Path(pickled).read_bytes())
+print(type(origin).__module__, origin.x, module_name in sys.modules)
+"""
+
+
+@pytest.mark.slow
+def test_an_object_of_a_helper_class_unpickles_in_a_fresh_process(
+    tmp_path: Path,
+) -> None:
+    """An import of the helper by name imports and checks its version first."""
+    helpers = {SHARED_HELPER_NAME: SHARED_HELPER_SOURCE}
+    dataset = _helped_dataset(
+        tmp_path, SHARED_DISTANCE_NAME, SHARED_DISTANCE_SOURCE, helpers
+    )
+    digest = _helped_digest(SHARED_DISTANCE_SOURCE, helpers)
+    _ = load_definition(_root(dataset), SHARED_DISTANCE_NAME, digest)
+    module_name = definition_module_name(SHARED_DISTANCE_NAME, digest)
+    helper = sys.modules[f"{module_name}.{SHARED_HELPER_NAME}"]
+    origin_class: object = getattr(helper, "Origin")
+    assert isinstance(origin_class, type)
+    pickled = tmp_path / "origin.pkl"
+    _ = pickled.write_bytes(pickle.dumps(type.__call__(origin_class, 3.0)))
+
+    reported = run_fresh(
+        _UNPICKLE_PROGRAM, args=[str(_root(dataset)), str(pickled), module_name]
+    ).split()
+
+    assert reported == [f"{module_name}.{SHARED_HELPER_NAME}", "3.0", "True"]

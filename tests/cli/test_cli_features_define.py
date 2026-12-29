@@ -251,6 +251,9 @@ def test_a_missing_helper_file_exits_without_defining(tmp_path: Path) -> None:
     result = CliRunner().invoke(app, args)
 
     assert result.exit_code == 2
+    joined = "".join(result.output.replace("\u2502", "").split())
+    assert "--helper" in joined
+    assert "absent.py" in joined
     assert not (dataset.get_root(DEFINITIONS_ROOT) / MINIMAL_NAME).exists()
 
 
@@ -269,6 +272,7 @@ def test_a_helper_that_cannot_be_read_is_a_usage_error(
 
     assert result.exit_code == 2, result.output
     assert "no access" in result.output
+    assert "--helper" in result.output
     assert not (dataset.get_root(DEFINITIONS_ROOT) / MINIMAL_NAME).exists()
 
 

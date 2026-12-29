@@ -8,8 +8,10 @@ is refused. Every import of a definition's module, a worker's by name included,
 goes through :meth:`_DefinitionLoader.exec_module`. The class it yields therefore
 has ``name = "def:<name>"`` and ``__mosaic_definition__``.
 
-A version with helper files is a package. The finder resolves
-``<version module>.<helper>`` from the files that the version module's loader holds.
+A version with helper files is a package. The finder reads the version's sidecar, and
+resolves ``<version module>.<helper>`` from the files that the version module's loader
+holds. The loader reads and checks the source and every helper that the sidecar names
+before it runs one, and no file is read again, also for a helper imported later.
 A source handed to :func:`handed_spec`, before it is stored, runs the same way.
 The source and every helper run through one function, which compares the registries.
 
@@ -24,6 +26,7 @@ library inside the functions that run it.
 
 from __future__ import annotations
 
+import hashlib
 import importlib
 import importlib.abc
 import importlib.machinery
@@ -212,38 +215,84 @@ class _DefinitionLoader(_VersionLoader):
         digest: The full SHA-256 that names the version, over the source and its
             helper files.
         path: The version's ``.py``, beside its ``.json`` sidecar.
+        sidecar: The sidecar, read by the finder, which describes this version.
     """
 
-    def __init__(self, name: str, digest: str, path: Path) -> None:
+    def __init__(
+        self, name: str, digest: str, path: Path, sidecar: DefinitionSidecar
+    ) -> None:
         super().__init__(name)
         self.digest: str = digest
         self.path: Path = path
+        self.sidecar: DefinitionSidecar = sidecar
 
     def exec_module(self, module: types.ModuleType) -> None:
         """Execute the source into *module* and mark its class.
 
-        The source's bytes must hash to the digest. Every registry is filled with
-        the built-ins first, and neither the execution nor the checks of the class
-        may change one. What they replaced or removed is put back. The class is
-        checked again in this process, and the facts the definition owns must equal
-        its sidecar's. The class then gets ``name = "def:<name>"`` and
-        ``__mosaic_definition__``.
+        The source and each helper that the sidecar names are read and checked
+        before any of them runs: each helper against its record, and all of them
+        together against the digest. Every registry is filled with the built-ins
+        first, and neither the execution nor the checks of the class may change one.
+        What they replaced or removed is put back. The class is checked again in this
+        process, and the facts the definition owns must equal its sidecar's. The
+        class then gets ``name = "def:<name>"`` and ``__mosaic_definition__``. A
+        refusal leaves no module of the version in ``sys.modules``.
 
         A module that changed a registry is refused again at every later import,
         without running. Every other refusal is decided anew, from the files.
 
         Raises:
-            DefinitionCorrupt: The source does not hash to its digest, or the
-                sidecar is unreadable or describes another version.
-            DefinitionInvalid: The source changed a registry, or its class fails
-                a check of a definition.
+            DefinitionCorrupt: A file is absent or does not hold the bytes that the
+                digest covers.
+            DefinitionInvalid: The source or a helper changed a registry, or the
+                class fails a check of a definition.
             DefinitionMismatch: The class differs from its sidecar, naming each
                 differing field.
             DefinitionToolkitModelMissing: The class names a toolkit model this
                 installation lacks.
         """
         _refuse_again(module.__name__, self.name)
+        self.run_source(module, self._checked_files())
+        try:
+            self._mark_class(module)
+        except BaseException:
+            forget_helper_modules(module.__name__)
+            raise
 
+    def _checked_files(self) -> DefinitionFiles:
+        """Read the version's files and check them, before any of them runs.
+
+        Raises:
+            DefinitionCorrupt: A helper is absent or differs from its record, or the
+                files do not give the digest.
+        """
+        source = self.path.read_bytes()
+        helpers: dict[str, bytes] = {}
+        files = DefinitionFiles(self.path, source, helpers)
+        for record in self.sidecar.helpers:
+            path = files.helper_path(record.name)
+            try:
+                data = path.read_bytes()
+            except FileNotFoundError:
+                raise DefinitionCorrupt(
+                    self.name, self.digest, path, reason="is missing"
+                ) from None
+            if hashlib.sha256(data).hexdigest() != record.sha256:
+                raise DefinitionCorrupt.of_uncovered_helper(
+                    self.name, self.digest, path
+                )
+            helpers[record.name] = data
+        if definition_digest(source, helpers) != self.digest:
+            refusal = (
+                DefinitionCorrupt.of_helper_digest
+                if helpers
+                else DefinitionCorrupt.of_digest
+            )
+            raise refusal(self.name, self.digest, self.path)
+        return files
+
+    def _mark_class(self, module: types.ModuleType) -> None:
+        """Check the class of the executed *module* against the sidecar, and mark it."""
         from functools import partial
 
         from mosaic.core.pipeline.definitions.declare import (
@@ -252,16 +301,7 @@ class _DefinitionLoader(_VersionLoader):
         )
         from mosaic.core.pipeline.graph.resolve import toolkit_model_for_ref
 
-        source = self.path.read_bytes()
-        if definition_digest(source) != self.digest:
-            raise DefinitionCorrupt.of_digest(self.name, self.digest, self.path)
-        sidecar_path = self.path.with_suffix(".json")
-        stored = read_sidecar(sidecar_path)
-        if (stored.name, stored.digest) != (self.name, self.digest):
-            raise DefinitionCorrupt(
-                self.name, self.digest, sidecar_path, reason="describes another version"
-            )
-        _execute(module, source, self.path, self.name)
+        stored = self.sidecar
         changed: list[DefinitionFinding] = []
         try:
             with remembering_registry_changes(module.__name__) as changed:
@@ -271,6 +311,7 @@ class _DefinitionLoader(_VersionLoader):
                     self.digest,
                     stored.defined_on,
                     partial(toolkit_model_for_ref, definition=self.name),
+                    stored.helpers,
                 )
         except DefinitionInvalid as exc:
             findings = merged_findings(exc.findings, changed)
@@ -313,7 +354,8 @@ class DefinitionFinder(importlib.abc.MetaPathFinder):
     ) -> importlib.machinery.ModuleSpec | None:
         """Return the spec of the package, of a version's module or of a helper's.
 
-        A helper is one that the files of its version module's loader hold, so its
+        A version's sidecar is read here, and one with helpers gives a package. A
+        helper is one that the files of its version module's loader hold, so its
         version's module is imported before it. Returns ``None`` for a name outside
         ``mosaic_definitions``, which leaves it to the other finders.
 
@@ -321,6 +363,10 @@ class DefinitionFinder(importlib.abc.MetaPathFinder):
             ModuleNotFoundError: *fullname* is under ``mosaic_definitions`` and no
                 registered root holds the version it names, or the version has no
                 such helper.
+            DefinitionCorrupt: The version's sidecar is unreadable or describes
+                another version.
+            DefinitionInvalid: A prerequisite's import name in the sidecar is not
+                plain.
         """
         if fullname == DEFINITIONS_PACKAGE:
             return importlib.machinery.ModuleSpec(
@@ -331,17 +377,7 @@ class DefinitionFinder(importlib.abc.MetaPathFinder):
         if "." in fullname.removeprefix(f"{DEFINITIONS_PACKAGE}."):
             spec = _helper_spec(fullname)
         else:
-            located = self._locate(fullname)
-            spec = (
-                None
-                if located is None
-                else _version_spec(
-                    fullname,
-                    _DefinitionLoader(*located),
-                    located[2],
-                    is_package=False,
-                )
-            )
+            spec = self._stored_spec(fullname)
         if spec is None:
             raise ModuleNotFoundError(
                 f"no feature definition in a registered directory is imported as "
@@ -349,6 +385,21 @@ class DefinitionFinder(importlib.abc.MetaPathFinder):
                 name=fullname,
             )
         return spec
+
+    def _stored_spec(self, fullname: str) -> importlib.machinery.ModuleSpec | None:
+        """The spec of the stored version that *fullname* names, or ``None``."""
+        located = self._locate(fullname)
+        if located is None:
+            return None
+        name, digest, path = located
+        sidecar_path = path.with_suffix(".json")
+        sidecar = read_sidecar(sidecar_path)
+        if (sidecar.name, sidecar.digest) != (name, digest):
+            raise DefinitionCorrupt(
+                name, digest, sidecar_path, reason="describes another version"
+            )
+        loader = _DefinitionLoader(name, digest, path, sidecar)
+        return _version_spec(fullname, loader, path, is_package=bool(sidecar.helpers))
 
     def _locate(self, fullname: str) -> tuple[str, str, Path] | None:
         """The name, the digest and the ``.py`` of the version *fullname* names."""
@@ -531,8 +582,10 @@ def load_definition(definitions_dir: Path, name: str, digest: str) -> type[Featu
     Raises:
         DefinitionNameInvalid: *name* does not match the grammar.
         ModuleNotFoundError: No registered root holds the version.
-        DefinitionCorrupt: The stored source or sidecar is not what its name says.
-        DefinitionInvalid: The source changed a registry or fails a check.
+        DefinitionCorrupt: A stored file or the sidecar is absent or is not what its
+            version says.
+        DefinitionInvalid: The source or a helper changed a registry, or the class
+            fails a check.
         DefinitionMismatch: The loaded class differs from its sidecar.
         DefinitionToolkitModelMissing: The class names a toolkit model this
             installation lacks.
