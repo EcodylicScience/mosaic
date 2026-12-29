@@ -12,7 +12,8 @@ message of their branch, and for both the answer was **nothing**.
 
 `local-order-metrics` moves from version 0.1 to 0.2. All of its run ids move, among
 them the golden lines `local-order-metrics/*`. Values change only for velocity headings
-on tracks whose index rows record `carries_tracklets` false.
+on tracks whose index rows record `carries_tracklets` false and, under
+`overlap_frames`, on the first rows of the entry after such an entry.
 
 - Fixed: on such tracks, whose ids restart each frame, `run_feature` differenced the
   positions of two different animals. The rows of those entries now have no heading

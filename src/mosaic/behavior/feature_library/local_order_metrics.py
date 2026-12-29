@@ -276,15 +276,18 @@ class LocalOrderMetrics:
         restart each frame (``carries_tracklets`` false, handed over by
         ``set_tracklets``), an id matched across two frames is not one animal.
         Under velocity headings the rows of that entry have no heading, because a
-        velocity heading is a per-id difference. A row whose difference starts on
-        such a row, as the first row of the next entry can under
-        ``overlap_frames``, has none either. ``heading_x``, ``heading_y``, ``local_polarization``,
-        ``local_heading_x``, ``local_heading_y``, ``local_rotation``,
-        ``radial_rotation_self`` and ``shell_radial_rotation`` are NaN there, and
-        ``n_local_headings`` is 0, or -1 on a row without a position. Distances,
-        neighbor counts and shells are unchanged, and so are orientation
-        headings. An entry whose tracks carry tracklets, or whose answer is
-        unknown, takes the motion of each id between frames.
+        velocity heading is a per-id difference: ``heading_x``, ``heading_y``,
+        ``local_polarization``, ``local_heading_x``, ``local_heading_y``,
+        ``local_rotation``, ``radial_rotation_self`` and
+        ``shell_radial_rotation`` are NaN, and ``n_local_headings`` is 0, or -1 on
+        a row without a position. Distances, neighbor counts and shells are
+        unchanged, and so are orientation headings. Under ``overlap_frames`` a row
+        of the next entry whose difference starts on such a row has no heading of
+        its own either: its ``heading_x``, ``heading_y`` and
+        ``radial_rotation_self`` are NaN, and the measures over a disc or a shell
+        use the headings that remain. An entry whose tracks carry tracklets, or
+        whose answer is unknown, otherwise takes the motion of each id between
+        frames.
     """
 
     category = "per-frame"
