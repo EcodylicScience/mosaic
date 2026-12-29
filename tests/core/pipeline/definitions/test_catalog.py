@@ -10,7 +10,11 @@ import pytest
 
 from mosaic.core.dataset import Dataset
 from mosaic.core.json_value import JsonValue
-from mosaic.core.pipeline.definitions.define import define_feature
+from mosaic.core.pipeline.definitions import sidecar as sidecar_module
+from mosaic.core.pipeline.definitions.define import (
+    define_feature,
+    load_feature_definition,
+)
 from mosaic.core.pipeline.definitions.store import DEFINITIONS_ROOT, DefinitionCorrupt
 from mosaic.core.pipeline.definitions.scope import (
     clear_definition_caches,
@@ -23,6 +27,7 @@ from mosaic.core.pipeline.graph import (
     describe_step_type,
     editor_catalog,
     lane_for_step,
+    plan_pipeline,
 )
 from mosaic.core.pipeline.graph.wire import CatalogEntry
 from mosaic.core.pipeline.graph.lanes import DEFAULT_LANE, GPU_INFER_LANE
@@ -38,6 +43,10 @@ from tests.helpers import (
     GLOBAL_SOURCE,
     MINIMAL_NAME,
     MINIMAL_SOURCE,
+    SHARED_DISTANCE_NAME,
+    SHARED_DISTANCE_SOURCE,
+    SHARED_HELPER_NAME,
+    SHARED_HELPER_SOURCE,
     defined_dataset,
 )
 
@@ -357,3 +366,40 @@ def test_looking_up_a_definition_that_cannot_be_read_raises_its_error(
             _ = declaration_catalog().get(GLOBAL_SLUG)
         with pytest.raises(DefinitionCorrupt):
             _ = check_recipe(_recipe(GLOBAL_SLUG))
+
+
+# --- a definition written for a newer toolkit ----------------------------------
+
+
+def test_an_older_reader_refuses_a_definition_with_helpers_and_lists_the_rest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A toolkit that reads sidecar format 4 runs no version that records helpers."""
+    held = defined_dataset(
+        tmp_path,
+        {
+            SHARED_DISTANCE_NAME: SHARED_DISTANCE_SOURCE,
+            MINIMAL_NAME: MINIMAL_SOURCE,
+        },
+        {SHARED_DISTANCE_NAME: {SHARED_HELPER_NAME: SHARED_HELPER_SOURCE}},
+    )
+    slug = f"def:{SHARED_DISTANCE_NAME}"
+    newer = "was written in sidecar format version 5, newer than the version 4"
+    monkeypatch.setattr(sidecar_module, "SIDECAR_FORMAT_VERSION", 4)
+    clear_definition_caches()
+
+    with definition_scope(held, load=False):
+        entries = {entry.name: entry for entry in editor_catalog().entries}
+        assert check_recipe(_recipe(SLUG)) == ()
+        with pytest.raises(DefinitionCorrupt, match=newer):
+            _ = check_recipe(_recipe(slug))
+    with pytest.raises(DefinitionCorrupt, match=newer):
+        _ = plan_pipeline(held, _recipe(slug))
+    with pytest.raises(DefinitionCorrupt, match=newer):
+        _ = load_feature_definition(held, slug)
+
+    assert entries[SLUG].unavailable is None
+    reason = entries[slug].unavailable
+    assert reason is not None
+    assert newer in reason
+    assert not imported_definitions()

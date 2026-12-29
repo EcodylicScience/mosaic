@@ -36,6 +36,8 @@ definition name of the same constant (``MINIMAL_NAME`` for ``MINIMAL_SOURCE``):
   features built on it.
 - ``NOTED_HELPER_SOURCE`` and ``NOTED_SOURCE``: the helper ``noted`` and a
   feature that imports it, each with the top level of ``CANARY_SOURCE``.
+- ``MEAN_HELPER_SOURCE`` and ``HELPED_MEAN_SOURCE``: the helper ``means``, a state
+  class that pickles, and ``GLOBAL_SOURCE``'s feature fitting an instance of it.
 - ``PAIRED_SOURCE``: ``MINIMAL_SOURCE`` importing the two helper files of
   ``PAIRED_HELPERS``.
 
@@ -65,6 +67,7 @@ from mosaic.core.pipeline.definitions.scope import (
     clear_definition_caches,
     definition_scope,
 )
+from mosaic.core.pipeline.definitions.store import definition_digest
 from mosaic.core.pipeline.graph import (
     BoundRef,
     Plan,
@@ -88,7 +91,11 @@ __all__ = [
     "CANARY_VARIABLE",
     "GLOBAL_NAME",
     "GLOBAL_SOURCE",
+    "HELPED_MEAN_NAME",
+    "HELPED_MEAN_SOURCE",
     "LABELED_SOURCE",
+    "MEAN_HELPER_NAME",
+    "MEAN_HELPER_SOURCE",
     "MINIMAL_NAME",
     "MINIMAL_SOURCE",
     "MISREADING_NAME",
@@ -125,6 +132,7 @@ __all__ = [
     "defined_dataset",
     "definitions_forgotten",
     "distances_from_origin",
+    "files_digest",
     "fit_over",
     "fit_result",
     "forget_imported_definitions",
@@ -511,6 +519,35 @@ MISREADING_SOURCE: Final = _replaced(
     f'name = "{MISREADING_NAME}"',
 )
 
+HELPED_MEAN_NAME: Final = "helped-mean-distance"
+MEAN_HELPER_NAME: Final = "means"
+
+_MEAN_CLASS: Final = '''class Mean:
+    """The fitted mean distance."""
+
+    def __init__(self, value: float) -> None:
+        self.value = value
+'''
+
+MEAN_HELPER_SOURCE: Final = f'''"""The state of a mean distance."""
+
+
+{_MEAN_CLASS}'''
+
+HELPED_MEAN_SOURCE: Final = reduce(
+    lambda source, edit: _replaced(source, *edit),
+    (
+        (f'name = "{GLOBAL_NAME}"', f'name = "{HELPED_MEAN_NAME}"'),
+        (f"\n\n{_MEAN_CLASS}", ""),
+        (
+            "from mosaic.core.pipeline.types import DependencyLookup, InputStream, TrackInputs\n",
+            "from mosaic.core.pipeline.types import DependencyLookup, InputStream, TrackInputs\n"
+            f"\nfrom .{MEAN_HELPER_NAME} import Mean\n",
+        ),
+    ),
+    GLOBAL_SOURCE,
+)
+
 _APPLY_START: Final = "    def apply(self, df: pd.DataFrame) -> pd.DataFrame:\n"
 
 PARALLEL_APPLYING_SOURCE: Final = reduce(
@@ -664,6 +701,14 @@ NOTED_SOURCE: Final = (
 
 PAIRED_HELPERS: Final = {"first": "FIRST = 1\n", "second": "SECOND = 2\n"}
 PAIRED_SOURCE: Final = MINIMAL_SOURCE + "\nfrom . import first, second\n"
+
+
+def files_digest(source: str, helpers: Mapping[str, str]) -> str:
+    """The digest of the version that *source* and the helper texts give."""
+    return definition_digest(
+        source.encode("utf-8"),
+        {name: text.encode("utf-8") for name, text in helpers.items()},
+    )
 
 
 def built_by_class(cls: type[Feature], params: Mapping[str, object] | None) -> Feature:

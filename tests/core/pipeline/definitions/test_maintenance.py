@@ -68,7 +68,11 @@ from tests.helpers import (
     APPLYING_SOURCE,
     GLOBAL_NAME,
     GLOBAL_SOURCE,
+    HELPED_MEAN_NAME,
+    HELPED_MEAN_SOURCE,
     LOOSE,
+    MEAN_HELPER_NAME,
+    MEAN_HELPER_SOURCE,
     MINIMAL_NAME,
     MINIMAL_SOURCE,
     TABLED_NAME,
@@ -77,6 +81,7 @@ from tests.helpers import (
     TABLED_TABLE,
     add_track_sequences,
     defined_dataset,
+    files_digest,
     fit_over,
     forget_imported_definitions,
     imported_definitions,
@@ -547,6 +552,90 @@ def test_verify_loads_each_definition_only_for_its_own_refit(
     for index, (kind, slug) in enumerate(events):
         if kind == "load":
             assert events[index - 1] == ("build", slug)
+
+
+# --- versions with helper files ------------------------------------------------------
+
+FIRST_HELPERS: Final = {MEAN_HELPER_NAME: MEAN_HELPER_SOURCE}
+SECOND_HELPERS: Final = {MEAN_HELPER_NAME: MEAN_HELPER_SOURCE + "# A second one.\n"}
+FIRST_HELPED_DIGEST: Final = files_digest(HELPED_MEAN_SOURCE, FIRST_HELPERS)
+FIRST_HELPED: Final = f"def:{HELPED_MEAN_NAME}@{FIRST_HELPED_DIGEST}"
+
+
+@pytest.fixture
+def helped(tmp_path: Path) -> tuple[Dataset, str]:
+    """A dataset with a run of a version with helpers that is no longer current.
+
+    Returns:
+        The dataset and the run's id.
+    """
+    ds = defined_dataset(
+        tmp_path,
+        {HELPED_MEAN_NAME: HELPED_MEAN_SOURCE},
+        {HELPED_MEAN_NAME: FIRST_HELPERS},
+    )
+    # A bare run, which no request records and therefore none holds from cleanup.
+    first = run_feature(ds, load_feature_definition(ds, FIRST_HELPED)()).run_id
+    assert first is not None
+    _ = define_feature(ds, HELPED_MEAN_NAME, HELPED_MEAN_SOURCE, SECOND_HELPERS)
+    forget_imported_definitions()
+    return ds, first
+
+
+def test_reconcile_reads_the_run_of_an_older_version_with_helpers(
+    helped: tuple[Dataset, str],
+) -> None:
+    ds, first = helped
+    before = tree_snapshot(ds.base_dir)
+
+    verdict, reason = _finding_of(ds, first)
+
+    assert (verdict, reason) == ("ok", "identifier and scheme current")
+    assert not imported_definitions()
+    assert tree_snapshot(ds.base_dir) == before
+
+
+def test_verify_refits_an_older_version_with_its_helpers(
+    helped: tuple[Dataset, str],
+) -> None:
+    ds, first = helped
+    plan = plan_pipeline(ds, _recipe(FIRST_HELPED))
+    assert plan.step("d").run_id == first
+    forget_imported_definitions()
+    before = tree_snapshot(ds.base_dir)
+
+    report = verify_plan(ds, plan)
+
+    (verdict,) = report.steps
+    assert (verdict.status, verdict.role) == ("ok", "fit"), verdict.reason
+    module_name = definition_module_name(HELPED_MEAN_NAME, FIRST_HELPED_DIGEST)
+    assert sorted(imported_definitions()) == [
+        module_name,
+        f"{module_name}.{MEAN_HELPER_NAME}",
+    ]
+    assert tree_snapshot(ds.base_dir) == before
+
+
+def test_cleanup_removes_an_older_run_and_no_file_of_a_definition(
+    helped: tuple[Dataset, str],
+) -> None:
+    ds, first = helped
+    definitions = ds.get_root(DEFINITIONS_ROOT)
+    recipe = _recipe(f"def:{HELPED_MEAN_NAME}")
+    plan = plan_with_cleanup(ds, recipe, cleanup=LOOSE, now=LATER)
+    request = submit_request(
+        ds, recipe, cleanup=LOOSE, expect_plan=plan_fingerprint(plan)
+    ).request
+    _ = execute_step(ds, request, "d")
+    before = tree_snapshot(definitions)
+    assert len(list(definitions.rglob(f"{MEAN_HELPER_NAME}.py"))) == 2
+
+    outcome = run_cleanup(ds, request, token=CancelToken(), now=LATER)
+
+    assert outcome.status == "finished"
+    storage = f"def.{HELPED_MEAN_NAME}__from__tracks"
+    assert not feature_run_root(ds, storage, first).exists()
+    assert tree_snapshot(definitions) == before
 
 
 # --- a disabled scope ---------------------------------------------------------------

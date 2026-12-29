@@ -2,15 +2,15 @@
 
 ``submit_pipeline`` starts the detached driver, which starts one step subprocess,
 which computes its entries in spawned process workers. The definition's top level
-notes each importing process. The test therefore sees which processes ran its
-code.
+and that of its helper file note each importing process. The test therefore sees
+which processes ran its code.
 """
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
+from collections import Counter
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Final
@@ -31,26 +31,32 @@ from tests.helpers import (
     CANARY_NAME,
     CANARY_SOURCE,
     CANARY_VARIABLE,
+    NOTED_HELPER_NAME,
+    NOTED_HELPER_SOURCE,
+    NOTED_NAME,
+    NOTED_SOURCE,
     defined_dataset,
+    files_digest,
     forget_imported_definitions,
     imported_definitions,
     wait_for,
 )
 
-STORAGE: Final = f"def.{CANARY_NAME}__from__tracks"
 
-RECIPE: Final[dict[str, object]] = {
-    "schema_version": 1,
-    "name": "canary",
-    "steps": [
-        {
-            "id": "d",
-            "type": "feature",
-            "feature": f"def:{CANARY_NAME}",
-            "inputs": ["tracks"],
-        }
-    ],
-}
+def _recipe(name: str) -> dict[str, object]:
+    return {
+        "schema_version": 1,
+        "name": "canary",
+        "steps": [
+            {
+                "id": "d",
+                "type": "feature",
+                "feature": f"def:{name}",
+                "inputs": ["tracks"],
+            }
+        ],
+    }
+
 
 REQUEST_SECONDS: Final = 360.0
 """The longest the test waits for the driver and its step process to finish."""
@@ -80,23 +86,37 @@ def _status(backend: LocalBackend, uuid: str, request_id: str) -> RequestStatusW
 
 
 @pytest.mark.slow
+@pytest.mark.parametrize(
+    ("name", "source", "helpers"),
+    [
+        (CANARY_NAME, CANARY_SOURCE, {}),
+        (NOTED_NAME, NOTED_SOURCE, {NOTED_HELPER_NAME: NOTED_HELPER_SOURCE}),
+    ],
+    ids=["one-file", "with-a-helper"],
+)
 def test_a_definition_runs_through_the_driver_in_process_workers(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    name: str,
+    source: str,
+    helpers: dict[str, str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    dataset = defined_dataset(tmp_path, {CANARY_NAME: CANARY_SOURCE})
+    dataset = defined_dataset(tmp_path, {name: source}, {name: helpers})
     # Set after the definition. The child that checks it then notes nothing.
     canary = tmp_path / "canary.jsonl"
     monkeypatch.setenv(CANARY_VARIABLE, str(canary))
     uuid = dataset.manifest.uuid
     assert uuid is not None
-    digest = hashlib.sha256(CANARY_SOURCE.encode("utf-8")).hexdigest()
+    digest = files_digest(source, helpers)
     backend = LocalBackend(
         [dataset.manifest_path],
         warm=False,
         parallel_limits=ParallelLimits(max_workers=2, allow_process_mode=True),
         allow_feature_definitions=True,
     )
-    planned = call_tool(backend, "plan_recipe", {"dataset": uuid, "recipe": RECIPE})
+    planned = call_tool(
+        backend, "plan_recipe", {"dataset": uuid, "recipe": _recipe(name)}
+    )
     assert isinstance(planned, PlanPage), planned
     (planned_step,) = planned.steps
 
@@ -105,7 +125,7 @@ def test_a_definition_runs_through_the_driver_in_process_workers(
         "submit_pipeline",
         {
             "dataset": uuid,
-            "recipe": RECIPE,
+            "recipe": _recipe(name),
             "plan_fingerprint": planned.fingerprint,
             "workers": 2,
             "parallel_mode": "process",
@@ -129,16 +149,16 @@ def test_a_definition_runs_through_the_driver_in_process_workers(
     assert status.verdict == "finished", status
     (step,) = status.steps
     assert step.run_id == planned_step.run_id
-    root = feature_run_root(dataset, STORAGE, step.run_id)
+    root = feature_run_root(dataset, f"def.{name}__from__tracks", step.run_id)
     assert sorted(path.name for path in root.glob("*.parquet")) == [
         "g__s1.parquet",
         "g__s2.parquet",
     ]
     document = json.loads((root / "params.json").read_text(encoding="utf-8"))
-    assert document["_definition"] == {"name": CANARY_NAME, "digest": digest}
+    assert document["_definition"] == {"name": name, "digest": digest}
     read = read_run_params(root)
     assert read.params is not None
-    assert read.params.definition == DefinitionRef(CANARY_NAME, digest)
+    assert read.params.definition == DefinitionRef(name, digest)
     imports = [json.loads(line) for line in canary.read_text().splitlines()]
     importers = {record["pid"] for record in imports}
     assert importers.isdisjoint({os.getpid(), submitted.driver_pid})
@@ -146,6 +166,9 @@ def test_a_definition_runs_through_the_driver_in_process_workers(
     # worker inherits the step's command line. The count of distinct importers,
     # not the command line, therefore shows that the workers imported it.
     assert len(importers) >= 2, imports
+    # Each process that imports the definition runs every one of its files once.
+    per_process = Counter(record["pid"] for record in imports)
+    assert set(per_process.values()) == {1 + len(helpers)}, imports
     for record in imports:
         assert STEP_MARK in " ".join(record["argv"]), record["argv"]
     assert not imported_definitions()

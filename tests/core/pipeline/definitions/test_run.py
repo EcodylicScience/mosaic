@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import shutil
+import sys
 from pathlib import Path
 from typing import Final
 
@@ -23,6 +24,7 @@ from mosaic.core.pipeline.definitions.loader import definition_ref_of
 from mosaic.core.pipeline.definitions.store import (
     DefinitionModelMissing,
     DefinitionModelRefused,
+    definition_module_name,
 )
 from mosaic.core.pipeline.definitions.scope import (
     DefinitionScope,
@@ -55,20 +57,30 @@ from tests.helpers import (
     APPLYING_SECOND_SOURCE,
     APPLYING_SOURCE,
     CANARY_NAME,
+    CANARY_PREFIX,
     CANARY_SOURCE,
     CANARY_VARIABLE,
     GLOBAL_NAME,
     GLOBAL_SOURCE,
+    HELPED_MEAN_NAME,
+    HELPED_MEAN_SOURCE,
+    MEAN_HELPER_NAME,
+    MEAN_HELPER_SOURCE,
     MISREADING_NAME,
     MISREADING_SOURCE,
     PARALLEL_APPLYING_NAME,
     PARALLEL_APPLYING_SOURCE,
+    SHARED_DISTANCE_NAME,
+    SHARED_DISTANCE_SOURCE,
+    SHARED_HELPER_NAME,
+    SHARED_HELPER_SOURCE,
     PlainFeature,
     add_track_sequences,
     applying_instance,
     built_by_class,
     defined_dataset,
     distances_from_origin,
+    files_digest,
     fit_over,
     fit_result,
     make_dataset,
@@ -124,6 +136,61 @@ def test_a_loaded_definition_runs_in_workers(
         assert importers - {os.getpid()}
     else:
         assert importers == {os.getpid()}
+
+
+_LATE_NAME: Final = "late"
+_MEASURE: Final = "        return distance(df) * self.params.scaling.factor\n"
+_LATE_IN_APPLY_SOURCE: Final = SHARED_DISTANCE_SOURCE.replace(
+    _MEASURE,
+    f"        from .{_LATE_NAME} import FACTOR\n\n{_MEASURE.rstrip()} * FACTOR\n",
+)
+"""``SHARED_DISTANCE_SOURCE`` importing the helper ``late`` first in ``apply``."""
+_LATE_HELPERS: Final = {
+    SHARED_HELPER_NAME: SHARED_HELPER_SOURCE,
+    _LATE_NAME: CANARY_PREFIX + "\nFACTOR = 2\n",
+}
+
+
+@pytest.mark.parametrize("mode", ["thread", "process"])
+def test_workers_run_a_helper_first_imported_in_apply(
+    mode: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The workers write the rows that a serial run writes."""
+    ds = defined_dataset(
+        tmp_path,
+        {SHARED_DISTANCE_NAME: _LATE_IN_APPLY_SOURCE},
+        {SHARED_DISTANCE_NAME: _LATE_HELPERS},
+    )
+    canary = tmp_path / "canary.jsonl"
+    monkeypatch.setenv(CANARY_VARIABLE, str(canary))
+    feature = load_feature_definition(ds, f"def:{SHARED_DISTANCE_NAME}")()
+    digest = files_digest(_LATE_IN_APPLY_SOURCE, _LATE_HELPERS)
+    late = f"{definition_module_name(SHARED_DISTANCE_NAME, digest)}.{_LATE_NAME}"
+    assert late not in sys.modules
+
+    in_workers = run_feature(
+        ds, feature, parallel_workers=WORKERS, parallel_mode=mode, track=False
+    )
+
+    root = _written(ds, in_workers, SHARED_DISTANCE_NAME)
+    importers = {json.loads(line)["pid"] for line in canary.read_text().splitlines()}
+    if mode == "process":
+        assert late not in sys.modules
+        assert importers - {os.getpid()}
+    else:
+        assert late in sys.modules
+        assert importers == {os.getpid()}
+    paths = sorted(root.glob("*.parquet"))
+    rows = [pd.read_parquet(path) for path in paths]
+    serial = run_feature(ds, feature, overwrite=True, track=False)
+    assert serial.run_id == in_workers.run_id
+    for path, written in zip(paths, rows, strict=True):
+        pd.testing.assert_frame_equal(pd.read_parquet(path), written)
+        group, sequence = path.stem.split("__")
+        np.testing.assert_allclose(
+            written["distance"].to_numpy(),
+            2 * distances_from_origin(group, sequence).to_numpy(),
+        )
 
 
 def test_a_builtin_run_records_no_definition(tmp_path: Path) -> None:
@@ -232,19 +299,38 @@ print(mean.__module__, mean.__name__, out["centered"].iloc[0])
 
 
 @pytest.mark.slow
+@pytest.mark.parametrize(
+    ("name", "source", "helpers", "defining_helper"),
+    [
+        (GLOBAL_NAME, GLOBAL_SOURCE, {}, ""),
+        (
+            HELPED_MEAN_NAME,
+            HELPED_MEAN_SOURCE,
+            {MEAN_HELPER_NAME: MEAN_HELPER_SOURCE},
+            MEAN_HELPER_NAME,
+        ),
+    ],
+    ids=["the-source", "a-helper"],
+)
 def test_a_fresh_process_unpickles_state_of_the_definitions_own_class(
+    name: str,
+    source: str,
+    helpers: dict[str, str],
+    defining_helper: str,
     tmp_path: Path,
 ) -> None:
     """``load_state`` finds the class a fit pickled, by the module's stable name."""
-    ds = defined_dataset(tmp_path, {GLOBAL_NAME: GLOBAL_SOURCE})
-    digest = hashlib.sha256(GLOBAL_SOURCE.encode()).hexdigest()
-    slug = f"def:{GLOBAL_NAME}"
+    ds = defined_dataset(tmp_path, {name: source}, {name: helpers})
+    digest = files_digest(source, helpers)
+    slug = f"def:{name}"
     feature = load_feature_definition(ds, slug)()
 
     result = run_feature(ds, feature, track=False)
 
     root = result_run_root(ds, result)
-    module_name = f"mosaic_definitions.{GLOBAL_NAME.replace('-', '_')}__{digest}"
+    module_name = definition_module_name(name, digest)
+    if defining_helper:
+        module_name = f"{module_name}.{defining_helper}"
     assert module_name.encode() in (root / "mean.pkl").read_bytes()
     fitted = float(feature.apply(_POINT)["centered"].iloc[0])
 

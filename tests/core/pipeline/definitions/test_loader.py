@@ -42,7 +42,6 @@ from mosaic.core.pipeline.definitions.store import (
     DefinitionFinding,
     DefinitionInvalid,
     DefinitionMismatch,
-    definition_digest,
     definition_module_name,
     list_versions,
 )
@@ -75,6 +74,7 @@ from tests.helpers import (
     built_by_class,
     defined_dataset,
     definitions_forgotten,
+    files_digest,
     label_field,
     redeclare_field,
     run_fresh,
@@ -1164,13 +1164,6 @@ NAMED_HELPER_SOURCE: Final = SHARED_HELPER_SOURCE.replace(
 """The shared helper whose base class has the name of its subclass."""
 
 
-def _helped_digest(source: str, helpers: dict[str, str]) -> str:
-    return definition_digest(
-        source.encode("utf-8"),
-        {name: text.encode("utf-8") for name, text in helpers.items()},
-    )
-
-
 def _helped_dataset(
     tmp_path: Path, name: str, source: str, helpers: dict[str, str]
 ) -> Dataset:
@@ -1180,7 +1173,7 @@ def _helped_dataset(
 def _load_helped(
     dataset: Dataset, name: str, source: str, helpers: dict[str, str]
 ) -> type[Feature]:
-    return load_definition(_root(dataset), name, _helped_digest(source, helpers))
+    return load_definition(_root(dataset), name, files_digest(source, helpers))
 
 
 def _helped_file(
@@ -1188,7 +1181,7 @@ def _helped_file(
 ) -> Path:
     """The stored file of *helper*, or the version's ``.py`` for ``""``."""
     directory = _root(dataset) / name
-    digest = _helped_digest(source, helpers)
+    digest = files_digest(source, helpers)
     (version,) = [each for each in list_versions(directory) if each.digest == digest]
     if not helper:
         return directory / f"{version.stem}.py"
@@ -1213,7 +1206,7 @@ def test_a_version_with_helpers_loads_as_a_marked_class(tmp_path: Path) -> None:
     dataset = _helped_dataset(
         tmp_path, SHARED_DISTANCE_NAME, SHARED_DISTANCE_SOURCE, helpers
     )
-    digest = _helped_digest(SHARED_DISTANCE_SOURCE, helpers)
+    digest = files_digest(SHARED_DISTANCE_SOURCE, helpers)
 
     cls = load_definition(_root(dataset), SHARED_DISTANCE_NAME, digest)
 
@@ -1352,7 +1345,7 @@ def test_a_file_added_to_a_version_is_not_importable(tmp_path: Path) -> None:
     path = _helped_file(dataset, MINIMAL_NAME, LATE_SOURCE, helpers, LATE_NAME)
     _ = path.with_name("added.py").write_text("ADDED = 1\n", encoding="utf-8")
     _ = _load_helped(dataset, MINIMAL_NAME, LATE_SOURCE, helpers)
-    digest = _helped_digest(LATE_SOURCE, helpers)
+    digest = files_digest(LATE_SOURCE, helpers)
     module_name = definition_module_name(MINIMAL_NAME, digest)
 
     with pytest.raises(ModuleNotFoundError, match="no feature definition"):
@@ -1373,7 +1366,7 @@ def test_a_mismatch_leaves_no_module_of_the_version_and_a_retry_loads(
     recorded = json.loads(intact)
     recorded["flags"]["scope_dependent"] = True
     _ = path.write_text(json.dumps(recorded, sort_keys=True), encoding="utf-8")
-    digest = _helped_digest(SHARED_DISTANCE_SOURCE, helpers)
+    digest = files_digest(SHARED_DISTANCE_SOURCE, helpers)
     module_name = definition_module_name(SHARED_DISTANCE_NAME, digest)
 
     with pytest.raises(DefinitionMismatch) as caught:
@@ -1436,7 +1429,7 @@ def test_a_helper_that_registers_during_a_load_is_refused_at_every_load(
     source: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     dataset, helpers = _registering_helper_dataset(tmp_path, monkeypatch, source)
-    digest = _helped_digest(source, helpers)
+    digest = files_digest(source, helpers)
 
     refusals: list[tuple[DefinitionFinding, ...]] = []
     for _attempt in range(2):
@@ -1475,7 +1468,7 @@ def test_an_object_of_a_helper_class_unpickles_in_a_fresh_process(
     dataset = _helped_dataset(
         tmp_path, SHARED_DISTANCE_NAME, SHARED_DISTANCE_SOURCE, helpers
     )
-    digest = _helped_digest(SHARED_DISTANCE_SOURCE, helpers)
+    digest = files_digest(SHARED_DISTANCE_SOURCE, helpers)
     _ = load_definition(_root(dataset), SHARED_DISTANCE_NAME, digest)
     module_name = definition_module_name(SHARED_DISTANCE_NAME, digest)
     helper = sys.modules[f"{module_name}.{SHARED_HELPER_NAME}"]

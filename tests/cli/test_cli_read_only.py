@@ -18,7 +18,8 @@ run table joins ``RUN_TABLE_READS``.
 test of its own. ``pipeline catalog``, ``catalog_index``, ``describe_step_type`` and
 ``step_type_detail`` take no dataset and are not listed.
 
-The ``populated`` dataset holds a definition whose top level writes a canary file.
+The ``populated`` dataset holds a definition whose top level writes a canary file, as
+does the top level of its helper file.
 A read runs nothing except ``pipeline verify``, which imports the pinned definition of
 a step it refits. Each other case therefore also asserts that the canary was not
 written. The reads of ``CLI_READS_OF_A_DEFINITION_FIT`` and of a drifted fit also
@@ -131,6 +132,8 @@ from tests.helpers import (
     CONVERT_TRACKS_STEP,
     GLOBAL_NAME,
     GLOBAL_SOURCE,
+    NOTED_HELPER_NAME,
+    NOTED_HELPER_SOURCE,
     SPEED_OF_CONVERTED_STEP,
     SPEED_RECIPE,
     TABLED_NAME,
@@ -364,7 +367,12 @@ def populated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> ReadDataset:
         tmp_path, "anipose", ring_of_cameras(1, image_size=(640, 480))
     )
     _lose_an_entity(dataset.base_dir)
-    _ = define_feature(dataset, CANARY_NAME, CANARY_SOURCE)
+    _ = define_feature(
+        dataset,
+        CANARY_NAME,
+        f"{CANARY_SOURCE}\nfrom . import {NOTED_HELPER_NAME}\n",
+        {NOTED_HELPER_NAME: NOTED_HELPER_SOURCE},
+    )
     _ = save_selection(dataset, "day1", [("", "seq_a"), ("", "seq_b")])
     canary = tmp_path / "canary.jsonl"
     monkeypatch.setenv(CANARY_VARIABLE, str(canary))

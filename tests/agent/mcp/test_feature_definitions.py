@@ -19,6 +19,7 @@ import pytest
 from pydantic import BaseModel
 
 from mosaic.agent.mcp.local import LocalBackend
+from mosaic.agent.mcp.outputs import PlanPage
 from mosaic.agent.mcp.resources import RESOURCES, ResourceText
 from mosaic.agent.mcp.spec import DatasetChange, SubmittedPipeline, call_tool
 from mosaic.core.dataset import Dataset
@@ -33,6 +34,7 @@ from mosaic.core.pipeline.definitions.store import FeatureDefinitionsNotAllowed
 from mosaic.core.pipeline.error_envelope import ErrorEnvelope
 from mosaic.core.pipeline.graph import (
     ValidationReport,
+    plan_pipeline,
     read_recipe,
     recipe_digest,
     save_recipe,
@@ -44,6 +46,10 @@ from mosaic.core.pipeline.index import feature_run_root
 from tests.helpers import (
     MINIMAL_NAME,
     MINIMAL_SOURCE,
+    SHARED_DISTANCE_NAME,
+    SHARED_DISTANCE_SOURCE,
+    SHARED_HELPER_NAME,
+    SHARED_HELPER_SOURCE,
     SPEED_RECIPE,
     TABLED_NAME,
     TABLED_SOURCE,
@@ -394,6 +400,70 @@ def test_a_refused_source_returns_its_findings(
     findings = refused.detail["findings"]
     assert isinstance(findings, list)
     assert findings
+
+
+def test_a_source_that_imports_a_helper_is_refused_naming_the_helper(
+    on: LocalBackend, dataset: Dataset
+) -> None:
+    """The action takes one source text, so no helper is given with it."""
+    refused = call_tool(
+        on,
+        "manage_dataset",
+        {
+            "action": "define_feature",
+            "dataset": _uuid(dataset),
+            "name": SHARED_DISTANCE_NAME,
+            "source": SHARED_DISTANCE_SOURCE,
+        },
+    )
+
+    assert isinstance(refused, ErrorEnvelope), refused
+    assert (refused.kind, refused.reason) == ("invalid", "definition_invalid")
+    assert refused.detail is not None
+    findings = refused.detail["findings"]
+    assert isinstance(findings, list)
+    (finding,) = findings
+    assert isinstance(finding, dict)
+    assert finding["check"] == "helpers"
+    assert SHARED_HELPER_NAME in str(finding["message"])
+    assert not (
+        dataset.base_dir / "feature_definitions" / SHARED_DISTANCE_NAME
+    ).exists()
+
+
+def test_a_definition_with_helpers_is_described_and_planned(
+    on: LocalBackend, dataset: Dataset
+) -> None:
+    _ = define_feature(
+        dataset,
+        SHARED_DISTANCE_NAME,
+        SHARED_DISTANCE_SOURCE,
+        {SHARED_HELPER_NAME: SHARED_HELPER_SOURCE},
+    )
+    slug = f"def:{SHARED_DISTANCE_NAME}"
+    recipe: dict[str, object] = {
+        "schema_version": 1,
+        "name": "shared",
+        "steps": [
+            {"id": "d", "type": "feature", "feature": slug, "inputs": ["tracks"]}
+        ],
+    }
+
+    described = call_tool(
+        on, "describe_step_types", {"dataset": _uuid(dataset), "names": [slug]}
+    )
+    planned = call_tool(
+        on, "plan_recipe", {"dataset": _uuid(dataset), "recipe": recipe}
+    )
+
+    assert not isinstance(described, ErrorEnvelope), described
+    assert "scaling" in described.model_dump_json()
+    assert isinstance(planned, PlanPage), planned
+    (step,) = planned.steps
+    (expected,) = plan_pipeline(dataset, read_recipe(recipe)).steps
+    assert step.run_id is not None
+    assert step.run_id == expected.run_id
+    assert not imported_definitions()
 
 
 @pytest.mark.parametrize("missing", ["name", "source"])

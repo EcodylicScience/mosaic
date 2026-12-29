@@ -1,4 +1,8 @@
-"""A feature definition across an edit of its source and an upgrade of the toolkit.
+"""A feature definition across an edit of its files and an upgrade of the toolkit.
+
+Two definitions share a helper file. An edit of the helper moves the one defined
+again and leaves the other, and a feature built on a helper's classes plans from
+its sidecar.
 
 An edit stores a second version beside the first. The bare name then plans and
 runs the second, and the first version's run stays readable, refittable and
@@ -40,6 +44,7 @@ from mosaic.core.pipeline.graph import (
     run_pipeline,
 )
 from mosaic.core.pipeline.graph.lanes import DEFAULT_LANE
+from mosaic.core.pipeline.index import feature_run_root
 from mosaic.core.pipeline.inventory.model import FeatureRunRef
 from mosaic.core.pipeline.preview import preview_artifact
 from mosaic.core.pipeline.types.data_config import PoseConfig
@@ -49,7 +54,15 @@ from tests.helpers import (
     GLOBAL_SOURCE,
     POSE_NAME,
     POSE_SOURCE,
+    SHARED_DISTANCE_NAME,
+    SHARED_DISTANCE_SOURCE,
+    SHARED_HELPER_NAME,
+    SHARED_HELPER_SECOND_SOURCE,
+    SHARED_HELPER_SOURCE,
+    SHARED_OFFSET_NAME,
+    SHARED_OFFSET_SOURCE,
     defined_dataset,
+    files_digest,
     forget_imported_definitions,
     imported_definitions,
     tree_snapshot,
@@ -155,6 +168,99 @@ def test_an_edit_runs_a_new_version_and_leaves_the_first_run_readable(
     (verdict,) = verified.steps
     assert (verdict.status, verdict.role) == ("ok", "fit"), verdict.reason
     assert tree_snapshot(dataset.base_dir) == before
+
+
+# --- helper files --------------------------------------------------------------------
+
+DISTANCE_SLUG: Final = f"def:{SHARED_DISTANCE_NAME}"
+HELPERS: Final = {SHARED_HELPER_NAME: SHARED_HELPER_SOURCE}
+EDITED_HELPERS: Final = {SHARED_HELPER_NAME: SHARED_HELPER_SECOND_SOURCE}
+SHARED_RECIPE: Final = _recipe(
+    ("distance", DISTANCE_SLUG), ("offset", f"def:{SHARED_OFFSET_NAME}")
+)
+
+
+def _recorded_definition(dataset: Dataset, name: str, run_id: str | None) -> JsonValue:
+    """The definition that the ``params.json`` of a run over the tracks records."""
+    assert run_id is not None
+    root = feature_run_root(dataset, f"def.{name}__from__tracks", run_id)
+    document: dict[str, JsonValue] = json.loads(
+        (root / "params.json").read_text(encoding="utf-8")
+    )
+    return document["_definition"]
+
+
+def test_an_edited_helper_moves_the_feature_defined_again_and_no_other(
+    tmp_path: Path,
+) -> None:
+    dataset = defined_dataset(
+        tmp_path,
+        {
+            SHARED_DISTANCE_NAME: SHARED_DISTANCE_SOURCE,
+            SHARED_OFFSET_NAME: SHARED_OFFSET_SOURCE,
+        },
+        {SHARED_DISTANCE_NAME: HELPERS, SHARED_OFFSET_NAME: HELPERS},
+    )
+    planned = _run_ids(dataset, SHARED_RECIPE)
+    ran = run_pipeline(dataset, SHARED_RECIPE).outcomes
+    assert {each.step_id: each.run_id for each in ran} == planned
+    first = files_digest(SHARED_DISTANCE_SOURCE, HELPERS)
+    assert _recorded_definition(dataset, SHARED_DISTANCE_NAME, planned["distance"]) == {
+        "name": SHARED_DISTANCE_NAME,
+        "digest": first,
+    }
+
+    record = define_feature(
+        dataset, SHARED_DISTANCE_NAME, SHARED_DISTANCE_SOURCE, EDITED_HELPERS
+    )
+
+    assert record.digest == files_digest(SHARED_DISTANCE_SOURCE, EDITED_HELPERS)
+    assert record.digest != first
+    after = _run_ids(dataset, SHARED_RECIPE)
+    assert after["distance"] != planned["distance"]
+    assert after["offset"] == planned["offset"]
+    rerun = run_pipeline(dataset, SHARED_RECIPE).outcomes
+    assert {each.step_id: each.run_id for each in rerun} == after
+    assert _recorded_definition(dataset, SHARED_DISTANCE_NAME, after["distance"]) == {
+        "name": SHARED_DISTANCE_NAME,
+        "digest": record.digest,
+    }
+    kept = read_current(dataset.get_root(DEFINITIONS_ROOT) / SHARED_OFFSET_NAME)
+    assert kept is not None
+    assert kept.digest == files_digest(SHARED_OFFSET_SOURCE, HELPERS)
+    pinned = _recipe(("distance", f"{DISTANCE_SLUG}@{first}"))
+    assert _run_ids(dataset, pinned) == {"distance": planned["distance"]}
+
+
+def test_a_feature_built_on_helper_classes_plans_from_its_sidecar(
+    tmp_path: Path,
+) -> None:
+    """The ``Params`` base and the nested model are rebuilt from the sidecar."""
+    dataset = defined_dataset(
+        tmp_path,
+        {SHARED_DISTANCE_NAME: SHARED_DISTANCE_SOURCE},
+        {SHARED_DISTANCE_NAME: HELPERS},
+    )
+    forget_imported_definitions()
+    clear_definition_caches()
+
+    def scaled(factor: JsonValue) -> Recipe:
+        recipe = _recipe(("d", DISTANCE_SLUG))
+        params = {"scaling": {"factor": factor}}
+        (step,) = recipe.steps
+        return recipe.model_copy(
+            update={"steps": [step.model_copy(update={"params": params})]}
+        )
+
+    with definition_scope(dataset, load=False):
+        assert check_recipe(scaled(3.0)) == ()
+        (problem,) = check_recipe(scaled("wide"))
+    planned = _run_ids(dataset, scaled(3.0))
+
+    assert problem.where.startswith("params")
+    assert not imported_definitions()
+    (ran,) = run_pipeline(dataset, scaled(3.0)).outcomes
+    assert ran.run_id == planned["d"]
 
 
 # --- toolkit upgrade -----------------------------------------------------------------
