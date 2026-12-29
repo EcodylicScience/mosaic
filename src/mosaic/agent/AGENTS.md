@@ -149,7 +149,9 @@ the MCP server behind `mosaic agent serve`. The user documentation is
   `name` through `define_feature`, returns the `DefinitionRecord` in
   `DatasetChange.definition`, is refused without the flag and on a managed dataset
   unless `allow_managed_writes`, and asks no confirmation. It is idempotent for
-  identical source.
+  identical source. It takes no helper files: a source with a relative import is
+  refused with a `helpers` finding, and a definition with helpers is stored through
+  `mosaic features define` or `define_feature` in Python.
 - `_declarations` and `_catalog_index` hold `_catalog_lock` around the built-in
   catalogs only, which are built once, and join the scope's definitions outside it,
   so calls on two datasets do not wait on each other's reads.

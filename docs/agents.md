@@ -403,7 +403,11 @@ recipe runs it.
   `source`, the file's text, and stores it as a version of the definition `name`. It
   does not ask for confirmation, because the flag is the gate. It is refused on a
   managed dataset unless the server allows managed writes, and defining the same source
-  again reuses the version. A source that fails the checks is refused with
+  again reuses the version. The action takes one file. A definition with
+  [helper files](guides/analysis/write-your-own-feature.md#share-code-between-definitions)
+  is stored through `mosaic features define` or Python, and a source that imports one is
+  refused here. The tools list, plan and run a definition stored with helpers as any
+  other. A source that fails the checks is refused with
   `definition_invalid`, and the findings in the error's `detail`. A recipe then names
   `def:<name>` or `def:<name>@<digest>`, and the tools list, plan and run the
   definitions of the dataset they name.

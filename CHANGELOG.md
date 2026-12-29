@@ -109,8 +109,21 @@ and no row that `load_values` returned before changes.
 
 ## Unreleased: helper files of a feature definition
 
-No identifier, index column or name on disk moves.
+No identifier, index column or name on disk of an existing definition moves: no digest,
+run id, sidecar or golden line. A version stored with helper files adds a folder
+`<date>_<digest>/` beside its files, is named by a digest over all of them and has a
+sidecar of format version 5. A toolkit before this release refuses such a version.
 
+- New: a feature definition may be stored with helper files that its source imports by a
+  relative import, so several definitions can be built on one file. Each version keeps a
+  copy of them.
+- New: `mosaic features define` takes `--helper`, repeated for each file, and
+  `define_feature` takes `helpers`, a map from module name to text or bytes.
+- New: `mosaic features helpers` and `definition_helpers(ds)` list which stored versions
+  use which helper file.
+- New: `mosaic features list --manifest` has a `helpers` column when a listed definition
+  has any, `mosaic features describe def:<name>` prints them, and under `--json` the
+  `definition` object of both has `helpers`, a map from name to SHA-256.
 - Fixed: a feature definition refused for changing a registry was accepted when the same
   process loaded it again.
 - Fixed: a feature definition that put its own object in place of a registered one, such

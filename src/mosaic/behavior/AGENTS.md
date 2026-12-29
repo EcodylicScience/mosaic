@@ -79,8 +79,8 @@ own environments.
   `multi_label_v1` entry of bouts and scored ranges in place of one label per frame,
   as it does for a source that sets `behavior`. A feature definition may declare it,
   and its sidecar records the flag at format version 3, which an older toolkit refuses
-  by its version. The newest version a toolkit reads, `SIDECAR_FORMAT_VERSION`, is 4,
-  at which a sidecar records a parameter's descriptive name and examples. The field is
+  by its version. The sidecar format versions are listed in the
+  [core.pipeline guide](../core/pipeline/AGENTS.md#identifiers). The field is
   a bool (`test_a_declared_multi_label_reader_is_a_bool`).
 - **A feature that reads scoring revisions declares `"behavior"` in `consumed_roots`**
   (`BEHAVIOR_ROOT`, `core/pipeline/behavior_reads.py`), which makes the cache check

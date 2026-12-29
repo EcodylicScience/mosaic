@@ -15,6 +15,7 @@ from functools import partial
 from pathlib import Path
 from typing import Annotated, ClassVar, Final, Literal, Self
 
+import pandas as pd
 import pytest
 from pydantic import (
     BaseModel,
@@ -31,6 +32,7 @@ from pydantic import (
 from mosaic.behavior.feature_library.heading import HeadingFeature
 from mosaic.behavior.feature_library.label_statistics import LabelStatistics
 from mosaic.behavior.feature_library.registry import FEATURES
+from mosaic.behavior.feature_library.speed_angvel import SpeedAngvel
 from mosaic.behavior.feature_library.types import SamplingConfig
 from mosaic.behavior.visualization_library.egocentric_crop import EgocentricCrop
 from mosaic.core.json_value import JsonValue
@@ -51,7 +53,7 @@ from mosaic.core.pipeline.definitions.declare import (
     declare_source,
     guarded_registries,
 )
-from mosaic.core.pipeline.definitions.scope import declared_class
+from mosaic.core.pipeline.definitions.scope import declared_class, definition_scope
 from mosaic.core.pipeline.definitions.sidecar import (
     Constraints,
     DefinitionSidecar,
@@ -75,8 +77,9 @@ from mosaic.core.pipeline.definitions.store import (
     definition_digest,
 )
 from mosaic.core.pipeline.graph.compatibility import GpuWhen
-from mosaic.core.pipeline.graph.resolve import toolkit_model_for_ref
+from mosaic.core.pipeline.graph.resolve import build_feature, toolkit_model_for_ref
 from mosaic.core.pipeline.loading import reads_multi_label
+from mosaic.core.pipeline.run import run_feature
 from mosaic.core.pipeline.run_tables import declared_run_tables
 from mosaic.core.pipeline.types import DependencyLookup
 from mosaic.core.pipeline.types.data_config import PoseConfig
@@ -117,8 +120,10 @@ from tests.helpers import (
     SHARED_DISTANCE_SOURCE,
     SHARED_HELPER_NAME,
     SHARED_HELPER_SOURCE,
+    defined_dataset,
     label_field,
     redeclare_field,
+    result_run_root,
     run_child,
 )
 
@@ -1654,6 +1659,42 @@ def test_the_guide_names_the_built_ins_that_a_definition_can_extend() -> None:
     assert set(re.findall(r"`(\w+)`", listed)) == {
         cls.__name__ for cls in FEATURES.values() if _extends(cls)
     }
+
+
+def test_the_guides_example_with_a_helper_runs_on_speed_angvel(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The files and the Python call are the section's own blocks."""
+    section = GUIDE.read_text(encoding="utf-8").partition(
+        "\n### Share code between definitions\n"
+    )[2]
+    blocks = re.findall(
+        r"```python\n(.*?)```", section.partition("\n### ")[0], re.DOTALL
+    )
+    helper, source, call = blocks
+    _ = (tmp_path / "excursions.py").write_text(helper, encoding="utf-8")
+    _ = (tmp_path / "outbound_speed.py").write_text(source, encoding="utf-8")
+    dataset = defined_dataset(tmp_path, {})
+    monkeypatch.chdir(tmp_path)
+    speed = run_feature(dataset, SpeedAngvel(), track=False)
+
+    exec(compile(call, str(GUIDE), "exec"), {"ds": dataset})
+
+    with definition_scope(dataset, load=True):
+        feature = build_feature(
+            "def:outbound-speed", [{"feature": speed.feature}], None
+        )
+        outbound = run_feature(dataset, feature, track=False)
+    speeds = result_run_root(dataset, speed)
+    for path in sorted(result_run_root(dataset, outbound).glob("*.parquet")):
+        computed = pd.read_parquet(speeds / path.name)
+        moving = computed[computed["speed"] > 0]
+        columns = ["frame", "time", "id", "speed"]
+        assert not moving.empty
+        pd.testing.assert_frame_equal(
+            pd.read_parquet(path)[columns], moving[columns].reset_index(drop=True)
+        )
+    assert len(list(result_run_root(dataset, outbound).glob("*.parquet"))) == 2
 
 
 @pytest.mark.parametrize("change", ["replaced", "removed"])

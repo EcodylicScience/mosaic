@@ -1413,23 +1413,32 @@ The rules are in https://ecodylicscience.github.io/mosaic/concepts/tracks/.
   the package refuses the name. The refusal names the group, and why the entry point
   was refused when it was. Restart a running MCP server after installing a package.
 - A feature that the CLI, a recipe or a queue worker must run, or a measure no step type
-  computes, is a definition stored in the dataset: one Python file declaring the feature
+  computes, is a definition stored in the dataset: a Python file declaring the feature
   class, whose `name` is the definition's name, stored with `mosaic features define
   <name> <file.py> -m <manifest>` (from Python, `define_feature(ds, name, source_bytes)`
-  in `mosaic.core.pipeline.definitions.define`). A recipe step's `feature` and `mosaic
+  in `mosaic.core.pipeline.definitions.define`). Code that several definitions share
+  goes in helper files, each imported relatively (`from .excursions import X`) and
+  given with `--helper excursions.py`, once per file (Python: `helpers={"excursions":
+  bytes}`). Each version keeps a copy of them, so after an edit define each feature
+  again. `mosaic features helpers -m <manifest>` lists which versions use which file.
+  A definition with helpers is stored through the CLI or Python, not through
+  `manage_dataset`. A recipe step's `feature` and `mosaic
   run --feature` then name `def:<name>`, or `def:<name>@<digest>` for one version (12 to
   64 hex characters, which `mosaic features list --manifest <manifest>` shows). A bare
   `def:<name>` is the current version when the recipe is planned, and the plan pins its
-  digest. Defining the same source again reuses its version, other source adds one, and
+  digest. Defining the same files again reuses their version, other files add one, and
   each version gives different run ids. `mosaic features list`, `mosaic features
   describe` and `mosaic pipeline validate` know the dataset's definitions only with
   `--manifest`. Do not edit `feature_definitions/` by hand. The rules for the code
   follow. A check at definition tests them as far as it can and lists every finding in a
   refusal. The author keeps the version bump, determinism in `apply` and the
   environments that other machines run in:
-  - one file with absolute imports (`mosaic.behavior.feature_library.helpers`; a
-    relative import fails), importing only what the environment has, without
-    `register_feature`;
+  - relative imports for the helper files given with it and absolute imports for
+    everything else (`mosaic.behavior.feature_library.helpers`), importing only what
+    the environment has, without `register_feature`. Every helper given must be
+    imported, its name is its file's stem in lowercase, digits and `_`, no global of
+    the feature's file takes that name, the feature class stays in the feature's file,
+    and the files hold at most 1 MiB together;
   - `series_columns` and `iter_series` imported from `mosaic.core.individuals`, which
     declares them (`mosaic.behavior.feature_library.helpers` no longer exports them):
     `from mosaic.core.individuals import iter_series, series_columns`;
@@ -1448,8 +1457,8 @@ The rules are in https://ecodylicscience.github.io/mosaic/concepts/tracks/.
     (`mosaic.behavior.feature_library.helpers`);
   - params with a default on every field, typed from scalars, `Literal`, `list`,
     `tuple`, `dict` with `str` keys, unions of these, toolkit config models such as
-    `PoseConfig` and models defined in the file from the same types, with `Declared` and
-    constraints at the top level of a field (`Annotated[list[str] | None,
+    `PoseConfig` and models defined in the definition's files from the same types, with
+    `Declared` and constraints at the top level of a field (`Annotated[list[str] | None,
     Declared(...)]`) and no `Result`, `ArtifactSpec` or labels field, except
     `model` (below);
   - a param's label, if it has one, as `Declared(..., descriptive_name="...")`: two to
@@ -1458,18 +1467,18 @@ The rules are in https://ecodylicscience.github.io/mosaic/concepts/tracks/.
     `x-mosaic-descriptive-name`, and a client without support for it shows the field's
     name. The parameter table of `mosaic features describe` adds a `name` column when a
     field has a label, and a param row of the MCP server then has a `descriptive_name`.
-    The label is part of the source, and adding one makes a new version, as
+    The label is part of the files, and adding one makes a new version, as
     any edit does. A label inherited from a toolkit `Params` appears only in versions
-    defined after the toolkit has it. A sidecar with a label has format version 4, which
-    an older toolkit refuses;
+    defined after the toolkit has it. A sidecar with a label has format version 4 or
+    later, which an older toolkit refuses;
   - a param's suggested values, if it has some, as `Declared(..., examples=[...])`.
-    `Field(examples=...)` is refused. A sidecar with examples has format version 4 too;
+    `Field(examples=...)` is refused. A sidecar with examples needs version 4 too;
   - to extend a built-in feature, subclass its class and its `Params` and add only what
     changes. The guide on writing a feature lists the built-ins that pass the checks, such
     as `EgocentricCrop`; the others are refused for a validator, a reference to another
     run or a type that a definition may not declare;
-  - no `focus_parameters` on a params class. A definition that sets it in its file is
-    refused;
+  - no `focus_parameters` on a params class. A definition that sets it in one of its
+    files is refused;
   - no validator, serializer, computed field, alias, `model_config`, `model_post_init`
     or `__init__` on a params model;
   - `TrackInputs` as the inputs class for a feature that reads `X` and `Y`, and
@@ -1497,8 +1506,9 @@ The rules are in https://ecodylicscience.github.io/mosaic/concepts/tracks/.
   with no sandbox. Planning, validation and every other read import none of it. `mosaic
   pipeline verify` imports the pinned version of each `def:` step it refits, as a run
   does, and a step loads only that step's definition at its pinned version. Read
-  `feature_definitions/<name>/<date>_<digest>.py` before running a dataset's definition
-  that the user did not write. Definitions are unavailable to a `Dataset` built in code
+  `feature_definitions/<name>/<date>_<digest>.py`, and every file in
+  `<date>_<digest>/` beside it, before running a dataset's definition that the user did
+  not write. Definitions are unavailable to a `Dataset` built in code
   with roots that omit `feature_definitions`.
 
 ## Trackers, pose models and annotations

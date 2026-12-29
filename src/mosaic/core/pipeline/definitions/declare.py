@@ -1265,7 +1265,7 @@ class _ParamsWalker:
         return None
 
     def _own_model(self, model: type[DeclaredModel], path: str) -> TypeNode | None:
-        """Record a model of the definition's own file, field by field."""
+        """Record a model of the definition's own files, field by field."""
         if model in self._walking:
             self._findings.add(
                 "params_type", path, f"{model.__name__} holds itself, at {path}"
@@ -1292,7 +1292,7 @@ class _ParamsWalker:
         """The JSON of a default *value* at a position of type *node*.
 
         A toolkit model is ``{"$model": ref, "set": {...}}`` with the fields its
-        source set, and a model of the definition's own file is its full dump.
+        source set, and a model of the definition's own files is its full dump.
         """
         if isinstance(value, BaseModel):
             model = type(value)

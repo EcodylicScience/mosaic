@@ -188,11 +188,20 @@ Directory assignments:
 is not read-only creates it, and a scan of a source declared at the dataset root skips
 it. A definition is a folder `<name>/` of versions: `<date>_<sha256>.py` is a version's
 source, `<date>_<sha256>.json` the record of its checks, and the `current` file names
-the version that `def:<name>` means. `mosaic features define` writes all of them. Do not
-edit them by hand. Keep the folder: a run of a version that you removed cannot be
-resolved by `mosaic reconcile`. Opening, listing and planning a dataset you received
-runs none of its definitions. Read `<name>/<date>_<sha256>.py` before running or
-verifying a recipe that names one.
+the version that `def:<name>` means. A version stored with
+[helper files](guides/analysis/write-your-own-feature.md#share-code-between-definitions)
+also has a folder `<date>_<sha256>/` that holds its copy of each as `<helper>.py`.
+`mosaic features define` writes all of them. Do not edit them by hand. Keep the folder:
+a run of a version that you removed cannot be resolved by `mosaic reconcile`.
+
+The `<sha256>` in a version's names is its digest. Without helpers it is the SHA-256 of
+the source. With helpers it covers the source, and the name and contents of every
+helper, so `sha256sum` of the `.py` does not give it. The `.json` records the SHA-256 of
+each helper file.
+
+Opening, listing and planning a dataset you received runs none of its definitions.
+Before running or verifying a recipe that names one, read `<name>/<date>_<sha256>.py`
+and every file in `<name>/<date>_<sha256>/`.
 
 Deleting a derived or temporary folder costs time, never data. Keep `.mosaic/claims/`.
 It counts how often each entry has failed in a pipeline, across resubmissions, and

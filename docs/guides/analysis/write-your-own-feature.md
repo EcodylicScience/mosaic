@@ -160,7 +160,7 @@ can reach it:
   import it, and the CLI cannot see it. A cell that is run again replaces its class.
   A class of another module or name cannot take a registered class name or `name`,
   so `register_feature` refuses a class that would take a built-in's.
-- **In a dataset.** [Define the feature](#define-a-feature-in-a-dataset) from one
+- **In a dataset.** [Define the feature](#define-a-feature-in-a-dataset) from its
   file, and every process that opens the dataset can run it.
 
 ## Ship a feature in a package
@@ -222,21 +222,22 @@ mosaic features define my-feature my_feature.py --manifest study/dataset.yaml
 
 From Python, `define_feature(ds, "my-feature", source_bytes)` in
 `mosaic.core.pipeline.definitions.define` does the same. A name is lowercase kebab-case
-of at most 64 characters and may not equal a built-in feature's. The file is imported
-once in a child process and checked against the rules below as far as a check can test
-them. The version bump, determinism in `apply` and the environments that other machines
-run in stay the author's to keep. A file that fails is refused with every finding,
-listed under `detail.findings` with `--json`.
+of at most 64 characters and may not equal a built-in feature's. The file, with any
+[helper files](#share-code-between-definitions) it imports, is imported in a child
+process and checked against the rules below as far as a check can test them. The
+version bump, determinism in `apply` and the environments that other machines run in
+stay the author's to keep. A definition that fails a check is refused with every
+finding, listed under `detail.findings` with `--json`.
 
-Defining the same source again reuses its version. Other source adds a version and
-makes it current. A new version gives new run ids, and the runs of earlier versions
-stay readable. A feature's slug names which version runs:
+Defining the same files again reuses their version. Other files add a version and make
+it current. A new version gives new run ids, and the runs of earlier versions stay
+readable. A feature's slug names which version runs:
 
 - `def:my-feature` is the current version when a recipe is validated or planned. A
   plan pins the version's digest, and a request runs that version after a later
   definition moves `current`.
 - `def:my-feature@<digest>` names one version, by 12 to 64 hex characters of its
-  SHA-256, as `mosaic features list --manifest study/dataset.yaml` shows them.
+  digest, as `mosaic features list --manifest study/dataset.yaml` shows them.
   Pin a recipe this way to keep it on a version.
 
 Use the slug as the feature of a step, or run it alone:
@@ -256,14 +257,17 @@ that omit `feature_definitions`.
 
 Start from the per-sequence template above, with these differences:
 
-- **One file, with absolute imports.** Write
+- **Relative imports for helper files, absolute imports for everything else.** Write
   `from mosaic.behavior.feature_library.helpers import meta_columns`. A relative
-  import such as `from .helpers import ...` fails. Import `series_columns` and
-  `iter_series` from `mosaic.core.individuals`:
+  import reaches a [helper file](#share-code-between-definitions) given with the
+  definition and nothing else, so `from .helpers import ...` fails unless you give a
+  `helpers.py`. Import `series_columns` and `iter_series` from
+  `mosaic.core.individuals`:
   `from mosaic.core.individuals import iter_series, series_columns`. Leave
-  `register_feature` out, as the template does. The file is UTF-8 of at most 1 MiB. Only
-  the class whose `name` matches the definition's counts. Other classes and helpers in
-  the file are allowed. Do not declare `__mosaic_definition__`.
+  `register_feature` out, as the template does. The files are UTF-8 of at most 1 MiB
+  together. Only the class of the feature's file whose `name` matches the definition's
+  counts. Other classes and functions in the files are allowed. Do not declare
+  `__mosaic_definition__`.
 - **Import only what the environment has.** A definition runs wherever a step runs:
   your machine, the MCP server's, a queue worker's. A module missing there fails the
   step.
@@ -302,7 +306,8 @@ Start from the per-sequence template above, with these differences:
   `bool`, `int`, `float`, `str` or `None`; a `Literal` of those; a `list`, a `tuple`
   (`tuple[T, ...]` or a fixed length) or a `dict` with `str` keys of these types; a
   union of them; a toolkit config model such as `PoseConfig`; or a model defined in the
-  file from the same types, subclassing `DeclaredModel` or `NestedParams`. A reference
+  feature's file or a helper file from the same types, subclassing `DeclaredModel` or
+  `NestedParams`. A reference
   to another run (`Result`, `ArtifactSpec`, a labels source) is refused, except the
   field `model` of a feature that fits ([below](#apply-a-fit-in-another-step)).
   Constraints (`gt`, `ge`, `lt`, `le`, `multiple_of`, `min_length`, `max_length`,
@@ -316,14 +321,14 @@ Start from the per-sequence template above, with these differences:
   `model_config`, `model_post_init` or `__init__`, on `Params` or on a model it
   contains. Planning rebuilds the model from its fields alone, and each of these
   changes validation or the dump outside them.
-- **A label is part of the source.** Adding a `descriptive_name` to a field of the file
-  makes a new version, as any edit does. A label inherited from a toolkit `Params`
-  appears only in versions defined after the toolkit has it. A sidecar that records a
-  label or examples, written or inherited, has format version 4, which an older toolkit
-  refuses.
-- **Leave `focus_parameters` out.** A definition that sets it in its file is refused,
-  because the model that planning rebuilds lacks the list. A list inherited from a
-  toolkit `Params` is accepted and not recorded.
+- **A label is part of the source.** Adding a `descriptive_name` to a field in one of
+  the definition's files makes a new version, as any edit does. A label inherited from a
+  toolkit `Params` appears only in versions defined after the toolkit has it. A sidecar
+  that records a label or examples, written or inherited, has format version 4 or later,
+  which an older toolkit refuses.
+- **Leave `focus_parameters` out.** A definition that sets it in one of its files is
+  refused, because the model that planning rebuilds lacks the list. A list inherited
+  from a toolkit `Params` is accepted and not recorded.
 - **Subclass the toolkit's `Inputs`** with items of `TrackInput`, `Result` or both,
   and declare nothing on it but `_require` and `_track_input`. The per-sequence
   template declares `Inputs[TrackInput | Result]`, which reads raw tracks, another
@@ -372,6 +377,114 @@ inherits: a validator on its params or inputs, a param that refers to another ru
 model, templates, labels or another run's result), or a param type, default or
 `temporal_reach` outside what a definition may declare. The findings of
 `mosaic features define` name each one.
+
+### Share code between definitions
+
+A definition can be stored with helper files: Python files that the feature's file
+imports by a relative import. Several features of a study can then be built on one
+file that you keep once. For example, `excursions.py` holds a shared base:
+
+```python
+"""Shared base of the nest-excursion features."""
+
+from mosaic.behavior.feature_library.feature_template__per_sequence import (
+    MyPerSequenceFeature,
+)
+from mosaic.core.params import Params
+
+
+class ExcursionFeature(MyPerSequenceFeature):
+    """Reads the rows of an entry and leaves `measure` to the subclass."""
+
+    class Params(Params):
+        """No parameters."""
+
+    def apply(self, df):
+        return self.measure(df[df["speed"] > 0])
+```
+
+`outbound_speed.py` is one of the features built on it:
+
+```python
+from .excursions import ExcursionFeature
+
+
+class OutboundSpeed(ExcursionFeature):
+    """The speed of each animal on its way out."""
+
+    name = "outbound-speed"
+    version = "1"
+
+    def measure(self, moving):
+        return moving[["frame", "time", "id", "speed"]]
+```
+
+The example reads the column `speed`, which a track table does not have, so it runs on
+the output of `speed-angvel`. Store the feature with its helper, repeating `--helper`
+for each helper file, and run it:
+
+```bash
+mosaic features define outbound-speed outbound_speed.py \
+    --helper excursions.py --manifest study/dataset.yaml
+mosaic run -m study/dataset.yaml --feature speed-angvel
+mosaic run -m study/dataset.yaml --feature def:outbound-speed \
+    --inputs '[{"feature": "speed-angvel__from__tracks"}]'
+```
+
+From Python, `helpers` maps each helper's module name to the file's text or bytes. Here
+`ds` is the open dataset:
+
+```python
+from pathlib import Path
+
+from mosaic.core.pipeline.definitions.define import define_feature
+
+_ = define_feature(
+    ds,
+    "outbound-speed",
+    Path("outbound_speed.py").read_bytes(),
+    helpers={"excursions": Path("excursions.py").read_bytes()},
+)
+```
+
+The MCP server's `manage_dataset` takes one file. Store a definition with helpers
+through the CLI or Python. The server then lists, plans and runs it like any other.
+
+- **A helper holds any code the feature could hold:** functions, constants, a feature
+  base class, a `Params` base, nested models, or a class whose instances `save_state`
+  pickles. A whole feature can be a helper of another one that subclasses it. The
+  [rules for the code](#rules-for-the-code) apply to helper files as to the feature's
+  file. The definition's class stays in the feature's file.
+- **A helper is named by its file.** `excursions.py` is the module `excursions`. A name
+  is lowercase letters, digits and `_`, starts with a letter or with one `_` and a
+  letter, has at most 64 characters and is not a Python keyword. Two helpers cannot
+  share a name, and the feature's file cannot be its own helper.
+- **Import a helper by a relative import,** `from .excursions import ExcursionFeature`
+  or `from . import excursions`. A helper imports another helper the same way. Every
+  other import is absolute. `from ..x` and `from .a.b` are refused.
+- **Give exactly the helpers that are imported.** A relative import of a file that was
+  not given is refused, and so is a helper that no chain of relative imports leads to
+  from the feature's file. The check reads the code without running it, so a module
+  name passed to `importlib.import_module` does not count.
+- **Do not give a global of the feature's file the name of a helper.** Importing the
+  helper, from any of the files, puts its module under that name.
+- **Each version keeps a copy of its helpers.** Editing your file changes no stored
+  version. Define the feature again to add a version with the new helper, which has new
+  run ids, and do so for each feature built on it. Renaming, adding or removing a helper
+  also makes a new version. Older versions keep their copy and their run ids. The
+  [dataset's folder](../../dataset.md#dataset-folder-layout) holds the copies.
+
+To see which stored versions use which helper file:
+
+```bash
+mosaic features helpers --manifest study/dataset.yaml
+```
+
+The features with one copy of a file are listed together, and each helper whose current
+versions have different contents is named on standard error. `mosaic features list
+--manifest` and `mosaic features describe def:outbound-speed --manifest` show the
+helpers of a version too. From Python, `definition_helpers(ds)` in
+`mosaic.core.pipeline.definitions.store` returns the same rows.
 
 ### Apply a fit in another step
 
@@ -461,8 +574,9 @@ child process, which keeps your session clean and isolates nothing else.
 - Opening, listing, describing, validating and planning a dataset you received runs none
   of its code. Running or verifying (`mosaic pipeline verify`) a recipe that names a
   `def:` step does, and loads only that step's definition at its pinned version. Read
-  `feature_definitions/<name>/<date>_<digest>.py` first. `mosaic features list
-  --manifest` shows the digest.
+  `feature_definitions/<name>/<date>_<digest>.py` and every file in the
+  `<date>_<digest>/` folder beside it first. `mosaic features list --manifest` shows the
+  digest.
 - Your CLI and Python calls run without a flag, because you already run code as
   yourself. The MCP server runs definitions only when its operator
   [allows them](../../agents.md#feature-definitions).

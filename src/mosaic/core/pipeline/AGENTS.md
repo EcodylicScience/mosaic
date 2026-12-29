@@ -214,7 +214,7 @@ are in `graph/AGENTS.md`.
   scope-dependent reader each of the run's entries' parts as well; the events of an
   entry affect a scope-free reader's cache check through the `behavior` root and not
   its id, `revision_digest`), `_overlap_frames`, `_join` (`InputJoin.identity_dump()`,
-  the declared merge) and `_definition` (a feature definition's source digest) only when
+  the declared merge) and `_definition` (a feature definition's digest) only when
   present. A new term is omitted when absent, which leaves existing identifiers unchanged
   (`tests/core/pipeline/test_feature_run_id_golden.py`). The neighbors an overlapped
   entry read are recorded on its row and left out of the identifier. `params.json`
@@ -222,6 +222,16 @@ are in `graph/AGENTS.md`.
   `mosaic reconcile` replays an identifier from it alone (`RunParams.join`,
   `reconcile_features.py`). A field added to `InputJoin` joins `LATER_FIELDS`, and the
   dump leaves it out while it equals its default.
+- `_definition` is the digest that names the version, from `definition_digest`
+  (`definitions/store.py`): the SHA-256 of the source, or with helper files the SHA-256
+  of a JSON text that names the SHA-256 of the source and of each helper under its
+  module name. The declaration, the writer and the loader all call it. A change to it
+  moves run ids.
+- A definition's sidecar is written at the version of the newest field it records
+  (`sidecar_format_version`, `definitions/sidecar.py`), so an older toolkit refuses
+  only what it cannot read: 1 none of the following, 2 `run_tables`, 3
+  `multi_label_reader`, 4 a parameter's `descriptive_name` or `examples`, 5 `helpers`.
+  6 is reserved for a param that names a run, and 7 is the next free one.
 - `id_tags.read_id_tags` is the one reader of the `id_tags_v1` format, shared by
   `Dataset.load_id_labels` and `id-tag-columns`.
 - `resolve_labels_source` (`labels_source.py`) resolves each labels source once, to its

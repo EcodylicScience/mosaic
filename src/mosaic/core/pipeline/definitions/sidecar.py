@@ -149,7 +149,7 @@ type InputRequireName = Literal["nonempty", "empty", "any"]
 """Whether a definition's ``Inputs`` must hold items, must hold none, or either."""
 
 type ModelBase = Literal["DeclaredModel", "NestedParams"]
-"""The base a model of the definition's own file subclasses."""
+"""The base a model of the definition's own files subclasses."""
 
 
 @dataclass(frozen=True)
@@ -232,7 +232,7 @@ class ToolkitModelType(_Record):
 
 
 class ModelType(_Record):
-    """A model of the definition's own file, recorded field by field.
+    """A model of the definition's own files, recorded field by field.
 
     Attributes:
         name: The class's name, which the rebuilt model takes.
@@ -274,7 +274,7 @@ class Constraints(_Record):
 
 
 class ParamRecord(_Record):
-    """One field of a params model, or of a model of the definition's own file.
+    """One field of a params model, or of a model of the definition's own files.
 
     Attributes:
         name: The field's name.
@@ -282,7 +282,7 @@ class ParamRecord(_Record):
         constraints: The field's ``Field`` constraints.
         default: The default as JSON. A toolkit model in it is
             ``{"$model": ref, "set": {...}}`` with the fields the source set, and a
-            model of the definition's own file is its full dump.
+            model of the definition's own files is its full dump.
         default_factory: Whether the source gives the default through
             ``default_factory``. ``Params.from_overrides`` merges a partial dict
             override into such a field only. The rebuilt field therefore keeps the form.
@@ -670,8 +670,8 @@ def rebuild_params_model(
 
     Each field keeps its type, its constraints, its ``Declared`` description,
     unit, descriptive name and examples, ``HASH_EXCLUDE``, and the form of its
-    default, a value or a factory. A model of the definition's own file is rebuilt on its
-    recorded base, and a toolkit model is the class *toolkit_model* returns.
+    default, a value or a factory. A model of the definition's own files is rebuilt on
+    its recorded base, and a toolkit model is the class *toolkit_model* returns.
 
     Args:
         sidecar: The definition's sidecar.

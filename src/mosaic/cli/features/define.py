@@ -47,10 +47,10 @@ def define_command(
 ) -> None:
     """Define a feature in the dataset from a source file.
 
-    The file is checked in a child interpreter and stored under the dataset's
-    feature_definitions directory as a version of the name, which the slug
-    def:<name> then names. Defining the same source again reuses its version.
-    Defining other source adds a version and makes it current. A refusal prints
+    The file and its helper files are checked in a child interpreter and stored
+    under the dataset's feature_definitions directory as a version of the name, which
+    the slug def:<name> then names. Defining the same files again reuses their version.
+    Defining other files adds a version and makes it current. A refusal prints
     every finding and exits 1.
     """
     from mosaic.core.pipeline.definitions.define import define_feature

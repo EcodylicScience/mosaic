@@ -112,7 +112,8 @@ every registered step (`tests/core/media/preprocess/test_media_steps.py`).
   `partial`, a refusal or `orphaned`. `alive` and `phase` are events, not statuses.
   Three repositories read the set, and mosaic-api's sweeper reaps it
   (`tests/core/pipeline/graph/test_pipeline_partial_failure.py`).
-- **A read writes nothing and imports no feature definition.** A read-only verb or a
+- **A read writes nothing and imports no feature definition**, neither its source nor
+  a helper file. A read-only verb or a
   dry run opens its dataset with `load_dataset(..., read_only=True)`
   (`cli/_context.py`), and a dry run takes no lock
   (`write_index_file(dry_run=True)`). A read that resolves a `def:` slug enters

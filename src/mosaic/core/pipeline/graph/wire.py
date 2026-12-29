@@ -212,7 +212,7 @@ class DefinitionWire(GraphModel):
 
     Attributes:
         name: The definition's name, without the ``def:`` prefix.
-        digest: The full SHA-256 of the version's source, ``None`` for a definition
+        digest: The full SHA-256 that names the version, ``None`` for a definition
             whose files cannot be read.
         defined_on: The UTC date the version was first defined, ``None`` for a
             definition whose files cannot be read.
