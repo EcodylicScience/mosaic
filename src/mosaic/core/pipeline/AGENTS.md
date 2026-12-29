@@ -123,7 +123,8 @@ are in `graph/AGENTS.md`.
   that as `OpenRefused`, a `FileNotFoundError`, so the fence and the verified readers
   retry it within the visibility limit as they do an absent file. Code that decides from
   an absence catches `OpenRefused` first: the fence takes a refused index for no base, not
-  for an empty one, and `index_is_foreign` looks again. A shared-mode writer of an
+  for an empty one, `index_is_foreign` looks again, and `VerifiedView` matches it with
+  no record and returns the frame it holds, or waits. A shared-mode writer of an
   untracked index reads it without a digest to check against and does not retry it
   (`tests/core/pipeline/test_refused_open_retry.py`).
 - **A record lock belongs to the process.** Closing any descriptor of a lock file drops

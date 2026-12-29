@@ -22,6 +22,11 @@ has verified, the frame, the generation and the digest, and reads that index thr
   time, and past the visibility limit the read refuses with
   :class:`~mosaic.core.pipeline.generations.IndexGenerationStale`, naming
   ``mosaic runs commit --accept-current``.
+- A refused open (``EINVAL``) says nothing of the file's content, so it matches no
+  record, not even one of an empty file. The frame the view holds is returned.
+  Without one the read waits as for a file that matches no record, counted from the
+  first refusal since the file last opened, and the refusal at the limit names no
+  command.
 
 - Inside :func:`bounded_reads`, such a wait, and the wait of a verification, also
   ends at a deadline on the boot clock, raising :class:`ReadNotYetVerified` while the
@@ -31,6 +36,7 @@ has verified, the frame, the generation and the digest, and reads that index thr
 - Inside :func:`display_reads`, a file that matches no listed record is returned as
   one plain read at once, in place of the wait and the refusal, and in place of an
   older frame the view holds. The frame is not kept and no first sight is recorded.
+  An index whose open is refused reads as the frame the view holds, or as empty.
   A command that shows the dataset decides nothing a later step relies on, and its
   next read is newer.
 
@@ -87,6 +93,7 @@ from .rows_file import csv_text, index_frame_from_bytes
 from .visibility import (
     OS_VIEW,
     Observation,
+    OpenRefused,
     SharedView,
     read_visible,
     resolved_path,
@@ -141,8 +148,8 @@ class ReadNotYetVerified(RuntimeError):
 
     Attributes:
         path: The file read, an index or a sidecar.
-        digest: The digest of the bytes the file held, or for an absent index one
-            that stands for its absence.
+        digest: The digest of the bytes the file held, or for an absent index or a
+            file whose open was refused one that stands for that.
         unverified_since: When this boot first saw those bytes, on the boot clock.
     """
 
@@ -324,10 +331,13 @@ class ViewShipment:
 
 @dataclass(frozen=True, slots=True)
 class _Unmatched:
-    """The file holds bytes that no listed record has."""
+    """The file holds bytes that no listed record has, or its open was refused.
 
-    data: bytes
-    digest: str
+    ``data`` and ``digest`` are ``None`` for a refused open.
+    """
+
+    data: bytes | None
+    digest: str | None
     latest: int
 
 
@@ -445,7 +455,7 @@ class VerifiedView:
         view.refresh_directory(generation_directory(root, path))
         view.refresh_directory(path.parent)
 
-        def digest_of(seen: VerifiedFrame | UnverifiedLook) -> str:
+        def digest_of(seen: VerifiedFrame | UnverifiedLook) -> str | None:
             assert isinstance(seen, UnverifiedLook)
             return seen.digest
 
@@ -516,7 +526,9 @@ class VerifiedView:
             assert isinstance(missing, _Unmatched)
             return unmatched_index_error(root, path, missing.data, missing.latest)
 
-        def unmatched_digest(missing: _Held | _Unmatched | pd.DataFrame) -> str:
+        def unmatched_digest(
+            missing: _Held | _Unmatched | pd.DataFrame,
+        ) -> str | None:
             assert isinstance(missing, _Unmatched)
             return missing.digest
 
@@ -609,7 +621,7 @@ class VerifiedView:
         directories: tuple[Path, ...],
         also_changed: tuple[Path, ...] = (),
         what: str,
-        digest_of: Callable[[V], str],
+        digest_of: Callable[[V], str | None],
         refuse: Callable[[V], IndexGenerationStale],
         view: SharedView,
         clock: Callable[[], float],
@@ -620,6 +632,7 @@ class VerifiedView:
         The limit counts on *clock* from this process's first sight of the digest the
         unmatched look shows, so a process pays one window for each distinct content.
         A wait that ends on other bytes than it began with starts a window for them.
+        Refused opens share one window, which is forgotten once the file opens.
         Inside :func:`bounded_reads` the first sight of the digest the block names is
         no later than the one it names, and the wait ends at the block's deadline.
 
@@ -632,7 +645,8 @@ class VerifiedView:
                 *directories*, as :func:`~mosaic.core.pipeline.visibility.wait_until`
                 takes them.
             what: The thing waited for, named in the debug log.
-            digest_of: The digest of the content an unmatched look shows.
+            digest_of: The digest of the content an unmatched look shows, or ``None``
+                when the open of the file was refused.
             refuse: The error for an unmatched look.
             view: The file operations of this host's view of the mount.
             clock: The boot clock, in seconds.
@@ -650,7 +664,7 @@ class VerifiedView:
         bound = _BOUND.get()
         while not outcome.done:
             missing = outcome.value
-            digest = digest_of(missing)
+            digest = self._sighted_digest(path, digest_of(missing))
             sight = (resolved_path(path), digest)
             now = clock()
             seen = now if bound is None else bound.first_sight(digest, now)
@@ -676,11 +690,35 @@ class VerifiedView:
                     clock=clock,
                     sleep=sleep,
                 )
-            if not outcome.done and digest_of(outcome.value) == digest:
+            if outcome.done:
+                break
+            if self._sighted_digest(path, digest_of(outcome.value)) == digest:
                 if window < remaining:
                     raise ReadNotYetVerified(path, digest, first)
                 raise refuse(outcome.value)
+        # A display read is done at a refused open too.
+        if not _DISPLAY.get():
+            self._forget_refusal(path)
         return outcome
+
+    def _sighted_digest(self, path: Path, digest: str | None) -> str:
+        """The digest a first sight is kept under, for a look that showed *digest*.
+
+        A look at bytes ends the window of the refused opens before it.
+        """
+        if digest is None:
+            return _refusal_digest(path)
+        self._forget_refusal(path)
+        return digest
+
+    def _forget_refusal(self, path: Path) -> None:
+        """Forget when this process first saw the open of *path* refused."""
+        # Resolving costs a round trip on a network mount, so only when one is kept.
+        if not self._first_sight:
+            return
+        sight = (resolved_path(path), _refusal_digest(path))
+        with self._lock:
+            _ = self._first_sight.pop(sight, None)
 
     def held_generation(self, path: Path) -> int | None:
         """The generation of the frame this process verified of *path*, or ``None``.
@@ -726,14 +764,17 @@ class VerifiedView:
         """One look at the file against the frame held and the records listed."""
         try:
             data = read_visible(view, path)
+        except OpenRefused:
+            data = None
         except FileNotFoundError:
             data = b""
-        digest = content_digest(data)
+        digest = None if data is None else content_digest(data)
         held = self._held_frame(path)
         if held is not None and held.digest == digest:
             return Observation(held, True)
-        shown = shown_generation(view, root, path, digest, records=records)
-        if shown.latest < 0:
+        # No record has the empty string as its digest, so a refused open matches none.
+        shown = shown_generation(view, root, path, digest or "", records=records)
+        if data is not None and shown.latest < 0:
             return Observation(index_frame_from_bytes(data), True)
         if (
             held is not None
@@ -744,6 +785,12 @@ class VerifiedView:
             # belongs to a dataset made again. A listing behind it only lags.
             self._forget(path)
             held = None
+        if data is None or digest is None:
+            if held is not None:
+                return Observation(held, True)
+            if _DISPLAY.get():
+                return Observation(index_frame_from_bytes(b""), True)
+            return Observation(_Unmatched(None, None, shown.latest), False)
         record = shown.record
         if record is not None:
             adopted = self._keep(
@@ -862,6 +909,11 @@ _PROCESS: Final = VerifiedView()
 def process_view() -> VerifiedView:
     """The verified view of this process."""
     return _PROCESS
+
+
+def _refusal_digest(path: Path) -> str:
+    """The digest that stands for a refused open of *path*, whose bytes are unknown."""
+    return content_digest(f"refused open\0{resolved_path(path)}".encode())
 
 
 def _absence_digest(base_dir: Path, path: Path) -> str:

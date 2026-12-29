@@ -18,6 +18,9 @@ and no file changes its format.
   --accept-current`, and the first commit to an index with no generation record, could
   then take the index for an empty one and publish over its rows. Both now wait until
   the index opens, and refuse at the visibility limit.
+- Fixed: a read of an index that was first tracked while absent or empty could take a
+  refused open for an index without rows. It now waits, or returns the rows this
+  process verified before. A command that only shows a dataset still does not wait.
 - The refusal after an index stayed unopenable no longer proposes `--accept-current`.
 
 ## Unreleased: label-statistics reads pairs and finds its states

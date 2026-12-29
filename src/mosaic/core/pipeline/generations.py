@@ -3068,12 +3068,13 @@ class UnverifiedLook:
     """A look of :func:`verified_index_look` that found no acceptable record.
 
     Attributes:
-        digest: The digest of the bytes the file held.
+        digest: The digest of the bytes the file held, or ``None`` when its open was
+            refused.
         error: The refusal, for a wait that ends at this look past the visibility
             limit.
     """
 
-    digest: str
+    digest: str | None
     error: IndexGenerationStale
 
 
@@ -3104,7 +3105,7 @@ def verified_index_look(
         last = seen.value
         if isinstance(last, VerifiedFrame):
             return Observation(last, True)
-        digest = reader.digest or content_digest(b"")
+        digest = reader.digest
         return Observation(
             UnverifiedLook(digest, _stale(last, index, reader.relative, digest)),
             False,
@@ -3234,15 +3235,18 @@ def shown_sidecar(
 
 
 def unmatched_index_error(
-    base_dir: Path, index: Path, data: bytes, latest: int
+    base_dir: Path, index: Path, data: bytes | None, latest: int
 ) -> IndexGenerationStale:
     """The error for an index whose bytes *data* match no record, with *latest* the newest.
 
-    It names ``mosaic runs commit --accept-current`` for the index.
+    It names ``mosaic runs commit --accept-current`` for the index. *data* is ``None``
+    when the open of the index was refused, and the error then names no command.
 
     Raises:
         ValueError: *index* is outside *base_dir*.
     """
     relative = index.relative_to(base_dir).as_posix()
+    if data is None:
+        return _stale(_Refused(latest), index, relative)
     behind = _Behind(content_digest(data), latest, readable=True, data=data)
     return _stale(behind, index, relative)

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import errno
 import os
+import shutil
 from pathlib import Path
 
 import pandas as pd
@@ -29,6 +30,12 @@ from mosaic.core.pipeline.generations import (
 )
 from mosaic.core.pipeline.index_commit import IndexBuild, write_index_file
 from mosaic.core.pipeline.index_lock import lock_path_for
+from mosaic.core.pipeline.verified_view import (
+    ReadNotYetVerified,
+    VerifiedView,
+    bounded_reads,
+    display_reads,
+)
 from mosaic.core.pipeline.visibility import (
     VISIBILITY_LIMIT_VARIABLE,
     OsView,
@@ -494,3 +501,152 @@ def test_an_error_after_the_commit_is_raised_and_the_build_does_not_run_again(
 
     assert len(build.bases) == 1
     assert index.read_bytes() == index_text("a")
+
+
+def _keys(frame: pd.DataFrame) -> list[str]:
+    return frame["key"].tolist() if len(frame) else []
+
+
+def test_the_view_waits_for_an_index_first_tracked_while_absent(
+    tmp_path: Path, index: Path
+) -> None:
+    # Record 0 has the digest of an empty file, which a refused open must not match.
+    _tracked(tmp_path, index, "a", "b")
+    host = SimulatedShare(tmp_path).host("reader")
+    host.faults.read_outcomes[index] = ["einval"]
+    clock = SteppedClock()
+
+    frame = VerifiedView().read(index, view=host, clock=clock, sleep=clock.sleep)
+
+    assert _keys(frame) == ["a", "b"]
+    assert clock.sleeps == [1.0]
+
+
+@pytest.mark.parametrize("over_a_file", [False, True])
+def test_the_view_refused_past_the_limit_names_no_command(
+    tmp_path: Path, index: Path, over_a_file: bool
+) -> None:
+    if over_a_file:
+        _tracked_over_a_file(tmp_path, index)
+    else:
+        _tracked(tmp_path, index, "a")
+    host = SimulatedShare(tmp_path).host("reader")
+    host.faults.read_outcomes[index] = ["einval"] * 100
+    clock = SteppedClock()
+
+    with (
+        visibility_limit(5),
+        pytest.raises(IndexGenerationStale, match="refused to open") as refused,
+    ):
+        _ = VerifiedView().read(index, view=host, clock=clock, sleep=clock.sleep)
+
+    assert refused.value.command is None
+    assert refused.value.digest is None
+    assert "--accept-current" not in str(refused.value)
+    assert clock.now >= 5
+
+
+def test_the_view_reads_its_verified_frame_through_a_refused_open(
+    tmp_path: Path, index: Path
+) -> None:
+    _tracked(tmp_path, index, "a", "b")
+    host = SimulatedShare(tmp_path).host("reader")
+    clock = SteppedClock()
+    view = VerifiedView()
+    _ = view.read(index, view=host, clock=clock, sleep=clock.sleep)
+    host.faults.read_outcomes[index] = ["einval"] * 2
+
+    verified = view.read(index, view=host, clock=clock, sleep=clock.sleep)
+    with display_reads():
+        shown = view.read(index, view=host, clock=clock, sleep=clock.sleep)
+
+    assert _keys(verified) == ["a", "b"]
+    assert _keys(shown) == ["a", "b"]
+    assert clock.sleeps == []
+
+
+def test_the_view_reads_no_frame_of_a_dataset_made_again_through_a_refused_open(
+    tmp_path: Path, index: Path
+) -> None:
+    _tracked(tmp_path, index, "a", "b", "c")
+    clock = SteppedClock()
+    view = VerifiedView()
+    _ = view.read(index, clock=clock, sleep=clock.sleep)
+    shutil.rmtree(tmp_path / ".mosaic")
+    index.unlink()
+    _tracked(tmp_path, index, "x")
+    host = SimulatedShare(tmp_path).host("reader")
+    host.faults.read_outcomes[index] = ["einval"]
+
+    frame = view.read(index, view=host, clock=clock, sleep=clock.sleep)
+
+    assert _keys(frame) == ["x"]
+    assert clock.sleeps == [1.0]
+
+
+def test_a_display_read_of_a_refused_index_never_waits(
+    tmp_path: Path, index: Path
+) -> None:
+    _tracked(tmp_path, index, "a")
+    host = SimulatedShare(tmp_path).host("reader")
+    host.faults.read_outcomes[index] = ["einval"]
+    clock = SteppedClock()
+    view = VerifiedView()
+
+    with display_reads():
+        frame = view.read(index, view=host, clock=clock, sleep=clock.sleep)
+
+    assert _keys(frame) == []
+    assert clock.sleeps == []
+    assert view.held_generation(index) is None
+
+
+def test_a_refused_open_after_a_good_read_starts_a_wait_of_its_own(
+    tmp_path: Path, index: Path
+) -> None:
+    _tracked(tmp_path, index, "a")
+    host = SimulatedShare(tmp_path).host("reader")
+    clock = SteppedClock()
+    view = VerifiedView()
+
+    for _ in range(2):
+        host.faults.read_outcomes[index] = ["einval"]
+        with visibility_limit(5), bounded_reads(clock.now + 100.0):
+            frame = view.verify(
+                index, generation=1, view=host, clock=clock, sleep=clock.sleep
+            )
+        assert _keys(frame) == ["a"]
+        clock.now += 100.0
+
+    assert clock.sleeps == [1.0, 1.0]
+
+
+def test_the_first_sight_of_a_refused_open_carries_over_to_the_next_process(
+    tmp_path: Path, index: Path
+) -> None:
+    _tracked(tmp_path, index, "a")
+    host = SimulatedShare(tmp_path).host("reader")
+    host.faults.read_outcomes[index] = ["einval"] * 100
+    clock = SteppedClock()
+
+    with (
+        visibility_limit(20),
+        bounded_reads(5.0),
+        pytest.raises(ReadNotYetVerified) as waiting,
+    ):
+        _ = VerifiedView().read(index, view=host, clock=clock, sleep=clock.sleep)
+    clock.now = 20.0
+    waited = len(clock.sleeps)
+
+    with (
+        visibility_limit(20),
+        bounded_reads(
+            clock.now + 5.0,
+            unverified_since=waiting.value.unverified_since,
+            unverified_digest=waiting.value.digest,
+        ),
+        pytest.raises(IndexGenerationStale, match="refused to open"),
+    ):
+        _ = VerifiedView().read(index, view=host, clock=clock, sleep=clock.sleep)
+
+    assert len(clock.sleeps) == waited
