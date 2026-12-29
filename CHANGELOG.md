@@ -51,6 +51,20 @@ moves. Some run ids move:
 - A queued or batch run no longer lists such an entry in `entries_dropped`, and writes no
   `EntryDropped` error for it. The entry ends with `no_row` `no_input`.
 
+## Unreleased: DeepLabCut .h5 files written with PyTables 3.12
+
+No run id, recipe hash, op version, feature version, entry name or golden line moves.
+
+- Fixed: a DeepLabCut `.h5` file that pandas wrote in its `fixed` format, the default of
+  `to_hdf`, with PyTables 3.12 could not be read, as tracks or as labels. The read
+  stopped with `OSError: Can't synchronously read data`, whichever PyTables version was
+  installed beside mosaic. Such a file now gives the same table as one written with an
+  earlier version.
+- Changed: a file in the `table` format with a column of booleans from PyTables 3.12 is
+  refused with a message that names the columns. Before, it stopped with the same
+  `OSError`. It loads with `MOSAIC_TRUST_PICKLED_FILES=1`, as one from an earlier
+  version does.
+
 ## Unreleased: global-tsne maps rows into one frame
 
 `global-tsne` moves to 0.7. Its run ids, and those of the steps that read it, move.

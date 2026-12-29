@@ -1012,6 +1012,54 @@ def _member_name(
     return (base if child is None else posixpath.join(base, child)).lstrip("/")
 
 
+def _is_partial_bitfield(datatype: h5py.h5t.TypeID) -> bool:
+    """Whether *datatype* is a bitfield that leaves bits of its bytes unused.
+
+    h5py cannot convert one, and a read through its high-level API raises.
+    """
+    from h5py import h5t
+
+    full_widths = (
+        h5t.STD_B8LE,
+        h5t.STD_B8BE,
+        h5t.STD_B16LE,
+        h5t.STD_B16BE,
+        h5t.STD_B32LE,
+        h5t.STD_B32BE,
+        h5t.STD_B64LE,
+        h5t.STD_B64BE,
+    )
+    return isinstance(datatype, h5t.TypeBitfieldID) and not any(
+        datatype.equal(full) for full in full_widths
+    )
+
+
+def _is_one_bit_boolean(datatype: h5py.h5t.TypeID) -> bool:
+    """Whether *datatype* is the one in which PyTables 3.12 stores a boolean.
+
+    The comparison covers the class, size, precision and offset.
+    """
+    from h5py import h5t
+
+    return datatype.equal(h5t.decode(_ONE_BIT_BOOLEAN))
+
+
+def _table_field_datatypes(table: h5py.Dataset) -> dict[str, h5py.h5t.TypeID]:
+    """The element datatype of each field of *table*, by the field's name."""
+    from h5py import h5t
+
+    row = table.id.get_type()
+    if not isinstance(row, h5t.TypeCompoundID):
+        return {}
+    datatypes: dict[str, h5py.h5t.TypeID] = {}
+    for member in range(row.get_nmembers()):
+        datatype = row.get_member_type(member)
+        while isinstance(datatype, h5t.TypeArrayID):
+            datatype = datatype.get_super()
+        datatypes[row.get_member_name(member).decode()] = datatype
+    return datatypes
+
+
 def _is_variable_string(dtype: np.dtype[np.generic]) -> bool:
     """Whether *dtype* is h5py's dtype for variable-length strings."""
     import h5py
@@ -1235,7 +1283,8 @@ def read_pandas_hdf_frame(path: Path) -> pd.DataFrame:
         path: The ``.h5`` file to read.
 
     Returns:
-        The frame, equal to what `pd.read_hdf` returns for the file.
+        The frame, equal to what `pd.read_hdf` returns for the file, except that
+        the booleans of a ``fixed`` frame are ``uint8`` 0 and 1.
 
     Raises:
         UnsafeRawFileError: If the file fails `check_hdf5_file` or is not HDF5.
@@ -1318,6 +1367,9 @@ _BRIEF = reprlib.Repr(
     maxlong=40,
     maxother=60,
 )
+# The one-byte bitfield of precision 1 and offset 0, in HDF5's encoding of a
+# datatype. h5py reads neither the precision nor the offset of a datatype.
+_ONE_BIT_BOOLEAN = bytes.fromhex("0300140000000100000000000100")
 _NUMERIC_KINDS = {"integer": "iu", "float": "f", "bool": "b"}
 _VALUE_KINDS = "biuf"
 
@@ -1518,6 +1570,7 @@ class _PandasGroupReader:
         table = self.dataset("table")
         if table.dtype.names != ("index", *values_cols):
             self.fail("has a table whose fields are not its index and value blocks")
+        self.check_table_booleans(table)
         rows = table[()]
         index = pd.Index(
             self.table_index(table, rows, info), name=self.index_name(info)
@@ -1534,6 +1587,18 @@ class _PandasGroupReader:
         if not order.equals(frame.columns):
             frame = frame.loc[:, order.unique()]
         return frame
+
+    def check_table_booleans(self, table: h5py.Dataset) -> None:
+        """Refuse a table with a column of one-bit booleans, naming its columns.
+
+        Raises:
+            UnsafeRawFileError: If a field is any other partial bitfield.
+            _UnrecognizedLayoutError: If a field stores one-bit booleans.
+        """
+        for name, datatype in _table_field_datatypes(table).items():
+            if self.is_one_bit(datatype, table, f"field {name}"):
+                labels = self.attribute(table, f"{name}_kind")
+                self.fail(f"table field {name} stores booleans, in {brief(labels)}")
 
     def table_index(
         self, table: h5py.Dataset, rows: np.ndarray, info: Mapping[object, object]
@@ -1633,14 +1698,27 @@ class _PandasGroupReader:
         require_within_limit(self.path, self.charged, measure)
 
     def array(self, key: str, kinds: str) -> np.ndarray:
-        """A dataset's values, as `GenericFixed.read_array` reads them."""
+        """A dataset's values, as `GenericFixed.read_array` reads them.
+
+        Booleans are returned as ``uint8`` 0 and 1, whichever PyTables wrote them.
+        """
+        from h5py import h5s
+
         node = self.dataset(key)
         for special in ("value_type", "shape"):
             if special in node.attrs:
                 self.fail(f"array {key} carries {special}")
         if node.dtype.kind not in kinds:
             self.fail(f"array {key} holds {node.dtype} values")
-        values = np.asarray(node[()])
+        if self.is_one_bit(node.id.get_type(), node, "the dataset"):
+            if node.shape is None:
+                return self.fail(f"array {key} is empty")
+            # HDF5 leaves the buffer unchanged where the file has no stored values.
+            values = np.zeros(node.shape, dtype=np.uint8)
+            node.id.read(h5s.ALL, h5s.ALL, values, mtype=node.id.get_type())
+            values &= 1
+        else:
+            values = np.asarray(node[()])
         return values.T if self.attribute(node, "transposed") else values
 
     def strings(self, key: str, nan_rep: str | None) -> np.ndarray:
@@ -1697,6 +1775,13 @@ class _PandasGroupReader:
         if name not in node.attrs:
             return None
         self.check_attribute(node, name)
+        stored = node.attrs.get_id(name)
+        if self.is_one_bit(stored.get_type(), node, f"attribute {name}"):
+            if stored.shape is None:
+                return self.fail(f"attribute {name} is empty")
+            bit = np.zeros(stored.shape, dtype=np.uint8)
+            stored.read(bit, mtype=stored.get_type())
+            return int(bit[()] & 1)
         value = node.attrs[name]
         if isinstance(value, h5py.Empty):
             return ""
@@ -1733,6 +1818,23 @@ class _PandasGroupReader:
             return value.decode()
         except UnicodeDecodeError:
             return value
+
+    def is_one_bit(
+        self, datatype: h5py.h5t.TypeID, node: h5py.Group | h5py.Dataset, what: str
+    ) -> bool:
+        """Whether *datatype*, that of *what* in *node*, is a one-bit boolean.
+
+        Raises:
+            UnsafeRawFileError: If it is any other partial bitfield. The trusted
+                fallback is not offered, because PyTables before 3.12 writes past
+                its buffer when it reads one wider than a byte.
+        """
+        if _is_one_bit_boolean(datatype):
+            return True
+        if _is_partial_bitfield(datatype):
+            reason = f"{what} is a bitfield that leaves bits of its bytes unused"
+            raise UnsafeRawFileError(self.path, reason, member=_member_name(node))
+        return False
 
     def check_attribute(self, node: h5py.Group | h5py.Dataset, name: str) -> None:
         """Refuse attribute *name* of *node* unread, as `_check_hdf5_attribute` does.

@@ -12,6 +12,7 @@ import warnings
 
 import h5py
 import numpy as np
+import numpy.typing as npt
 import pandas as pd
 from pandas.testing import assert_frame_equal
 import pytest
@@ -322,7 +323,9 @@ def test_the_converter_reads_h5_through_the_safe_reader(tmp_path: Path) -> None:
     assert caught.value.member == "pose/alias"
 
 
-def _copy_attribute(source: h5py.Group, target: h5py.Group, name: str) -> None:
+def _copy_attribute(
+    source: h5py.Group | h5py.Dataset, target: h5py.Group | h5py.Dataset, name: str
+) -> None:
     """Copy attribute *name* in its stored datatype.
 
     h5py converts the values it reads, and it has no conversion for the one-bit
@@ -579,3 +582,246 @@ def test_a_datatype_without_a_numpy_equivalent_is_refused(tmp_path: Path) -> Non
         read_pandas_hdf_frame(path)
 
     assert caught.value.member == "pose/stamps"
+
+
+def _bitfield(*, size: int = 1, precision: int = 1, offset: int = 0) -> h5py.h5t.TypeID:
+    """A bitfield datatype, by default the one of a PyTables 3.12 boolean.
+
+    h5py cannot set the precision or the offset of a datatype. This decodes HDF5's
+    encoding of one: a prefix and the class, the size, the offset and the precision.
+    """
+    return h5py.h5t.decode(
+        b"\x03\x00\x14\x00\x00\x00" + struct.pack("<IHH", size, offset, precision)
+    )
+
+
+def _replace_attribute(
+    node: h5py.Group | h5py.Dataset,
+    name: str,
+    value: np.ndarray,
+    datatype: h5py.h5t.TypeID,
+) -> None:
+    """Store *value* as attribute *name* of *node* in *datatype*, unconverted."""
+    if name in node.attrs:
+        del node.attrs[name]
+    space = h5py.h5s.create_simple(value.shape) if value.shape else _scalar_space()
+    attribute = h5py.h5a.create(node.id, name.encode(), datatype, space)
+    attribute.write(value, mtype=datatype)
+
+
+def _scalar_space() -> h5py.h5s.SpaceID:
+    return h5py.h5s.create(h5py.h5s.SCALAR)
+
+
+def _replace_dataset(
+    group: h5py.Group, key: str, value: np.ndarray, datatype: h5py.h5t.TypeID
+) -> None:
+    """Store *value* as dataset *key* in *datatype*, keeping its attributes."""
+    old = group[key]
+    assert isinstance(old, h5py.Dataset)
+    del group[key]
+    space = h5py.h5s.create_simple(value.shape)
+    stored = h5py.h5d.create(group.id, key.encode(), datatype, space)
+    contiguous = np.ascontiguousarray(value)
+    stored.write(h5py.h5s.ALL, h5py.h5s.ALL, contiguous, mtype=datatype)
+    new = group[key]
+    assert isinstance(new, h5py.Dataset)
+    for name in old.attrs.keys():
+        _copy_attribute(old, new, name)
+
+
+def _store_transposed_in_one_bit(group: h5py.Group) -> None:
+    """Rewrite each ``transposed`` attribute under *group* as PyTables 3.12 does."""
+    for key in group.keys():
+        node = group[key]
+        if isinstance(node, h5py.Dataset) and "transposed" in node.attrs:
+            value = np.ones((), dtype=np.uint8)
+            _replace_attribute(node, "transposed", value, _bitfield())
+
+
+def _fixed_format_group(handle: h5py.File) -> h5py.Group:
+    group = handle["df_with_missing"]
+    assert isinstance(group, h5py.Group)
+    return group
+
+
+_FLAGS = pd.DataFrame({"still": [True, False, True], "moving": [False, False, True]})
+
+
+@pytest.mark.usefixtures("untrusted")
+def test_a_fixed_frame_with_one_bit_attributes_reads(tmp_path: Path) -> None:
+    path = tmp_path / "pose.h5"
+    frame = _dlc_frame(("fish0", "fish1"))
+    write_pandas_hdf(frame, path)
+    with h5py.File(path, "a") as handle:
+        _store_transposed_in_one_bit(_fixed_format_group(handle))
+
+    assert_frame_equal(read_pandas_hdf_frame(path), frame)
+
+
+@pytest.mark.usefixtures("untrusted")
+@pytest.mark.parametrize(
+    ("byte", "transposed"),
+    [
+        pytest.param(1, True, id="true"),
+        pytest.param(0, False, id="false"),
+        pytest.param(0xFE, False, id="false-with-unused-bits-set"),
+    ],
+)
+def test_a_one_bit_transposed_attribute_orients_the_values(
+    tmp_path: Path, byte: int, transposed: bool
+) -> None:
+    path = tmp_path / "square.h5"
+    frame = pd.DataFrame([[1.0, 2.0], [3.0, 4.0]], columns=["a", "b"])
+    write_pandas_hdf(frame, path)
+    with h5py.File(path, "a") as handle:
+        block = _fixed_format_group(handle)["block0_values"]
+        assert isinstance(block, h5py.Dataset)
+        stored = block[()]
+        value = np.array(byte, dtype=np.uint8)
+        _replace_attribute(block, "transposed", value, _bitfield())
+
+    values = read_pandas_hdf_frame(path).to_numpy()
+
+    np.testing.assert_array_equal(values, stored if transposed else stored.T)
+
+
+@pytest.mark.usefixtures("untrusted")
+@pytest.mark.parametrize("datatype", ["full-width", "one-bit"])
+def test_a_fixed_boolean_array_reads_alike_from_either_pytables(
+    tmp_path: Path, datatype: str
+) -> None:
+    path = tmp_path / "flags.h5"
+    write_pandas_hdf(_FLAGS, path)
+    stored = h5py.h5t.STD_B8LE if datatype == "full-width" else _bitfield()
+    with h5py.File(path, "a") as handle:
+        values = _FLAGS.to_numpy(dtype=np.uint8)
+        _replace_dataset(_fixed_format_group(handle), "block0_values", values, stored)
+
+    assert_frame_equal(read_pandas_hdf_frame(path), _FLAGS.astype(np.uint8))
+
+
+@pytest.mark.usefixtures("untrusted")
+def test_the_unused_bits_of_a_one_bit_boolean_are_ignored(tmp_path: Path) -> None:
+    path = tmp_path / "flags.h5"
+    write_pandas_hdf(_FLAGS, path)
+    values = _FLAGS.to_numpy(dtype=np.uint8) | 0xFE
+    with h5py.File(path, "a") as handle:
+        group = _fixed_format_group(handle)
+        _replace_dataset(group, "block0_values", values, _bitfield())
+
+    assert_frame_equal(read_pandas_hdf_frame(path), _FLAGS.astype(np.uint8))
+
+
+@pytest.mark.usefixtures("untrusted")
+def test_one_bit_booleans_that_were_never_stored_read_as_zeros(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """HDF5 leaves the read buffer unchanged for values without storage."""
+    path = tmp_path / "flags.h5"
+    write_pandas_hdf(_FLAGS, path)
+    with h5py.File(path, "a") as handle:
+        group = _fixed_format_group(handle)
+        del group["block0_values"]
+        plist = h5py.h5p.create(h5py.h5p.DATASET_CREATE)
+        plist.set_fill_time(h5py.h5d.FILL_TIME_NEVER)
+        space = h5py.h5s.create_simple(_FLAGS.shape)
+        _ = h5py.h5d.create(group.id, b"block0_values", _bitfield(), space, plist)
+        block = group["block0_values"]
+        assert isinstance(block, h5py.Dataset)
+        value = np.ones((), dtype=np.uint8)
+        _replace_attribute(block, "transposed", value, _bitfield())
+    allocate = np.empty
+
+    def allocate_dirty(
+        shape: int | tuple[int, ...], dtype: npt.DTypeLike = float
+    ) -> np.ndarray:
+        """An uninitialized array whose bytes are all set, as reused memory can be."""
+        array = allocate(shape, dtype=dtype)
+        if array.dtype == np.uint8:
+            array.fill(0xFF)
+        return array
+
+    monkeypatch.setattr(np, "empty", allocate_dirty)
+    frame = read_pandas_hdf_frame(path)
+    monkeypatch.undo()
+
+    assert_frame_equal(frame, _FLAGS.astype(np.uint8) * 0)
+
+
+def test_a_table_of_one_bit_booleans_is_refused_by_column_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "flags.h5"
+    write_pandas_hdf(_FLAGS, path, format="table")
+    row = np.dtype([("index", "<i8"), ("values_block_0", "u1", (2,))])
+    rows = np.zeros(len(_FLAGS), dtype=row)
+    rows["index"] = np.arange(len(_FLAGS))
+    rows["values_block_0"] = _FLAGS.to_numpy(dtype=np.uint8)
+    datatype = h5py.h5t.create(h5py.h5t.COMPOUND, row.itemsize)
+    assert isinstance(datatype, h5py.h5t.TypeCompoundID)
+    datatype.insert(b"index", 0, h5py.h5t.STD_I64LE)
+    flags = h5py.h5t.array_create(_bitfield(), (2,))
+    datatype.insert(b"values_block_0", 8, flags)
+    with h5py.File(path, "a") as handle:
+        _replace_dataset(_fixed_format_group(handle), "table", rows, datatype)
+    monkeypatch.delenv(TRUST_VARIABLE, raising=False)
+
+    with pytest.raises(PickledFormatNotTrustedError, match="'still', 'moving'"):
+        read_pandas_hdf_frame(path)
+
+    monkeypatch.setenv(TRUST_VARIABLE, "1")
+    assert_frame_equal(read_pandas_hdf_frame(path), _pandas_frame(path))
+
+
+@pytest.mark.parametrize(
+    "malformed",
+    [
+        pytest.param({"size": 2, "precision": 9}, id="size"),
+        pytest.param({"precision": 3}, id="precision"),
+        pytest.param({"offset": 1}, id="offset"),
+    ],
+)
+@pytest.mark.parametrize("place", ["attribute", "array"])
+def test_another_partial_bitfield_is_refused_even_when_trusted(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    malformed: dict[str, int],
+    place: str,
+) -> None:
+    path = tmp_path / "flags.h5"
+    write_pandas_hdf(_FLAGS, path)
+    datatype = _bitfield(**malformed)
+    dtype = np.dtype(f"u{malformed.get('size', 1)}")
+    with h5py.File(path, "a") as handle:
+        group = _fixed_format_group(handle)
+        _store_transposed_in_one_bit(group)
+        if place == "array":
+            values = _FLAGS.to_numpy(dtype=dtype)
+            _replace_dataset(group, "block0_values", values, datatype)
+        else:
+            block = group["block0_values"]
+            assert isinstance(block, h5py.Dataset)
+            value = np.ones((), dtype=dtype)
+            _replace_attribute(block, "transposed", value, datatype)
+    monkeypatch.setenv(TRUST_VARIABLE, "1")
+
+    with pytest.raises(UnsafeRawFileError, match="bitfield") as caught:
+        read_pandas_hdf_frame(path)
+
+    assert not isinstance(caught.value, PickledFormatNotTrustedError)
+    assert caught.value.member == "df_with_missing/block0_values"
+
+
+@pytest.mark.usefixtures("untrusted")
+def test_an_array_of_one_bit_booleans_is_no_scalar_attribute(tmp_path: Path) -> None:
+    path = tmp_path / "flags.h5"
+    write_pandas_hdf(_FLAGS, path)
+    with h5py.File(path, "a") as handle:
+        block = _fixed_format_group(handle)["block0_values"]
+        assert isinstance(block, h5py.Dataset)
+        value = np.ones(2, dtype=np.uint8)
+        _replace_attribute(block, "transposed", value, _bitfield())
+
+    with pytest.raises(PickledFormatNotTrustedError, match="transposed is an array"):
+        read_pandas_hdf_frame(path)

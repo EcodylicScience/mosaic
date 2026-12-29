@@ -12,6 +12,7 @@ import numpy.typing as npt
 
 from . import h5a as h5a
 from . import h5d as h5d
+from . import h5p as h5p
 from . import h5s as h5s
 from . import h5t as h5t
 from . import h5z as h5z
