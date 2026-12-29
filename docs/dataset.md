@@ -1423,7 +1423,9 @@ mosaic calibration show -m dataset.yaml -r session1
 the positions with your setup. The distance between two cameras must be the one that you
 measure. A camera that hangs higher must have a larger third number. A wrong unit shows
 in the distances, and a wrong up axis in the third numbers. `show` lists
-every stored camera. With `-r` it shows one recording. Both commands take `--json`.
+every stored camera. With `-r` it shows one recording. Both commands take `--json`, which
+gives each camera file as `camera`, `path`, `image_size`, `image_size_source` and
+`digest`. `set --dry-run` prints the digest that `show` prints after the write.
 
 The same in Python:
 

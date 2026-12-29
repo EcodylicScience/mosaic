@@ -49,14 +49,32 @@ _WORLD_COLUMNS: Final = ("X", "Y", "Z", "X_world", "Y_world", "Z_world")
 _DATASET_NAMES: Final = "named as in the dataset, after --camera"
 
 
+class _CameraFile(TypedDict):
+    """A camera's file, as ``--json`` of ``set`` and ``show`` states it."""
+
+    camera: str
+    path: str
+    image_size: list[int]
+    image_size_source: str
+    digest: str
+
+
+class _FormerFile(TypedDict):
+    """A camera's file before a write."""
+
+    camera: str
+    path: str
+
+
 class _Written(TypedDict):
     """One recording of a write, as ``--json`` prints it."""
 
     recording: str
-    files: dict[str, str]
-    image_sizes: dict[str, list[int]]
-    replaced: list[str]
-    removed: dict[str, str]
+    group: str
+    sequence: str
+    cameras: list[_CameraFile]
+    replaced: list[_FormerFile]
+    removed: list[_FormerFile]
     uncalibrated: list[str]
     own_sequences: dict[str, dict[str, str]]
 
@@ -222,7 +240,7 @@ def set_calibration(
         fail(f"calibration set failed: {terse(exc)}")
 
     written = [
-        _written_recording(dataset, name, report, paths)
+        _written_recording(dataset, name, system, report, paths)
         for name, report in zip(recording, reports, strict=True)
     ]
     if as_json:
@@ -256,16 +274,16 @@ def set_calibration(
     )
     for name, report, found in zip(recording, reports, written, strict=True):
         typer.echo(f"{name}:")
-        for camera_name, path in found["files"].items():
-            width, height = report.image_sizes[camera_name]
-            source = _size_source(system.record, camera_name)
+        for file_ in found["cameras"]:
+            width, height = file_["image_size"]
             typer.echo(
-                f"  {wrote} {camera_name!r}, {width}x{height} px from the {source}: {path}"
+                f"  {wrote} {file_['camera']!r}, {width}x{height} px from the "
+                f"{file_['image_size_source']}: {file_['path']}"
             )
         if report.replaced:
             typer.echo(f"  {replaced}: {', '.join(map(repr, report.replaced))}")
-        for camera_name, path in found["removed"].items():
-            typer.echo(f"  {removed} {camera_name!r}: {path}")
+        for former in found["removed"]:
+            typer.echo(f"  {removed} {former['camera']!r}: {former['path']}")
         if report.uncalibrated:
             listed = ", ".join(map(repr, report.uncalibrated))
             typer.echo(f"  media cameras without a calibration: {listed}")
@@ -313,14 +331,16 @@ def _show_all(dataset: Dataset, *, as_json: bool) -> None:
                         "recording": name,
                         "group": one.group,
                         "sequence": one.sequence,
-                        "camera": one.camera,
-                        "digest": one.digest,
+                        **_file_payload(
+                            one.camera,
+                            one.path,
+                            one.image_size,
+                            one.image_size_source,
+                            one.digest,
+                        ),
                         "rig": one.rig,
-                        "image_size": list(one.image_size),
-                        "image_size_source": one.image_size_source,
                         "provenance": one.provenance,
                         "error_px": one.error_px,
-                        "path": str(one.path),
                         "camera_indexed": one.camera_indexed,
                     }
                     for name, one in zip(names, stored, strict=True)
@@ -347,10 +367,12 @@ def _show_recording(
     dataset: Dataset, recording: str, manifest: Path, *, as_json: bool
 ) -> None:
     """Print the calibration of one recording and of its sequences."""
+    from mosaic.core.pipeline.arena_index import media_cameras
     from mosaic.core.pipeline.camera_index import (
         CameraKey,
         read_camera_rows,
         sequences_with_own_rows,
+        unmatched_camera_rows,
     )
 
     rows = read_camera_rows(dataset, "calibration")
@@ -373,30 +395,42 @@ def _show_recording(
     lines: list[str] = []
     rig: str | None = None
     if system is not None:
+        unmatched = unmatched_camera_rows(
+            dataset, "calibration", media_cameras(dataset), rows=rows
+        )
+        left = {one.camera for one in unmatched.get(key, ())}
         for name, camera in system.cameras.items():
             row = rows[CameraKey(key.group, key.sequence, name)]
-            path = str(dataset.resolve_path(row.stored_path))
             assert camera.image_size is not None
             width, height = camera.image_size
             source = _size_source(system.record, name)
+            stored = _file_payload(
+                name,
+                dataset.resolve_path(row.stored_path),
+                camera.image_size,
+                source,
+                row.digest,
+            )
             rig = row.rig
             cameras.append(
                 {
                     **_camera_payload(system, name),
-                    "digest": row.digest,
-                    "image_size": [width, height],
-                    "path": path,
+                    **stored,
+                    "provenance": row.provenance,
+                    "camera_indexed": name not in left,
                 }
             )
             lines.append(
                 f"  {_camera_line(system, name)}, {width}x{height} px from the "
-                f"{source}: {path}"
+                f"{source}: {stored['path']}"
             )
     record = None if system is None else system.record
     if as_json:
         emit_json(
             {
                 "recording": recording,
+                "group": key.group,
+                "sequence": key.sequence,
                 "rig": rig,
                 **_record_payload(record),
                 "cameras": cameras,
@@ -692,12 +726,28 @@ def _record_payload(record: CalibrationRecord | None) -> dict[str, object]:
 
 
 def _camera_payload(system: CameraSystem, name: str) -> dict[str, object]:
+    """A camera's names and its position in the world frame, in meters."""
     assert system.record is not None
     return {
         "camera": name,
         "file_name": system.record.renamed.get(name, name),
-        "image_size_source": _size_source(system.record, name),
-        "center": system.camera(name).center().tolist(),
+        "center_m": system.camera(name).center().tolist(),
+    }
+
+
+def _file_payload(
+    camera: str,
+    path: Path,
+    image_size: tuple[int, int],
+    image_size_source: str,
+    digest: str,
+) -> _CameraFile:
+    return {
+        "camera": camera,
+        "path": str(path),
+        "image_size": list(image_size),
+        "image_size_source": image_size_source,
+        "digest": digest,
     }
 
 
@@ -787,24 +837,39 @@ def _own_files(
 def _written_recording(
     dataset: Dataset,
     name: str,
+    system: CameraSystem,
     report: CalibrationReport,
     paths: Mapping[CameraKey, str],
 ) -> _Written:
-    """What a write did to one recording, *paths* being those before it."""
+    """What a write of *system* did to one recording.
+
+    *paths* are those before the write.
+    """
+    from mosaic.core.pipeline.calibration_index import calibration_digest
     from mosaic.core.pipeline.camera_index import CameraKey
 
     key = report.recording
+
+    def former(camera: str) -> _FormerFile:
+        stored = paths[CameraKey(key.group, key.sequence, camera)]
+        return {"camera": camera, "path": str(dataset.resolve_path(stored))}
+
     return {
         "recording": name,
-        "files": {camera: str(path) for camera, path in report.files.items()},
-        "image_sizes": {c: list(size) for c, size in report.image_sizes.items()},
-        "replaced": list(report.replaced),
-        "removed": {
-            camera: str(
-                dataset.resolve_path(paths[CameraKey(key.group, key.sequence, camera)])
+        "group": key.group,
+        "sequence": key.sequence,
+        "cameras": [
+            _file_payload(
+                camera,
+                path,
+                report.image_sizes[camera],
+                _size_source(system.record, camera),
+                calibration_digest(system.camera(camera)),
             )
-            for camera in report.removed
-        },
+            for camera, path in report.files.items()
+        ],
+        "replaced": [former(camera) for camera in report.replaced],
+        "removed": [former(camera) for camera in report.removed],
         "uncalibrated": list(report.uncalibrated),
         "own_sequences": _own_files(dataset, key, report.own_sequences, paths),
     }

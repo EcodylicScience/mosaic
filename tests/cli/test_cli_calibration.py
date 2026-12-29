@@ -6,7 +6,7 @@ import json
 from collections.abc import Sequence
 from dataclasses import fields, replace
 from pathlib import Path
-from typing import Final, NotRequired, TypedDict, get_args
+from typing import Final, TypedDict, get_args
 
 import numpy as np
 import numpy.typing as npt
@@ -57,22 +57,39 @@ class _Record(TypedDict):
     check_median_px: dict[str, float | None] | None
 
 
+class _CameraFile(TypedDict):
+    camera: str
+    path: str
+    image_size: list[int]
+    image_size_source: str
+    digest: str
+
+
+class _FormerFile(TypedDict):
+    camera: str
+    path: str
+
+
 class _Recording(TypedDict):
     recording: str
-    files: dict[str, str]
-    replaced: list[str]
-    removed: dict[str, str]
+    group: str
+    sequence: str
+    cameras: list[_CameraFile]
+    replaced: list[_FormerFile]
+    removed: list[_FormerFile]
     uncalibrated: list[str]
     own_sequences: dict[str, dict[str, str]]
 
 
 class _Camera(TypedDict):
     camera: str
-    center: list[float]
-    image_size_source: str
-    image_size: NotRequired[list[int]]
-    path: NotRequired[str]
-    digest: NotRequired[str]
+    file_name: str
+    center_m: list[float]
+
+
+class _ShownCamera(_Camera, _CameraFile):
+    provenance: str
+    camera_indexed: bool
 
 
 class _Written(TypedDict):
@@ -89,9 +106,11 @@ class _Written(TypedDict):
 class _Shown(TypedDict):
     """The JSON of ``show`` of one recording."""
 
+    group: str
+    sequence: str
     rig: str | None
     record: _Record | None
-    cameras: list[_Camera]
+    cameras: list[_ShownCamera]
     own_sequences: dict[str, dict[str, str]]
 
 
@@ -1065,11 +1084,12 @@ def test_a_dry_run_writes_nothing_and_reports_what_the_run_does(
     assert dry == done
     written = TypeAdapter(_Written).validate_python(done)
     (recording,) = written["recordings"]
-    assert sorted(recording["files"]) == ["cam0", "cam1"]
-    assert recording["replaced"] == ["cam0", "cam1"]
-    assert list(recording["removed"]) == ["cam2"]
+    assert [c["camera"] for c in recording["cameras"]] == ["cam0", "cam1"]
+    assert [c["camera"] for c in recording["replaced"]] == ["cam0", "cam1"]
+    (removed,) = recording["removed"]
+    assert removed["camera"] == "cam2"
     assert recording["uncalibrated"] == ["cam2"]
-    assert not Path(recording["removed"]["cam2"]).exists()
+    assert not Path(removed["path"]).exists()
     assert [c["camera"] for c in written["cameras"]] == ["cam0", "cam1"]
 
 
@@ -1140,14 +1160,14 @@ def test_show_lists_every_calibration_and_one_recording(
     assert one["own_sequences"] == {}
     system = _stored(dataset, "s2")
     assert [camera["camera"] for camera in one["cameras"]] == list(_CAMERAS)
-    assert [camera.get("digest") for camera in one["cameras"]] == [
+    assert [camera["digest"] for camera in one["cameras"]] == [
         row.digest for row in stored if row.sequence == "s2"
     ]
     for camera in one["cameras"]:
-        assert camera["center"] == system.camera(camera["camera"]).center().tolist()
+        assert camera["center_m"] == system.camera(camera["camera"]).center().tolist()
         assert camera["image_size_source"] == "file"
-        assert "image_size" in camera and camera["image_size"] == [640, 480]
-        assert "path" in camera and Path(camera["path"]).is_file()
+        assert camera["image_size"] == [640, 480]
+        assert Path(camera["path"]).is_file()
         assert camera["path"] in text
 
 
@@ -1162,6 +1182,8 @@ def test_show_marks_a_camera_that_left(dataset: Dataset, rig_file: Path) -> None
     (row,) = [r for r in dataset.calibrations() if r.camera == "cam2"]
     assert len(marked) == 1 and "cam2" in marked[0] and str(row.path) in marked[0]
     assert [item["camera_indexed"] for item in items] == [True, True, False]
+    one = _shown_json(_show(dataset, "-r", "s1", "--json"))
+    assert [c["camera_indexed"] for c in one["cameras"]] == [True, True, False]
 
 
 def test_sequences_with_their_own_calibration_are_listed_with_their_files(
@@ -1177,6 +1199,7 @@ def test_sequences_with_their_own_calibration_are_listed_with_their_files(
 
     before = _shown_json(_show(ds, "-r", "day", "--json"))
     assert (before["cameras"], before["rig"], before["record"]) == ([], None, None)
+    assert (before["group"], before["sequence"]) == ("day", "")
     assert before["own_sequences"] == {"s1": files}
 
     arguments = _set_arguments(ds, rig_file, recordings=("day",))
@@ -1185,7 +1208,11 @@ def test_sequences_with_their_own_calibration_are_listed_with_their_files(
     shown = invoke_ok(_show(ds, "-r", "day")).stdout
 
     (recording,) = done["recordings"]
+    assert (recording["group"], recording["sequence"]) == ("day", "")
     assert recording["own_sequences"] == {"s1": files}
+    after = _shown_json(_show(ds, "-r", "day", "--json"))
+    assert (after["group"], after["sequence"]) == ("day", "")
+    assert [c["camera"] for c in after["cameras"]] == list(_CAMERAS)
     assert _shown_json(_show(ds, "-r", "day", "--json"))["own_sequences"] == {
         "s1": files
     }
@@ -1207,6 +1234,137 @@ def test_a_recording_that_left_the_media_is_refused_by_its_own_name(
     _media(dataset, *_CAMERAS, sequences=("s2",))
 
     assert "named 's1'" in _refused(_show(dataset, "-r", "s1"))
+
+
+_FILE_KEYS: Final = ("camera", "path", "image_size", "image_size_source", "digest")
+"""The keys that ``set`` and both forms of ``show`` give for a camera's file."""
+
+
+def _objects(value: object) -> list[dict[str, object]]:
+    return TypeAdapter(list[dict[str, object]]).validate_python(value)
+
+
+def _object(arguments: Sequence[str]) -> dict[str, object]:
+    return TypeAdapter(dict[str, object]).validate_python(invoke_json(arguments))
+
+
+def _assert_keys(objects: object, *keys: str) -> None:
+    found = _objects(objects)
+    assert found
+    for one in found:
+        assert set(one) == set(keys)
+
+
+def test_the_json_of_set_and_show_has_these_keys(
+    dataset: Dataset, rig_file: Path
+) -> None:
+    _ = invoke_ok(_set_arguments(dataset, rig_file))
+
+    done = _object(_set_arguments(dataset, rig_file, "--skip", "cam2", "--json"))
+    listed = _object(_show(dataset, "--json"))
+    one = _object(_show(dataset, "-r", "s1", "--json"))
+
+    record = ("rig", "record", "heading_known")
+    _assert_keys(
+        [done], "dry_run", *record, "cameras", "skipped_check_rows", "recordings"
+    )
+    _assert_keys(done["cameras"], "camera", "file_name", "center_m")
+    _assert_keys(
+        done["recordings"],
+        "recording",
+        "group",
+        "sequence",
+        "cameras",
+        "replaced",
+        "removed",
+        "uncalibrated",
+        "own_sequences",
+    )
+    (recording,) = _objects(done["recordings"])
+    _assert_keys(recording["cameras"], *_FILE_KEYS)
+    _assert_keys(recording["replaced"], "camera", "path")
+    _assert_keys(recording["removed"], "camera", "path")
+    assert set(listed) == {"calibrations"}
+    _assert_keys(
+        listed["calibrations"],
+        *_FILE_KEYS,
+        "recording",
+        "group",
+        "sequence",
+        "rig",
+        "provenance",
+        "error_px",
+        "camera_indexed",
+    )
+    _assert_keys(
+        [one],
+        "recording",
+        "group",
+        "sequence",
+        *record,
+        "cameras",
+        "own_sequences",
+    )
+    _assert_keys(
+        one["cameras"],
+        *_FILE_KEYS,
+        "file_name",
+        "center_m",
+        "provenance",
+        "camera_indexed",
+    )
+
+
+def _file_fields(objects: object) -> list[dict[str, object]]:
+    return [{key: one[key] for key in _FILE_KEYS} for one in _objects(objects)]
+
+
+@pytest.mark.parametrize(("format", "source"), [("anipose", "file"), ("esk", "media")])
+def test_set_and_show_state_the_same_of_a_camera_file(
+    dataset: Dataset, tmp_path: Path, format: CalibrationFormat, source: str
+) -> None:
+    path = write_rig_file(tmp_path, format, _rig())
+    arguments = _set_arguments(dataset, path, "--json", format=format)
+
+    dry = _written_json([*arguments, "--dry-run"])
+    done = _written_json(arguments)
+    listed = _objects(_object(_show(dataset, "--json"))["calibrations"])
+    one = _shown_json(_show(dataset, "-r", "s1", "--json"))
+
+    files = _file_fields(done["recordings"][0]["cameras"])
+    assert _file_fields(dry["recordings"][0]["cameras"]) == files
+    assert _file_fields(listed) == files
+    assert _file_fields(one["cameras"]) == files
+    stored = dataset.calibrations()
+    assert [f["camera"] for f in files] == list(_CAMERAS)
+    assert [f["digest"] for f in files] == [row.digest for row in stored]
+    assert [f["path"] for f in files] == [str(row.path) for row in stored]
+    assert all(row.path.is_absolute() for row in stored)
+    for item, camera in zip(listed, one["cameras"], strict=True):
+        assert item["image_size_source"] == source
+        assert item["image_size"] == [640, 480]
+        assert item["provenance"] == camera["provenance"] == "imported"
+        assert item["camera_indexed"] is camera["camera_indexed"] is True
+    assert (one["group"], one["sequence"]) == ("", "s1")
+
+
+@pytest.mark.parametrize("extra", [("--dry-run",), ()], ids=["dry run", "write"])
+def test_replaced_and_removed_cameras_are_listed_with_their_former_files(
+    dataset: Dataset, rig_file: Path, extra: tuple[str, ...]
+) -> None:
+    _ = invoke_ok(_set_arguments(dataset, rig_file))
+    former = [
+        {"camera": row.camera, "path": str(row.path)} for row in dataset.calibrations()
+    ]
+
+    done = _written_json(
+        _set_arguments(dataset, rig_file, "--skip", "cam2", "--json", *extra)
+    )
+
+    (recording,) = done["recordings"]
+    assert (recording["group"], recording["sequence"]) == ("", "s1")
+    assert recording["replaced"] == former[:2]
+    assert recording["removed"] == former[2:]
 
 
 # 13
