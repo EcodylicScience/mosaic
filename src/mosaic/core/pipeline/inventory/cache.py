@@ -110,7 +110,7 @@ class InventoryCache:
 
     ds: Dataset
     _held: DatasetInventory | None = field(default=None, init=False)
-    _stamps: dict[Path, IndexStamp] = field(default_factory=dict, init=False)
+    _stamps: dict[Path, IndexStamp | None] = field(default_factory=dict, init=False)
     _root_keys: dict[Path, frozenset[str]] = field(default_factory=dict, init=False)
     _schemes: tuple[str, str, str] = field(default=("", "", ""), init=False)
     _kinds: frozenset[ArtifactKind] = field(default=frozenset(), init=False)
@@ -276,7 +276,8 @@ class InventoryCache:
         """
         held = self._held
         assert held is not None
-        stamps, root_keys = stamped
+        seen, root_keys = stamped
+        stamps: dict[Path, IndexStamp | None] = dict(seen)
         again = kinds & self._kinds
         if again:
             with refused_opens() as refused:
@@ -287,7 +288,7 @@ class InventoryCache:
                     tracks_run_id=held.scope.tracks_run_id,
                     footers=self._footers,
                 )
-            stamps = _without_refused(stamps, refused)
+            stamps = _unknown_where_refused(seen, refused)
             order = sorted(held.scope.kinds)
             self._held = replace(
                 held,
@@ -337,27 +338,30 @@ class InventoryCache:
         self._generation += 1
         self._kinds = built.scope.kinds
         self._schemes = identity_schemes()
-        self._stamps = _without_refused(stamps, refused)
+        self._stamps = _unknown_where_refused(stamps, refused)
         self._root_keys = root_keys
 
 
-def _without_refused(
-    stamps: dict[Path, IndexStamp], refused: Iterable[Path]
-) -> dict[Path, IndexStamp]:
-    """*stamps* without those of the indexes in *refused*, whose open was refused.
+def _unknown_where_refused(
+    stamps: Mapping[Path, IndexStamp], refused: Iterable[Path]
+) -> dict[Path, IndexStamp | None]:
+    """*stamps* with ``None`` for each index in *refused*, whose open was refused.
 
     The scan did not read such a file, so its stamp does not describe the view. The
-    next revalidation finds the index without a stamp and reads it again. An index
-    that is not stamped under any spelling of its path leaves no stamp at all, so
-    that revalidation reads every kind.
+    path stays, so the next revalidation finds the index changed, or gone. For a
+    refused index that is not stamped under any spelling of its path every stamp is
+    ``None``, so that revalidation reads every kind.
     """
     missed = {resolved_path(path) for path in refused}
     if not missed:
-        return stamps
+        return dict(stamps)
     spelled = {path: resolved_path(path) for path in stamps}
     if not missed <= set(spelled.values()):
-        return {}
-    return {path: stamps[path] for path, real in spelled.items() if real not in missed}
+        return dict.fromkeys(stamps)
+    return {
+        path: None if spelled[path] in missed else stamp
+        for path, stamp in stamps.items()
+    }
 
 
 def _kinds_available(previous: frozenset[ArtifactKind]) -> frozenset[ArtifactKind]:

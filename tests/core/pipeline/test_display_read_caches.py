@@ -10,6 +10,7 @@ than its parent's. Each cache here therefore keys on how the context reads the f
 from __future__ import annotations
 
 import errno
+import shutil
 from collections.abc import Generator, Iterator
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
@@ -32,6 +33,7 @@ from mosaic.core.pipeline.index_commit import (
 )
 from mosaic.core.pipeline.index import feature_index_path
 from mosaic.core.pipeline.inventory import InventoryCache
+from mosaic.core.pipeline.inventory import cache as cache_module
 from mosaic.core.pipeline.label_series import TAGS_SERIES
 from mosaic.core.pipeline.label_series_index import series_index_path
 from mosaic.core.pipeline.tag_reads import cached_tag_table
@@ -55,6 +57,7 @@ from tests.helpers import (
     index_text,
     key_append,
     make_dataset,
+    observed,
     record_numbers,
     replace_file,
     tag_table,
@@ -446,6 +449,80 @@ def test_an_inventory_that_could_not_open_a_params_file_is_read_again(
 
     assert report.changed == (feature_index_path(ds, STORAGE),)
     assert held.get().records == _fresh_records(ds)
+
+
+def test_a_refused_index_whose_folder_then_goes_leaves_the_inventory(
+    ds: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _ = add_feature_run(ds, STORAGE, FIRST_RUN, entries=[A])
+    index = feature_index_path(ds, STORAGE)
+    track_index(ds.base_dir, index)
+    held = InventoryCache(ds)
+
+    with display_reads():
+        assert _feature_runs(held) == [FIRST_RUN]
+        _ = add_feature_run(ds, STORAGE, SECOND_RUN, entries=[A])
+        with _refused(monkeypatch, index):
+            _ = held.revalidate()
+        shutil.rmtree(index.parent)
+        report = held.revalidate()
+
+    assert report.changed == (index,)
+    assert _feature_runs(held) == []
+
+
+def test_a_params_file_refused_past_the_limit_is_read_again(
+    ds: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    index = feature_index_path(ds, STORAGE)
+    run_root = add_feature_run(ds, STORAGE, FIRST_RUN, entries=[A])
+    params = run_root / "params.json"
+    name = params.relative_to(ds.base_dir).as_posix()
+    _ = commit_over(
+        OS_VIEW,
+        ds.base_dir,
+        index,
+        lambda base: GenerationBuild(
+            base.copy(), None, sidecars={name: params.read_bytes()}
+        ),
+        SteppedClock(),
+    )
+    held = InventoryCache(ds)
+    _shorten_the_limit(monkeypatch)
+
+    with _refused(monkeypatch, params):
+        _ = held.get()
+    report = held.revalidate()
+
+    assert report.changed == (index,)
+    assert held.get().records == InventoryCache(ds).get().records
+    assert not held.revalidate().stale
+
+
+def test_an_inventory_over_a_refused_index_it_does_not_stamp_is_read_again(
+    ds: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    unstamped = ds.base_dir / "elsewhere" / "index.csv"
+    replace_file(unstamped, index_text("a"))
+    track_index(ds.base_dir, unstamped)
+
+    def read_unstamped(*_args: object, **_kwargs: object) -> None:
+        _ = process_view().read(unstamped)
+
+    held = InventoryCache(ds)
+    with display_reads():
+        with monkeypatch.context() as patched, _refused(monkeypatch, unstamped):
+            patched.setattr(
+                cache_module,
+                "inventory",
+                observed(cache_module.inventory, read_unstamped),
+            )
+            _ = held.get()
+        report = held.revalidate()
+        settled = held.revalidate()
+
+    assert tracks_index_path(ds) in report.changed
+    assert not settled.stale
 
 
 def _held_media_index(ds: Dataset) -> Path:

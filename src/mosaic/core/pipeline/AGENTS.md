@@ -131,8 +131,8 @@ are in `graph/AGENTS.md`.
   collected a path, because the stamp does not describe that answer:
   `cached_arena_lookup`, `cached_series_revision`, `overlaid_index`,
   `_cached_multi_camera_entries`, `Dataset.media_rows_of` and `Dataset._rate_media_read`.
-  `InventoryCache` holds the view without the stamp of each such index, so the next
-  `revalidate()` reads it again. A
+  `InventoryCache` holds the view with an unknown stamp for each such index, so the
+  next `revalidate()` reads it again. A
   shared-mode writer of an untracked index reads it without a digest to check against
   and does not retry it
   (`tests/core/pipeline/test_refused_open_retry.py`, `test_display_read_caches.py`).

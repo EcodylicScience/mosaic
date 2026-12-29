@@ -61,7 +61,7 @@ has verified, the frame, the generation and the digest, and reads that index thr
   because its open was refused. Such an answer is not of the file whose stamp it would
   be kept under, so ``cached_arena_lookup``, ``cached_series_revision``,
   ``overlaid_index``, the media reads that a dataset keeps and the entries of several
-  cameras are not kept, and ``InventoryCache`` drops the stamp and reads it again.
+  cameras are not kept, and ``InventoryCache`` reads the index again.
 
 A read writes nothing and never repairs an index.
 """
