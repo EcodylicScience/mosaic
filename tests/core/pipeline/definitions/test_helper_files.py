@@ -189,6 +189,13 @@ def test_a_helper_that_the_source_does_not_reach_is_unused(
         assert "unused" in message
 
 
+def test_an_absolute_import_of_a_helper_does_not_use_it() -> None:
+    field, message = _only(_file("from gait import speed\n"), {"gait": _file("")})
+
+    assert field == "gait"
+    assert "no relative import, such as 'from .gait import ...'" in message
+
+
 def test_every_fault_is_a_finding() -> None:
     source = _file("from . import gait, absent\nfrom .. import above\n")
     helpers = {

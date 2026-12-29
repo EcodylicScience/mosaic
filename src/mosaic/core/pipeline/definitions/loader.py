@@ -8,13 +8,18 @@ is refused. Every import of a definition's module, a worker's by name included,
 goes through :meth:`_DefinitionLoader.exec_module`. The class it yields therefore
 has ``name = "def:<name>"`` and ``__mosaic_definition__``.
 
+A version with helper files is a package. The finder resolves
+``<version module>.<helper>`` from the files that the version module's loader holds.
+A source handed to :func:`handed_spec`, before it is stored, runs the same way.
+The source and every helper run through one function, which compares the registries.
+
 A module refused for changing a registry stays refused for the life of the process.
 A key that it added stays in the registry, where a second run of the source would find
 it on both sides of the comparison and pass.
 
 At import the module loads the standard library and the store and sidecar modules
 only. Executing a definition imports the checks, the registries and the feature
-library inside :meth:`_DefinitionLoader.exec_module`.
+library inside the functions that run it.
 """
 
 from __future__ import annotations
@@ -25,8 +30,9 @@ import importlib.machinery
 import sys
 import threading
 import types
-from collections.abc import Generator, Sequence
+from collections.abc import Generator, Mapping, Sequence
 from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Final, TypeIs
 
@@ -49,6 +55,7 @@ from mosaic.core.pipeline.definitions.store import (
     definition_digest,
     definition_module_name,
     list_versions,
+    merged_findings,
 )
 
 if TYPE_CHECKING:
@@ -58,13 +65,17 @@ if TYPE_CHECKING:
 
 __all__ = [
     "DEFINITION_MARK",
+    "DefinitionFiles",
     "DefinitionFinder",
     "applied_definition",
     "definition_ref_of",
+    "forget_helper_modules",
     "forget_registry_refusals",
+    "handed_spec",
     "load_definition",
     "narrow_to_apply",
     "register_definitions_root",
+    "remembering_registry_changes",
 ]
 
 DEFINITION_MARK: Final = "__mosaic_definition__"
@@ -104,7 +115,96 @@ class _PackageLoader(importlib.abc.Loader):
         """Run nothing: the package holds only the definitions' modules."""
 
 
-class _DefinitionLoader(importlib.abc.Loader):
+@dataclass(frozen=True)
+class DefinitionFiles:
+    """The files of one version of a definition, as bytes.
+
+    Attributes:
+        path: The path of the source's ``.py``.
+        source: The source's bytes.
+        helpers: Each helper file's bytes by its module name.
+    """
+
+    path: Path
+    source: bytes
+    helpers: Mapping[str, bytes]
+
+    def helper_path(self, helper: str) -> Path:
+        """The path of the file of *helper*, in the directory of the source's stem."""
+        return self.path.with_suffix("") / f"{helper}.py"
+
+
+class _VersionLoader(importlib.abc.Loader):
+    """The loader of a version's module, which gives the finder its helpers.
+
+    Args:
+        name: The definition's name.
+    """
+
+    def __init__(self, name: str) -> None:
+        self.name: str = name
+        self.files: DefinitionFiles | None = None
+        """The files that this loader runs, set before the source is executed."""
+
+    def create_module(self, spec: importlib.machinery.ModuleSpec) -> None:
+        """Use the default module."""
+        return None
+
+    def run_source(self, module: types.ModuleType, files: DefinitionFiles) -> None:
+        """Execute the source of *files* into *module*, as :func:`_execute` does.
+
+        The finder gives the source's helpers from *files*. When the source raises,
+        the helper modules that it imported are removed from ``sys.modules``.
+        """
+        self.files = files
+        try:
+            _execute(module, files.source, files.path, self.name)
+        except BaseException:
+            forget_helper_modules(module.__name__)
+            raise
+
+
+class _HandedLoader(_VersionLoader):
+    """Executes a version from files that its caller holds, checking no class.
+
+    Args:
+        name: The definition's name.
+        files: The version's files.
+    """
+
+    def __init__(self, name: str, files: DefinitionFiles) -> None:
+        super().__init__(name)
+        self._handed: DefinitionFiles = files
+
+    def exec_module(self, module: types.ModuleType) -> None:
+        """Execute the source into *module*, as :meth:`run_source` does."""
+        self.run_source(module, self._handed)
+
+
+class _HelperLoader(importlib.abc.Loader):
+    """Executes one helper file of a version.
+
+    Args:
+        name: The definition's name.
+        path: The helper's path.
+        source: The helper's bytes.
+    """
+
+    def __init__(self, name: str, path: Path, source: bytes) -> None:
+        self.name: str = name
+        self.path: Path = path
+        self.source: bytes = source
+
+    def create_module(self, spec: importlib.machinery.ModuleSpec) -> None:
+        """Use the default module."""
+        return None
+
+    def exec_module(self, module: types.ModuleType) -> None:
+        """Execute the helper into *module*, as :func:`_execute` does."""
+        _execute(module, self.source, self.path, self.name)
+
+
+class _DefinitionLoader(_VersionLoader):
     """Executes one stored version of a definition and checks its class.
 
     Args:
@@ -115,13 +215,9 @@ class _DefinitionLoader(importlib.abc.Loader):
     """
 
     def __init__(self, name: str, digest: str, path: Path) -> None:
-        self.name: str = name
+        super().__init__(name)
         self.digest: str = digest
         self.path: Path = path
-
-    def create_module(self, spec: importlib.machinery.ModuleSpec) -> None:
-        """Use the default module."""
-        return None
 
     def exec_module(self, module: types.ModuleType) -> None:
         """Execute the source into *module* and mark its class.
@@ -146,9 +242,7 @@ class _DefinitionLoader(importlib.abc.Loader):
             DefinitionToolkitModelMissing: The class names a toolkit model this
                 installation lacks.
         """
-        refused = _REGISTRY_REFUSALS.get(module.__name__)
-        if refused is not None:
-            raise DefinitionInvalid(self.name, refused)
+        _refuse_again(module.__name__, self.name)
 
         from functools import partial
 
@@ -156,10 +250,7 @@ class _DefinitionLoader(importlib.abc.Loader):
             declare_class,
             definition_class,
         )
-        from mosaic.core.pipeline.graph.resolve import (
-            fill_builtin_registries,
-            toolkit_model_for_ref,
-        )
+        from mosaic.core.pipeline.graph.resolve import toolkit_model_for_ref
 
         source = self.path.read_bytes()
         if definition_digest(source) != self.digest:
@@ -170,16 +261,10 @@ class _DefinitionLoader(importlib.abc.Loader):
             raise DefinitionCorrupt(
                 self.name, self.digest, sidecar_path, reason="describes another version"
             )
-        fill_builtin_registries()
-        with _remembering_registry_changes(module.__name__) as changed:
-            exec(
-                compile(source, str(self.path), "exec", dont_inherit=True),
-                vars(module),
-            )
-        if changed:
-            raise DefinitionInvalid(self.name, changed)
+        _execute(module, source, self.path, self.name)
+        changed: list[DefinitionFinding] = []
         try:
-            with _remembering_registry_changes(module.__name__) as changed:
+            with remembering_registry_changes(module.__name__) as changed:
                 loaded = declare_class(
                     module,
                     self.name,
@@ -188,7 +273,8 @@ class _DefinitionLoader(importlib.abc.Loader):
                     partial(toolkit_model_for_ref, definition=self.name),
                 )
         except DefinitionInvalid as exc:
-            raise DefinitionInvalid(self.name, [*exc.findings, *changed]) from None
+            findings = merged_findings(exc.findings, changed)
+            raise DefinitionInvalid(self.name, findings) from None
         if changed:
             raise DefinitionInvalid(self.name, changed)
         differing = _differing_fields(loaded, stored)
@@ -225,14 +311,16 @@ class DefinitionFinder(importlib.abc.MetaPathFinder):
         path: Sequence[str] | None,
         target: types.ModuleType | None = None,
     ) -> importlib.machinery.ModuleSpec | None:
-        """Return the spec of the package or of a stored definition's module.
+        """Return the spec of the package, of a version's module or of a helper's.
 
-        Returns ``None`` for a name outside ``mosaic_definitions``, which leaves it
-        to the other finders.
+        A helper is one that the files of its version module's loader hold, so its
+        version's module is imported before it. Returns ``None`` for a name outside
+        ``mosaic_definitions``, which leaves it to the other finders.
 
         Raises:
             ModuleNotFoundError: *fullname* is under ``mosaic_definitions`` and no
-                registered root holds the version it names.
+                registered root holds the version it names, or the version has no
+                such helper.
         """
         if fullname == DEFINITIONS_PACKAGE:
             return importlib.machinery.ModuleSpec(
@@ -240,17 +328,26 @@ class DefinitionFinder(importlib.abc.MetaPathFinder):
             )
         if not fullname.startswith(f"{DEFINITIONS_PACKAGE}."):
             return None
-        located = self._locate(fullname)
-        if located is None:
+        if "." in fullname.removeprefix(f"{DEFINITIONS_PACKAGE}."):
+            spec = _helper_spec(fullname)
+        else:
+            located = self._locate(fullname)
+            spec = (
+                None
+                if located is None
+                else _version_spec(
+                    fullname,
+                    _DefinitionLoader(*located),
+                    located[2],
+                    is_package=False,
+                )
+            )
+        if spec is None:
             raise ModuleNotFoundError(
                 f"no feature definition in a registered directory is imported as "
                 f"{fullname!r}",
                 name=fullname,
             )
-        spec = importlib.machinery.ModuleSpec(
-            fullname, _DefinitionLoader(*located), origin=str(located[2])
-        )
-        spec.has_location = True
         return spec
 
     def _locate(self, fullname: str) -> tuple[str, str, Path] | None:
@@ -271,6 +368,74 @@ class DefinitionFinder(importlib.abc.MetaPathFinder):
         return None
 
 
+def _version_spec(
+    fullname: str, loader: _VersionLoader, path: Path, *, is_package: bool
+) -> importlib.machinery.ModuleSpec:
+    """The spec of the module of a version whose source is at *path*.
+
+    A package has an empty search path, so the finder alone resolves its helpers.
+    """
+    spec = importlib.machinery.ModuleSpec(
+        fullname, loader, origin=str(path), is_package=is_package
+    )
+    spec.has_location = True
+    return spec
+
+
+def _helper_spec(fullname: str) -> importlib.machinery.ModuleSpec | None:
+    """The spec of ``<version module>.<helper>``, or ``None`` without such a helper."""
+    version_name, _, helper = fullname.rpartition(".")
+    version = sys.modules.get(version_name)
+    spec = None if version is None else version.__spec__
+    loader = None if spec is None else spec.loader
+    if not isinstance(loader, _VersionLoader):
+        return None
+    files = loader.files
+    if files is None or helper not in files.helpers:
+        return None
+    path = files.helper_path(helper)
+    helper_spec = importlib.machinery.ModuleSpec(
+        fullname,
+        _HelperLoader(loader.name, path, files.helpers[helper]),
+        origin=str(path),
+    )
+    helper_spec.has_location = True
+    return helper_spec
+
+
+def _refuse_again(module_name: str, name: str) -> None:
+    """Refuse *module_name* if it was refused for changing a registry before.
+
+    Raises:
+        DefinitionInvalid: It was, with the findings of that refusal.
+    """
+    refused = _REGISTRY_REFUSALS.get(module_name)
+    if refused is not None:
+        raise DefinitionInvalid(name, refused)
+
+
+def _execute(module: types.ModuleType, source: bytes, path: Path, name: str) -> None:
+    """Execute the bytes of one file of the definition *name* into *module*.
+
+    Every registry is filled with the built-ins first. What the execution replaced
+    or removed in one is put back.
+
+    Raises:
+        DefinitionInvalid: The execution changed a registry, now or at an earlier
+            import of this module in the process, or a helper that it imported was
+            refused.
+    """
+    _refuse_again(module.__name__, name)
+
+    from mosaic.core.pipeline.graph.resolve import fill_builtin_registries
+
+    fill_builtin_registries()
+    with remembering_registry_changes(module.__name__) as changed:
+        exec(compile(source, str(path), "exec", dont_inherit=True), vars(module))
+    if changed:
+        raise DefinitionInvalid(name, changed)
+
+
 def _installed_finder() -> DefinitionFinder:
     """The finder of this process, put first in ``sys.meta_path`` on first use."""
     with _INSTALL_LOCK:
@@ -283,10 +448,17 @@ def _installed_finder() -> DefinitionFinder:
 
 
 @contextmanager
-def _remembering_registry_changes(
+def remembering_registry_changes(
     module_name: str,
 ) -> Generator[list[DefinitionFinding]]:
-    """:func:`~.declare.guarded_registries`, remembered as *module_name*'s refusal."""
+    """:func:`~.declare.guarded_registries`, remembered as *module_name*'s refusal.
+
+    Once the block has ended, the findings also hold those of every module under
+    *module_name* that was refused. A helper is refused so when the code that
+    imports it catches the refusal, though its own guard has put back what it
+    replaced or removed. A helper first imported after the block, as inside
+    ``apply``, is refused alone.
+    """
     from mosaic.core.pipeline.definitions.declare import guarded_registries
 
     findings: list[DefinitionFinding] = []
@@ -294,6 +466,10 @@ def _remembering_registry_changes(
         with guarded_registries() as findings:
             yield findings
     finally:
+        prefix = f"{module_name}."
+        for refused, held in list(_REGISTRY_REFUSALS.items()):
+            if refused.startswith(prefix):
+                findings[:] = merged_findings(findings, held)
         if findings:
             _REGISTRY_REFUSALS[module_name] = tuple(findings)
 
@@ -304,6 +480,35 @@ def forget_registry_refusals() -> None:
     For tests, which remove the keys that their sources register.
     """
     _REGISTRY_REFUSALS.clear()
+
+
+def forget_helper_modules(module_name: str) -> None:
+    """Remove from ``sys.modules`` every module under the version *module_name*."""
+    prefix = f"{module_name}."
+    for imported in [each for each in list(sys.modules) if each.startswith(prefix)]:
+        _ = sys.modules.pop(imported, None)
+
+
+def handed_spec(
+    module_name: str, files: DefinitionFiles, name: str
+) -> importlib.machinery.ModuleSpec:
+    """Return the spec of *module_name* that runs *files*, without reading a dataset.
+
+    The finder of this process is installed, so the module's relative imports of
+    the helpers in *files* resolve once the module is in ``sys.modules``.
+
+    Args:
+        module_name: The version's module name.
+        files: The version's files.
+        name: The definition's name.
+    """
+    _ = _installed_finder()
+    return _version_spec(
+        module_name,
+        _HandedLoader(name, files),
+        files.path,
+        is_package=bool(files.helpers),
+    )
 
 
 def register_definitions_root(path: Path) -> None:

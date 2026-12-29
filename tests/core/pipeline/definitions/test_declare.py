@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
+import sys
+import textwrap
 import types
 from collections.abc import Callable, Mapping
 from dataclasses import replace
@@ -52,6 +55,7 @@ from mosaic.core.pipeline.definitions.scope import declared_class
 from mosaic.core.pipeline.definitions.sidecar import (
     Constraints,
     DefinitionSidecar,
+    HelperRecord,
     ListType,
     LiteralType,
     ModelType,
@@ -68,6 +72,7 @@ from mosaic.core.pipeline.definitions.store import (
     DefinitionCheck,
     DefinitionInvalid,
     DefinitionToolkitModelMissing,
+    definition_digest,
 )
 from mosaic.core.pipeline.graph.compatibility import GpuWhen
 from mosaic.core.pipeline.graph.resolve import toolkit_model_for_ref
@@ -96,11 +101,20 @@ from mosaic.core.schema import (
 from mosaic.core.track_converter import TRACK_CONVERTERS
 from tests.helpers import (
     MINIMAL_NAME,
+    CANARY_VARIABLE,
     MINIMAL_SOURCE,
+    NOTED_HELPER_NAME,
+    NOTED_HELPER_SOURCE,
+    NOTED_NAME,
+    NOTED_SOURCE,
     OP_REMOVAL,
     OP_REPLACEMENT,
     REPLACED_OP,
     REPO_ROOT,
+    SHARED_DISTANCE_NAME,
+    SHARED_DISTANCE_SOURCE,
+    SHARED_HELPER_NAME,
+    SHARED_HELPER_SOURCE,
     label_field,
     redeclare_field,
 )
@@ -1786,3 +1800,288 @@ def test_a_refused_source_leaves_the_key_it_added(
         assert OPS[REPLACED_OP] is built_in
     finally:
         _ = OPS.pop(added, None)
+
+
+def declare_with_helpers(
+    source: str, name: str, helpers: Mapping[str, str]
+) -> DefinitionSidecar:
+    files = {helper: text.encode("utf-8") for helper, text in helpers.items()}
+    return declare_source(source.encode("utf-8"), name, files)
+
+
+def refused_with_helpers(
+    source: str, name: str, helpers: Mapping[str, str]
+) -> list[tuple[DefinitionCheck, str | None]]:
+    with pytest.raises(DefinitionInvalid) as caught:
+        _ = declare_with_helpers(source, name, helpers)
+    return [(finding.check, finding.field) for finding in caught.value.findings]
+
+
+def test_a_feature_built_on_a_helper_is_recorded_at_format_five() -> None:
+    helpers = {SHARED_HELPER_NAME: SHARED_HELPER_SOURCE}
+
+    sidecar = declare_with_helpers(
+        SHARED_DISTANCE_SOURCE, SHARED_DISTANCE_NAME, helpers
+    )
+
+    helper = SHARED_HELPER_SOURCE.encode("utf-8")
+    assert sidecar.format_version == 5
+    assert sidecar.helpers == (
+        HelperRecord(
+            name=SHARED_HELPER_NAME, sha256=hashlib.sha256(helper).hexdigest()
+        ),
+    )
+    assert sidecar.digest == definition_digest(
+        SHARED_DISTANCE_SOURCE.encode("utf-8"), {SHARED_HELPER_NAME: helper}
+    )
+    scaling = record_of(sidecar, "scaling").type
+    assert isinstance(scaling, ModelType)
+    assert [field.name for field in scaling.fields] == ["factor", "offset"]
+
+
+@pytest.mark.parametrize(
+    ("addition", "expected"),
+    [
+        (
+            '\n    @field_validator("scaling")\n'
+            "    @classmethod\n"
+            "    def _checked(cls, value):\n"
+            "        return value\n",
+            ("params_validator", "scaling"),
+        ),
+        (
+            '\n    focus_parameters: ClassVar[tuple[str, ...]] = ("scaling",)\n',
+            ("params_metadata", None),
+        ),
+    ],
+    ids=["validator", "focus_parameters"],
+)
+def test_a_params_base_of_a_helper_is_held_to_the_params_rules(
+    addition: str, expected: tuple[DefinitionCheck, str | None]
+) -> None:
+    field = "    scaling: Scaling = Field(default_factory=Scaling)\n"
+    assert field in SHARED_HELPER_SOURCE
+    helper = SHARED_HELPER_SOURCE.replace(
+        "from pathlib import Path\n",
+        "from pathlib import Path\nfrom typing import ClassVar\n"
+        "from pydantic import field_validator\n",
+        1,
+    ).replace(field, field + addition, 1)
+
+    found = refused_with_helpers(
+        SHARED_DISTANCE_SOURCE, SHARED_DISTANCE_NAME, {SHARED_HELPER_NAME: helper}
+    )
+
+    assert found == [expected]
+
+
+@pytest.mark.parametrize(
+    ("helpers", "expected"),
+    [
+        (
+            {NOTED_HELPER_NAME: NOTED_HELPER_SOURCE + "#" * (1024 * 1024)},
+            [("helpers", None)],
+        ),
+        (
+            {NOTED_HELPER_NAME: NOTED_HELPER_SOURCE, "spare": NOTED_HELPER_SOURCE},
+            [("helpers", "spare")],
+        ),
+        ({}, [("helpers", NOTED_HELPER_NAME)]),
+    ],
+    ids=["too-large", "unused", "not-given"],
+)
+def test_refused_files_are_refused_before_any_runs(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    helpers: dict[str, str],
+    expected: list[tuple[DefinitionCheck, str | None]],
+) -> None:
+    canary = tmp_path / "canary"
+    monkeypatch.setenv(CANARY_VARIABLE, str(canary))
+
+    found = refused_with_helpers(NOTED_SOURCE, NOTED_NAME, helpers)
+
+    assert found == expected
+    assert not canary.exists()
+
+
+def test_the_noted_files_run_when_they_are_accepted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    canary = tmp_path / "canary"
+    monkeypatch.setenv(CANARY_VARIABLE, str(canary))
+
+    sidecar = declare_with_helpers(
+        NOTED_SOURCE, NOTED_NAME, {NOTED_HELPER_NAME: NOTED_HELPER_SOURCE}
+    )
+
+    assert record_of(sidecar, "scale").default == 2.0
+    assert len(canary.read_text(encoding="utf-8").splitlines()) == 2
+
+
+def test_a_broken_source_beside_a_valid_helper_is_a_finding_of_the_source() -> None:
+    found = refused_with_helpers(
+        "def broken(:\n", NAME, {NOTED_HELPER_NAME: "SCALE = 2.0\n"}
+    )
+
+    assert found == [("source", None)]
+
+
+def test_a_class_of_the_name_in_a_helper_alone_is_refused() -> None:
+    source = "from .base import OriginDistance\n"
+
+    with pytest.raises(DefinitionInvalid) as caught:
+        _ = declare_with_helpers(source, MINIMAL_NAME, {"base": MINIMAL_SOURCE})
+
+    (finding,) = caught.value.findings
+    assert (finding.check, finding.field) == ("class", None)
+    assert "the feature's file" in finding.message
+
+
+def test_a_subclass_of_a_helper_class_of_the_same_name_is_accepted() -> None:
+    source = (
+        "from .base import OriginDistance\n\n\n"
+        "class Halved(OriginDistance):\n"
+        f'    name = "{MINIMAL_NAME}"\n'
+    )
+
+    sidecar = declare_with_helpers(source, MINIMAL_NAME, {"base": MINIMAL_SOURCE})
+
+    assert sidecar.class_name == "Halved"
+
+
+def test_a_toolkit_template_of_the_name_counts_as_a_second_class() -> None:
+    template = "mosaic.behavior.feature_library.feature_template__per_sequence"
+    name = "my-new-feature"
+    source = (
+        MINIMAL_SOURCE.replace(f'name = "{MINIMAL_NAME}"', f'name = "{name}"')
+        + f"\nfrom {template} import MyPerSequenceFeature\n"
+    )
+
+    with pytest.raises(DefinitionInvalid, match="defines 2 classes") as caught:
+        _ = declare_source(source.encode("utf-8"), name)
+
+    assert [(each.check, each.field) for each in caught.value.findings] == [
+        ("class", None)
+    ]
+
+
+STRAY_FROM_HELPER: Final = "stray-from-a-helper"
+ADDING_HELPER: Final = (
+    "from mosaic.behavior.feature_library.registry import FEATURES\n\n\n"
+    "class Stray:\n"
+    "    pass\n\n\n"
+    f'FEATURES.setdefault("{STRAY_FROM_HELPER}", Stray)\n'
+)
+CAUGHT_IMPORT: Final = "try:\n    from . import h\nexcept Exception:\n    pass\n"
+_PARAMS_LINE: Final = "        self.params = self.Params.from_overrides(params)\n"
+
+
+def _importing_in_init(statements: str) -> str:
+    """``MINIMAL_SOURCE`` running *statements* at the end of its ``__init__``."""
+    assert _PARAMS_LINE in MINIMAL_SOURCE
+    body = textwrap.indent(statements, "        ")
+    return MINIMAL_SOURCE.replace(_PARAMS_LINE, _PARAMS_LINE + body, 1)
+
+
+IMPORTING_SOURCES: Final = {
+    "top": f"{MINIMAL_SOURCE}\nfrom . import h\n",
+    "init": _importing_in_init("from . import h\n"),
+    "caught": f"{MINIMAL_SOURCE}\n{CAUGHT_IMPORT}",
+    "caught-in-init": _importing_in_init(CAUGHT_IMPORT),
+}
+REFUSED_HELPERS: Final = {
+    "adds": ("FEATURES", ADDING_HELPER),
+    "replaces": ("OPS", OP_REPLACEMENT),
+    "removes": ("OPS", OP_REMOVAL),
+    "replaces-and-raises": ("OPS", f"{OP_REPLACEMENT}1 / 0\n"),
+}
+
+
+def assert_refused_twice_for(
+    source: str, helpers: Mapping[str, str], registry: str
+) -> None:
+    """Both of two declarations give the one ``registry`` finding of *registry*."""
+    try:
+        first = refused_with_helpers(source, MINIMAL_NAME, helpers)
+        second = refused_with_helpers(source, MINIMAL_NAME, helpers)
+    finally:
+        _ = FEATURES.pop(STRAY_FROM_HELPER, None)
+
+    assert first == [("registry", registry)]
+    assert second == first
+
+
+@pytest.mark.parametrize(
+    ("source", "helper"),
+    [
+        (source, helper)
+        for source in IMPORTING_SOURCES
+        for helper in REFUSED_HELPERS
+        # An uncaught error of the helper is a finding of the source instead.
+        if helper != "replaces-and-raises" or source.startswith("caught")
+    ],
+)
+def test_a_helper_that_registers_is_refused_with_one_finding(
+    source: str, helper: str
+) -> None:
+    registry, body = REFUSED_HELPERS[helper]
+
+    assert_refused_twice_for(IMPORTING_SOURCES[source], {"h": body}, registry)
+
+
+@pytest.mark.parametrize("helper", REFUSED_HELPERS)
+def test_a_helper_that_catches_a_refused_helper_is_refused(helper: str) -> None:
+    registry, body = REFUSED_HELPERS[helper]
+    source = f"{MINIMAL_SOURCE}\nfrom . import a\n"
+
+    assert_refused_twice_for(source, {"a": CAUGHT_IMPORT, "h": body}, registry)
+
+
+@pytest.mark.parametrize("source", ["caught", "caught-in-init"])
+def test_a_caught_error_of_a_helper_is_accepted(source: str) -> None:
+    sidecar = declare_with_helpers(
+        IMPORTING_SOURCES[source], MINIMAL_NAME, {"h": "1 / 0\n"}
+    )
+
+    assert sidecar.format_version == 5
+
+
+@pytest.mark.parametrize(
+    "addition",
+    ["", "\n    name = 'another'\n", "\nraise RuntimeError('after the helper')\n"],
+    ids=["accepted", "refused-class", "raises"],
+)
+def test_a_declaration_leaves_no_module_of_the_definition(
+    monkeypatch: pytest.MonkeyPatch, addition: str
+) -> None:
+    monkeypatch.delitem(sys.modules, "mosaic_definitions", raising=False)
+    source = SHARED_DISTANCE_SOURCE + addition
+    helpers = {SHARED_HELPER_NAME: SHARED_HELPER_SOURCE}
+
+    if addition:
+        _ = refused_with_helpers(source, SHARED_DISTANCE_NAME, helpers)
+    else:
+        _ = declare_with_helpers(source, SHARED_DISTANCE_NAME, helpers)
+
+    assert not [each for each in sys.modules if each.startswith("mosaic_definitions")]
+
+
+def test_helpers_import_each_other_and_a_name_may_hold_two_underscores() -> None:
+    source = "from .my__steps import STEPS\n" + MINIMAL_SOURCE.replace(
+        "scale: float = 1.0", "scale: float = STEPS", 1
+    )
+    helpers = {
+        "my__steps": "from . import base as renamed\nSTEPS = renamed.ONE + 2.0\n",
+        "base": "from .shared import ONE\n",
+        "shared": "ONE = 1.0\n",
+    }
+
+    sidecar = declare_with_helpers(source, MINIMAL_NAME, helpers)
+
+    assert record_of(sidecar, "scale").default == 3.0
+    assert [helper.name for helper in sidecar.helpers] == [
+        "base",
+        "my__steps",
+        "shared",
+    ]

@@ -1,8 +1,8 @@
 """Declaring a feature definition: the checks its source must pass and its sidecar.
 
-:func:`declare_source` checks a source's bytes, imports it with every registry
-filled and refuses an import that changes a registry, putting back what it
-replaced or removed. :func:`declare_class` finds
+:func:`declare_source` checks the bytes of a source and of its helper files, imports
+them with every registry filled and refuses an import that changes a registry,
+putting back what it replaced or removed. :func:`declare_class` finds
 the class that a definition runs in its imported module, checks it against the
 feature protocol, the identity of a run and the params rules, and records the facts
 its sidecar keeps. Each failed check is a
@@ -20,6 +20,7 @@ this module names no module of the feature library.
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import inspect
 import json
@@ -67,6 +68,13 @@ from mosaic.core.pipeline.column_contract import (
     provides_json,
     requirement_json,
 )
+from mosaic.core.pipeline.definitions.helper_files import helper_findings
+from mosaic.core.pipeline.definitions.loader import (
+    DefinitionFiles,
+    forget_helper_modules,
+    handed_spec,
+    remembering_registry_changes,
+)
 from mosaic.core.pipeline.definitions.sidecar import (
     SIDECAR_FORMAT,
     Attributes,
@@ -74,6 +82,7 @@ from mosaic.core.pipeline.definitions.sidecar import (
     DefinitionSidecar,
     DictType,
     Flags,
+    HelperRecord,
     InputItemName,
     InputsRecord,
     ListType,
@@ -103,6 +112,7 @@ from mosaic.core.pipeline.definitions.store import (
     check_definition_name,
     definition_digest,
     definition_module_name,
+    merged_findings,
 )
 from mosaic.core.pipeline.error_kind import ClassifiedError
 from mosaic.core.pipeline.feature_levels import RELATES_LEVELS, EmitsLevel
@@ -137,7 +147,7 @@ __all__ = [
 
 _JSON_EXAMPLES: Final = TypeAdapter(tuple[JsonValue, ...])
 SOURCE_MAX_BYTES: Final = 1024 * 1024
-"""The most bytes a definition's source holds."""
+"""The most bytes a definition's source and helper files hold together."""
 
 _REFUSED_EXIT: Final = 1
 
@@ -219,14 +229,27 @@ _REFERENCE_TYPES: Final[tuple[type, ...]] = (Result, LabelsSource)
 _JSON_VALUE: Final[TypeAdapter[JsonValue]] = TypeAdapter(JsonValue)
 
 
-def declare_source(source: bytes, name: str) -> DefinitionSidecar:
+def declare_source(
+    source: bytes, name: str, helpers: Mapping[str, bytes] | None = None
+) -> DefinitionSidecar:
     """Check *source* as the definition *name*, and return its sidecar.
 
-    The source must be UTF-8 of at most :data:`SOURCE_MAX_BYTES`. Every registry is
-    filled with the built-ins before the source is imported, from a temporary file,
-    under the module name it has when it runs. Neither the import nor the checks
-    that build the class may change a registry. The module is removed from
-    ``sys.modules`` afterwards. The sidecar's ``defined_on`` is today's UTC date.
+    The source must be UTF-8, and it and the helper files hold at most
+    :data:`SOURCE_MAX_BYTES` together. The helper files are checked by their syntax
+    trees (:func:`~.helper_files.helper_findings`) before any file runs. Every
+    registry is filled with the built-ins before the source is imported, under the
+    module name it has when it runs, with its files written to a temporary
+    directory. Neither the imports nor the checks that build the class may change a
+    registry. The version's module and its helpers are removed from ``sys.modules``
+    afterwards. The sidecar's ``defined_on`` is today's UTC date.
+
+    The check of the helper files changes the warning filters of the process for
+    its duration, so it is not for a process whose other threads warn.
+
+    Args:
+        source: The source's bytes.
+        name: The definition's name.
+        helpers: Each helper file's bytes by its module name.
 
     Raises:
         DefinitionNameInvalid: *name* does not match the grammar.
@@ -246,49 +269,74 @@ def declare_source(source: bytes, name: str) -> DefinitionSidecar:
         raise DefinitionInvalid.of_source(
             name, f"the source is not UTF-8: {exc}"
         ) from None
-    digest = definition_digest(source)
+    helpers = helpers or {}
+    size = len(source) + sum(map(len, helpers.values()))
+    if size > SOURCE_MAX_BYTES:
+        message = (
+            f"the source and its helpers are {size} bytes together, more than the "
+            f"{SOURCE_MAX_BYTES} a definition may hold"
+        )
+        raise DefinitionInvalid(name, [DefinitionFinding("helpers", None, message)])
+    refused = helper_findings(source, helpers)
+    if refused:
+        raise DefinitionInvalid(name, refused)
+    digest = definition_digest(source, helpers)
+    records = tuple(
+        HelperRecord(name=helper, sha256=hashlib.sha256(data).hexdigest())
+        for helper, data in sorted(helpers.items())
+    )
     defined_on = datetime.now(UTC).date()
     module_name = definition_module_name(name, digest)
     fill_builtin_registries()
     with tempfile.TemporaryDirectory(prefix="mosaic-definition-") as directory:
         path = Path(directory) / f"{module_name.rpartition('.')[2]}.py"
+        files = DefinitionFiles(path, source, helpers)
         _ = path.write_bytes(source)
+        if helpers:
+            path.with_suffix("").mkdir()
+        for helper, data in helpers.items():
+            _ = files.helper_path(helper).write_bytes(data)
         try:
-            with guarded_registries() as changed:
-                module = _import_source(path, module_name, name)
-            if changed:
-                raise DefinitionInvalid(name, changed)
+            module = _import_source(files, module_name, name)
+            changed: list[DefinitionFinding] = []
             try:
-                with guarded_registries() as changed:
+                with remembering_registry_changes(module_name) as changed:
                     sidecar = declare_class(
                         module,
                         name,
                         digest,
                         defined_on,
                         partial(toolkit_model_for_ref, definition=name),
+                        records,
                     )
             except DefinitionInvalid as exc:
-                raise DefinitionInvalid(name, [*exc.findings, *changed]) from None
+                findings = merged_findings(exc.findings, changed)
+                raise DefinitionInvalid(name, findings) from None
             if changed:
                 raise DefinitionInvalid(name, changed)
             return sidecar
         finally:
+            forget_helper_modules(module_name)
             _ = sys.modules.pop(module_name, None)
 
 
-def _import_source(path: Path, module_name: str, name: str) -> types.ModuleType:
-    """Import the file at *path* as *module_name*.
+def _import_source(
+    files: DefinitionFiles, module_name: str, name: str
+) -> types.ModuleType:
+    """Import *files* as *module_name*, the version's module.
 
     Raises:
-        DefinitionInvalid: Importing the source raised, or called ``sys.exit``.
+        DefinitionInvalid: Importing the source or a helper changed a registry,
+            raised, or called ``sys.exit``.
     """
-    spec = importlib.util.spec_from_file_location(module_name, path)
-    if spec is None or spec.loader is None:
-        raise DefinitionInvalid.of_source(name, f"{path} cannot be imported")
+    spec = handed_spec(module_name, files, name)
+    assert spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     sys.modules[module_name] = module
     try:
         spec.loader.exec_module(module)
+    except DefinitionInvalid:
+        raise
     except (Exception, SystemExit) as exc:
         raise DefinitionInvalid.of_source(
             name, f"importing the source raised {type(exc).__name__}: {exc}"
@@ -348,7 +396,7 @@ def registry_findings(
             DefinitionFinding(
                 "registry",
                 registry,
-                f"importing the source changed {registry}: {'; '.join(changes)}. A "
+                f"running the definition changed {registry}: {'; '.join(changes)}. A "
                 "definition does not call register_feature or another registrar",
             )
         )
@@ -384,6 +432,7 @@ def declare_class(
     digest: str,
     defined_on: date,
     toolkit_model: ToolkitModelLookup,
+    helpers: tuple[HelperRecord, ...] = (),
 ) -> DefinitionSidecar:
     """Check the class that *module* defines for the definition *name*, and record it.
 
@@ -399,6 +448,7 @@ def declare_class(
             helper files.
         defined_on: The UTC date of the version's first definition.
         toolkit_model: Returns the toolkit model that a ``ref`` names.
+        helpers: The record of each helper file, sorted by name.
 
     Raises:
         DefinitionInvalid: The class fails a check, with every finding.
@@ -420,7 +470,9 @@ def declare_class(
 
     sidecar = DefinitionSidecar(
         format=SIDECAR_FORMAT,
-        format_version=sidecar_format_version(flags_record, attributes_record, params),
+        format_version=sidecar_format_version(
+            flags_record, attributes_record, params, helpers
+        ),
         name=name,
         digest=digest,
         defined_on=defined_on,
@@ -434,6 +486,9 @@ def declare_class(
         attributes=attributes_record,
         prerequisites=prerequisites,
     )
+    if helpers:
+        # Set only when there are helpers: a sidecar writes the fields that are set.
+        sidecar = sidecar.model_copy(update={"helpers": helpers})
     findings.found.extend(prerequisite_findings(sidecar))
     findings.found.extend(prerequisite_extra_findings(sidecar))
     _rebuild_findings(sidecar, params_model, toolkit_model, findings)
@@ -480,13 +535,21 @@ class _Findings:
 def definition_class(module: types.ModuleType, name: str) -> type:
     """The one class in *module* whose ``name`` is *name*.
 
+    A class of a helper of the version does not count, whatever its ``name``.
+
     Raises:
         DefinitionInvalid: The module defines none, or more than one.
     """
+    helper_prefix = f"{module.__name__}."
     found: list[type] = []
+    in_helpers = False
     for value in vars(module).values():
         declared: object = getattr(value, "name", None)
-        if isinstance(value, type) and declared == name and value not in found:
+        if not (isinstance(value, type) and declared == name):
+            continue
+        if value.__module__.startswith(helper_prefix):
+            in_helpers = True
+        elif value not in found:
             found.append(value)
     if len(found) == 1:
         return found[0]
@@ -496,6 +559,11 @@ def definition_class(module: types.ModuleType, name: str) -> type:
         if not found
         else f"the source defines {len(found)} classes whose name is {name!r}: {names}"
     )
+    if in_helpers and not found:
+        message += (
+            ". A class of a helper does not count: declare the definition's class "
+            "in the feature's file"
+        )
     raise DefinitionInvalid(name, [DefinitionFinding("class", None, message)])
 
 
@@ -1368,6 +1436,9 @@ def _construction_findings(
         if not callable(constructor):
             raise TypeError("the class cannot be called")
         built: object = constructor(inputs_model.model_validate(payload), None)
+    except DefinitionInvalid as exc:
+        findings.found.extend(exc.findings)
+        return
     except Exception as exc:
         findings.add(
             "construction",

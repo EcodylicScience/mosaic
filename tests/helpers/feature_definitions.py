@@ -29,6 +29,13 @@ definition name of the same constant (``MINIMAL_NAME`` for ``MINIMAL_SOURCE``):
 - ``NARROWING_SOURCE``: ``MINIMAL_SOURCE`` whose ``__init__`` sets
   ``scope_dependent`` under the param ``wide``, which its sidecar cannot declare, so
   loading it with ``wide`` set fails the identity check.
+- ``SHARED_HELPER_SOURCE``: the helper file ``excursions``: a feature base class
+  whose subclass gives ``measure``, a ``Params`` base, a nested model, a state
+  class that pickles and a function. ``SHARED_HELPER_SECOND_SOURCE`` is a second
+  version of it. ``SHARED_DISTANCE_SOURCE`` and ``SHARED_OFFSET_SOURCE`` are the
+  features built on it.
+- ``NOTED_HELPER_SOURCE`` and ``NOTED_SOURCE``: the helper ``noted`` and a
+  feature that imports it, each with the top level of ``CANARY_SOURCE``.
 
 ``plan_refused`` plans a recipe the dataset cannot run, refusing and not.
 """
@@ -87,11 +94,22 @@ __all__ = [
     "MULTI_LABEL_SOURCE",
     "NARROWING_NAME",
     "NARROWING_SOURCE",
+    "NOTED_HELPER_NAME",
+    "NOTED_HELPER_SOURCE",
+    "NOTED_NAME",
+    "NOTED_SOURCE",
     "OP_REMOVAL",
     "OP_REPLACEMENT",
     "REPLACED_OP",
     "PARALLEL_APPLYING_NAME",
     "PARALLEL_APPLYING_SOURCE",
+    "SHARED_DISTANCE_NAME",
+    "SHARED_DISTANCE_SOURCE",
+    "SHARED_HELPER_NAME",
+    "SHARED_HELPER_SECOND_SOURCE",
+    "SHARED_HELPER_SOURCE",
+    "SHARED_OFFSET_NAME",
+    "SHARED_OFFSET_SOURCE",
     "POSE_NAME",
     "POSE_SOURCE",
     "TABLED_NAME",
@@ -505,6 +523,138 @@ PARALLEL_APPLYING_SOURCE: Final = reduce(
         ),
     ),
     APPLYING_SOURCE,
+)
+
+
+SHARED_HELPER_NAME: Final = "excursions"
+SHARED_DISTANCE_NAME: Final = "shared-distance"
+SHARED_OFFSET_NAME: Final = "shared-offset"
+
+SHARED_HELPER_SOURCE: Final = '''"""The shared base of the distance features."""
+
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+from pydantic import Field
+
+from mosaic.core.params import DeclaredModel
+from mosaic.core.params import Params as ParamsBase
+from mosaic.core.pipeline.types import DependencyLookup, InputStream, TrackInputs
+
+_KEYS = ("frame", "time", "id", "group", "sequence")
+
+
+class Scaling(DeclaredModel):
+    """How a distance is scaled."""
+
+    factor: float = 1.0
+    offset: float = 0.0
+
+
+class Origin:
+    """A state that pickles."""
+
+    def __init__(self, x: float) -> None:
+        self.x = x
+
+
+def distance(df: pd.DataFrame) -> pd.Series:
+    """Each row's distance from the origin."""
+    return np.hypot(df["X"], df["Y"])
+
+
+class DistanceParams(ParamsBase):
+    """The params every distance feature has."""
+
+    scaling: Scaling = Field(default_factory=Scaling)
+
+
+class DistanceFeature:
+    """Reads tracks per entry and leaves ``measure`` to the subclass."""
+
+    version = "1"
+    parallelizable = True
+    scope_dependent = False
+    accepts_overlap = False
+    emits = "individual"
+    consumed_roots = ()
+
+    class Inputs(TrackInputs):
+        pass
+
+    class Params(DistanceParams):
+        pass
+
+    def __init__(self, inputs=None, params=None):
+        self.inputs = inputs if inputs is not None else self.Inputs(("tracks",))
+        self.params = self.Params.from_overrides(params)
+
+    def load_state(
+        self,
+        run_root: Path,
+        artifact_paths: dict[str, Path],
+        dependency_lookups: dict[str, DependencyLookup],
+    ) -> bool:
+        return True
+
+    def fit(self, inputs: InputStream) -> None:
+        return None
+
+    def save_state(self, run_root: Path) -> None:
+        return None
+
+    def apply(self, df: pd.DataFrame) -> pd.DataFrame:
+        out = df[[key for key in _KEYS if key in df.columns]].copy()
+        out["distance"] = self.measure(df)
+        return out
+'''
+
+SHARED_HELPER_SECOND_SOURCE: Final = SHARED_HELPER_SOURCE.replace(
+    'return np.hypot(df["X"], df["Y"])', 'return 2 * np.hypot(df["X"], df["Y"])', 1
+)
+
+SHARED_DISTANCE_SOURCE: Final = f'''"""Each row's scaled distance from the origin."""
+
+import pandas as pd
+
+from .{SHARED_HELPER_NAME} import DistanceFeature, distance
+
+
+class SharedDistance(DistanceFeature):
+    """Each row's scaled distance from the origin."""
+
+    name = "{SHARED_DISTANCE_NAME}"
+
+    def measure(self, df: pd.DataFrame) -> pd.Series:
+        return distance(df) * self.params.scaling.factor
+'''
+
+SHARED_OFFSET_SOURCE: Final = f'''"""Each row's offset distance from the origin."""
+
+import pandas as pd
+
+from . import {SHARED_HELPER_NAME}
+
+
+class SharedOffset({SHARED_HELPER_NAME}.DistanceFeature):
+    """Each row's offset distance from the origin."""
+
+    name = "{SHARED_OFFSET_NAME}"
+
+    def measure(self, df: pd.DataFrame) -> pd.Series:
+        return {SHARED_HELPER_NAME}.distance(df) + self.params.scaling.offset
+'''
+
+NOTED_NAME: Final = "noted-distance"
+NOTED_HELPER_NAME: Final = "noted"
+NOTED_HELPER_SOURCE: Final = CANARY_PREFIX + "\nSCALE = 2.0\n"
+NOTED_SOURCE: Final = (
+    CANARY_PREFIX
+    + f"\nfrom .{NOTED_HELPER_NAME} import SCALE\n"
+    + _PER_SEQUENCE_BODY.format(name=NOTED_NAME).replace(
+        "scale: float = 1.0", "scale: float = SCALE", 1
+    )
 )
 
 

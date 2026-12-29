@@ -69,6 +69,7 @@ __all__ = [
     "is_under_definitions_root",
     "list_definition_names",
     "list_versions",
+    "merged_findings",
     "parse_definition_slug",
     "read_current",
     "resolve_digest",
@@ -210,6 +211,13 @@ class DefinitionFinding:
     def as_json(self) -> dict[str, JsonValue]:
         """Return the finding as the JSON object an error detail carries."""
         return {"check": self.check, "field": self.field, "message": self.message}
+
+
+def merged_findings(
+    findings: Sequence[DefinitionFinding], added: Sequence[DefinitionFinding]
+) -> list[DefinitionFinding]:
+    """Return *findings* followed by each of *added* that they do not already hold."""
+    return [*findings, *(each for each in added if each not in findings)]
 
 
 class DefinitionInvalid(_Coded, ClassifiedError):

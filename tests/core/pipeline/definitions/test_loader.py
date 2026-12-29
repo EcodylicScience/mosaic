@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import importlib
 import json
+import sys
 from collections.abc import Callable, Iterator
 from dataclasses import replace
 from pathlib import Path
@@ -27,6 +28,7 @@ from mosaic.core.pipeline.definitions.define import (
 )
 from mosaic.core.pipeline.definitions.loader import (
     applied_definition,
+    forget_helper_modules,
     load_definition,
     narrow_to_apply,
     register_definitions_root,
@@ -1071,3 +1073,24 @@ def test_a_changed_version_beside_a_reworded_summary_is_still_a_mismatch(
         _ = load_definition(_root(dataset), MINIMAL_NAME, _digest(SUBCLASS_SOURCE))
 
     assert caught.value.fields == ("version",)
+
+
+def test_helper_modules_are_forgotten_while_another_module_is_imported(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    added = "added-during-the-removal"
+
+    class AddsAModule(str):
+        """A module name whose prefix check imports, as another thread may."""
+
+        def startswith(self, *args: object) -> bool:
+            sys.modules[added] = sys.modules[__name__]
+            return False
+
+    # Undone before the fixtures walk ``sys.modules`` themselves.
+    with monkeypatch.context() as patch:
+        patch.setitem(sys.modules, AddsAModule("adds-a-module"), sys)
+        try:
+            forget_helper_modules("mosaic_definitions.demo")
+        finally:
+            _ = sys.modules.pop(added, None)

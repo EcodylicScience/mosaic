@@ -180,7 +180,8 @@ def _unused_findings(
     findings: list[DefinitionFinding] = []
     for name in sorted(helpers.keys() - used):
         message = (
-            f"the helper {name!r} is unused: no import leads from the source to it"
+            f"the helper {name!r} is unused: no relative import, such as "
+            f"'from .{name} import ...', leads from the source to it"
         )
         findings.append(_finding(name, message))
     return findings

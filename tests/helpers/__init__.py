@@ -297,7 +297,7 @@ What lives where:
 - ``feature_definitions``: the sources of feature definitions, a dataset with
   tracks that defines them, the definition that writes a run table, an instance of
   the applying definition for a ``model`` mapping, and the distance from the origin of
-  each row of an entry's tracks.
+  each row of an entry's tracks, and features built on a shared helper file.
 - ``trees``: snapshots and file digests of a directory tree, and the assertion
   that a call left one unchanged.
 - ``run_summaries``: a feature whose output for each entry is the table a test
@@ -510,10 +510,21 @@ from tests.helpers.feature_definitions import (
     MULTI_LABEL_SOURCE,
     NARROWING_NAME,
     NARROWING_SOURCE,
+    NOTED_HELPER_NAME,
+    NOTED_HELPER_SOURCE,
+    NOTED_NAME,
+    NOTED_SOURCE,
     PARALLEL_APPLYING_NAME,
     PARALLEL_APPLYING_SOURCE,
     POSE_NAME,
     POSE_SOURCE,
+    SHARED_DISTANCE_NAME,
+    SHARED_DISTANCE_SOURCE,
+    SHARED_HELPER_NAME,
+    SHARED_HELPER_SECOND_SOURCE,
+    SHARED_HELPER_SOURCE,
+    SHARED_OFFSET_NAME,
+    SHARED_OFFSET_SOURCE,
     TABLED_NAME,
     TABLED_SOURCE,
     TABLED_STORAGE,
@@ -1818,10 +1829,21 @@ __all__ = [
     "MULTI_LABEL_SOURCE",
     "NARROWING_NAME",
     "NARROWING_SOURCE",
+    "NOTED_HELPER_NAME",
+    "NOTED_HELPER_SOURCE",
+    "NOTED_NAME",
+    "NOTED_SOURCE",
     "PARALLEL_APPLYING_NAME",
     "PARALLEL_APPLYING_SOURCE",
     "POSE_NAME",
     "POSE_SOURCE",
+    "SHARED_DISTANCE_NAME",
+    "SHARED_DISTANCE_SOURCE",
+    "SHARED_HELPER_NAME",
+    "SHARED_HELPER_SECOND_SOURCE",
+    "SHARED_HELPER_SOURCE",
+    "SHARED_OFFSET_NAME",
+    "SHARED_OFFSET_SOURCE",
     "TABLED_NAME",
     "TABLED_SOURCE",
     "TABLED_STORAGE",
