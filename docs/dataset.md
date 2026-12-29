@@ -1212,9 +1212,11 @@ these in order:
    `assign-identities`) again.
 
 Tracking again before the last second camera is indexed keeps the old variant from
-moving. A variant that moved reads `complete-but-drifted` and stays usable. Tracks of
-`infer-pose` and `infer-points` over a store are always listed, because their records
-name a file that is not in the media index. See [Tracks of several cameras that name
+moving. A variant that moved stays usable. It reads `complete-but-drifted` until the
+tracker runs again for its camera, which publishes the same tables again from the kept
+output without tracking. Tracks of `infer-pose` and `infer-points` over a store are
+always listed, because their records name a file that is not in the media index. See
+[Tracks of several cameras that name
 none](guides/pipelines/keep-organized.md#tracks-of-several-cameras-that-name-none).
 
 A frame run without a camera keeps the first store unnamed, as does a frame prediction
