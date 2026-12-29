@@ -39,6 +39,7 @@ from mosaic.core.narrowing import is_str_mapping
 from .compatibility import Reach
 from .topo import edges
 from .wire import Problem
+from .written_params import written_params
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Sequence
@@ -130,33 +131,15 @@ def recipe_reach(cls: type, params: Mapping[str, object]) -> Reach:
     """The reach of a feature class under the params a recipe step writes.
 
     For a step whose feature cannot be built yet, because an identity above it is
-    unresolved. A field holding a step reference is left out, so the rest is read
-    as the step wrote it: a window in ``half`` counts, where the default window
-    would not. Params that do not validate without the reference are built unchecked
-    from what the step wrote, and a reach that cannot be read from those is unknown.
+    unresolved. The params are built by :func:`~.written_params.written_params`,
+    which leaves out a field holding a step reference, so a window in ``half``
+    counts where the default window would not. A reach that cannot be read from
+    them is unknown.
     """
     if not callable(getattr(cls, "temporal_reach", None)):
         return _read(cls, None)
-    plain: dict[str, object] = {
-        name: value
-        for name, value in params.items()
-        if not (isinstance(value, Mapping) and "step" in value)
-    }
-    params_cls: object = getattr(cls, "Params", None)
-    build: object = getattr(params_cls, "from_overrides", None)
-    if callable(build):
-        try:
-            return _read(cls, build(plain))
-        except Exception:
-            # Invalid beside the reference it lacks: read the fields as written.
-            pass
-    unchecked: object = getattr(params_cls, "model_construct", None)
-    if callable(unchecked):
-        try:
-            return _read(cls, unchecked(**plain))
-        except Exception:
-            return UNKNOWN
-    return UNKNOWN
+    built = written_params(cls, params)
+    return UNKNOWN if built is None else _read(cls, built)
 
 
 @dataclass(frozen=True, slots=True)

@@ -118,6 +118,7 @@ class Feature(Protocol):
       at construction. ``run_feature`` replaces each with the progress sink and
       cancel token of the attempt. A fit's epoch-level progress then enters the
       attempt's run-log, and a cancel of the attempt stops the fit.
+    - ``scope_dependent_for(params)``: see :class:`NarrowsScopeDependence`.
     - ``close()``: see :class:`ClosesResources`.
     - ``check_output(self, meta, run_root) -> bool``: validates the output of a
       cache hit. ``run_feature`` calls it on every candidate cache hit, and the
@@ -303,6 +304,24 @@ class Feature(Protocol):
     def save_state(self, run_root: Path) -> None: ...
 
     def apply(self, df: pd.DataFrame) -> pd.DataFrame: ...
+
+
+@runtime_checkable
+class NarrowsScopeDependence(Protocol):
+    """Declares the ``scope_dependent_for`` hook of a feature whose params decide
+    whether it depends on its scope.
+
+    The hook is a static method of the class, which declares
+    ``scope_dependent = True``. It answers, from validated params alone, whether
+    an instance with them depends on the entries it runs over. ``__init__`` sets
+    ``self.scope_dependent`` to its answer, and a plan asks it for a step whose
+    feature cannot be built yet (``declared_fit``). A plan hands it params built
+    without the step references the step writes, and unchecked where they do not
+    validate. It can only narrow the class value, and a raise leaves True.
+    """
+
+    @staticmethod
+    def scope_dependent_for(params: Params) -> bool: ...
 
 
 @runtime_checkable

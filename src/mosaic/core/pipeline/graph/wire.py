@@ -444,7 +444,8 @@ class StepTypeDetail(CatalogIndexEntry):
         resource_class: The resource class its work declares, which places it
             on a lane.
         scope_dependent: Whether its output depends on which entries it is
-            run over, as a fit across a scope does.
+            run over, as a fit across a scope does. A step's params can narrow
+            it to False.
         fits: Whether a run of it learns something from its inputs. Not the
             same as ``scope_dependent``: a fitter that names its run without
             the entries in scope fits, and a scoring step depends on scope and

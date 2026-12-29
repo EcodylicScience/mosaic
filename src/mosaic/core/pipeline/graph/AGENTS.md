@@ -1142,6 +1142,14 @@ request, and `drivers/<rid>.log` the output of that driver and its steps
 - A `Declaration` (`compatibility.py`) holds an op's `scope_takes`, `scope_dependent`
   and `scope_camera`, which `resolve.py` reads from the op class. A feature keeps the
   empty defaults.
+- `declared_fit` (`resolve.py`) answers `(fits, scope_dependent)` for a step without
+  building its feature. A feature class whose `scope_dependent` is True may declare the
+  static `scope_dependent_for(params)` (`NarrowsScopeDependence`,
+  `core/pipeline/types/feature.py`), which narrows that answer by the params the step
+  writes, built as `recipe_reach` builds them (`written_params.py`). A step reference is
+  left out, and a rule that cannot be asked or that raises leaves True.
+  `StepTypeDetail.scope_dependent` keeps the class value
+  (`test_pipeline_fitting_steps.py`).
 - Only `resolve.py` imports `FEATURES`, and only inside functions. Parsing, ordering,
   lane decisions and status views do not pay the feature-library import
   (`tests/meta/test_graph_imports.py`). Its import of `mosaic.tracking` is listed under

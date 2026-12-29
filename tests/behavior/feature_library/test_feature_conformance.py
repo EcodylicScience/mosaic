@@ -372,18 +372,71 @@ def test_a_feature_that_clears_scope_dependent_per_instance_clears_fits(
     The class declares the fitting answer, which the catalog reads. The instance
     narrows ``scope_dependent`` when the params make the run apply instead of
     fit, and ``fits`` must narrow beside it or a planner reading the instance
-    would take an apply step for a fit.
+    would take an apply step for a fit. This covers the classes whose ``fits`` is
+    True. A class that never fits cannot break it, and the test below covers it.
     """
     if not _sets_on_instance(cls, "scope_dependent"):
         pytest.skip("scope_dependent is not set per instance")
-    assert getattr(cls, "fits", False) is True, (
-        f"{cls.__name__} sets 'scope_dependent' per instance but declares "
-        f"fits = True on the class no differently from a fit."
-    )
+    if getattr(cls, "fits", False) is not True:
+        pytest.skip("does not fit")
     assert _sets_on_instance(cls, "fits"), (
         f"{cls.__name__} narrows 'scope_dependent' in __init__ and does not "
         f"narrow 'fits' beside it."
     )
+
+
+def _narrowing_without_a_rule_problem(cls: type) -> str | None:
+    """Why *cls*, which fits nothing, cannot set ``scope_dependent`` per instance."""
+    if getattr(cls, "fits", False) is True:
+        return None
+    if not _sets_on_instance(cls, "scope_dependent"):
+        return None
+    if getattr(cls, "scope_dependent", False) is not True:
+        return (
+            f"{cls.__name__} sets 'scope_dependent' per instance and does not "
+            "declare True on the class, which a step's params can only narrow"
+        )
+    rule = inspect.getattr_static(cls, "scope_dependent_for", None)
+    if not isinstance(rule, staticmethod):
+        return (
+            f"{cls.__name__} sets 'scope_dependent' per instance and declares "
+            "no static 'scope_dependent_for', which a plan reads for a step "
+            "it cannot build"
+        )
+    return None
+
+
+@pytest.mark.parametrize("cls", FEATURE_CLASSES, ids=FEATURE_IDS)
+def test_a_feature_that_never_fits_declares_the_rule_it_narrows_by(cls: type) -> None:
+    """A plan reads a step's scope dependence before its feature can be built.
+
+    A class with ``fits`` not True that sets ``scope_dependent`` on the instance
+    declares ``scope_dependent_for``, so that ``declared_fit`` answers as the
+    instance does.
+    """
+    assert _narrowing_without_a_rule_problem(cls) is None
+
+
+class _StubNarrowsWithoutARule:
+    scope_dependent = True
+    fits = False
+
+    def __init__(self) -> None:
+        self.scope_dependent = False
+
+
+class _StubNarrowsByARule(_StubNarrowsWithoutARule):
+    @staticmethod
+    def scope_dependent_for(params: object) -> bool:
+        return False
+
+    def __init__(self) -> None:
+        self.scope_dependent = self.scope_dependent_for(None)
+
+
+def test_a_stub_that_narrows_without_the_rule_fails_it() -> None:
+    assert _narrowing_without_a_rule_problem(_StubNarrowsWithoutARule) is not None
+    assert _narrowing_without_a_rule_problem(_StubNarrowsByARule) is None
 
 
 @pytest.mark.parametrize("cls", FEATURE_CLASSES, ids=FEATURE_IDS)

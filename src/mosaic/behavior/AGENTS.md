@@ -215,6 +215,10 @@ own environments.
   the class. It narrows `self.fits` in `__init__`, beside `self.scope_dependent` when
   that narrows too
   (`test_a_feature_that_clears_scope_dependent_per_instance_clears_fits`). A
+  feature whose `fits` is False and whose params decide its scope dependence declares
+  `scope_dependent = True` on the class and the static `scope_dependent_for(params)`,
+  which `__init__` calls to set `self.scope_dependent` and a plan asks before the feature
+  is built (`test_a_feature_that_never_fits_declares_the_rule_it_narrows_by`). A
   `scope_dependent` fitter with a `model` param narrows `fits` and `scope_dependent`
   together (`arhmm`, `kpms`, `vame`, the identity models;
   `test_a_fitting_feature_given_a_model_param_narrows_fits_per_instance`). The class

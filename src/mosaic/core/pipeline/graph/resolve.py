@@ -117,6 +117,7 @@ from .wire import (
     StepTypeDetail,
     render_location,
 )
+from .written_params import written_params
 
 __all__ = [
     "ReferenceSite",
@@ -240,6 +241,12 @@ def declared_fit(
     when its params set a field of ``fitted_model_fields``
     (:func:`~.compatibility.applies_fitted_model`).
 
+    A class whose ``scope_dependent`` is True may narrow it by its params with
+    ``scope_dependent_for``
+    (:class:`~mosaic.core.pipeline.types.feature.NarrowsScopeDependence`), asked
+    with the params the step writes. When it cannot be asked, the answer stays
+    True.
+
     Returns:
         ``(fits, scope_dependent)``.
     """
@@ -249,7 +256,28 @@ def declared_fit(
     scope_dependent = bool(getattr(cls, "scope_dependent", False)) and not (
         declared.fits and applies
     )
+    if scope_dependent and cls is not None:
+        scope_dependent = _scope_dependent_for(cls, params)
     return fits, scope_dependent
+
+
+def _scope_dependent_for(cls: type, params: Mapping[str, JsonValue]) -> bool:
+    """Whether *cls*, a scope-dependent class, stays so under a step's *params*.
+
+    True unless the class declares ``scope_dependent_for`` and it answers False.
+    """
+    from mosaic.core.pipeline.types.feature import NarrowsScopeDependence
+
+    if not isinstance(cls, NarrowsScopeDependence):
+        return True
+    built = written_params(cls, params)
+    if built is None:
+        return True
+    try:
+        return cls.scope_dependent_for(cast("Params", built)) is not False
+    except Exception:
+        # A rule that cannot read these params cannot narrow the class value.
+        return True
 
 
 def fitting_steps(recipe: Recipe, catalog: DeclarationCatalog) -> dict[str, bool]:
