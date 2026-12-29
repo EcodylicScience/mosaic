@@ -377,6 +377,89 @@ def test_describing_a_built_in_keeps_a_null_definition(manifest: str) -> None:
     assert payload["definition"] is None
 
 
+# --- damaged and ambiguous versions ----------------------------------------------------
+
+
+def _damage_current(dataset: Dataset, name: str) -> Path:
+    """Overwrite ``current`` of *name* with bytes that are not UTF-8."""
+    path = dataset.get_root("feature_definitions") / name / "current"
+    _ = path.write_bytes(b"\xff\xfe")
+    return path
+
+
+def test_a_damaged_current_leaves_the_other_features_listed(
+    dataset: Dataset, manifest: str
+) -> None:
+    _ = _damage_current(dataset, MINIMAL_NAME)
+
+    result = invoke_ok(["features", "list", "--manifest", manifest, "--json"])
+
+    names = [row.name for row in _index_rows(result.stdout)]
+    assert f"def:{NARROWING_NAME}" in names
+    assert "speed-angvel" in names
+    assert SLUG not in names
+
+
+def test_a_damaged_current_leaves_a_built_in_described(
+    dataset: Dataset, manifest: str
+) -> None:
+    _ = _damage_current(dataset, MINIMAL_NAME)
+
+    _ = invoke_ok(["features", "describe", "speed-angvel", "--manifest", manifest])
+
+
+def test_defining_the_same_source_again_repairs_current(
+    dataset: Dataset, manifest: str
+) -> None:
+    path = _damage_current(dataset, MINIMAL_NAME)
+
+    record = define_feature(dataset, MINIMAL_NAME, MINIMAL_SOURCE)
+
+    assert record.reused
+    assert path.read_text(encoding="utf-8").strip().endswith(record.digest)
+    names = [
+        row.name
+        for row in _index_rows(
+            invoke_ok(["features", "list", "--manifest", manifest, "--json"]).stdout
+        )
+    ]
+    assert SLUG in names
+
+
+def test_describing_a_definition_with_a_damaged_current_is_refused(
+    dataset: Dataset, manifest: str
+) -> None:
+    path = _damage_current(dataset, MINIMAL_NAME)
+    arguments = ["features", "describe", SLUG, "--manifest", manifest]
+
+    result = CliRunner().invoke(app, arguments)
+    error = _refused([*arguments, "--json"])
+
+    assert result.exit_code == 1
+    assert result.stderr.strip() == error.message
+    assert error.reason == "definition_corrupt"
+    assert str(path) in error.message
+
+
+def test_describing_an_ambiguous_digest_is_refused(
+    dataset: Dataset, manifest: str
+) -> None:
+    directory = dataset.get_root("feature_definitions") / MINIMAL_NAME
+    prefix = "a" * 12
+    for filler in ("1", "2"):
+        stem = f"2026-01-02_{prefix}{filler * 52}"
+        for suffix in ("py", "json"):
+            _ = (directory / f"{stem}.{suffix}").write_bytes(b"")
+    arguments = ["features", "describe", f"{SLUG}@{prefix}", "--manifest", manifest]
+
+    result = CliRunner().invoke(app, arguments)
+    error = _refused([*arguments, "--json"])
+
+    assert result.exit_code == 1
+    assert result.stderr.strip() == error.message
+    assert error.reason == "definition_digest_ambiguous"
+
+
 # --- pipeline validate -----------------------------------------------------------------
 
 

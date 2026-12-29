@@ -68,14 +68,16 @@ def feature_class_for_slug(slug: str, *, as_json: bool = False) -> "type[Feature
     next time something had to turn a slug into a class.
 
     A ``def:`` slug names a definition of the definition scope in force, and under
-    a ``load=False`` scope its class is the one declared from its sidecar.
+    a ``load=False`` scope its class is the one declared from its sidecar. A
+    definition that cannot be read, or a digest that starts more than one version,
+    exits with its error.
     """
-    from mosaic.core.pipeline.definitions.store import FeatureDefinitionsNotAllowed
+    from mosaic.core.pipeline.error_kind import ClassifiedError
     from mosaic.core.pipeline.graph import feature_class_for_slug as lookup
 
     try:
         found = lookup(slug)
-    except FeatureDefinitionsNotAllowed as exc:
+    except ClassifiedError as exc:
         fail_classified(exc, as_json=as_json)
     if found is None:
         fail(_unknown_feature(slug))

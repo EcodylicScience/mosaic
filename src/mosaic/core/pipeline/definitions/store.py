@@ -681,13 +681,16 @@ def read_current(directory: Path) -> VersionStem | None:
     An absent or empty ``current`` means the name has no current version.
 
     Raises:
-        DefinitionCorrupt: ``current`` holds text that is not a version stem.
+        DefinitionCorrupt: ``current`` holds text that is not a version stem, or
+            bytes that are not UTF-8.
     """
     path = directory / _CURRENT
     try:
         text = path.read_text(encoding="utf-8").strip()
     except FileNotFoundError:
         return None
+    except UnicodeDecodeError:
+        raise DefinitionCorrupt(directory.name, None, path) from None
     if not text:
         return None
     stem = VersionStem.parse(text)
@@ -779,7 +782,7 @@ def helper_listing(ds: Dataset) -> tuple[list[HelperRow], list[UnreadableSidecar
             continue
         try:
             current = read_current(directory)
-        except (DefinitionCorrupt, OSError, UnicodeDecodeError):
+        except (DefinitionCorrupt, OSError):
             current = None
         for stem in list_versions(directory):
             path = directory / f"{stem.stem}.json"

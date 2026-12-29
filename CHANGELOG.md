@@ -117,6 +117,11 @@ No identifier, index column or name on disk moves.
   as a class registered under the kind of a built-in op, was accepted. The process then
   ran the definition's class as that op. It is now refused, and the built-in stays in
   place, also after a definition that removed one.
+- Fixed: a damaged `current` file of one feature definition made `mosaic features list`
+  and `describe` fail for the whole dataset, and the definition could not be defined
+  again. The other features are now listed, defining it again repairs the file, and
+  `mosaic features describe` prints a message instead of a traceback for a definition
+  it cannot read or a digest that matches two versions.
 
 ## Unreleased: claims that a holder releases while another run takes them
 

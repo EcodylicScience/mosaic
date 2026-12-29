@@ -300,6 +300,30 @@ def test_list_definition_names_skips_a_name_whose_current_is_no_stem(
     assert list_definition_names(tmp_path) == ["good"]
 
 
+def test_read_current_of_bytes_that_are_not_utf8_is_corrupt(tmp_path: Path) -> None:
+    directory = tmp_path / "speed"
+    directory.mkdir()
+    _ = (directory / "current").write_bytes(b"\xff\xfe")
+
+    with pytest.raises(DefinitionCorrupt) as caught:
+        _ = read_current(directory)
+
+    assert caught.value.path == directory / "current"
+
+
+def test_list_definition_names_skips_a_name_whose_current_is_not_utf8(
+    tmp_path: Path,
+) -> None:
+    for name in ("whole", "damaged"):
+        _write_version(tmp_path / name, "2026-01-02", _digest(name))
+        _ = (tmp_path / name / "current").write_text(
+            f"2026-01-02_{_digest(name)}\n", encoding="utf-8"
+        )
+    _ = (tmp_path / "damaged" / "current").write_bytes(b"\xff\xfe")
+
+    assert list_definition_names(tmp_path) == ["whole"]
+
+
 def test_list_definition_names_of_an_absent_root_is_empty(tmp_path: Path) -> None:
     assert list_definition_names(tmp_path / "absent") == []
 
