@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import warnings
 import zlib
 from collections.abc import Generator, Iterable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
@@ -1868,6 +1869,32 @@ def write_dlc_csv(
     return values
 
 
+def write_pandas_hdf(
+    frame: pd.DataFrame,
+    path: Path,
+    *,
+    key: str = "df_with_missing",
+    format: Literal["fixed", "table"] = "fixed",
+    complib: Literal["blosc"] | None = None,
+    complevel: int | None = None,
+) -> None:
+    """Write *frame* to a new HDF5 file as ``DataFrame.to_hdf`` does.
+
+    pandas gives PyTables attributes that it stores as pickles, and PyTables 3.12
+    and later warns of each. The write ignores that warning alone. The filter is
+    restored after the write, so the same warning raised elsewhere still fails a test.
+    """
+    from tables import exceptions
+
+    pickle_warning = getattr(exceptions, "PickleSecurityWarning", None)
+    with warnings.catch_warnings():
+        if pickle_warning is not None:
+            warnings.simplefilter("ignore", pickle_warning)
+        frame.to_hdf(
+            path, key=key, mode="w", format=format, complib=complib, complevel=complevel
+        )
+
+
 def write_dlc_labels(
     path: Path,
     images: Sequence[str],
@@ -1964,9 +1991,7 @@ def write_dlc_labels(
         if path_columns == 3
         else pd.Index(list(images))
     )
-    pd.DataFrame(rows, index=index, columns=frame_columns).to_hdf(
-        path, key="df_with_missing", mode="w", format="fixed"
-    )
+    write_pandas_hdf(pd.DataFrame(rows, index=index, columns=frame_columns), path)
 
 
 def add_tracks_variant(

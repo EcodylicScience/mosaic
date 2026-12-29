@@ -27,7 +27,7 @@ from mosaic.core.track_library.safe_load import (
     read_pandas_hdf_frame,
 )
 
-from tests.helpers import unpickling_member, write_dlc_csv
+from tests.helpers import unpickling_member, write_dlc_csv, write_pandas_hdf
 
 _BODYPARTS = ["snout", "midbody", "tailtip"]
 _BLOSC_FILTER = 32001
@@ -130,7 +130,7 @@ def test_dlc_converter_csv_h5_roundtrip(tmp_path: Path) -> None:
         assert indiv.likelihood is not None
         flat[:, b * 3 + 2] = indiv.likelihood[:, b]
     h5 = tmp_path / "single.h5"
-    pd.DataFrame(flat, columns=cols).to_hdf(h5, key="df", mode="w")
+    write_pandas_hdf(pd.DataFrame(flat, columns=cols), h5, key="df")
 
     converter = DlcConverter()
     df_csv = converter.convert(csv, DlcParams(fps=30.0), EntryHints())
@@ -177,7 +177,7 @@ def test_a_pandas_hdf_frame_reads_as_pandas_reads_it(
     tmp_path: Path, fmt: Literal["fixed", "table"], individuals: tuple[str, ...]
 ) -> None:
     path = tmp_path / "pose.h5"
-    _dlc_frame(individuals).to_hdf(path, key="df_with_missing", mode="w", format=fmt)
+    write_pandas_hdf(_dlc_frame(individuals), path, format=fmt)
 
     assert_frame_equal(read_pandas_hdf_frame(path), _pandas_frame(path))
 
@@ -192,7 +192,7 @@ def test_a_frame_of_several_dtypes_reads_in_its_column_order(
         {"a": [1.5, 2.5], "b": np.array([1, 2], dtype=np.int32), "c": [0.5, np.nan]},
         index=pd.Index([10, 20], name="frame"),
     )
-    frame.to_hdf(path, key="pose", mode="w", format=fmt)
+    write_pandas_hdf(frame, path, key="pose", format=fmt)
 
     assert_frame_equal(read_pandas_hdf_frame(path), _pandas_frame(path))
 
@@ -205,7 +205,7 @@ def test_an_object_column_is_refused_before_anything_unpickles(
     frame = pd.DataFrame({"x": [1.0], "payload": unpickling_member(marker)})
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", pd.errors.PerformanceWarning)
-        frame.to_hdf(path, key="df_with_missing", mode="w", format="fixed")
+        write_pandas_hdf(frame, path)
     monkeypatch.setenv(TRUST_VARIABLE, "1")
 
     with pytest.raises(UnsafeRawFileError, match="variable-length"):
@@ -301,7 +301,7 @@ def test_an_unknown_layout_loads_only_when_pickled_files_are_trusted(
     frame = pd.DataFrame(
         {"x": [1.0, 2.0]}, index=pd.date_range("2026-01-01", periods=2)
     )
-    frame.to_hdf(path, key="df_with_missing", mode="w", format="fixed")
+    write_pandas_hdf(frame, path)
     monkeypatch.delenv(TRUST_VARIABLE, raising=False)
 
     with pytest.raises(PickledFormatNotTrustedError, match="CSV"):
@@ -322,10 +322,26 @@ def test_the_converter_reads_h5_through_the_safe_reader(tmp_path: Path) -> None:
     assert caught.value.member == "pose/alias"
 
 
+def _copy_attribute(source: h5py.Group, target: h5py.Group, name: str) -> None:
+    """Copy attribute *name* in its stored datatype.
+
+    h5py converts the values it reads, and it has no conversion for the one-bit
+    bitfield that PyTables 3.12 stores a boolean in.
+    """
+    stored = source.attrs.get_id(name)
+    datatype = stored.get_type()
+    copy = h5py.h5a.create(target.id, name.encode(), datatype, stored.get_space())
+    if stored.shape is None:
+        return
+    value = np.zeros(stored.shape, dtype=stored.dtype)
+    stored.read(value, mtype=datatype)
+    copy.write(value, mtype=datatype)
+
+
 def _with_attribute(tmp_path: Path, name: str, payload: bytes) -> Path:
     """A DeepLabCut table-format export whose group attribute *name* is *payload*."""
     written = tmp_path / "written.h5"
-    _dlc_frame(()).to_hdf(written, key="df_with_missing", mode="w", format="table")
+    write_pandas_hdf(_dlc_frame(()), written, format="table")
     # A group made in the latest format stores an attribute past the 64 KiB
     # that a node's header holds, which the group PyTables writes cannot. The
     # table's own index is left behind, since the reader does not read it.
@@ -339,8 +355,8 @@ def _with_attribute(tmp_path: Path, name: str, payload: bytes) -> Path:
         assert isinstance(original, h5py.Group)
         assert isinstance(table, h5py.Dataset)
         group = handle.create_group("df_with_missing")
-        for key, value in original.attrs.items():
-            group.attrs[key] = value
+        for key in original.attrs.keys():
+            _copy_attribute(original, group, key)
         group.copy(table, "table")
         group.attrs[name] = np.bytes_(payload)
     return path
@@ -410,7 +426,7 @@ def _with_group_attribute(
 ) -> Path:
     """A DeepLabCut fixed-format export whose group attribute *name* is *value*."""
     path = tmp_path / "pose.h5"
-    _dlc_frame(()).to_hdf(path, key="df_with_missing", mode="w", format="fixed")
+    write_pandas_hdf(_dlc_frame(()), path)
     with h5py.File(path, "a") as handle:
         group = handle["df_with_missing"]
         del group.attrs[name]
@@ -484,7 +500,7 @@ def test_a_string_index_that_expands_past_the_limit_is_refused(
         {"x": np.zeros(rows)},
         index=pd.Index([f"{row % 100:02d}" for row in range(rows)]),
     )
-    frame.to_hdf(path, key="df_with_missing", mode="w", format="fixed")
+    write_pandas_hdf(frame, path)
     monkeypatch.setenv("MOSAIC_RAW_ARRAY_LIMIT_BYTES", "10000")
     with h5py.File(path, "r") as handle:
         labels = handle["df_with_missing/axis1"]
@@ -508,9 +524,8 @@ def test_a_string_level_of_a_fixed_multiindex_is_charged_once(
         [[f"animal{number:03d}" for number in range(40)], ["x", "y"]],
         names=["individuals", "coords"],
     )
-    pd.DataFrame(np.zeros((3, len(columns))), columns=columns).to_hdf(
-        path, key="pose", mode="w", format="fixed"
-    )
+    frame = pd.DataFrame(np.zeros((3, len(columns))), columns=columns)
+    write_pandas_hdf(frame, path, key="pose")
     with h5py.File(path, "r") as handle:
         declared = check_hdf5_file(path, handle)
         pose = handle["pose"]
@@ -542,14 +557,7 @@ def test_a_filter_only_pytables_reads_loads_only_when_trusted(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     path = tmp_path / "blosc.h5"
-    _dlc_frame(()).to_hdf(
-        path,
-        key="df_with_missing",
-        mode="w",
-        format="fixed",
-        complib="blosc",
-        complevel=5,
-    )
+    write_pandas_hdf(_dlc_frame(()), path, complib="blosc", complevel=5)
     monkeypatch.delenv(TRUST_VARIABLE, raising=False)
 
     with pytest.raises(PickledFormatNotTrustedError, match="filter"):

@@ -17,7 +17,7 @@ from mosaic.core.track_library.deeplabcut_table import (
     read_deeplabcut_table,
 )
 
-from tests.helpers import write_dlc_csv, write_dlc_labels
+from tests.helpers import write_dlc_csv, write_dlc_labels, write_pandas_hdf
 
 _BODYPARTS = ["snout", "tail"]
 _IMAGES = [
@@ -192,7 +192,7 @@ def test_a_two_level_h5_keeps_its_columns(tmp_path: Path) -> None:
     columns = pd.MultiIndex.from_product([_BODYPARTS, ["x", "y"]])
     written = pd.DataFrame(np.arange(8.0).reshape(2, 4), columns=columns)
     path = tmp_path / "pose.h5"
-    written.to_hdf(path, key="df_with_missing", mode="w", format="fixed")
+    write_pandas_hdf(written, path)
 
     assert_frame_equal(read_deeplabcut_table(path), written)
 
@@ -215,9 +215,7 @@ def test_an_unknown_suffix_is_refused(tmp_path: Path) -> None:
 
 def test_an_h5_without_nested_columns_is_refused(tmp_path: Path) -> None:
     path = tmp_path / "flat.h5"
-    pd.DataFrame({"x": [1.0]}).to_hdf(
-        path, key="df_with_missing", mode="w", format="fixed"
-    )
+    write_pandas_hdf(pd.DataFrame({"x": [1.0]}), path)
 
     with pytest.raises(ValueError, match="lacks MultiIndex columns"):
         read_deeplabcut_table(path)
@@ -226,9 +224,7 @@ def test_an_h5_without_nested_columns_is_refused(tmp_path: Path) -> None:
 def test_an_h5_with_five_column_levels_is_refused(tmp_path: Path) -> None:
     path = tmp_path / "deep.h5"
     columns = pd.MultiIndex.from_tuples([("a", "b", "c", "d", "e")])
-    pd.DataFrame([[1.0]], columns=columns).to_hdf(
-        path, key="df_with_missing", mode="w", format="fixed"
-    )
+    write_pandas_hdf(pd.DataFrame([[1.0]], columns=columns), path)
 
     with pytest.raises(ValueError, match=r"nesting \(5 levels\)"):
         read_deeplabcut_table(path)

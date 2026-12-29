@@ -105,7 +105,8 @@ What lives where:
   TREx, SLEAP, DeepLabCut, Tracktor, s-DANNCE and zebrafish 3D workflow exports,
   a synthetic track file and a dataset indexing several of them, a window file, a
   CalMS21 dataset and the patch that makes the CalMS21 converter fail one
-  sequence, and an object member whose unpickling writes a marker file.
+  sequence, an object member whose unpickling writes a marker file, and a pandas
+  frame in HDF5.
 - ``trex``, ``sleap``, ``litpose`` and ``ultralytics`` contain recording
   stand-ins for the tools that those trackers run, installed over each tracker's
   seams, and ``inference`` the same for the environments of ``infer-pose`` and
@@ -1385,6 +1386,7 @@ from tests.helpers.tracks import (
     write_calms21_npy,
     write_dlc_csv,
     write_dlc_labels,
+    write_pandas_hdf,
     idtracker_values,
     write_idtracker_recording,
     write_idtrackerai_csv,
@@ -2531,6 +2533,7 @@ __all__ = [
     "write_calms21_npy",
     "write_dlc_csv",
     "write_dlc_labels",
+    "write_pandas_hdf",
     "write_lineage_run",
     "write_tuned_run",
     "write_listed_entries",
