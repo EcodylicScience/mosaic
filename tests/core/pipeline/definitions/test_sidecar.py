@@ -19,6 +19,7 @@ from mosaic.core.pipeline.definitions.loader import load_definition
 from mosaic.core.pipeline.definitions.sidecar import (
     SIDECAR_FORMAT,
     SIDECAR_FORMAT_VERSION,
+    HelperRecord,
     ScalarType,
     Attributes,
     DefinitionRef,
@@ -207,8 +208,8 @@ def test_a_format_one_file_reads_with_no_run_tables(tmp_path: Path) -> None:
     assert b"run_tables" not in sidecar_json(sidecar)
 
 
-def test_the_newest_format_is_four() -> None:
-    assert SIDECAR_FORMAT_VERSION == 4
+def test_the_newest_format_is_five() -> None:
+    assert SIDECAR_FORMAT_VERSION == 5
 
 
 def flags(
@@ -257,6 +258,14 @@ def test_the_format_version_follows_the_fields_a_class_declares() -> None:
     exampled = (plain[0].model_copy(update={"examples": (1, 2)}),)
     assert version(flags(), params=exampled) == 4
     assert version(flags(), run_tables, exampled) == 4
+    helpers = (HelperRecord(name="gait", sha256=DIGEST),)
+    assert (
+        sidecar_format_version(
+            flags(multi_label_reader=True), run_tables, labeled, helpers
+        )
+        == 5
+    )
+    assert sidecar_format_version(flags(), Attributes(), plain, helpers) == 5
 
 
 def test_a_format_three_file_round_trips_its_multi_label_reader(
@@ -725,3 +734,65 @@ def test_the_rebuilt_params_of_a_definition_that_applies_a_model_dump_alike(
     }
     annotation = rebuilt_params.model_fields["model"].annotation
     assert DefinitionModel.__name__ in repr(annotation)
+
+
+def helper(name: str, sha256: str = DIGEST) -> dict[str, JsonValue]:
+    return {"name": name, "sha256": sha256}
+
+
+def helped_data(*helpers: dict[str, JsonValue]) -> dict[str, JsonValue]:
+    data = sidecar_data(format_version=5)
+    data["helpers"] = list(helpers)
+    return data
+
+
+def test_a_format_five_file_round_trips_its_helpers(tmp_path: Path) -> None:
+    data = helped_data(helper("_base"), helper("gait", "b" * 64))
+    expected = (json.dumps(data, indent=2, sort_keys=True) + "\n").encode()
+
+    sidecar = read_sidecar(write(tmp_path, data, sort_keys=False))
+
+    assert [each.name for each in sidecar.helpers] == ["_base", "gait"]
+    assert sidecar_json(sidecar) == expected
+
+
+def test_a_file_without_helpers_reads_none_and_writes_no_key(tmp_path: Path) -> None:
+    sidecar = read_sidecar(write(tmp_path, sidecar_data(), sort_keys=True))
+
+    assert sidecar.helpers == ()
+    assert b"helpers" not in sidecar_json(sidecar)
+
+
+@pytest.mark.parametrize(
+    "helpers",
+    [
+        pytest.param([helper("../x")], id="path"),
+        pytest.param([helper("X")], id="upper case"),
+        pytest.param([helper("class")], id="keyword"),
+        pytest.param([helper("a"), helper("a")], id="repeated"),
+        pytest.param([helper("b"), helper("a")], id="unsorted"),
+        pytest.param([], id="empty"),
+        pytest.param([helper("a", "A" * 64)], id="upper-case digest"),
+        pytest.param([helper("a", "a" * 63)], id="short digest"),
+    ],
+)
+def test_a_malformed_helper_record_is_corrupt(
+    tmp_path: Path, helpers: list[dict[str, JsonValue]]
+) -> None:
+    path = write(tmp_path, helped_data(*helpers), sort_keys=True)
+
+    with pytest.raises(DefinitionCorrupt):
+        _ = read_sidecar(path)
+
+
+def test_a_reader_of_version_four_refuses_a_format_five_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = write(tmp_path, helped_data(helper("gait")), sort_keys=True)
+    assert read_sidecar(path).helpers
+
+    monkeypatch.setattr(sidecar_module, "SIDECAR_FORMAT_VERSION", 4)
+    with pytest.raises(DefinitionCorrupt) as caught:
+        _ = read_sidecar(path)
+
+    assert "newer than the version 4 this toolkit reads" in str(caught.value)

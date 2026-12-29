@@ -297,9 +297,10 @@ _FILE_SITES: Final = _listing(
     core/pipeline/dataset_lock.py | _holder_record | os.replace | record | the dataset lock's holder record
     core/pipeline/definitions/declare.py | declare_source | .write_bytes | path | a definition's source file
     core/pipeline/definitions/define.py | _declare_in_child | .write_bytes | path | a definition's source file
-    core/pipeline/definitions/store.py | write_definition | atomic_write | directory / _CURRENT | a definition's pointer, record or source
-    core/pipeline/definitions/store.py | write_definition | atomic_write | directory / f'{stem.stem}.json' | a definition's pointer, record or source
-    core/pipeline/definitions/store.py | write_definition | atomic_write | source_path | a definition's pointer, record or source
+    core/pipeline/definitions/store.py | write_definition | atomic_write | directory / _CURRENT | a definition's pointer, record, source or helper file
+    core/pipeline/definitions/store.py | write_definition | atomic_write | helper_path | a definition's pointer, record, source or helper file
+    core/pipeline/definitions/store.py | write_definition | atomic_write | sidecar_path | a definition's pointer, record, source or helper file
+    core/pipeline/definitions/store.py | write_definition | atomic_write | source_path | a definition's pointer, record, source or helper file
     core/pipeline/definitions/store.py | write_definition | index_lock | directory / _CURRENT | a lock on a definition's current pointer
     core/pipeline/fit_scope.py | write_fit_scope | atomic_write | run_root / FIT_SCOPE_NAME | a run marker
     core/pipeline/graph/driver_lease.py | LeaseKeeper._rewrite | atomic_write | path | a driver lease record

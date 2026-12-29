@@ -1,10 +1,10 @@
 """The sidecar of a feature definition, its reader and the models rebuilt from it.
 
 A sidecar records the facts a definition owns: its class's flags, inputs, params
-and attributes. Planning, validation and the catalogs read it without importing the
-source, and derive everything else from it on each read: the ``Params`` model
-through :func:`rebuild_params_model` and the ``Inputs`` model through
-:func:`rebuild_inputs_model`.
+and attributes, and the digest of each helper file. Planning, validation and the
+catalogs read it without importing the source, and derive everything else from it
+on each read: the ``Params`` model through :func:`rebuild_params_model` and the
+``Inputs`` model through :func:`rebuild_inputs_model`.
 
 A field of a record that the definition does not declare is left unset, and
 :func:`sidecar_json` writes only the fields that are set. ``model_fields_set``
@@ -57,6 +57,7 @@ from mosaic.core.pipeline.definitions.store import (
     DefinitionFinding,
     DefinitionInvalid,
     VersionStem,
+    is_helper_name,
 )
 from mosaic.core.spaces import TrackSpace
 from mosaic.core.strict_model import StrictModel
@@ -71,6 +72,7 @@ __all__ = [
     "DictType",
     "Flags",
     "GpuWhenRecord",
+    "HelperRecord",
     "InputItemName",
     "InputRequireName",
     "InputsRecord",
@@ -101,15 +103,16 @@ __all__ = [
 SIDECAR_FORMAT: Final = "mosaic-feature-definition"
 """The ``format`` every sidecar names."""
 
-SIDECAR_FORMAT_VERSION: Final = 4
+SIDECAR_FORMAT_VERSION: Final = 5
 """The newest ``format_version`` this toolkit reads.
 
 It increases when a recorded field is added or changes meaning. A reader fills
 each field an earlier version lacks with its default. A sidecar is written at the
 version :func:`sidecar_format_version` names, which is the newest only for a
 definition that records a field of that version. Version 2 added ``run_tables``,
-version 3 added ``multi_label_reader`` and version 4 added the
-``descriptive_name`` and the ``examples`` of a parameter record.
+version 3 added ``multi_label_reader``, version 4 added the
+``descriptive_name`` and the ``examples`` of a parameter record, and version 5
+added ``helpers``.
 """
 
 _MODEL_MARKER: Final = "$model"
@@ -155,7 +158,7 @@ class DefinitionRef:
 
     Attributes:
         name: The definition's bare name, without ``def:``.
-        digest: The full SHA-256 of its source.
+        digest: The full SHA-256 that names the version.
     """
 
     name: str
@@ -393,6 +396,36 @@ class PrerequisiteRecord(_Record):
     purpose: str
 
 
+def _helper_name(name: str) -> str:
+    if not is_helper_name(name):
+        raise ValueError(f"{name!r} is not the name of a helper module")
+    return name
+
+
+class HelperRecord(_Record):
+    """One helper file of a definition's version.
+
+    Both fields are checked on read. A sidecar of a received dataset therefore
+    cannot name a path outside its version.
+
+    Attributes:
+        name: The file's module name, without ``.py``.
+        sha256: The SHA-256 of the file's bytes, 64 lowercase hex characters.
+    """
+
+    name: Annotated[str, AfterValidator(_helper_name)]
+    sha256: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+
+
+def _ordered_helpers(
+    records: tuple[HelperRecord, ...],
+) -> tuple[HelperRecord, ...]:
+    names = [record.name for record in records]
+    if not names or names != sorted(set(names)):
+        raise ValueError("helpers is a non-empty list, sorted by name without repeats")
+    return records
+
+
 class DefinitionSidecar(_Record):
     """The declaration of one definition version, read without its source.
 
@@ -400,7 +433,8 @@ class DefinitionSidecar(_Record):
         format: Always :data:`SIDECAR_FORMAT`.
         format_version: The format the sidecar was written in.
         name: The definition's name.
-        digest: The SHA-256 of the source.
+        digest: The SHA-256 that names the version, over the source and its
+            helper files.
         defined_on: The UTC date of the version's first definition.
         mosaic_version: The toolkit version that wrote the sidecar, read by no check.
         class_name: The class in the source that the definition runs.
@@ -411,6 +445,8 @@ class DefinitionSidecar(_Record):
         params: One record per field of the ``Params`` model, in field order.
         attributes: The optional class attributes the class declares.
         prerequisites: The class's ``OptionalModule`` prerequisites.
+        helpers: One record per helper file, sorted by name. Unset without helper
+            files.
     """
 
     format: Literal["mosaic-feature-definition"]
@@ -427,20 +463,27 @@ class DefinitionSidecar(_Record):
     params: tuple[ParamRecord, ...] = ()
     attributes: Attributes = Field(default_factory=Attributes)
     prerequisites: tuple[PrerequisiteRecord, ...] = ()
+    helpers: Annotated[tuple[HelperRecord, ...], AfterValidator(_ordered_helpers)] = ()
 
 
 def sidecar_format_version(
-    flags: Flags, attributes: Attributes, params: tuple[ParamRecord, ...]
+    flags: Flags,
+    attributes: Attributes,
+    params: tuple[ParamRecord, ...],
+    helpers: tuple[HelperRecord, ...] = (),
 ) -> int:
     """Return the format version a sidecar holding these records is written in.
 
-    It is 4 when a record of *params*, at any depth, has a ``descriptive_name`` or
-    ``examples``, 3 when the class declares ``multi_label_reader``, True or False, 2
-    when it declares ``run_tables``, and 1 otherwise, so a sidecar of a definition
-    that records none of these stays byte-identical to one written before version 2
-    and older toolkits read it. An older toolkit's records forbid an unknown field, and
-    the version lets it refuse a newer sidecar by its format.
+    It is 5 when there are *helpers*, 4 when a record of *params*, at any depth, has
+    a ``descriptive_name`` or ``examples``, 3 when the class declares
+    ``multi_label_reader``, True or False, 2 when it declares ``run_tables``, and 1
+    otherwise, so a sidecar of a definition that records none of these stays
+    byte-identical to one written before version 2 and older toolkits read it. An
+    older toolkit's records forbid an unknown field, and the version lets it refuse
+    a newer sidecar by its format.
     """
+    if helpers:
+        return 5
     if without_display_facts(params) != params:
         return 4
     if "multi_label_reader" in flags.model_fields_set:

@@ -52,9 +52,10 @@ class _Refusal(BaseModel):
 def define_feature(ds: Dataset, name: str, source: str | bytes) -> DefinitionRecord:
     """Check *source* as the definition *name* and store it in *ds*.
 
-    Defining a name again with other source adds a version and makes it current.
-    Defining a source the name already holds reuses its version, writes no file but
-    ``current`` when ``current`` named another version, and returns ``reused``.
+    A version is named by the digest of its source and helper files. Defining a
+    name again with other files adds a version and makes it current. Defining files
+    the name already holds reuses their version, writes no file but ``current`` when
+    ``current`` named another version, and returns ``reused``.
 
     Args:
         ds: The dataset whose ``feature_definitions`` root holds the definition.
@@ -65,7 +66,7 @@ def define_feature(ds: Dataset, name: str, source: str | bytes) -> DefinitionRec
         DefinitionNameInvalid: *name* does not match the grammar.
         DefinitionNameTaken: *name* is the name of a built-in feature.
         DefinitionInvalid: The source fails a check, with every finding.
-        DefinitionCorrupt: A stored file of the source's digest holds other bytes.
+        DefinitionCorrupt: A stored file of the version's digest holds other bytes.
     """
     check_definition_name(name)
     if feature_class_for_slug(name) is not None:

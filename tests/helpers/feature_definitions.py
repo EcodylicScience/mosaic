@@ -4,6 +4,10 @@ Each source is the text of one definition file, whose class ``name`` is the
 definition name of the same constant (``MINIMAL_NAME`` for ``MINIMAL_SOURCE``):
 
 - ``MINIMAL_SOURCE``: a per-sequence feature, each row's distance from the origin.
+- ``MULTI_LABEL_SOURCE``: ``MINIMAL_SOURCE`` declaring itself a reader of
+  multi-label bouts.
+- ``LABELED_SOURCE``: ``MINIMAL_SOURCE`` whose param ``scale`` has a descriptive
+  name.
 - ``CANARY_SOURCE``: the same feature, whose top level appends a line holding
   ``os.getpid()`` and ``sys.argv`` to the file that ``CANARY_VARIABLE`` names, once
   per import.
@@ -75,10 +79,12 @@ __all__ = [
     "CANARY_VARIABLE",
     "GLOBAL_NAME",
     "GLOBAL_SOURCE",
+    "LABELED_SOURCE",
     "MINIMAL_NAME",
     "MINIMAL_SOURCE",
     "MISREADING_NAME",
     "MISREADING_SOURCE",
+    "MULTI_LABEL_SOURCE",
     "NARROWING_NAME",
     "NARROWING_SOURCE",
     "PARALLEL_APPLYING_NAME",
@@ -177,6 +183,33 @@ class OriginDistance:
 MINIMAL_SOURCE: Final = (
     '"""Each row\'s distance from the origin."""\n'
     + _PER_SEQUENCE_BODY.format(name=MINIMAL_NAME)
+)
+
+MULTI_LABEL_SOURCE: Final = MINIMAL_SOURCE.replace(
+    "    consumed_roots = ()\n",
+    "    consumed_roots = ()\n    multi_label_reader = True\n",
+    1,
+)
+
+LABELED_SOURCE: Final = (
+    MINIMAL_SOURCE.replace(
+        "from pathlib import Path\n",
+        "from pathlib import Path\nfrom typing import Annotated\n",
+        1,
+    )
+    .replace(
+        "from mosaic.core.params import Params as ParamsBase\n",
+        "from mosaic.core.params import Declared\n"
+        "from mosaic.core.params import Params as ParamsBase\n",
+        1,
+    )
+    .replace(
+        "        scale: float = 1.0\n",
+        "        scale: Annotated[\n"
+        '            float, Declared("The factor.", descriptive_name="Scale")\n'
+        "        ] = 1.0\n",
+        1,
+    )
 )
 
 CANARY_SOURCE: Final = (

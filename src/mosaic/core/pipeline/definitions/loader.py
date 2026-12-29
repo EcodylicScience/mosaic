@@ -15,7 +15,6 @@ library inside :meth:`_DefinitionLoader.exec_module`.
 
 from __future__ import annotations
 
-import hashlib
 import importlib
 import importlib.abc
 import importlib.machinery
@@ -41,6 +40,7 @@ from mosaic.core.pipeline.definitions.store import (
     DefinitionInvalid,
     DefinitionMismatch,
     DefinitionNameInvalid,
+    definition_digest,
     definition_module_name,
     list_versions,
 )
@@ -100,7 +100,8 @@ class _DefinitionLoader(importlib.abc.Loader):
 
     Args:
         name: The definition's name.
-        digest: The full SHA-256 that names the version.
+        digest: The full SHA-256 that names the version, over the source and its
+            helper files.
         path: The version's ``.py``, beside its ``.json`` sidecar.
     """
 
@@ -146,7 +147,7 @@ class _DefinitionLoader(importlib.abc.Loader):
         )
 
         source = self.path.read_bytes()
-        if hashlib.sha256(source).hexdigest() != self.digest:
+        if definition_digest(source) != self.digest:
             raise DefinitionCorrupt.of_digest(self.name, self.digest, self.path)
         sidecar_path = self.path.with_suffix(".json")
         stored = read_sidecar(sidecar_path)
@@ -275,7 +276,8 @@ def load_definition(definitions_dir: Path, name: str, digest: str) -> type[Featu
     Args:
         definitions_dir: The dataset's ``feature_definitions`` root.
         name: The definition's name.
-        digest: The full SHA-256 of the version's source.
+        digest: The full SHA-256 that names the version, over its source and
+            helper files.
 
     Raises:
         DefinitionNameInvalid: *name* does not match the grammar.

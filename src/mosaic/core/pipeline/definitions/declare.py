@@ -19,7 +19,6 @@ this module names no module of the feature library.
 
 from __future__ import annotations
 
-import hashlib
 import importlib.util
 import inspect
 import json
@@ -100,6 +99,7 @@ from mosaic.core.pipeline.definitions.store import (
     DefinitionFinding,
     DefinitionInvalid,
     check_definition_name,
+    definition_digest,
     definition_module_name,
 )
 from mosaic.core.pipeline.error_kind import ClassifiedError
@@ -242,7 +242,7 @@ def declare_source(source: bytes, name: str) -> DefinitionSidecar:
         raise DefinitionInvalid.of_source(
             name, f"the source is not UTF-8: {exc}"
         ) from None
-    digest = hashlib.sha256(source).hexdigest()
+    digest = definition_digest(source)
     defined_on = datetime.now(UTC).date()
     module_name = definition_module_name(name, digest)
     fill_builtin_registries()
@@ -363,7 +363,8 @@ def declare_class(
     Args:
         module: The imported source.
         name: The definition's name.
-        digest: The SHA-256 of the source.
+        digest: The SHA-256 that names the version, over the source and its
+            helper files.
         defined_on: The UTC date of the version's first definition.
         toolkit_model: Returns the toolkit model that a ``ref`` names.
 

@@ -47,6 +47,7 @@ from tests.helpers import (
     APPLYING_SOURCE,
     MINIMAL_NAME,
     MINIMAL_SOURCE,
+    MULTI_LABEL_SOURCE,
     PlainFeature,
     built_by_class,
     defined_dataset,
@@ -86,13 +87,6 @@ REACH_SOURCE: Final = MINIMAL_SOURCE.replace(
     1,
 )
 
-
-MULTI_LABEL_SOURCE: Final = MINIMAL_SOURCE.replace(
-    "    consumed_roots = ()\n",
-    "    consumed_roots = ()\n    multi_label_reader = True\n",
-    1,
-)
-"""``MINIMAL_SOURCE`` declaring itself a reader of multi-label bouts."""
 
 CONTRACT_SOURCE: Final = (
     MINIMAL_SOURCE.replace(

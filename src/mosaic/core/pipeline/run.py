@@ -1995,14 +1995,14 @@ def compute_run_id(
     on the cache check. The origin, the revision number and the payload digest are
     recorded in ``params.json`` and are not hashed.
 
-    ``_definition`` is the SHA-256 of the source of a feature definition, beside
-    ``_tracks`` and under the same omit-when-absent rule. A built-in digests as
-    it always has. It is added when the feature's class declares
-    ``__mosaic_definition__``, a loaded definition and the class declared from its
-    sidecar alike, which therefore give one run id. An edit of the source changes
-    the digest. The run therefore misses the cache of an earlier version,
-    whether or not its author bumped ``version``. The name is not hashed, because
-    the storage name holds it.
+    ``_definition`` is the SHA-256 that names the version of a feature definition,
+    over its source and helper files, beside ``_tracks`` and under the same
+    omit-when-absent rule. A built-in digests as it always has. It is added when the
+    feature's class declares ``__mosaic_definition__``, a loaded definition and the
+    class declared from its sidecar alike, which therefore give one run id. An edit
+    of any of those files changes the digest. The run therefore misses the cache of
+    an earlier version, whether or not its author bumped ``version``. The name is not
+    hashed, because the storage name holds it.
 
     ``without_value_terms`` leaves the params' ``value_terms`` out of
     ``_params``, which gives the identifier that a run had before the values

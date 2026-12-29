@@ -1,10 +1,12 @@
 """The names, the on-disk layout and the errors of feature definitions.
 
 A dataset keeps each definition under ``<root>/<name>/``, where ``<root>`` is the
-dataset's ``feature_definitions`` root. A version is a pair of files named by its
-stem, ``<YYYY-MM-DD>_<sha256>``: the source (``.py``) and its sidecar (``.json``).
-The text file ``current`` holds the stem of the version that a bare ``def:<name>``
-resolves to. Files are not edited. A digest therefore names one source under one name.
+dataset's ``feature_definitions`` root. A version is named by its stem,
+``<YYYY-MM-DD>_<sha256>``: the source (``.py``), its sidecar (``.json``) and, when
+it has helper files, the directory of the stem that holds each as
+``<helper>.py``. The text file ``current`` holds the stem of the version that a
+bare ``def:<name>`` resolves to. Files are not edited. A digest therefore names one
+set of files under one name. :func:`definition_digest` computes it, and
 :func:`write_definition` is the one writer.
 
 The module imports the standard library, pydantic and the error base only. The
@@ -16,10 +18,13 @@ the grammar, and neither may load pandas or the feature library. The writer impo
 from __future__ import annotations
 
 import hashlib
+import json
+import keyword
 import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, ClassVar, Final, Literal
 
@@ -57,8 +62,10 @@ __all__ = [
     "FeatureDefinitionsNotAllowed",
     "VersionStem",
     "check_definition_name",
+    "definition_digest",
     "definition_module_name",
     "is_definition_slug",
+    "is_helper_name",
     "is_under_definitions_root",
     "list_definition_names",
     "list_versions",
@@ -104,6 +111,8 @@ _DIGEST = re.compile(rf"[0-9a-f]{{{DIGEST_PREFIX_MIN},{_DIGEST_LENGTH}}}")
 _STEM = re.compile(r"(?P<day>[0-9]{4}-[0-9]{2}-[0-9]{2})_(?P<digest>[0-9a-f]{64})")
 _VERSION_FILE = re.compile(r"(?P<stem>[^.]+)\.(?P<suffix>py|json)")
 _CURRENT: Final = "current"
+_HELPER_NAME: Final = re.compile(r"_?[a-z][a-z0-9_]*")
+_FILES_FORMAT: Final = "mosaic-definition-files/1"
 _SLUG_HEAD: Final = "def:"
 _MODULE_PREFIX: Final = f"{DEFINITIONS_PACKAGE}."
 
@@ -173,12 +182,14 @@ type DefinitionCheck = Literal[
     "construction",
     "source",
     "registry",
+    "helpers",
 ]
 """The kinds of finding that make a source an invalid definition.
 
 ``source`` refuses the source itself: not UTF-8, too large, raising on import, or
 running past the time its check has. ``registry`` refuses a source whose import
 changed a process-global registry, and names the registry as its field.
+``helpers`` refuses the set of helper files.
 """
 
 
@@ -240,12 +251,25 @@ class DefinitionCorrupt(_Coded, ClassifiedError):
 
     @classmethod
     def of_digest(cls, name: str, digest: str, path: Path) -> DefinitionCorrupt:
-        """The refusal of a source whose bytes do not hash to the digest in its name."""
+        """The refusal of a source without helpers that does not give its digest."""
         return cls(
             name,
             digest,
             path,
             reason="holds bytes whose SHA-256 is not the digest in its name",
+        )
+
+    @classmethod
+    def of_helper_digest(cls, name: str, digest: str, path: Path) -> DefinitionCorrupt:
+        """The refusal of a version whose files, helpers included, miss its digest.
+
+        *path* is the version's ``.py``.
+        """
+        return cls(
+            name,
+            digest,
+            path,
+            reason="and its helper files do not give the digest in its name",
         )
 
     def error_detail(self) -> dict[str, JsonValue]:
@@ -453,9 +477,10 @@ class DefinitionRecord(StrictModel):
 
     Attributes:
         name: The definition's name.
-        digest: The full SHA-256 of the source.
+        digest: The full SHA-256 that names the version, over the source and its
+            helper files.
         defined_on: The UTC date of the version's first definition.
-        reused: Whether the source already had a version, which was reused.
+        reused: Whether the files already had a version, which was reused.
         previous_digest: The digest that ``current`` named before, when it moved.
     """
 
@@ -473,8 +498,8 @@ class VersionStem:
     Instances sort in stem order, by date and then digest.
 
     Attributes:
-        date: The UTC date of the source's first definition under its name.
-        digest: The 64-character lowercase hex SHA-256 of the source.
+        date: The UTC date of the files' first definition under their name.
+        digest: The 64-character lowercase hex SHA-256 that names the version.
     """
 
     date: date
@@ -482,7 +507,7 @@ class VersionStem:
 
     @property
     def stem(self) -> str:
-        """The file stem of the version's two files."""
+        """The stem of the version's files and of its helper directory."""
         return f"{self.date.isoformat()}_{self.digest}"
 
     @staticmethod
@@ -502,6 +527,43 @@ def check_definition_name(name: str) -> None:
     """Raise :class:`DefinitionNameInvalid` unless *name* matches the grammar."""
     if len(name) > NAME_MAX_LENGTH or _NAME.fullmatch(name) is None:
         raise DefinitionNameInvalid(name)
+
+
+def is_helper_name(name: str) -> bool:
+    """Whether *name* can be the module name of a helper file.
+
+    ``_?[a-z][a-z0-9_]*``, at most 64 characters and no keyword.
+    """
+    return (
+        len(name) <= NAME_MAX_LENGTH
+        and _HELPER_NAME.fullmatch(name) is not None
+        and not keyword.iskeyword(name)
+    )
+
+
+def definition_digest(source: bytes, helpers: Mapping[str, bytes] | None = None) -> str:
+    """Return the digest that names the version of these files.
+
+    Without helper files it is the SHA-256 of the source. With them it is the
+    SHA-256 of a JSON text that names the SHA-256 of the source and of each helper
+    under its module name, with sorted keys and no spaces.
+
+    Args:
+        source: The source's bytes.
+        helpers: Each helper file's bytes by its module name.
+    """
+    source_digest = hashlib.sha256(source).hexdigest()
+    if not helpers:
+        return source_digest
+    files = {
+        "format": _FILES_FORMAT,
+        "helpers": {
+            name: hashlib.sha256(data).hexdigest() for name, data in helpers.items()
+        },
+        "source": source_digest,
+    }
+    text = json.dumps(files, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
 def is_definition_slug(slug: str) -> bool:
@@ -686,43 +748,58 @@ def resolve_stored_slug(root: Path, slug: str) -> tuple[str, str]:
 
 
 def write_definition(
-    root: Path, name: str, source: bytes, sidecar: DefinitionSidecar
+    root: Path,
+    name: str,
+    source: bytes,
+    sidecar: DefinitionSidecar,
+    helpers: Mapping[str, bytes] | None = None,
 ) -> DefinitionRecord:
-    """Store *source* and its *sidecar* as a version of *name*, and make it current.
+    """Store these files and their *sidecar* as a version of *name*, made current.
 
-    Under the lock of ``<root>/<name>/current``, a complete version of the source's
-    digest is reused. A ``.py`` of the digest left without its ``.json`` is completed
-    under its own stem, keeping its date. Otherwise the ``.py``, the ``.json`` and
-    ``current`` are written in that order, under the UTC date of the write. A crash
-    before ``current`` leaves a version that no reader lists and that the next
-    definition of the same source completes. The sidecar written records the
-    version's date as its ``defined_on``.
+    Under the lock of ``<root>/<name>/current``, a version of the files' digest is
+    looked up, complete or left without its ``.json``. Its stored ``.py`` and helper
+    files must hold the bytes given. Each absent file is then written, in the order
+    ``.py``, helpers by name, ``.json``, ``current``, under the stored stem, else
+    under the UTC date of the write. A crash before the ``.json`` leaves a version
+    that no reader lists. A crash before ``current`` leaves a version that is not
+    current. The next definition of the same files completes either. The sidecar
+    written records the version's date as its ``defined_on``. A stored ``.json`` is
+    not rewritten.
 
     Args:
         root: The dataset's ``feature_definitions`` root, created when absent.
         name: The definition's name.
         source: The source's bytes.
-        sidecar: The sidecar of *source*, as its check gave it.
+        sidecar: The sidecar of these files, as their check gave it.
+        helpers: Each helper file's bytes by its module name.
 
     Returns:
-        The version's name, digest and date, whether an existing version was reused,
-        and the digest ``current`` named before when it moved.
+        The version's name, digest and date, whether a complete version was
+        reused, and the digest ``current`` named before when it moved.
 
     Raises:
         DefinitionNameInvalid: *name* does not match the grammar.
-        DefinitionCorrupt: A stored ``.py`` of the digest holds other bytes.
-        ValueError: *sidecar* describes another name or another source.
+        DefinitionCorrupt: A stored ``.py`` or helper file of the digest holds
+            other bytes.
+        ValueError: *sidecar* describes another name or other files.
     """
     from mosaic.core.pipeline._utils import atomic_write
     from mosaic.core.pipeline.definitions.sidecar import sidecar_json
     from mosaic.core.pipeline.index_lock import index_lock
 
     check_definition_name(name)
-    digest = hashlib.sha256(source).hexdigest()
+    files = dict(helpers or {})
+    digest = definition_digest(source, files)
     if (sidecar.name, sidecar.digest) != (name, digest):
         raise ValueError(
             f"the sidecar of {sidecar.name!r} with digest {sidecar.digest} does not "
-            f"describe this source of {name!r}, whose digest is {digest}"
+            f"describe these files of {name!r}, whose digest is {digest}"
+        )
+    recorded = {helper.name: helper.sha256 for helper in sidecar.helpers}
+    given = {each: hashlib.sha256(data).hexdigest() for each, data in files.items()}
+    if recorded != given:
+        raise ValueError(
+            f"the sidecar of {name!r} records other helper files than those given"
         )
     directory = root / name
     with index_lock(directory / _CURRENT):
@@ -732,15 +809,29 @@ def write_definition(
             previous = None
         stem, complete = _stored_version(directory, digest)
         source_path = directory / f"{stem.stem}.py"
+        helper_paths = {
+            each: directory / stem.stem / f"{each}.py" for each in sorted(files)
+        }
+        if source_path.exists() and source_path.read_bytes() != source:
+            refusal = (
+                DefinitionCorrupt.of_helper_digest
+                if files
+                else DefinitionCorrupt.of_digest
+            )
+            raise refusal(name, digest, source_path)
+        for each, helper_path in helper_paths.items():
+            if helper_path.exists() and helper_path.read_bytes() != files[each]:
+                raise DefinitionCorrupt(name, digest, helper_path)
         if not source_path.exists():
-            atomic_write(source_path, lambda path: path.write_bytes(source))
-        elif source_path.read_bytes() != source:
-            raise DefinitionCorrupt.of_digest(name, digest, source_path)
-        if not complete:
+            atomic_write(source_path, partial(Path.write_bytes, data=source))
+        for each, helper_path in helper_paths.items():
+            if not helper_path.exists():
+                atomic_write(helper_path, partial(Path.write_bytes, data=files[each]))
+        sidecar_path = directory / f"{stem.stem}.json"
+        if not sidecar_path.exists():
             dated = sidecar.model_copy(update={"defined_on": stem.date})
             atomic_write(
-                directory / f"{stem.stem}.json",
-                lambda path: path.write_bytes(sidecar_json(dated)),
+                sidecar_path, partial(Path.write_bytes, data=sidecar_json(dated))
             )
         moved = previous != stem
         if moved:
@@ -758,7 +849,7 @@ def write_definition(
 
 
 def _stored_version(directory: Path, digest: str) -> tuple[VersionStem, bool]:
-    """The stem a source of *digest* is stored under, and whether its pair is complete.
+    """The stem the files of *digest* are stored under, and whether they are complete.
 
     A complete version comes first, then a ``.py`` left without its ``.json``, then a
     new stem dated today in UTC.

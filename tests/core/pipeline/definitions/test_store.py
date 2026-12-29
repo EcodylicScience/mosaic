@@ -3,12 +3,24 @@
 from __future__ import annotations
 
 import hashlib
-from datetime import date
+import json
+from collections.abc import Callable, Mapping
+from datetime import date, datetime, tzinfo
 from pathlib import Path
-from typing import get_args
+from typing import Final, get_args
 
 import pytest
 
+from mosaic.core.pipeline import _utils
+from mosaic.core.pipeline.definitions import store
+from mosaic.core.pipeline.definitions.declare import declare_source
+from mosaic.core.pipeline.definitions.sidecar import (
+    DefinitionSidecar,
+    HelperRecord,
+    read_sidecar,
+    sidecar_format_version,
+    sidecar_json,
+)
 from mosaic.core.pipeline.definitions.store import (
     DEFINITIONS_ROOT,
     DIGEST_PREFIX_MIN,
@@ -32,16 +44,27 @@ from mosaic.core.pipeline.definitions.store import (
     FeatureDefinitionsNotAllowed,
     VersionStem,
     check_definition_name,
+    definition_digest,
     definition_module_name,
+    is_helper_name,
     is_under_definitions_root,
     list_definition_names,
     list_versions,
     parse_definition_slug,
     read_current,
     resolve_digest,
+    write_definition,
 )
 from mosaic.core.pipeline.error_envelope import error_envelope
 from mosaic.core.pipeline.error_kind import ClassifiedError
+from tests.helpers import (
+    LABELED_SOURCE,
+    MINIMAL_NAME,
+    MINIMAL_SOURCE,
+    MULTI_LABEL_SOURCE,
+    TABLED_NAME,
+    TABLED_SOURCE,
+)
 
 
 def _digest(text: str) -> str:
@@ -155,6 +178,7 @@ def test_the_finding_checks_are_the_declared_set() -> None:
         "construction",
         "source",
         "registry",
+        "helpers",
     )
 
 
@@ -506,3 +530,353 @@ def test_the_definitions_root_test_is_component_wise_not_a_prefix() -> None:
     assert is_under_definitions_root(("ds", DEFINITIONS_ROOT, "speed", "x.json"))
     assert not is_under_definitions_root(("ds", f"{DEFINITIONS_ROOT}_backup", "x"))
     assert not is_under_definitions_root(("ds", "tracks_raw", "x.json"))
+
+
+RECORDED_DATE: Final = date(2026, 1, 2)
+WITHOUT_HELPERS: Final = [
+    pytest.param(
+        MINIMAL_NAME,
+        MINIMAL_SOURCE,
+        1,
+        "5a516c1e1fa82b24afc7c0a94023ae2d3f3c412bf0eef295ad16ea23cff8eac5",
+        "8b2adb1629762fa491027a6b6376b65f6d9a95a59f55af95cc217289da9bfed4",
+        id="format 1",
+    ),
+    pytest.param(
+        TABLED_NAME,
+        TABLED_SOURCE,
+        2,
+        "c503e2333adeda0b3af3440a8257931075d0b61560d7ef7333e809677ba5f318",
+        "1d4575fe3c45a7b97ffe13df3550736329efb5f73bfdc0401aa5fd1769d1885f",
+        id="format 2",
+    ),
+    pytest.param(
+        MINIMAL_NAME,
+        MULTI_LABEL_SOURCE,
+        3,
+        "773db9bf9fe7bc8c46b494adbcb9e9b8a921e6c1f2abc3d2c8e7264f88708710",
+        "e09d7be16d1fe4307d2f344d5556bad2fce2bf2cb507143c7ae88a914237772d",
+        id="format 3",
+    ),
+    pytest.param(
+        MINIMAL_NAME,
+        LABELED_SOURCE,
+        4,
+        "c106c4d2e5ac491de740248be4dff5304a9d162b6f351203867973388b8ab768",
+        "d412d73ece0c86e9a5897754c051dd9bdd7fa0f9b39c2e7fc8015c24919bb3cd",
+        id="format 4",
+    ),
+]
+"""A source of each sidecar format, the digest of its bytes and that of its sidecar."""
+
+
+@pytest.mark.parametrize(
+    ("name", "source", "format_version", "digest", "sidecar_digest"), WITHOUT_HELPERS
+)
+def test_a_definition_without_helpers_keeps_its_bytes_and_file_names(
+    tmp_path: Path,
+    name: str,
+    source: str,
+    format_version: int,
+    digest: str,
+    sidecar_digest: str,
+) -> None:
+    data = source.encode("utf-8")
+    sidecar = declare_source(data, name).model_copy(
+        update={"mosaic_version": "0.0.0", "defined_on": RECORDED_DATE}
+    )
+    assert (sidecar.format_version, sidecar.digest) == (format_version, digest)
+    assert hashlib.sha256(sidecar_json(sidecar)).hexdigest() == sidecar_digest
+    directory = tmp_path / name
+    directory.mkdir()
+    stem = f"2026-01-02_{digest}"
+    _ = (directory / f"{stem}.py").write_bytes(data)
+
+    _ = write_definition(tmp_path, name, data, sidecar)
+
+    assert sorted(path.name for path in directory.iterdir()) == [
+        f"{stem}.json",
+        f"{stem}.py",
+        "current",
+        "current.lock",
+    ]
+    assert (directory / f"{stem}.json").read_bytes() == sidecar_json(sidecar)
+
+
+@pytest.mark.parametrize(
+    ("name", "source", "format_version", "digest", "sidecar_digest"), WITHOUT_HELPERS
+)
+def test_a_stored_sidecar_without_helpers_is_rewritten_byte_for_byte(
+    tmp_path: Path,
+    name: str,
+    source: str,
+    format_version: int,
+    digest: str,
+    sidecar_digest: str,
+) -> None:
+    data = source.encode("utf-8")
+    first = write_definition(tmp_path, name, data, declare_source(data, name))
+    stem = VersionStem(first.defined_on, digest).stem
+    path = tmp_path / name / f"{stem}.json"
+    written = path.read_bytes()
+
+    sidecar = read_sidecar(path)
+    again = write_definition(tmp_path, name, data, sidecar, {})
+
+    assert sidecar.format_version == format_version
+    assert sidecar_json(sidecar) == written
+    assert path.read_bytes() == written
+    assert again.reused
+    assert all(entry.is_file() for entry in (tmp_path / name).iterdir())
+
+
+HELPED_SOURCE: Final = b"from .b import x\n"
+HELPERS: Final = {"b": b"from .a import x\n", "a": b"x = 1\n"}
+
+
+def test_the_digest_of_a_source_alone_is_its_sha256() -> None:
+    expected = hashlib.sha256(HELPED_SOURCE).hexdigest()
+    assert definition_digest(HELPED_SOURCE) == expected
+    assert definition_digest(HELPED_SOURCE, {}) == expected
+
+
+def test_the_digest_of_a_fixed_set_is_fixed() -> None:
+    expected = "60e178da3375d4ae1788748826251c0a37040ead807bf8243f342bede93a8baf"
+    assert definition_digest(HELPED_SOURCE, HELPERS) == expected
+    reordered = {name: HELPERS[name] for name in ("a", "b")}
+    assert definition_digest(HELPED_SOURCE, reordered) == expected
+
+
+@pytest.mark.parametrize(
+    "helpers",
+    [
+        pytest.param({"c": HELPERS["b"], "a": HELPERS["a"]}, id="renamed"),
+        pytest.param({**HELPERS, "a": b"x = 2\n"}, id="edited"),
+        pytest.param({**HELPERS, "c": b""}, id="added"),
+        pytest.param({"b": HELPERS["b"]}, id="removed"),
+    ],
+)
+def test_a_change_of_the_helpers_moves_the_digest(helpers: dict[str, bytes]) -> None:
+    assert definition_digest(HELPED_SOURCE, helpers) != definition_digest(
+        HELPED_SOURCE, HELPERS
+    )
+
+
+@pytest.mark.parametrize("name", ["a", "_a", "gait_2", "match", "a" * 64])
+def test_a_helper_name_is_a_module_name(name: str) -> None:
+    assert is_helper_name(name)
+
+
+@pytest.mark.parametrize(
+    "name", ["", "_", "__init__", "2a", "X", "a-b", "a.b", "../x", "class", "a" * 65]
+)
+def test_a_name_no_helper_can_have(name: str) -> None:
+    assert not is_helper_name(name)
+
+
+HELPED_NAME: Final = MINIMAL_NAME
+FIRST_DAY: Final = date(2026, 1, 2)
+LATER_DAY: Final = date(2026, 3, 4)
+
+
+def _helped_sidecar(source: bytes, helpers: Mapping[str, bytes]) -> DefinitionSidecar:
+    """The sidecar of ``MINIMAL_SOURCE``, describing *source* and *helpers*."""
+    declared = declare_source(MINIMAL_SOURCE.encode("utf-8"), HELPED_NAME)
+    if not helpers:
+        return declared.model_copy(update={"digest": definition_digest(source)})
+    records = tuple(
+        HelperRecord(name=name, sha256=hashlib.sha256(helpers[name]).hexdigest())
+        for name in sorted(helpers)
+    )
+    return declared.model_copy(
+        update={
+            "digest": definition_digest(source, helpers),
+            "helpers": records,
+            "format_version": sidecar_format_version(
+                declared.flags, declared.attributes, declared.params, records
+            ),
+        }
+    )
+
+
+def _store(
+    root: Path, helpers: Mapping[str, bytes], source: bytes = HELPED_SOURCE
+) -> DefinitionRecord:
+    return write_definition(
+        root, HELPED_NAME, source, _helped_sidecar(source, helpers), helpers
+    )
+
+
+def _files(directory: Path) -> dict[str, bytes]:
+    """Every file under *directory* but the lock, by its relative path."""
+    return {
+        path.relative_to(directory).as_posix(): path.read_bytes()
+        for path in sorted(directory.rglob("*"))
+        if path.is_file() and path.name != "current.lock"
+    }
+
+
+def _set_clock(monkeypatch: pytest.MonkeyPatch, day: date) -> None:
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz: tzinfo | None = None) -> Clock:
+            return cls(day.year, day.month, day.day, 12, tzinfo=tz)
+
+    monkeypatch.setattr(store, "datetime", Clock)
+
+
+def test_a_version_with_helpers_holds_each_file_under_its_stem(tmp_path: Path) -> None:
+    record = _store(tmp_path, HELPERS)
+
+    directory = tmp_path / HELPED_NAME
+    stem = VersionStem(record.defined_on, definition_digest(HELPED_SOURCE, HELPERS))
+    assert sorted(_files(directory)) == sorted(
+        [
+            f"{stem.stem}.py",
+            f"{stem.stem}/a.py",
+            f"{stem.stem}/b.py",
+            f"{stem.stem}.json",
+            "current",
+        ]
+    )
+    assert (directory / stem.stem / "a.py").read_bytes() == HELPERS["a"]
+    assert list_versions(directory) == [stem]
+    assert read_sidecar(directory / f"{stem.stem}.json").format_version == 5
+
+
+def test_a_sidecar_of_other_files_is_not_written(tmp_path: Path) -> None:
+    sidecar = _helped_sidecar(HELPED_SOURCE, HELPERS)
+    refused: list[dict[str, bytes] | None] = [None, {"a": HELPERS["a"]}]
+    for helpers in refused:
+        with pytest.raises(ValueError, match="digest"):
+            _ = write_definition(tmp_path, HELPED_NAME, HELPED_SOURCE, sidecar, helpers)
+    unrecorded = sidecar.model_copy(update={"helpers": sidecar.helpers[:1]})
+    with pytest.raises(ValueError, match="helper files"):
+        _ = write_definition(tmp_path, HELPED_NAME, HELPED_SOURCE, unrecorded, HELPERS)
+    assert not (tmp_path / HELPED_NAME).exists()
+
+
+def _failing_write(monkeypatch: pytest.MonkeyPatch, call: int) -> Callable[[], int]:
+    """Make ``atomic_write`` raise at its *call*-th call, and count the calls."""
+    real = _utils.atomic_write
+    calls: list[Path] = []
+
+    def write(final_path: Path, write_fn: Callable[[Path], object]) -> None:
+        calls.append(final_path)
+        if len(calls) == call:
+            raise OSError("interrupted")
+        real(final_path, write_fn)
+
+    monkeypatch.setattr(_utils, "atomic_write", write)
+    return lambda: len(calls)
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        pytest.param(1, id="source"),
+        pytest.param(2, id="first helper"),
+        pytest.param(3, id="second helper"),
+        pytest.param(4, id="sidecar"),
+        pytest.param(5, id="current"),
+    ],
+)
+def test_an_interrupted_write_is_completed_by_the_next(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, call: int
+) -> None:
+    directory = tmp_path / HELPED_NAME
+    previous = _store(tmp_path, {}, source=b"previous = 1\n")
+    digest = definition_digest(HELPED_SOURCE, HELPERS)
+    sidecar = _helped_sidecar(HELPED_SOURCE, HELPERS)
+    _set_clock(monkeypatch, FIRST_DAY)
+    with monkeypatch.context() as patch:
+        calls = _failing_write(patch, call)
+        with pytest.raises(OSError, match="interrupted"):
+            _ = write_definition(tmp_path, HELPED_NAME, HELPED_SOURCE, sidecar, HELPERS)
+        assert calls() == call
+
+    current = read_current(directory)
+    assert current is not None and current.digest == previous.digest
+    listed = [version.digest for version in list_versions(directory)]
+    if call <= 4:
+        assert digest not in listed
+        with pytest.raises(DefinitionNotFound):
+            _ = resolve_digest(directory, digest)
+    else:
+        assert digest in listed
+        assert resolve_digest(directory, digest) == digest
+
+    _set_clock(monkeypatch, LATER_DAY)
+    record = write_definition(tmp_path, HELPED_NAME, HELPED_SOURCE, sidecar, HELPERS)
+
+    day = LATER_DAY if call == 1 else FIRST_DAY
+    stem = VersionStem(day, digest)
+    assert (record.defined_on, record.reused) == (day, call == 5)
+    assert read_current(directory) == stem
+    assert stem in list_versions(directory)
+    assert (directory / stem.stem / "a.py").read_bytes() == HELPERS["a"]
+    assert (directory / stem.stem / "b.py").read_bytes() == HELPERS["b"]
+    assert read_sidecar(directory / f"{stem.stem}.json").defined_on == day
+
+
+def test_a_deleted_helper_is_restored_by_the_same_files(tmp_path: Path) -> None:
+    first = _store(tmp_path, HELPERS)
+    directory = tmp_path / HELPED_NAME
+    before = _files(directory)
+    stem = VersionStem(first.defined_on, first.digest).stem
+    (directory / stem / "a.py").unlink()
+
+    again = _store(tmp_path, HELPERS)
+
+    assert again.reused
+    assert _files(directory) == before
+
+
+@pytest.mark.parametrize(
+    ("edited", "reason"),
+    [
+        pytest.param(
+            ".py",
+            "and its helper files do not give the digest in its name",
+            id="source",
+        ),
+        pytest.param("/b.py", "is corrupt", id="helper"),
+    ],
+)
+def test_an_edited_file_of_a_version_with_helpers_is_refused_before_any_write(
+    tmp_path: Path, edited: str, reason: str
+) -> None:
+    first = _store(tmp_path, HELPERS)
+    directory = tmp_path / HELPED_NAME
+    stem = VersionStem(first.defined_on, first.digest).stem
+    path = directory / f"{stem}{edited}"
+    _ = path.write_bytes(b"x = 9\n")
+    (directory / stem / "a.py").unlink()
+    before = _files(directory)
+
+    with pytest.raises(DefinitionCorrupt) as caught:
+        _ = _store(tmp_path, HELPERS)
+
+    assert caught.value.path == path
+    assert str(caught.value) == f"{path} of the definition {HELPED_NAME!r} {reason}"
+    assert _files(directory) == before
+
+
+@pytest.mark.parametrize(
+    "helpers", [pytest.param(HELPERS, id="helpers"), pytest.param({}, id="without")]
+)
+def test_a_version_stored_again_keeps_its_stored_sidecar(
+    tmp_path: Path, helpers: dict[str, bytes]
+) -> None:
+    first = _store(tmp_path, helpers)
+    stem = VersionStem(first.defined_on, first.digest).stem
+    path = tmp_path / HELPED_NAME / f"{stem}.json"
+    recorded = json.loads(path.read_bytes())
+    recorded["mosaic_version"] = "0.0.0"
+    _ = path.write_text(json.dumps(recorded, indent=2, sort_keys=True) + "\n")
+    written = path.read_bytes()
+
+    again = _store(tmp_path, helpers)
+
+    assert again.reused
+    assert path.read_bytes() == written
