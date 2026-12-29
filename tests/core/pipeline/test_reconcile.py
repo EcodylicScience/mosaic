@@ -26,6 +26,7 @@ from pydantic import Field
 from mosaic.behavior.feature_library.arhmm import ArHmmFeature
 from mosaic.behavior.feature_library.individual_wavelet import IndividualWavelet
 from mosaic.behavior.feature_library.speed_angvel import SpeedAngvel
+from mosaic.behavior.feature_library.temporal_stacking import TemporalStackingFeature
 from mosaic.core.annotations.tag_table import TagRead
 from mosaic.core.arenas import ArenaLayout
 from mosaic.core.dataset import Dataset, TrackVariantRecord
@@ -146,6 +147,7 @@ from tests.helpers import (
     converted_sleap_entries,
     add_labels,
     add_moving_tracks,
+    shift_feature_run,
     add_tracks_variant,
     make_dataset,
     add_tracks_table,
@@ -560,6 +562,72 @@ def test_an_unstandardized_arhmm_fit_of_zero_filled_rows_is_not_moved(
     assert finding.verdict == "identity_shift_recompute", finding
     assert old_root.exists()
     assert fit() != old_run_id
+
+
+@pytest.mark.parametrize("moved", ["this pass", "an earlier pass"])
+def test_an_unstandardized_arhmm_fit_is_not_moved_with_a_moved_input(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, moved: str
+) -> None:
+    """A move of an input leaves such a fit without ``missing_fill`` where it is."""
+    ds = make_dataset(tmp_path / "dataset")
+    variant = tracks_run_id(
+        "convert-trex_npz", "0.1", convert_variant_payload({"threshold": 1})
+    )
+    add_moving_tracks(ds, variant, "s1", "s2")
+    write_tracks_variant(
+        ds.get_root("tracks"), variant, "convert-trex_npz", "0.1", {"threshold": 1}
+    )
+    speeds = Result(
+        feature="speed-angvel__from__tracks",
+        run_id=run_feature(ds, SpeedAngvel()).run_id,
+    )
+
+    def stacked(params: dict[str, object]) -> tuple[str, str]:
+        feature = TemporalStackingFeature(
+            TemporalStackingFeature.Inputs((speeds,)), params
+        )
+        made = run_feature(ds, feature)
+        assert made.run_id is not None
+        return made.feature, made.run_id
+
+    first, second = stacked({}), stacked({"skip": 2, "half": 4})
+    shifted = shift_feature_run(ds, *first)
+    current = ArHmmFeature.Params.identity_dump
+    params: dict[str, object] = {"standardize": False, "n_states": 3, "n_iter": 5}
+
+    def without_fill(self: ArHmmFeature.Params) -> dict[str, object]:
+        return {k: v for k, v in current(self).items() if k != "missing_fill"}
+
+    def fit() -> str:
+        inputs = ArHmmFeature.Inputs(
+            (
+                Result(feature=first[0], run_id=shifted.old_id),
+                Result(feature=second[0], run_id=second[1]),
+            )
+        )
+        run_id = run_feature(ds, ArHmmFeature(inputs, params)).run_id
+        assert run_id is not None
+        return run_id
+
+    with monkeypatch.context() as earlier:
+        earlier.setattr(ArHmmFeature.Params, "identity_dump", without_fill)
+        old_run_id = fit()
+    (old_root,) = ds.get_root("features").glob(f"arhmm*/{old_run_id}")
+    write_identity_scheme(old_root, "6")
+    if moved == "an earlier pass":
+        # The first pass moves the input and does not see the fit, as when the
+        # move of the fit failed.
+        hidden = old_root.parent.rename(tmp_path / "hidden")
+        _ = ds.reconcile(apply=True)
+        _ = hidden.rename(old_root.parent)
+
+    for apply in (False, True):
+        report = ds.reconcile(apply=apply)
+
+        (finding,) = [f for f in report.findings if f.old_address == old_run_id]
+        assert finding.verdict == "identity_shift_recompute", (apply, finding)
+        assert "before its values changed" in finding.reason, (apply, finding)
+        assert old_root.exists()
 
 
 def test_missing_provenance_is_never_relocated(

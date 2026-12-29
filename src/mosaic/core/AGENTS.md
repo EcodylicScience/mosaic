@@ -166,8 +166,9 @@ importing `mosaic.tracking` registers none.
   returns the dataset, then each reachable link that provides the kind. A link opens
   with `ensure_roots=False` and `opened_as_link`, which limits links to one level. An
   unreachable link is skipped with one warning and listed by
-  `Dataset.unreachable_links`. No code writes, renames, locks or deletes a path under a
-  link (`tests/meta/test_link_reads.py`).
+  `Dataset.unreachable_links`. A link whose manifest cannot be used raises, except
+  during a `reconcile` (`pipeline/AGENTS.md`). No code writes, renames, locks or deletes
+  a path under a link (`tests/meta/test_link_reads.py`).
 - `Dataset.adopt_raw_rows(source)` writes a new dataset's raw rows to name `source`'s
   files. `Dataset.adopt_tracks_raw_rows(source, entries=, src_format=)` appends the
   `tracks_raw` rows of the named entries and one format to an index that holds rows. It

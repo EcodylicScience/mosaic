@@ -946,10 +946,23 @@ are in `graph/AGENTS.md`.
   refused or failed then, finds the new id in the history: the input has no directory,
   here or in a linked dataset, the history gives another id that has one, and every link
   of the kind can be opened. A history that stops reading here, after the check at the
-  start of the apply, is listed and nothing is looked up; with `stop_on_error` the pass
-  stops there, after the `features` records it resumed. The id counts for that run alone,
+  start of the apply, is listed and nothing is looked up. What is not looked up is
+  listed after the runs have followed, so `stop_on_error` stops the pass at the end of
+  the `features` kind, with every move that needs no lookup made. A stop at a run keeps
+  these messages in its own. The id counts for that run alone,
   never in `state.remap`, which has no storage. A tracks input is not looked up, because
-  `reading_of_move` decides what a link read.
+  `reading_of_move` decides what a link read. Links are opened only for an input with no
+  directory in the dataset itself that the history renamed.
+- During a `reconcile`, `lookup_order` skips a link whose manifest cannot be used
+  (`UNUSABLE_LINK_ERRORS` in `core/manifest.py`) as it skips an unreachable one, so
+  every read of the pass counts it as offline. A target that declares no root, as an
+  empty manifest reads, counts too. The report lists each such link once:
+  in the message of what was not looked up, or in a line of its own, for which the pass
+  opens every link after its kinds. Outside a `reconcile` the lookup raises. A target
+  that declares other roots and no `tracks` root is not broken. `variant_entries` passes
+  over it.
+- A record that reconcile cannot delete is listed with its path, and the pass goes on.
+  The command prints the `ok` findings of marked records (`from_marked_record`).
 - A pass reads the run logs once, at its first rename (`RunLogs` on `ReconcileState`),
   and updates the ids that it holds as it appends.
 - A run log has one writer, and the one exception is the line that reconcile appends to

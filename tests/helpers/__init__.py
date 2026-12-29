@@ -393,6 +393,7 @@ from tests.helpers.catalogs import (
     catalog_without_contract,
     registered_features,
 )
+from tests.helpers.broken_links import BROKEN_LINKS, broken_link
 from tests.helpers.cameras import (
     RATIONAL_DISTORTION,
     assert_same_triangulation,
@@ -1638,6 +1639,8 @@ from tests.helpers.variants import (
 )
 
 __all__ = [
+    "BROKEN_LINKS",
+    "broken_link",
     "assert_no_run_names_a_gone_directory",
     "make_logs_unwritable",
     "CompanionReadConverter",

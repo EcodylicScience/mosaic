@@ -38,7 +38,7 @@ updated reconciler -- the driver, taxonomy and report do not move.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, ClassVar, Literal, Protocol
@@ -207,6 +207,10 @@ class ReconcileFinding:
     run_root: str
     reason: str
     action: FindingAction = "none"
+    from_marked_record: bool = False
+    """Whether it reports what is left of a rename whose record is marked. Such a
+    finding is ``ok`` and counts as no rename, and the command prints its reason.
+    ``--json`` does not carry this."""
 
     def with_action(self, action: FindingAction) -> "ReconcileFinding":
         """A copy recording what ``apply`` did, leaving the diagnosis intact."""
@@ -219,6 +223,7 @@ class ReconcileFinding:
             run_root=self.run_root,
             reason=self.reason,
             action=action,
+            from_marked_record=self.from_marked_record,
         )
 
 
@@ -527,6 +532,17 @@ class PassBuilder:
 
     def backed_up(self, path: Path) -> None:
         self.backups.append(path)
+
+    def add_with_errors(
+        self, finding: ReconcileFinding, messages: Sequence[str]
+    ) -> None:
+        """Add *finding*, then each error of what did not follow it.
+
+        The finding comes first, so that stopping at an error names the move.
+        """
+        self.add(finding)
+        for message in messages:
+            self.error(message)
 
     def error(self, message: str) -> None:
         """Record *message*, or raise :class:`ReconcileStopped` when stopping on it."""

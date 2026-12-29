@@ -227,19 +227,6 @@ def _drop_source_rows_code(manifest_path: Path, run_id: str) -> str:
     return "\n".join(lines)
 
 
-def _add_with_errors(
-    builder: PassBuilder, applied: tuple[ReconcileFinding, tuple[str, ...]]
-) -> None:
-    """Add the finding of *applied*, then record what did not follow it.
-
-    The finding comes first, so that stopping at an error lists the move.
-    """
-    finding, errors = applied
-    builder.add(finding)
-    for message in errors:
-        builder.error(message)
-
-
 class _VariantReconciler:
     """Shared forward pass for tracks and label variants."""
 
@@ -386,7 +373,7 @@ class _VariantReconciler:
         if not apply:
             builder.add(finding)
             return
-        _add_with_errors(builder, self._apply(site, sidecar, finding, state, builder))
+        builder.add_with_errors(*self._apply(site, sidecar, finding, state, builder))
 
     def _classify(
         self,
@@ -982,9 +969,8 @@ class TracksReconciler(_VariantReconciler):
                 params_payload=found.new_params,
             ),
         )
-        _add_with_errors(
-            builder,
-            self._relocate(site, finding, state, builder, found.new_params),
+        builder.add_with_errors(
+            *self._relocate(site, finding, state, builder, found.new_params)
         )
 
     def _working_root(self, producer: str, run_id: str) -> Path:

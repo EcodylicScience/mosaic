@@ -251,7 +251,8 @@ listed twice when a pass was cut off, which changes no answer. A newer field nee
 that an older reader would misread raises `format`. A higher `format`, or a file that
 cannot be read, makes `mosaic reconcile --apply` refuse before it changes anything, and a
 dry run lists the problem. A file that stops reading after that is listed in `errors`, and
-the pass goes on without looking up the inputs that moved in an earlier one. A pass that renames nothing does not create the file.
+the pass goes on without looking up the inputs that moved in an earlier one. A pass that
+renames nothing does not create the file.
 
 The history starts with the first apply of a release that writes it. A rename made
 before that, or by an older release, is not in it. Each dataset records its own renames,
@@ -659,11 +660,11 @@ ids that the held rows still name. Run the commit again first.
 
 A commit names each run by the id it had at the time. A job that follows it looks each id
 up in [the history of renamed ids](#renamed-ids). A parent that was renamed after its
-commit is therefore judged and reported under its present id. Where the history does not hold the
-rename, because an older release made it or this machine does not see the new file yet,
-and the index shows that the id has gone, the job reports the loss with no run id. It
-then is not tied to one run and can report too much. This does not catch every such
-rename.
+commit is therefore judged and reported under its present id. The history can lack a
+rename: an older release made it, this machine does not see the new file yet, or writing
+it failed, which lasts until an apply can write it. Where the index then shows that the id
+has gone, the job reports the loss with no run id. It then is not tied to one run and can
+report too much. This does not catch every such rename.
 
 Keep `.mosaic/rows/` and `.mosaic/index-generations/`. The first holds the rows of work
 whose commit has not run, and the second the record of every commit, which a repair
@@ -2139,6 +2140,11 @@ that the dataset or a reachable link already finished is reused while a link is 
 
 A dataset that links another reads data that the other removed as absent, and computes
 it again at its next run, into its own roots.
+
+`mosaic reconcile` also counts a linked dataset as offline when its `dataset.yaml` is
+empty, does not parse, does not validate or has a newer manifest version, or when another
+dataset is at the link's path. It lists the link in `errors` and goes on, and with
+`--stop-on-error` an apply stops there.
 
 `mosaic reconcile` changes only the dataset that it is given. Reconcile a linked dataset
 by itself. When a tracks variant of the linked dataset moves to a new id, the features

@@ -105,7 +105,7 @@ class TrackingReconciler:
         unfinished = {
             (record.old_address, record.new_address)
             for record in records
-            if record.key == "tracks"
+            if record.key == "tracks" and not record.finished
         }
         for record in records:
             if record.key != self.key:
@@ -138,7 +138,19 @@ class TrackingReconciler:
                     reported.add(old)
                     continue
                 if apply:
-                    delete_move_record(self._ds, record)
+                    try:
+                        delete_move_record(self._ds, record)
+                        continue
+                    except (
+                        Exception
+                    ) as exc:  # the record stays and is listed (rw-losses-reported)
+                        message = (
+                            f"{self.key}/{old}: cannot delete the record "
+                            f"{move_record_path(self._ds, record)} of a move that "
+                            f"was not made: {exc}"
+                        )
+                    reported.add(old)
+                    builder.error(message)
                 # A dry run of a pass that makes the tracks move again reports
                 # the move below instead.
                 elif (self.key, old) not in state.remap:

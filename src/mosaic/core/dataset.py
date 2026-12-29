@@ -14,7 +14,7 @@ from collections import Counter
 from collections.abc import Collection, Hashable, Iterator, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
-from contextlib import AbstractContextManager, nullcontext
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 import dataclasses
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -191,6 +191,7 @@ from .recording import (
 from .dataset_discovery import enclosing_dataset
 from .json_value import JsonValue
 from .manifest import (
+    UNUSABLE_LINK_ERRORS,
     AnyScanSource,
     DatasetLink,
     DatasetManifest,
@@ -3622,6 +3623,11 @@ class Dataset:
         ] = {}
         self._unreachable: dict[LinkedKind | None, tuple[DatasetLink, ...]] = {}
         self._warned_unreachable: set[str] = set()
+        # The links found broken while :meth:`_broken_links_offline` is open, by id,
+        # each with its error. ``None`` outside it, where opening one raises.
+        self._broken_links: dict[str, Exception] | None = None
+        # The ids of those that a message of the running report already names.
+        self._listed_links: set[str] = set()
         self._media_rows: dict[str, tuple[_MediaRowsKey, MediaRows]] = {}
         self._rate_media: tuple[_RateMediaKey, _RateMedia] | None = None
 
@@ -4680,9 +4686,17 @@ class Dataset:
         for link in links:
             try:
                 target = self._open_link(link)
+                if self._broken_links is not None:
+                    self._refuse_rootless(link, target)
             except OSError:
                 skipped.append(link)
                 self._warn_unreachable(link)
+                continue
+            except UNUSABLE_LINK_ERRORS as exc:
+                if self._broken_links is None:
+                    raise
+                skipped.append(link)
+                self._broken_links[link.id] = exc
                 continue
             self._warned_unreachable.discard(link.id)
             opened.append(LinkedDataset(link=link, dataset=target))
@@ -4693,6 +4707,53 @@ class Dataset:
         else:
             self._linked[kind] = (links, found)
         return found
+
+    def _refuse_rootless(self, link: DatasetLink, target: Dataset) -> None:
+        """Refuse a *target* whose manifest declares no root, as an empty one does.
+
+        A manifest may lack single roots, and a link provides every kind unless it
+        names fewer, so one root is enough.
+
+        Raises:
+            ValueError: If no root of *target* is set.
+        """
+        if not any(target.roots.values()):
+            msg = (
+                f"the manifest at {target.manifest_path} declares no root, so it "
+                f"holds none of the {', '.join(link.provides)} that the link provides"
+            )
+            raise ValueError(msg)
+
+    @contextmanager
+    def _broken_links_offline(self) -> Iterator[dict[str, Exception]]:
+        """Count a link whose manifest cannot be used as an unreachable one.
+
+        For ``reconcile``, which lists such a link and goes on. A lookup made
+        while this is open skips the link instead of raising.
+
+        Yields:
+            The error of each link skipped this way so far, by link id.
+        """
+        broken: dict[str, Exception] = {}
+        self._broken_links = broken
+        self._listed_links.clear()
+        # A link opened before was not checked for what counts as broken here.
+        self._linked.clear()
+        try:
+            yield broken
+        finally:
+            self._broken_links = None
+
+    def broken_links(self) -> Mapping[str, Exception]:
+        """The error of each link that a lookup skipped as broken, by link id.
+
+        Empty unless a ``reconcile`` is running.
+        """
+        return self._broken_links or {}
+
+    def note_listed_link(self, link_id: str) -> None:
+        """Record that a message of the running report names the link *link_id*."""
+        self._listed_links.add(link_id)
 
     def unreachable_links(
         self, kind: LinkedKind | None = None
@@ -4797,45 +4858,27 @@ class Dataset:
         """Each link whose path holds a dataset other than the one it recorded.
 
         Every link is opened. One that raises ``OSError`` is unreachable, not
-        mismatched, and is left out.
+        mismatched, and is left out. A link that opens clears its id from the
+        record of links named unreachable, so a later outage is named again.
 
         Returns:
             Each mismatched link with the error :meth:`lookup_order` raises for
             it, in declaration order. Empty for a dataset with
             :attr:`opened_as_link` set, which opens no link.
         """
-        return self._probe_links()[1]
-
-    def _probe_links(
-        self,
-    ) -> tuple[
-        tuple[DatasetLink, ...], tuple[tuple[DatasetLink, LinkMismatchError], ...]
-    ]:
-        """Open every link and sort out the ones that do not open as recorded.
-
-        A link that opens clears its id from the record of links named
-        unreachable, so a later outage is named again.
-
-        Returns:
-            The links that raise ``OSError``, then each link that opens as
-            another dataset with its error, both in declaration order. Both are
-            empty for a dataset with :attr:`opened_as_link` set, which opens no
-            link.
-        """
         if self.opened_as_link:
-            return (), ()
-        unreachable: list[DatasetLink] = []
+            return ()
         mismatches: list[tuple[DatasetLink, LinkMismatchError]] = []
         for link in self.manifest.links:
             try:
                 _ = self._open_link(link)
             except OSError:
-                unreachable.append(link)
+                continue
             except LinkMismatchError as exc:
                 mismatches.append((link, exc))
             else:
                 self._warned_unreachable.discard(link.id)
-        return tuple(unreachable), tuple(mismatches)
+        return tuple(mismatches)
 
     def without_links(self, link_ids: Collection[str]) -> Dataset:
         """A reader of this dataset whose lookups skip the links in *link_ids*.
@@ -4865,6 +4908,7 @@ class Dataset:
         reader._reverse_path_map = list(self._reverse_path_map)
         reader.opened_as_link = self.opened_as_link
         reader._warned_unreachable = self._warned_unreachable
+        reader._broken_links = self._broken_links
         return reader
 
     def open_enclosing(self, paths: Iterable[Path]) -> dict[Path, Dataset | None]:
@@ -7761,7 +7805,8 @@ class Dataset:
         from .pipeline.visibility import directory_changes_allowed
 
         if not apply:
-            return self._reconcile_pass(only, stop_on_error, apply=False)
+            with self._broken_links_offline():
+                return self._reconcile_pass(only, stop_on_error, apply=False)
         # An applying pass writes the dataset, so its verified reads may change
         # its directories.
         with (
@@ -7773,7 +7818,8 @@ class Dataset:
             # before anything moves.
             refresh_rename_history(self.base_dir)
             _ = read_rename_history(self.base_dir)
-            return self._reconcile_pass(only, stop_on_error, apply=True)
+            with self._broken_links_offline():
+                return self._reconcile_pass(only, stop_on_error, apply=True)
 
     def _reconcile_pass(
         self,
@@ -7817,16 +7863,28 @@ class Dataset:
             except RenameHistoryUnreadable as exc:
                 report = dataclasses.replace(report, errors=(*report.errors, str(exc)))
 
+        # Every link is opened, so that an absent one is named, and a broken one
+        # that nothing above asked for is listed too.
+        _ = self.lookup_order(fresh=True)
+        unopened = [
+            f"link {link_id!r} does not open, and counts as offline: {exc}"
+            for link_id, exc in self.broken_links().items()
+            if link_id not in self._listed_links
+        ]
+        if unopened:
+            if apply and stop_on_error:
+                raise ReconcileStopped(
+                    "; ".join(unopened), applied_findings(report.findings)
+                )
+            report = dataclasses.replace(report, errors=(*report.errors, *unopened))
+        if only:
+            return report
         # Compose the cheap index-hygiene passes so one command brings a dataset
         # fully current. Only on a full run -- a narrowed ``only`` is asking about
         # one artifact kind, not the whole tree. The heavier media/tracking passes
         # (``reprobe-media``, ``prune-media``, ``sweep-tracking``) stay separate
         # commands: they probe or delete, and have their own reports and abort
         # semantics.
-        if only:
-            return report
-        for link in self._probe_links()[0]:
-            self._warn_unreachable(link)
         # ``reindex`` deletes a row whose file it cannot resolve, and a dataset
         # copied from another machine holds rows naming that machine's absolute
         # paths -- present files, unresolvable cells. Pruning those would destroy

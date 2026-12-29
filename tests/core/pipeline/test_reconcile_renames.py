@@ -12,11 +12,14 @@ from pathlib import Path
 
 import pandas as pd
 import pytest
+import yaml
 from pydantic import Field
+from typer.testing import CliRunner
 
 from mosaic.behavior.feature_library.temporal_stacking import TemporalStackingFeature
+from mosaic.cli import app
 from mosaic.core.dataset import Dataset
-from mosaic.core.manifest import DatasetLink
+from mosaic.core.manifest import DatasetLink, ManifestVersionError
 from mosaic.core.params import Params
 from mosaic.core.pipeline import reconcile_features, reconcile_moves, reconcile_renames
 from mosaic.core.pipeline.artifact_kinds import LinkedKind
@@ -79,8 +82,10 @@ from mosaic.runlog import (
     run_log_dir,
     run_log_path,
 )
+from mosaic.tracking import reconcile_runs
 from mosaic.version import installed_version
 from tests.helpers import (
+    BROKEN_LINKS,
     CONVERT_LABELS_STEP,
     CONVERT_TRACKS_STEP,
     SHIFTED_KINDS,
@@ -90,6 +95,7 @@ from tests.helpers import (
     add_tracks_variant,
     assert_no_run_names_a_gone_directory,
     assert_tree_unchanged,
+    broken_link,
     calms21_dataset,
     exited_pid,
     file_digests,
@@ -1482,6 +1488,7 @@ def test_an_apply_that_stops_at_errors_names_its_moves_before_the_lookup(
 ) -> None:
     ds = scenario_dataset
     run = SHIFTED_KINDS["tracks"](ds)
+    above = _above(ds, run)
 
     with monkeypatch.context() as patch:
         _history_cannot_be_read(patch)
@@ -1489,6 +1496,7 @@ def test_an_apply_that_stops_at_errors_names_its_moves_before_the_lookup(
             _ = ds.reconcile(apply=True, stop_on_error=True)
 
     assert run.old_id in [f.old_address for f in stopped.value.applied]
+    _assert_above_followed(ds, above)
 
 
 @pytest.mark.parametrize("kind", _KINDS)
@@ -1533,3 +1541,317 @@ def test_a_discard_that_cannot_delete_its_record_is_listed(
     assert finished.errors == ()
     assert pending_moves(ds.base_dir) == []
     assert not (root / run.old_id).exists()
+
+
+@pytest.mark.parametrize("broken", BROKEN_LINKS)
+@pytest.mark.parametrize("kind", ["features", "tracks"])
+def test_a_link_that_does_not_open_does_not_stop_the_runs_above_a_move(
+    tmp_path: Path, scenario_dataset: Dataset, kind: LinkedKind, broken: str
+) -> None:
+    ds = scenario_dataset
+    run = SHIFTED_KINDS["tracks"](ds)
+    above = _above(ds, run)
+    source = make_dataset(tmp_path / "source")
+    ds = broken_link(ds, source, kind, broken)
+
+    report = ds.reconcile(apply=True)
+
+    (error,) = report.errors
+    assert f"source-{source.uuid}" in error and "does not open" in error
+    _assert_above_followed(ds, above)
+
+
+@pytest.mark.parametrize("roots", ["no tracks root", "empty"])
+def test_a_tracks_link_without_a_tracks_root_does_not_stop_the_runs_above_a_move(
+    tmp_path: Path, scenario_dataset: Dataset, roots: str
+) -> None:
+    """Such a dataset is no broken one: it holds no tracks to have been read."""
+    ds = scenario_dataset
+    run = SHIFTED_KINDS["tracks"](ds)
+    above = _above(ds, run)
+    source = make_dataset(tmp_path / "source")
+    link = DatasetLink(id="source", path=str(source.base_dir), provides=("tracks",))
+    _ = ds.add_link(link, save=False)
+    ds.save()
+    document = yaml.safe_load(source.manifest_path.read_text())
+    if roots == "empty":
+        document["roots"] = {}
+    else:
+        del document["roots"]["tracks"]
+    _ = source.manifest_path.write_text(yaml.safe_dump(document))
+    ds = Dataset(manifest_path=ds.manifest_path).load()
+
+    report = ds.reconcile(apply=True)
+
+    assert report.errors == ()
+    _assert_above_followed(ds, above)
+
+
+def test_a_broken_link_that_was_opened_before_the_pass_is_listed(
+    tmp_path: Path, scenario_dataset: Dataset
+) -> None:
+    ds = scenario_dataset
+    run = SHIFTED_KINDS["tracks"](ds)
+    above = _above(ds, run)
+    source = make_dataset(tmp_path / "source")
+    ds = broken_link(ds, source, "tracks", "empty")
+    # An empty manifest opens outside a reconcile, and the lookup keeps the link.
+    assert len(ds.lookup_order("tracks")) == 2
+
+    report = ds.reconcile(apply=True)
+
+    (error,) = report.errors
+    assert f"source-{source.uuid}" in error and "declares no root" in error
+    _assert_above_followed(ds, above)
+
+
+@pytest.mark.parametrize("only", [("tracks",), ("features",), ("labels",)])
+def test_a_narrowed_pass_names_a_link_that_does_not_open(
+    tmp_path: Path, scenario_dataset: Dataset, only: tuple[str, ...]
+) -> None:
+    ds = scenario_dataset
+    _ = SHIFTED_KINDS["tracks"](ds)
+    source = make_dataset(tmp_path / "source")
+    ds = broken_link(ds, source, "tracks", "newer")
+
+    report = ds.reconcile(only=only)
+
+    (error,) = report.errors
+    assert f"source-{source.uuid}" in error
+    with pytest.raises(ManifestVersionError):
+        _ = ds.lookup_order("tracks")
+
+
+@pytest.mark.parametrize("broken", BROKEN_LINKS)
+@pytest.mark.parametrize("kind", ["features", "labels"])
+def test_a_lookup_through_a_link_that_does_not_open_is_listed(
+    tmp_path: Path, scenario_dataset: Dataset, kind: LinkedKind, broken: str
+) -> None:
+    ds = scenario_dataset
+    if kind == "features":
+        old, _, above = _moved_input(ds)
+        _ = shutil.move(
+            str(ds.get_root("features") / _SPEED / old), str(tmp_path / "away")
+        )
+        _ = ds.reindex_features(dry_run=False)
+    else:
+        run = shifted_label_variant(ds)
+        above = _above(ds, run)
+        assert ds.reconcile(apply=True, only=("labels",)).errors == ()
+    source = make_dataset(tmp_path / "source")
+    ds = broken_link(ds, source, kind, broken)
+
+    report = ds.reconcile(apply=True, only=("features",))
+
+    (error,) = report.errors
+    assert f"source-{source.uuid}" in error and "not looked up" in error
+    assert report.findings
+    storage, run_id = above
+    assert run_id in _ids(ds, storage)
+
+
+def test_two_links_broken_alike_are_both_listed(
+    tmp_path: Path, scenario_dataset: Dataset
+) -> None:
+    ds = scenario_dataset
+    old, _, _ = _moved_input(ds)
+    _ = shutil.move(str(ds.get_root("features") / _SPEED / old), str(tmp_path / "away"))
+    _ = ds.reindex_features(dry_run=False)
+    # The first id is part of the second, and both fail with the same words.
+    links: tuple[tuple[str, LinkedKind], ...] = (
+        ("lab-models", "features"),
+        ("lab", "label-series"),
+    )
+    for link_id, kind in links:
+        source = make_dataset(tmp_path / link_id)
+        link = DatasetLink(id=link_id, path=str(source.base_dir), provides=(kind,))
+        _ = ds.add_link(link, save=False)
+        _ = source.manifest_path.write_text("a: [1,\n b: }{")
+    ds.save()
+
+    report = (
+        Dataset(manifest_path=ds.manifest_path).load().reconcile(only=("features",))
+    )
+
+    looked_up, other = report.errors
+    assert "'lab-models'" in looked_up and "not looked up" in looked_up
+    assert "link 'lab' does not open" in other
+
+
+@pytest.mark.parametrize("broken", BROKEN_LINKS)
+def test_an_apply_that_stops_at_errors_follows_the_moves_before_a_broken_link(
+    tmp_path: Path, scenario_dataset: Dataset, broken: str
+) -> None:
+    from mosaic.behavior.feature_library.speed_angvel import SpeedAngvel
+
+    ds = scenario_dataset
+    run = SHIFTED_KINDS["tracks"](ds)
+    above = _above(ds, run)
+    feature = SpeedAngvel(params={"step_size": 3})
+    gone = run_feature(ds, feature, tracks_run_id=run.old_id).run_id
+    assert gone is not None
+    _ = _stacked(ds, gone)
+    _ = shutil.move(
+        str(ds.get_root("features") / _SPEED / gone), str(tmp_path / "away")
+    )
+    _ = ds.reindex_features(dry_run=False)
+    entry = _hand_entry(
+        "features", _SPEED, gone, "0.1-000000000d", "2000-01-01T00:00:00+00:00"
+    )
+    _ = _write_history(ds, json.dumps({"format": 1, "renames": [entry]}))
+    source = make_dataset(tmp_path / "source")
+    ds = broken_link(ds, source, "features", broken)
+
+    with pytest.raises(ReconcileStopped) as stopped:
+        _ = ds.reconcile(apply=True, stop_on_error=True)
+
+    assert f"source-{source.uuid}" in stopped.value.message
+    assert "not looked up" in stopped.value.message
+    storage, old = above
+    assert old not in _ids(ds, storage)
+
+
+def test_a_stop_at_a_run_keeps_what_was_not_looked_up(
+    scenario_dataset: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = scenario_dataset
+    _ = SHIFTED_KINDS["tracks"](ds)
+
+    def stopped_at(*args: object, **kwargs: object) -> None:
+        raise ReconcileStopped("a run cannot be moved")
+
+    with monkeypatch.context() as patch:
+        _history_cannot_be_read(patch)
+        patch.setattr(
+            reconcile_features.FeatureReconciler,
+            "_delete_tracking_records",
+            stopped_at,
+        )
+        with pytest.raises(ReconcileStopped) as stopped:
+            _ = ds.reconcile(apply=True, stop_on_error=True)
+
+    assert "a run cannot be moved" in stopped.value.message
+    assert "not looked up" in stopped.value.message
+
+
+def test_a_healthy_pass_opens_no_link_to_look_up_an_input(
+    tmp_path: Path, scenario_dataset: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = scenario_dataset
+    _ = _moved_input(ds)
+    source = make_dataset(tmp_path / "source")
+    for kind in ("features", "labels"):
+        (source.get_root(kind)).mkdir(parents=True, exist_ok=True)
+    source.save()
+    link = DatasetLink(
+        id=f"source-{source.uuid}",
+        path=str(source.base_dir),
+        provides=("features", "labels"),
+    )
+    _ = ds.add_link(link, save=False)
+    ds.save()
+    asked: list[LinkedKind] = []
+    probe = Dataset.fresh_unreachable_links
+
+    def counted(self: Dataset, kind: LinkedKind) -> tuple[DatasetLink, ...]:
+        asked.append(kind)
+        return probe(self, kind)
+
+    monkeypatch.setattr(Dataset, "fresh_unreachable_links", counted)
+
+    assert ds.reconcile(apply=True, only=("features",)).errors == ()
+    assert asked == []
+
+
+@pytest.mark.parametrize("stop_on_error", [False, True])
+def test_a_tracking_record_that_cannot_be_discarded_is_listed(
+    scenario_dataset: Dataset,
+    monkeypatch: pytest.MonkeyPatch,
+    stop_on_error: bool,
+) -> None:
+    ds = scenario_dataset
+    run = SHIFTED_KINDS["tracks"](ds)
+    above = _above(ds, run)
+    old, new = "trex.0.1-aaaaaaaaaa", "trex.0.1-bbbbbbbbbb"
+    record = MoveRecord(
+        key="tracking",
+        old_address=old,
+        new_address=new,
+        index_path="",
+        old_root=str(ds.base_dir / "trex" / old),
+        new_root=str(ds.base_dir / "trex" / new),
+        variant_kind="trex",
+    )
+    write_move_record(ds, record)
+
+    def refused(dataset: Dataset, held: MoveRecord) -> None:
+        raise PermissionError(f"read-only: {held.old_address}")
+
+    monkeypatch.setattr(reconcile_runs, "delete_move_record", refused)
+    if stop_on_error:
+        with pytest.raises(ReconcileStopped, match="of a move"):
+            _ = ds.reconcile(apply=True, stop_on_error=True)
+        return
+
+    report = ds.reconcile(apply=True)
+
+    (error,) = report.errors
+    assert str(move_record_path(ds, record)) in error
+    _assert_above_followed(ds, above)
+
+
+def test_a_marked_tracks_record_does_not_hold_a_tracking_record(
+    scenario_dataset: Dataset,
+) -> None:
+    ds = scenario_dataset
+    old = add_converted_variant(ds)
+    new = "convert-trex_npz.0.1-ffffffffff"
+    root = ds.get_root("tracks")
+    _ = shutil.copytree(root / old, root / new)
+    moved = MoveRecord(
+        key="tracks",
+        old_address=old,
+        new_address=new,
+        index_path=str(root / "index.csv"),
+        old_root=str(root / old),
+        new_root=str(root / new),
+        finished=True,
+    )
+    write_move_record(ds, moved)
+    write_move_record(
+        ds,
+        MoveRecord(
+            key="tracking",
+            old_address=old,
+            new_address=new,
+            index_path="",
+            old_root=str(ds.base_dir / "trex" / old),
+            new_root=str(ds.base_dir / "trex" / new),
+            variant_kind="trex",
+        ),
+    )
+
+    report = ds.reconcile(apply=True, only=("tracking",))
+
+    assert report.errors == ()
+    assert [record.key for record in pending_moves(ds.base_dir)] == ["tracks"]
+
+
+@pytest.mark.parametrize("apply", [False, True], ids=["dry-run", "apply"])
+def test_the_command_says_what_a_marked_record_still_does(
+    scenario_dataset: Dataset, monkeypatch: pytest.MonkeyPatch, apply: bool
+) -> None:
+    ds = scenario_dataset
+    run = _unfollowed_run(ds, monkeypatch, "tracks")
+    arguments = ["reconcile", "--manifest", str(ds.manifest_path)]
+    if apply:
+        arguments.append("--apply")
+
+    result = CliRunner().invoke(app, arguments)
+
+    assert result.exit_code == 0, result.stderr
+    assert "nothing to do" not in result.stdout
+    assert run.old_id in result.stdout
+    expected = "the run logs follow" if apply else "are left for apply"
+    assert expected in result.stdout
+    assert "identifier and scheme current" not in result.stdout

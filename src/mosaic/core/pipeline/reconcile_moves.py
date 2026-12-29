@@ -376,11 +376,19 @@ def variant_entries(ds: Dataset) -> VariantEntries:
     """The entries of the tracks variants of *ds* and of the datasets it links.
 
     A linked dataset that cannot be read contributes none, and ``links_read`` tells.
+    One that declares no ``tracks`` root holds no tracks, and is passed over.
     """
     own = _entries_by_variant(read_tracks_index(ds))
     if not ds.manifest.links:
         return VariantEntries(own)
     try:
+        rootless = {
+            linked.link.id
+            for linked in ds.lookup_order("tracks")
+            if linked.link is not None and not linked.dataset.has_root("tracks")
+        }
+        if rootless:
+            ds = ds.without_links(rootless)
         merged = tracks_rows(ds)
     except (OSError, ValueError):
         return VariantEntries(own, links_read=False)
@@ -683,13 +691,12 @@ def _repeat_marked(
     counts as no rename. A dry run says that steps are left.
     """
     if not apply:
-        builder.add(
-            _record_finding(
-                record,
-                "ok",
-                "the rename is made, and steps that follow it are left for apply",
-            )
+        left = _record_finding(
+            record,
+            "ok",
+            "the rename is made, and steps that follow it are left for apply",
         )
+        builder.add(replace(left, from_marked_record=True))
         return
     old = record.old_address
     try:
@@ -713,7 +720,14 @@ def _repeat_marked(
     elif features:
         reason += ", and so do the failure records"
     finding = _record_finding(record, "ok", reason)
-    builder.add(replace(finding, new_address=repeated.new_id, action="reported"))
+    builder.add(
+        replace(
+            finding,
+            new_address=repeated.new_id,
+            action="reported",
+            from_marked_record=True,
+        )
+    )
 
 
 def resume_recorded_moves(

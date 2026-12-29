@@ -39,12 +39,30 @@ and reconcile adds lines to run logs.
   from or to the ids that the record holds is refused until then.
 - Changed: a feature run whose feature or labels input moved in an earlier pass follows
   it through the history. A history that stops reading during an apply is listed in
-  `errors`, and nothing is looked up in that pass.
+  `errors`, and nothing is looked up in that pass. With `--stop-on-error` an apply stops
+  at what was not looked up after the other runs have followed. Nothing of a kind is
+  looked up while a linked dataset that provides it does not open.
+- Changed: `mosaic reconcile` prints what is left of a rename whose record stays, and
+  what an apply did about it, where it printed that there was nothing to do. `--json` is
+  unchanged.
+- Fixed: a linked dataset whose `dataset.yaml` is empty, does not parse, does not
+  validate or has a newer manifest version, or whose link names another dataset, could
+  end `mosaic reconcile` with an error and no report, partway through an apply.
+  Reconcile now counts such a link as offline, whichever kinds it provides, and lists it
+  in `errors`. With `--stop-on-error` an apply stops there.
+- Fixed: a link that provides tracks to a dataset without a `tracks` root ended `mosaic
+  reconcile` the same way. The features pass now skips it when it looks up which
+  tracks a run read. Known limit: it still ends the pass at a run over tracks and other
+  inputs that was made before summary keys were recorded.
 - Fixed: a feature run whose own move was left unfinished did not hold the record of the
   tracks move to a camera that it had still to follow. It was then left naming a variant
   that is gone, and read `ok`.
-- Fixed: a record of a move that was never made, and that cannot be deleted, ended the
-  apply with an error. It is now listed in `errors`, and the pass goes on.
+- Fixed: a record of a move that reconcile is done with, or that was never made, and
+  that cannot be deleted, ended the apply with an error. It is now listed in `errors`,
+  and the pass goes on.
+- Fixed: an `arhmm` run that read a missing value as 0 was moved, when an input of it
+  moved, to the id of a run that reads the column mean. It now reads
+  `identity_shift_recompute` and stays.
 - Renames made before this change, or by an older release, are not in the history.
 
 ## Unreleased: local-order-metrics takes no velocity heading without tracklets

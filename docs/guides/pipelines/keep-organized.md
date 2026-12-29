@@ -266,7 +266,7 @@ process or a full disk, or could not move or write a run, run `--apply` again. I
 finishes the move, reports it as relocated and leaves the run where its new identifier
 says. A run that could not be moved or written is listed as an error, and the command
 still exits 0 without `--stop-on-error`. Read `errors` in the `--json` report from a
-script. Until the folder and rows of a run have moved, `mosaic reindex` leaves its index
+script. Until a move is in the history of renamed ids, `mosaic reindex` leaves its index
 as it is.
 
 A rename is made once the run's folder and index rows have moved. The rename history, the

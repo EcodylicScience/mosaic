@@ -115,7 +115,8 @@ def reconcile_command(
         emit_json(report.payload())
         return
 
-    if not report.changed:
+    waiting = any(finding.from_marked_record for finding in report.findings)
+    if not report.changed and not waiting:
         typer.echo("reconcile: every artifact is current (nothing to do).")
         _echo_errors(report.errors)
         return
@@ -125,7 +126,7 @@ def reconcile_command(
     summary = ", ".join(f"{verdict}={n}" for verdict, n in sorted(counts.items()))
     typer.echo(f"reconcile ({verb}): {summary}")
     for finding in report.findings:
-        if finding.verdict == "ok":
+        if finding.verdict == "ok" and not finding.from_marked_record:
             continue
         moved = (
             f"  {finding.old_address} -> {finding.new_address}"

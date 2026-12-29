@@ -80,14 +80,14 @@ from mosaic.core.pipeline.rename_history import (
     rename_history_path,
 )
 from mosaic.core.pipeline.run import AllEntriesFailed, load_values, run_feature
-from mosaic.core.pipeline.tracking_roots import TRACKING_ROOTS
 from mosaic.core.pipeline.run_commands import camera_run_clause
-from mosaic.core.pipeline.tracks_index import AmbiguousTracksVariant
+from mosaic.core.pipeline.tracking_roots import TRACKING_ROOTS
 from mosaic.core.pipeline.tracks_identity import (
     read_tracks_variant,
     tracks_run_id,
     write_tracks_variant,
 )
+from mosaic.core.pipeline.tracks_index import AmbiguousTracksVariant
 from mosaic.core.pipeline.types import GroundTruthLabelsSource, Result, TracksColumn
 from mosaic.core.pipeline.variant_sidecar import TRACKS_IDENTITY_SCHEME
 from mosaic.core.scope import Scope
@@ -103,22 +103,24 @@ from mosaic.runlog import (
 from mosaic.tracking import reconcile_runs, register_ops
 from mosaic.tracking.reconcile_runs import TrackingReconciler
 from tests.helpers import (
+    BROKEN_LINKS,
     GROOM,
     JOIN_STEPS,
-    JoinAlpha,
-    JoinBeta,
-    JoinConsumer,
     REVISION_ETHOGRAM,
     TRACKER_RUNS,
     FakeLitpose,
     FakeSleap,
     FakeTrex,
     FakeUltralytics,
+    JoinAlpha,
+    JoinBeta,
+    JoinConsumer,
     MediaClip,
     PreCameraEntry,
     add_tracks_table,
     assert_no_run_names_a_gone_directory,
     assert_tree_unchanged,
+    broken_link,
     install_fake_localizer,
     install_fake_point_inference,
     install_fake_pose_inference,
@@ -2241,6 +2243,27 @@ def test_a_scoring_revision_that_cannot_be_read_does_not_stop_the_pass(
     assert _the(report, variant.old).action == "relocated"
 
 
+@pytest.mark.parametrize("broken", BROKEN_LINKS)
+def test_a_scoring_link_that_does_not_open_leaves_the_own_revisions_named(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], broken: str
+) -> None:
+    ds = _dataset(tmp_path / "ds")
+    variant = _variant(ds, {"seq_a": "right", "seq_b": "right"})
+    _ = _score(ds, variant.old)
+    above = _speed(ds, variant.old)
+    source = make_dataset(tmp_path / "source")
+    ds = broken_link(ds, source, "label-series", broken)
+    _ = capsys.readouterr()
+
+    report = ds.reconcile(apply=True)
+
+    (note,) = _notes(capsys)
+    assert f"{variant.old}, which moved to {variant.named('right')}." in note
+    (error,) = report.errors
+    assert f"source-{source.uuid}" in error
+    assert above not in _speed_ids(ds)
+
+
 def test_a_pass_that_stops_at_an_error_names_the_revisions_of_the_moves_made(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -3118,4 +3141,27 @@ def test_a_run_whose_own_move_stays_keeps_the_record_of_its_tracks_move(
 
     assert_no_run_names_a_gone_directory(ds)
     assert _speed_ids(ds) == {_speed(ds, variant.named("right"))}
+    assert pending_moves(ds.base_dir) == []
+
+
+def test_a_tracking_record_that_cannot_be_deleted_is_listed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = _dataset(tmp_path)
+    variant = _variant(ds, {"seq_a": "right", "seq_b": "right"})
+    before = _speed(ds, variant.old)
+
+    def refused(dataset: Dataset, record: MoveRecord) -> None:
+        raise PermissionError(f"read-only: {record.old_address}")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(reconcile_features, "delete_move_record", refused)
+        report = ds.reconcile(apply=True)
+
+    (record,) = pending_moves(ds.base_dir)
+    (error,) = report.errors
+    assert str(move_record_path(ds, record)) in error
+    assert _speed_ids(ds) != {before}
+
+    assert ds.reconcile(apply=True).errors == ()
     assert pending_moves(ds.base_dir) == []

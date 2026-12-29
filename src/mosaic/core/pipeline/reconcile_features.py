@@ -31,6 +31,7 @@ from mosaic.core.filter_bounds import TimeWindow
 from mosaic.core.helpers import text_cell
 from mosaic.core.index_backup import backup_index
 from mosaic.core.pipeline._loaders import LoadSpec, ParquetLoadSpec
+from mosaic.core.pipeline.artifact_kinds import LinkedKind
 from mosaic.core.pipeline._utils import (
     LabelRevisionTerm,
     ResolvedScope,
@@ -69,6 +70,7 @@ from mosaic.core.pipeline.reconcile import (
     ReconcileKey,
     ReconcilePass,
     ReconcileState,
+    ReconcileStopped,
     Verdict,
     register_identity_reconciler,
 )
@@ -598,35 +600,43 @@ class FeatureReconciler:
                         unknown = True
                     else:
                         needed |= self._needed_moves(recorded, state, variants)
-        unread = _look_up_moved_inputs(self._ds, reads, state)
-        if unread and apply:
-            # A dry run lists such a history itself.
-            builder.error(
-                "features: the inputs that moved in an earlier pass are not looked "
-                f"up: {unread}"
-            )
-        for read in _topo_order(reads):
-            with _moves_of(self._ds, read, state, variants) as readings:
-                followed = self._process(read, state, builder, apply=apply)
-            needed |= {
-                old
-                for old, reading in readings.items()
-                if _needs_move(reading, followed=followed)
-            }
-            if "undecided" in readings.values():
-                waiting.append(f"{read.storage_name}/{read.run_id}")
-            unknown = unknown or (
-                read.feature is None
-                and _recorded(self._ds, read.storage_name, read.run_id) is None
-            )
-        if waiting:
-            print(
-                "[reconcile] a linked dataset cannot be read, and these feature runs "
-                f"may have read tracks through it, so they wait: {', '.join(waiting)}",
-                file=sys.stderr,
-            )
-        if apply and not unknown:
-            self._delete_tracking_records(state, needed)
+        # What was not looked up is said after the runs have followed, so that
+        # stopping at it leaves none of them behind.
+        lookups = _look_up_moved_inputs(self._ds, reads, state, apply=apply)
+        try:
+            for read in _topo_order(reads):
+                with _moves_of(self._ds, read, state, variants) as readings:
+                    followed = self._process(read, state, builder, apply=apply)
+                needed |= {
+                    old
+                    for old, reading in readings.items()
+                    if _needs_move(reading, followed=followed)
+                }
+                if "undecided" in readings.values():
+                    waiting.append(f"{read.storage_name}/{read.run_id}")
+                unknown = unknown or (
+                    read.feature is None
+                    and _recorded(self._ds, read.storage_name, read.run_id) is None
+                )
+            if waiting:
+                print(
+                    "[reconcile] a linked dataset cannot be read, and these feature runs "
+                    f"may have read tracks through it, so they wait: {', '.join(waiting)}",
+                    file=sys.stderr,
+                )
+            if apply and not unknown:
+                self._delete_tracking_records(state, needed, builder)
+        except ReconcileStopped as stopped:
+            if not lookups:
+                raise
+            raise ReconcileStopped(
+                "; ".join((stopped.message, *lookups)), stopped.applied
+            ) from stopped
+        # A stop raises at the first message, so it gets all of them as one.
+        if builder.stop_on_error and lookups:
+            lookups = ["; ".join(lookups)]
+        for message in lookups:
+            builder.error(message)
         return builder.build()
 
     def _needed_moves(
@@ -654,6 +664,7 @@ class FeatureReconciler:
         self,
         state: ReconcileState,
         needed: set[str],
+        builder: PassBuilder,
     ) -> None:
         """Delete each finished ``tracking`` record that no run needs.
 
@@ -684,7 +695,17 @@ class FeatureReconciler:
                 and (old, record.new_address) not in unmarked
                 and old not in needed
             ):
-                delete_move_record(self._ds, record)
+                try:
+                    delete_move_record(self._ds, record)
+                    continue
+                except (
+                    Exception
+                ) as exc:  # the record stays and is listed (rw-losses-reported)
+                    message = (
+                        f"tracking/{old}: cannot delete the record "
+                        f"{move_record_path(self._ds, record)}: {exc}"
+                    )
+                builder.error(message)
 
     def _process(
         self,
@@ -762,9 +783,7 @@ class FeatureReconciler:
                 retract_move(state, "features", read.run_id)
             builder.error(f"features/{read.storage_name}/{read.run_id}: {exc}")
             return False
-        builder.add(applied)
-        for message in unfollowed:
-            builder.error(message)
+        builder.add_with_errors(applied, unfollowed)
         return applied.action == "relocated"
 
     def _block_unreadable(
@@ -839,32 +858,32 @@ class FeatureReconciler:
         tracks = set(read.tracks_old)
         # An input that moved in an earlier pass is read at its new id in a dry run
         # too, because that move has been made.
-        _remap_feature_refs(feature, read.moved_inputs, state if apply else None)
-        if apply:
-            tracks = {state.resolved("tracks", variant) for variant in tracks}
-        marks: dict[Entry, str] = {}
-        unread = set(blank)
-        for variant, entries in self._asked_by_variant(feature, tracks, blank):
-            manifest, _ = input_manifest(
-                self._ds,
-                feature,
-                Scope(entries=entries),
-                tracks_run_id=variant,
-                join=read.join,
-            )
-            for item in manifest.values():
-                if not _has_footers(item.file_specs):
-                    continue
-                entry = (item.group, item.sequence)
-                unread.discard(entry)
-                keys = entry_summary_join(
-                    item.file_specs,
-                    cross_join=feature.name in CROSS_JOIN_FEATURES,
-                    expands_individuals=expands_individuals(feature),
+        with _repointed(feature, read.moved_inputs, state if apply else None):
+            if apply:
+                tracks = {state.resolved("tracks", variant) for variant in tracks}
+            marks: dict[Entry, str] = {}
+            unread = set(blank)
+            for variant, entries in self._asked_by_variant(feature, tracks, blank):
+                manifest, _ = input_manifest(
+                    self._ds,
+                    feature,
+                    Scope(entries=entries),
+                    tracks_run_id=variant,
                     join=read.join,
                 )
-                if keys:
-                    marks[entry] = f"{LEGACY_SUMMARY_JOIN}{keys}"
+                for item in manifest.values():
+                    if not _has_footers(item.file_specs):
+                        continue
+                    entry = (item.group, item.sequence)
+                    unread.discard(entry)
+                    keys = entry_summary_join(
+                        item.file_specs,
+                        cross_join=feature.name in CROSS_JOIN_FEATURES,
+                        expands_individuals=expands_individuals(feature),
+                        join=read.join,
+                    )
+                    if keys:
+                        marks[entry] = f"{LEGACY_SUMMARY_JOIN}{keys}"
         if unread:
             named = ", ".join(sorted(make_entry_key(*entry) for entry in unread))
             read.unread = (
@@ -1362,6 +1381,26 @@ def _remap_feature_refs(
         ref.run_id = found if state is None else state.resolved("features", found)
 
 
+@contextmanager
+def _repointed(
+    feature: "Feature",
+    moved_inputs: Mapping[tuple[ReconcileKey, str, str], str],
+    state: ReconcileState | None,
+) -> Generator[None]:
+    """Point the references of *feature* at their new addresses for the block alone.
+
+    See :func:`_remap_feature_refs`. The recorded ids come back afterwards, because
+    ``_classify`` compares the recorded identifier with the one of those upstreams.
+    """
+    recorded = [(ref, ref.run_id) for ref in _feature_refs(feature)]
+    _remap_feature_refs(feature, moved_inputs, state)
+    try:
+        yield
+    finally:
+        for ref, run_id in recorded:
+            ref.run_id = run_id
+
+
 def _topo_order(reads: list[_RunRead]) -> list[_RunRead]:
     """Order runs so every upstream feature run precedes the runs that read it.
 
@@ -1394,8 +1433,8 @@ def _topo_order(reads: list[_RunRead]) -> list[_RunRead]:
 
 
 def _look_up_moved_inputs(
-    ds: "Dataset", reads: list[_RunRead], state: ReconcileState
-) -> str:
+    ds: "Dataset", reads: list[_RunRead], state: ReconcileState, *, apply: bool
+) -> list[str]:
     """Find the inputs of *reads* that moved in an earlier pass.
 
     A run can miss the pass in which its feature or label input moved, because
@@ -1404,61 +1443,111 @@ def _look_up_moved_inputs(
     linked dataset, and the rename history gives it another id that has one. It
     is then treated as moved in this pass, for that run alone. While a link
     that provides its kind cannot be opened, nothing of the kind is looked up,
-    because the linked dataset may hold it.
+    because the linked dataset may hold it. Links are opened only for an input
+    that has no directory in the dataset itself and that the history renamed.
+    The linked datasets are only read, and what comes back is an id, so no path
+    under a link reaches the pass.
 
     Tracks inputs are left out, because a run can have read the old id through
     a link, which :func:`~.reconcile_moves.reading_of_move` decides.
 
     Returns:
-        Why the history does not read, or ``""``. Nothing is looked up then. An
+        What to list as errors: a link that does not open for another reason
+        than being away, and, under *apply*, a history that does not read. An
         apply reads the history before its first change, but this read is later
-        and can fail on its own.
+        and can fail on its own. A dry run lists such a history itself.
     """
     try:
         history = read_rename_history(ds.base_dir)
     except RenameHistoryUnreadable as exc:
-        return str(exc)
+        if not apply:
+            return []
+        return [
+            "features: the inputs that moved in an earlier pass are not looked "
+            f"up: {exc}"
+        ]
     if not history.entries:
-        return ""
-    offline = {
-        kind for kind in ("features", "labels") if ds.fresh_unreachable_links(kind)
-    }
+        return []
+    links = _LinkGate(ds)
     for read in reads:
         if read.feature is None:
             continue
-        if "features" not in offline:
-            for ref in _feature_refs(read.feature):
-                if ref.run_id is None:
-                    continue
-                new = _moved_feature_run(ds, history, state, ref.feature, ref.run_id)
-                if new is not None:
-                    read.moved_inputs[("features", ref.feature, ref.run_id)] = new
-        if "labels" not in offline:
-            for old in read.labels_old:
-                new = _moved_labels(ds, history, state, old)
-                if new is not None:
-                    read.moved_inputs[("labels", "", old)] = new
-    return ""
+        for ref in _feature_refs(read.feature):
+            if ref.run_id is None:
+                continue
+            new = _moved_feature_run(ds, links, history, state, ref.feature, ref.run_id)
+            if new is not None:
+                read.moved_inputs[("features", ref.feature, ref.run_id)] = new
+        for old in read.labels_old:
+            new = _moved_labels(ds, links, history, state, old)
+            if new is not None:
+                read.moved_inputs[("labels", "", old)] = new
+    return links.errors
+
+
+class _LinkGate:
+    """Whether every link of a kind can be opened, asked once when first needed."""
+
+    def __init__(self, ds: "Dataset") -> None:
+        self._ds = ds
+        self._open: dict[LinkedKind, bool] = {}
+        self.errors: list[str] = []
+        """One message for each kind that a link refused to open."""
+
+    def opens(self, kind: LinkedKind) -> bool:
+        """Open the links providing *kind*, and return whether all of them did."""
+        known = self._open.get(kind)
+        if known is not None:
+            return known
+        found = not self._ds.fresh_unreachable_links(kind)
+        broken = [
+            (link, self._ds.broken_links()[link.id])
+            for link in self._ds.manifest.links
+            if kind in link.provides and link.id in self._ds.broken_links()
+        ]
+        for link, _ in broken:
+            self._ds.note_listed_link(link.id)
+        if broken:
+            listing = "; ".join(
+                f"{link.id!r} at {self._ds.resolve_link_path(link)}: {exc}"
+                for link, exc in broken
+            )
+            self.errors.append(
+                f"features: the {kind} inputs that moved in an earlier pass are not "
+                f"looked up, because a link providing {kind} does not open "
+                f"({listing})"
+            )
+        self._open[kind] = found
+        return found
 
 
 def _moved_feature_run(
     ds: "Dataset",
+    links: _LinkGate,
     history: RenameHistory,
     state: ReconcileState,
     storage: str,
     old: str,
 ) -> str | None:
     """The id of the feature run that *old* of *storage* moved to earlier."""
-    if ("features", old) in state.remap or feature_run_roots(ds, storage, old):
+    if ("features", old) in state.remap:
+        return None
+    if feature_run_root(ds, storage, old).is_dir():
         return None
     new = history.current("features", storage, old)
-    if new == old or not feature_run_roots(ds, storage, new):
+    if new == old or not links.opens("features"):
+        return None
+    if feature_run_roots(ds, storage, old) or not feature_run_roots(ds, storage, new):
         return None
     return new
 
 
 def _moved_labels(
-    ds: "Dataset", history: RenameHistory, state: ReconcileState, old: str
+    ds: "Dataset",
+    links: _LinkGate,
+    history: RenameHistory,
+    state: ReconcileState,
+    old: str,
 ) -> str | None:
     """The id of the labels variant that *old* moved to in an earlier pass.
 
@@ -1472,22 +1561,29 @@ def _moved_labels(
     }
     if not kinds or ("labels", old) in state.remap:
         return None
-    roots = [
-        linked.dataset.get_root("labels")
-        for linked in ds.lookup_order("labels")
-        if linked.dataset.has_root("labels")
-    ]
-    if any(path.is_dir() for root in roots for path in root.glob(f"*/{old}")):
+    if ds.has_root("labels") and _holds_variant(ds.get_root("labels"), old):
         return None
     targets = {history.current("labels", kind, old) for kind in kinds}
     if len(targets) != 1:
         return None
     (new,) = targets
-    if new == old or not any(
+    if new == old or not links.opens("labels"):
+        return None
+    roots = [
+        linked.dataset.get_root("labels")
+        for linked in ds.lookup_order("labels")
+        if linked.dataset.has_root("labels")
+    ]
+    if any(_holds_variant(root, old) for root in roots) or not any(
         (root / kind / new).is_dir() for root in roots for kind in kinds
     ):
         return None
     return new
+
+
+def _holds_variant(labels_root: Path, run_id: str) -> bool:
+    """Whether some label kind under *labels_root* has the variant *run_id*."""
+    return any(path.is_dir() for path in labels_root.glob(f"*/{run_id}"))
 
 
 def _build(ds: Dataset) -> FeatureReconciler:

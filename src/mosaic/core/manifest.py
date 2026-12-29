@@ -94,6 +94,7 @@ __all__ = [
     "GroupFrom",
     "LabelsScanSource",
     "ManifestVersionError",
+    "UNUSABLE_LINK_ERRORS",
     "MediaDivision",
     "MediaLayout",
     "MediaScanSource",
@@ -294,6 +295,19 @@ class ManifestVersionError(ClassifiedError, RuntimeError):
     """
 
     error_kind: ClassVar[ErrorKind] = "unavailable"
+
+
+UNUSABLE_LINK_ERRORS: Final = (
+    OSError,
+    ValueError,
+    yaml.YAMLError,
+    ManifestVersionError,
+)
+"""What opening the manifest at a link's path raises when it cannot be used.
+
+An ``OSError`` says the dataset is away. The others say a manifest is there that does
+not parse, does not validate, is newer than this mosaic, or is another dataset's.
+"""
 
 
 # ---------------------------------------------------------------- roots
