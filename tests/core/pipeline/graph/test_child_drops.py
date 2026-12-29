@@ -16,8 +16,11 @@ from typing import Final
 
 import pytest
 from pydantic import TypeAdapter
+from typer.testing import CliRunner
 
+from mosaic.cli import app
 from mosaic.core.dataset import Dataset
+from mosaic.core.pipeline.graph.input_size import step_input_size
 from mosaic.core.pipeline.graph import (
     CoverageShortfall,
     Recipe,
@@ -27,12 +30,17 @@ from mosaic.core.pipeline.graph import (
 )
 from mosaic.core.pipeline.index_commit import forget_pending
 from mosaic.core.pipeline.parent_commits import AFTER_BATCHES_VARIABLE
+from mosaic.core.pipeline.refusal import REFUSED_EXIT_CODE, StepRefused
+from mosaic.core.pipeline.rename_history import record_rename, rename_history_path
 from mosaic.core.pipeline.visibility import VISIBILITY_LIMIT_VARIABLE, visibility_limit
 from mosaic.runlog import DroppedEntry, probe_batch
 from tests.helpers import (
     add_track_sequences,
     add_tracks_variant,
     all_logged_events,
+    commit,
+    enter_attempt_mode,
+    expect_entries,
     make_dataset,
     write_commit_log,
 )
@@ -320,3 +328,157 @@ def test_an_op_step_after_a_parents_dropped_entry_runs_and_records_nothing(
     assert outcome.state == "ran"
     events = all_logged_events(resampleable.base_dir, request.execution_of("regrid"))
     assert [event for event in events if event["ev"] == "parents_dropped"] == []
+
+
+# --- A parent renamed after its commit ----------------------------------------------
+
+OLD_RUN: Final = "0.1-0000000000"
+SPEED_BATCH: Final = "array-7100"
+SPEED_STORAGE: Final = "speed-angvel__from__tracks"
+
+
+@pytest.mark.parametrize(
+    ("index", "storage"),
+    [
+        (SPEED_INDEX, SPEED_STORAGE),
+        ("", SPEED_STORAGE),
+        ("", "other__from__tracks"),
+    ],
+    ids=["its-index", "no-index", "another-storage"],
+)
+def test_a_loss_of_a_renamed_parent_refuses_its_child(
+    tracked: Dataset, monkeypatch: pytest.MonkeyPatch, index: str, storage: str
+) -> None:
+    request, parent_run = the_parent_lost(
+        tracked, monkeypatch, index=index, run_id=OLD_RUN
+    )
+    _ = record_rename(
+        tracked.base_dir,
+        kind="features",
+        storage=storage,
+        old_run_id=OLD_RUN,
+        new_run_id=parent_run,
+    )
+
+    with visibility_limit(0), pytest.raises(CoverageShortfall) as raised:
+        _ = execute_step(tracked, request, "mean_speed")
+
+    assert "seq_b" in str(raised.value)
+
+
+def speed_committed_by_a_batch(
+    dataset: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> Request:
+    """Run ``speed`` and commit its rows, so its index has generations.
+
+    Returns:
+        The request.
+    """
+    with monkeypatch.context() as patched:
+        _ = enter_attempt_mode(patched, SPEED_BATCH)
+        request = submit_request(dataset, MEAN_SPEED).request
+        _ = execute_step(dataset, request, "speed")
+        ran = commit(dataset, [request.execution_of("speed")], batch=SPEED_BATCH)
+        assert ran.outcome.status == "finished"
+    forget_pending()
+    return request
+
+
+def test_a_listed_loss_refuses_the_child_when_the_history_lacks_the_rename(
+    tracked: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    request = speed_committed_by_a_batch(tracked, monkeypatch)
+    _ = write_commit_log(
+        tracked.base_dir,
+        BATCH,
+        "started",
+        "committed",
+        "finished",
+        generations={SPEED_INDEX: 0},
+        dropped=[DroppedEntry(SPEED_INDEX, OLD_RUN, LOST)],
+    )
+    monkeypatch.setenv(AFTER_BATCHES_VARIABLE, BATCH)
+
+    with visibility_limit(0), pytest.raises(CoverageShortfall) as raised:
+        _ = execute_step(tracked, request, "mean_speed")
+
+    assert "seq_b" in str(raised.value)
+
+
+def test_an_unaccounted_entry_refuses_the_child_when_the_history_lacks_the_rename(
+    tracked: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    request = speed_committed_by_a_batch(tracked, monkeypatch)
+    _ = expect_entries(tracked, [LOST], batch=BATCH)
+    _ = write_commit_log(
+        tracked.base_dir,
+        BATCH,
+        "started",
+        "committed",
+        "finished",
+        generations={SPEED_INDEX: 0},
+        judged=[(SPEED_INDEX, OLD_RUN)],
+    )
+    monkeypatch.setenv(AFTER_BATCHES_VARIABLE, BATCH)
+
+    with visibility_limit(0), pytest.raises(CoverageShortfall) as raised:
+        _ = execute_step(tracked, request, "mean_speed")
+
+    assert "seq_b" in str(raised.value)
+
+
+def break_history(dataset: Dataset) -> None:
+    path = rename_history_path(dataset.base_dir)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    _ = path.write_text("{not json")
+
+
+def test_an_unreadable_history_refuses_the_step(
+    tracked: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    request, _ = the_parent_lost(tracked, monkeypatch)
+    break_history(tracked)
+
+    with visibility_limit(0), pytest.raises(StepRefused) as raised:
+        _ = execute_step(tracked, request, "mean_speed")
+
+    assert raised.value.reason == "parent_uncommitted"
+    assert raised.value.detail["state"] == "rename_history_unreadable"
+
+
+def test_an_unreadable_history_refuses_a_run_after_the_batch(
+    tracked: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _ = the_parent_lost(tracked, monkeypatch)
+    monkeypatch.delenv(AFTER_BATCHES_VARIABLE)
+    monkeypatch.setenv(VISIBILITY_LIMIT_VARIABLE, "0")
+    break_history(tracked)
+
+    result = CliRunner().invoke(
+        app,
+        [
+            "run",
+            "-m",
+            str(tracked.manifest_path),
+            "--feature",
+            "speed-angvel",
+            "--after-batch",
+            BATCH,
+            "--json",
+        ],
+    )
+
+    assert result.exit_code == REFUSED_EXIT_CODE, result.output
+    assert "rename_history_unreadable" in result.output
+
+
+def test_the_sizing_of_a_step_does_not_read_the_history(
+    tracked: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    request, _ = the_parent_lost(tracked, monkeypatch)
+    break_history(tracked)
+
+    with visibility_limit(0):
+        report = step_input_size(tracked, request, "mean_speed")
+
+    assert report.entries_to_compute

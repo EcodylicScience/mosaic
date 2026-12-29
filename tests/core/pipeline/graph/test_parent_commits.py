@@ -19,10 +19,11 @@ from __future__ import annotations
 import json
 import threading
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Collection, Iterator
 from pathlib import Path
 from typing import Final
 
+import pandas as pd
 import pytest
 from typer.testing import CliRunner, Result
 
@@ -44,12 +45,21 @@ from mosaic.core.pipeline.generations import (
     generation_directory,
 )
 from mosaic.core.pipeline.index_commit import forget_pending, read_index_frame
+from mosaic.core.pipeline.index_csv import IndexCSV, RunIndexRowBase
+from mosaic.core.pipeline import parent_commits
 from mosaic.core.pipeline.parent_commits import (
     AFTER_BATCHES_VARIABLE,
     after_batches_from_environment,
     await_parent_batches,
 )
+from mosaic.core.pipeline.row_families import EntryRowCells, entry_cells_by_run
 from mosaic.core.pipeline.refusal import REFUSED_EXIT_CODE, StepRefused
+from mosaic.core.pipeline.rename_history import (
+    RenameHistory,
+    read_rename_history,
+    record_rename,
+    rename_history_path,
+)
 from mosaic.core.pipeline.markers import current_boot_id
 from mosaic.core.pipeline.verified_view import VerifiedView, process_view
 from mosaic.core.scope import Scope
@@ -60,6 +70,7 @@ from mosaic.core.pipeline.visibility import (
 )
 from mosaic.runlog import (
     DroppedEntry,
+    batch_commit_state,
     commit_execution_id,
     read_run,
     run_log_dir,
@@ -67,7 +78,11 @@ from mosaic.runlog import (
 )
 from tests.helpers import (
     CAMERA_INDEX,
+    CHECKED_INDEX,
+    CheckedRow,
     ENTRY_INDEX,
+    EntryRow,
+    checked_append,
     RecordingView,
     SteppedClock,
     absent_until_changed,
@@ -1423,3 +1438,439 @@ def test_a_reader_outside_a_writer_changes_no_directory(
             _ = await_parent_batches(tracked, [BATCH_ONE])
 
     assert changed == []
+
+
+# --- A parent renamed after its commit ----------------------------------------------
+
+LABELS_INDEX: Final = "labels/behavior/index.csv"
+TRACKER_INDEX: Final = "_tracking/trex/index.csv"
+
+
+def renamed_in_history(
+    ds: Dataset, kind: str, storage: str, *, old: str = "r", new: str = "n"
+) -> None:
+    _ = record_rename(
+        ds.base_dir, kind=kind, storage=storage, old_run_id=old, new_run_id=new
+    )
+
+
+def renamed_in_index(
+    ds: Dataset, index: str, row_cls: type[RunIndexRowBase] = EntryRow
+) -> None:
+    """Move the rows of the run ``r`` of *index* to ``n``, as a reconcile does."""
+    keys = ["run_id", "group", "sequence"]
+    moved = IndexCSV(ds.base_dir / index, row_cls, dedup_keys=keys)
+    assert moved.remap_run_id("r", "n")
+
+
+def reconciled(ds: Dataset) -> None:
+    """Rename the run ``r`` of the feature index in the index and in the history."""
+    renamed_in_index(ds, ENTRY_INDEX)
+    renamed_in_history(ds, "features", "speed")
+
+
+def named(dropped: tuple[DroppedEntry, ...]) -> set[tuple[str, str, Entry]]:
+    return {
+        (item.index, item.run_id, (item.entry[0], item.entry[1])) for item in dropped
+    }
+
+
+def test_a_renamed_parent_that_lost_nothing_reports_no_loss(ds: Dataset) -> None:
+    committed_batch(ds, BATCH_ONE, 1, [S1, S2])
+    reconciled(ds)
+
+    assert await_on(ds, SteppedClock(), BATCH_ONE) == ()
+
+
+@pytest.mark.parametrize(
+    ("omitted", "reason"), [(False, "row_lost"), (True, "unaccounted")]
+)
+def test_a_loss_of_a_renamed_parent_is_reported_under_its_present_id(
+    ds: Dataset, omitted: bool, reason: str
+) -> None:
+    committed_batch(ds, BATCH_ONE, 1, [S1], rowed=[S1, S2])
+    if omitted:
+        omit_dropped_from_commit_log(ds, BATCH_ONE)
+    reconciled(ds)
+
+    dropped = await_on(ds, SteppedClock(), BATCH_ONE)
+
+    assert dropped == (DroppedEntry(ENTRY_INDEX, "n", S2, reason),)
+
+
+def test_a_pair_of_some_entries_is_judged_as_before_after_a_rename(
+    ds: Dataset,
+) -> None:
+    committed_with_lines(
+        ds,
+        BATCH_ONE,
+        [
+            run_id_line(
+                "r", rows_in=[(ENTRY_INDEX, "r")], owed={(ENTRY_INDEX, "r"): [S1]}
+            )
+        ],
+        owed=[S1, S2],
+        appended=[S1],
+    )
+    reconciled(ds)
+
+    assert await_on(ds, SteppedClock(), BATCH_ONE) == ()
+
+
+def test_a_commit_after_a_rename_is_not_resolved_by_it(ds: Dataset) -> None:
+    """The run was written again under the id that had been renamed."""
+    renamed_in_history(ds, "features", "speed")
+    committed_batch(ds, BATCH_ONE, 1, [S1], rowed=[S1, S2])
+
+    dropped = await_on(ds, SteppedClock(), BATCH_ONE)
+
+    assert dropped == (DroppedEntry(ENTRY_INDEX, "r", S2, "row_lost"),)
+
+
+@pytest.mark.parametrize(
+    ("index", "row_cls", "kind", "storage"),
+    [
+        (CHECKED_INDEX, CheckedRow, "tracks", ""),
+        (LABELS_INDEX, EntryRow, "labels", "behavior"),
+    ],
+    ids=["tracks", "labels"],
+)
+def test_a_renamed_tracks_or_label_parent_is_judged_under_its_present_id(
+    ds: Dataset,
+    index: str,
+    row_cls: type[RunIndexRowBase],
+    kind: str,
+    storage: str,
+) -> None:
+    _ = expect_entries(ds, [S1, S2], batch=BATCH_ONE)
+    append = (
+        checked_append([S1])
+        if row_cls is CheckedRow
+        else entry_append([S1], index=index)
+    )
+    written = write_attempt(
+        ds.base_dir, BATCH_ONE, execution_id(1), [append], run_id="r"
+    )
+    assert commit(ds, [written], batch=BATCH_ONE).outcome.status == "finished"
+    omit_dropped_from_commit_log(ds, BATCH_ONE)
+    renamed_in_index(ds, index, row_cls)
+    renamed_in_history(ds, kind, storage)
+
+    dropped = await_on(ds, SteppedClock(), BATCH_ONE)
+
+    assert dropped == (DroppedEntry(index, "n", S2, "unaccounted"),)
+
+
+def committed_tracker(ds: Dataset) -> None:
+    """Commit a tracker run that owes ``s1`` and ``s2`` and rows ``s1`` alone."""
+    _ = expect_entries(ds, [S1, S2], batch=BATCH_ONE)
+    written = write_attempt(
+        ds.base_dir,
+        BATCH_ONE,
+        execution_id(1),
+        [entry_append([S1], index=TRACKER_INDEX), checked_append([S1])],
+        run_id="r",
+    )
+    assert commit(ds, [written], batch=BATCH_ONE).outcome.status == "finished"
+
+
+@pytest.mark.parametrize("moved", [False, True], ids=["index-kept", "index-moved"])
+def test_a_tracker_parent_of_a_renamed_variant_is_judged_over_both_ids(
+    ds: Dataset, moved: bool
+) -> None:
+    """A rename of a variant leaves its tracker's run index under the old id.
+
+    A camera move takes the run index with it.
+    """
+    committed_tracker(ds)
+    omit_dropped_from_commit_log(ds, BATCH_ONE)
+    renamed_in_index(ds, CHECKED_INDEX, CheckedRow)
+    if moved:
+        renamed_in_index(ds, TRACKER_INDEX)
+    renamed_in_history(ds, "tracks", "")
+
+    dropped = await_on(ds, SteppedClock(), BATCH_ONE)
+
+    assert dropped == (
+        DroppedEntry(TRACKER_INDEX, "n", S2, "unaccounted"),
+        DroppedEntry(CHECKED_INDEX, "n", S2, "unaccounted"),
+    )
+
+
+def test_an_index_of_another_kind_keeps_its_ids(ds: Dataset) -> None:
+    cameras = [("g", "s1", "front"), ("g", "s1", "rear")]
+    _ = expect_entries(ds, cameras, batch=BATCH_ONE)
+    written = write_attempt(
+        ds.base_dir,
+        BATCH_ONE,
+        execution_id(1),
+        [variant_append([cameras[0]])],
+        run_id="r",
+        extra_lines=[
+            run_id_line(
+                "r",
+                rows_in=[(VARIANT_INDEX, "r")],
+                families={(VARIANT_INDEX, "r"): "MediaVariantRow"},
+            )
+        ],
+    )
+    assert commit(ds, [written], batch=BATCH_ONE).outcome.status == "finished"
+    renamed_in_history(ds, "features", "preprocess")
+    renamed_in_history(ds, "tracks", "")
+
+    dropped = await_on(ds, SteppedClock(), BATCH_ONE)
+
+    assert dropped == (DroppedEntry(VARIANT_INDEX, "r", cameras[1], "not_reached"),)
+
+
+def listing(
+    ds: Dataset, *items: DroppedEntry, generations: dict[str, int] | None = None
+) -> None:
+    """Write a finished commit of the first batch that lists *items*."""
+    _ = write_commit_log(
+        ds.base_dir,
+        BATCH_ONE,
+        "started",
+        "committed",
+        "finished",
+        dropped=items,
+        generations=generations,
+    )
+
+
+@pytest.mark.parametrize(
+    ("old", "blank"), [("r", True), ("q", False)], ids=["renamed", "not-renamed"]
+)
+def test_a_listed_entry_without_an_index_is_blank_when_its_id_was_renamed(
+    ds: Dataset, old: str, blank: bool
+) -> None:
+    listing(ds, DroppedEntry("", "r", S1))
+    renamed_in_history(ds, "labels", "behavior", old=old)
+
+    dropped = await_on(ds, SteppedClock(), BATCH_ONE)
+
+    assert named(dropped) == {("", "" if blank else "r", S1)}
+
+
+def test_a_rename_before_the_commit_leaves_an_entry_without_an_index(
+    ds: Dataset,
+) -> None:
+    renamed_in_history(ds, "features", "speed")
+    committed_batch(ds, BATCH_ONE, 1, [S1])
+    log = commit_log(ds, BATCH_ONE)
+    lines = [json.loads(line) for line in log.read_text().splitlines()]
+    for event in lines:
+        if "entries_dropped" in event or event["ev"] == "committed":
+            event["entries_dropped"] = [{"index": "", "run_id": "r", "entry": list(S2)}]
+    log.write_text("".join(json.dumps(event) + "\n" for event in lines))
+
+    dropped = await_on(ds, SteppedClock(), BATCH_ONE)
+
+    assert ("", "r", S2) in named(dropped)
+
+
+# A history that lacks the rename.
+
+
+@pytest.mark.parametrize("omitted", [False, True], ids=["listed", "omitted"])
+def test_a_renamed_index_without_a_history_entry_reports_blank_runs(
+    ds: Dataset, omitted: bool
+) -> None:
+    committed_batch(ds, BATCH_ONE, 1, [S1], rowed=[S1, S2])
+    if omitted:
+        omit_dropped_from_commit_log(ds, BATCH_ONE)
+    renamed_in_index(ds, ENTRY_INDEX)
+
+    dropped = await_on(ds, SteppedClock(), BATCH_ONE)
+
+    # The rows of s1 moved too, so it cannot be told from a lost entry.
+    assert named(dropped) == {(ENTRY_INDEX, "", S1), (ENTRY_INDEX, "", S2)}
+
+
+def test_a_tracker_parent_without_a_history_entry_reports_blank_runs(
+    ds: Dataset,
+) -> None:
+    committed_tracker(ds)
+    renamed_in_index(ds, CHECKED_INDEX, CheckedRow)
+
+    dropped = await_on(ds, SteppedClock(), BATCH_ONE)
+
+    assert named(dropped) == {
+        (TRACKER_INDEX, "", S2),
+        (CHECKED_INDEX, "", S1),
+        (CHECKED_INDEX, "", S2),
+    }
+
+
+@pytest.mark.parametrize(
+    ("behind", "run"), [(1, ""), (0, "gone")], ids=["moved-on", "not-moved"]
+)
+def test_an_id_without_rows_is_blank_only_in_an_index_that_moved_on(
+    ds: Dataset, behind: int, run: str
+) -> None:
+    committed_batch(ds, BATCH_TWO, 1, [S1])
+    reached = batch_commit_state(ds.base_dir, BATCH_TWO).generations[ENTRY_INDEX]
+    listing(
+        ds,
+        DroppedEntry(ENTRY_INDEX, "gone", S2),
+        generations={ENTRY_INDEX: reached - behind},
+    )
+
+    dropped = await_on(ds, SteppedClock(), BATCH_ONE)
+
+    assert named(dropped) == {(ENTRY_INDEX, run, S2)}
+
+
+def test_a_run_with_rows_keeps_its_id_in_an_index_that_moved_on(ds: Dataset) -> None:
+    committed_batch(ds, BATCH_ONE, 1, [S1], rowed=[S1, S2])
+    committed_batch(ds, BATCH_TWO, 2, [S3], run_id="q")
+
+    dropped = await_on(ds, SteppedClock(), BATCH_ONE)
+
+    assert named(dropped) == {(ENTRY_INDEX, "r", S2)}
+
+
+def test_a_commit_that_reached_no_generation_keeps_its_ids(ds: Dataset) -> None:
+    committed_batch(ds, BATCH_TWO, 1, [S1])
+    listing(ds, DroppedEntry(ENTRY_INDEX, "gone", S2))
+
+    dropped = await_on(ds, SteppedClock(), BATCH_ONE)
+
+    assert named(dropped) == {(ENTRY_INDEX, "gone", S2)}
+
+
+def test_a_label_id_without_rows_is_not_blanked(ds: Dataset) -> None:
+    _ = expect_entries(ds, [S1, S2], batch=BATCH_ONE)
+    written = write_attempt(
+        ds.base_dir,
+        BATCH_ONE,
+        execution_id(1),
+        [entry_append([S1], index=LABELS_INDEX)],
+        run_id="r",
+    )
+    assert commit(ds, [written], batch=BATCH_ONE).outcome.status == "finished"
+    renamed_in_index(ds, LABELS_INDEX)
+
+    dropped = await_on(ds, SteppedClock(), BATCH_ONE)
+
+    assert {item.run_id for item in dropped} == {"r"}
+
+
+# When the history is read.
+
+
+def break_history(ds: Dataset) -> Path:
+    path = rename_history_path(ds.base_dir)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    _ = path.write_text("{not json")
+    return path
+
+
+@pytest.mark.parametrize(
+    "content", ["{not json", '{"format": 2, "renames": []}'], ids=["broken", "newer"]
+)
+def test_an_unreadable_history_refuses_the_child(ds: Dataset, content: str) -> None:
+    committed_batch(ds, BATCH_ONE, 1, [S1])
+    path = break_history(ds)
+    _ = path.write_text(content)
+
+    refusal = refused(ds, SteppedClock(), BATCH_ONE, step_id="child")
+
+    assert refusal.reason == "parent_uncommitted"
+    assert refusal.step_id == "child"
+    assert refusal.detail["state"] == "rename_history_unreadable"
+    assert refusal.detail["batch"] == BATCH_ONE
+    assert refusal.detail["path"] == str(path)
+    message = str(refusal)
+    assert "Make the file readable by this version of mosaic" in message
+    assert "Do not edit or delete it" in message
+
+
+def test_a_child_reads_the_history_that_a_refresh_shows(ds: Dataset) -> None:
+    """A host can miss another's history until it opens the directory again."""
+    committed_batch(ds, BATCH_ONE, 1, [S1, S2])
+    reconciled(ds)
+    path = rename_history_path(ds.base_dir)
+    content = path.read_bytes()
+    path.unlink()
+    view = RecordingView(OS_VIEW)
+
+    def show(operation: str, directory: Path) -> None:
+        if operation == "refresh_directory" and directory == path.parent:
+            _ = path.write_bytes(content)
+
+    view.hook = show
+    clock = SteppedClock()
+
+    dropped = await_parent_batches(
+        ds, [BATCH_ONE], view=view, clock=clock, sleep=clock.sleep
+    )
+
+    assert dropped == ()
+
+
+def test_a_batch_with_nothing_to_compare_does_not_read_the_history(
+    ds: Dataset,
+) -> None:
+    listing(ds)
+    _ = break_history(ds)
+
+    assert await_on(ds, SteppedClock(), BATCH_ONE) == ()
+
+
+def test_a_caller_that_discards_the_entries_does_not_read_the_history(
+    ds: Dataset,
+) -> None:
+    committed_batch(ds, BATCH_ONE, 1, [S1], rowed=[S1, S2])
+    _ = break_history(ds)
+    clock = SteppedClock()
+
+    dropped = await_parent_batches(
+        ds, [BATCH_ONE], accounting=False, clock=clock, sleep=clock.sleep
+    )
+
+    assert named(dropped) == {(ENTRY_INDEX, "r", S2)}
+
+
+def test_the_history_is_read_once_for_all_batches(
+    ds: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    committed_batch(ds, BATCH_ONE, 1, [S1], rowed=[S1, S2])
+    committed_batch(ds, BATCH_TWO, 2, [S3], rowed=[S3, S4])
+    reads: list[Path] = []
+
+    def counted(base_dir: Path) -> RenameHistory:
+        reads.append(base_dir)
+        return read_rename_history(base_dir)
+
+    monkeypatch.setattr(parent_commits, "read_rename_history", counted)
+
+    _ = await_on(ds, SteppedClock(), BATCH_ONE, BATCH_TWO)
+
+    assert reads == [ds.base_dir]
+
+
+@pytest.mark.parametrize("omitted", [False, True], ids=["listed", "omitted"])
+def test_the_losses_of_one_run_ask_the_index_once_for_its_present_id(
+    ds: Dataset, monkeypatch: pytest.MonkeyPatch, omitted: bool
+) -> None:
+    committed_batch(ds, BATCH_ONE, 1, [S1], rowed=[S1, S2, S3, S4])
+    if omitted:
+        omit_dropped_from_commit_log(ds, BATCH_ONE)
+    # The index moves on, so whether the run still has rows is asked.
+    committed_batch(ds, BATCH_TWO, 2, [S3], run_id="q")
+    asked: list[list[str]] = []
+
+    def counted(
+        frame: pd.DataFrame, runs: Collection[str]
+    ) -> dict[str, frozenset[EntryRowCells]]:
+        asked.append(list(runs))
+        return entry_cells_by_run(frame, runs)
+
+    monkeypatch.setattr(parent_commits, "entry_cells_by_run", counted)
+
+    dropped = await_on(ds, SteppedClock(), BATCH_ONE)
+
+    assert named(dropped) == {(ENTRY_INDEX, "r", entry) for entry in (S2, S3, S4)}
+    # Once for the rows of the judged run, once for the id it is reported under.
+    assert asked == [["r"], ["r"]]

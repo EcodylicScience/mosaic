@@ -26,6 +26,8 @@ from mosaic.core.dataset import Dataset
 from mosaic.core.entry import entry_label, make_entry_key
 from mosaic.core.pipeline.file_digest import output_digest
 from mosaic.core.pipeline.index_commit import forget_pending
+from mosaic.core.pipeline.index_csv import IndexCSV
+from mosaic.core.pipeline.rename_history import record_rename
 from mosaic.core.pipeline.parent_commits import await_parent_batches
 from mosaic.core.pipeline.rows_file import Append, row_cells
 from mosaic.core.pipeline.verified_view import VerifiedView
@@ -48,6 +50,7 @@ from tests.helpers import (
     Changing,
     Entry,
     ENTRY_INDEX,
+    FencedRow,
     Fresh,
     SteppedClock,
     absent_until_changed,
@@ -101,6 +104,7 @@ def fenced_commit(
     *,
     fenced: tuple[Entry, ...] = (S1,),
     digests: dict[Entry, str] | None = None,
+    index: str = INDEX,
 ) -> dict[Entry, Path]:
     """Commit one attempt that rowed *entries*, with a takeover token in each *fenced* one.
 
@@ -121,7 +125,7 @@ def fenced_commit(
         )
         for entry in entries
     ]
-    written = attempt(ds, 1, rows, entries=entries)
+    written = attempt(ds, 1, rows, entries=entries, index=index)
     for entry in fenced:
         _ = take_over_token(directories[entry], execution_id(1))
     ran = commit(ds, [written])
@@ -509,3 +513,56 @@ def test_a_fenced_output_directory_is_changed_before_it_is_judged(
 
     assert directories[S1].resolve() in changed
     assert clock.now < LIMIT
+
+
+# --- A parent renamed after its commit ----------------------------------------------
+
+FEATURE_INDEX: Final = "features/fenced/index.csv"
+TRACKER_INDEX: Final = "_tracking/trex/index.csv"
+
+
+def renamed_commit(ds: Dataset, index: str) -> Path:
+    """Commit a fenced output in *index*, then rename its run ``r`` to ``n``.
+
+    A feature run takes its index with it. A tracks variant leaves the run index of
+    its tracker under ``r``.
+
+    Returns:
+        The output directory.
+    """
+    directory = fenced_commit(ds, index=index)[S1]
+    feature = index == FEATURE_INDEX
+    if feature:
+        keys = ["run_id", "group", "sequence"]
+        moved = IndexCSV(ds.base_dir / index, FencedRow, dedup_keys=keys)
+        assert moved.remap_run_id("r", "n")
+    _ = record_rename(
+        ds.base_dir,
+        kind="features" if feature else "tracks",
+        storage="fenced" if feature else "",
+        old_run_id="r",
+        new_run_id="n",
+    )
+    return directory
+
+
+@pytest.mark.parametrize("index", [FEATURE_INDEX, TRACKER_INDEX])
+def test_a_replaced_output_of_a_renamed_parent_is_reported_under_its_present_id(
+    ds: Dataset, index: str
+) -> None:
+    replace_late(renamed_commit(ds, index))
+
+    dropped = check(ds, SteppedClock())
+
+    assert dropped == (DroppedEntry(index, "n", S1, "output_replaced"),)
+
+
+@pytest.mark.parametrize("index", [FEATURE_INDEX, TRACKER_INDEX])
+def test_a_matching_output_of_a_renamed_parent_is_accepted(
+    ds: Dataset, index: str
+) -> None:
+    _ = renamed_commit(ds, index)
+    clock = SteppedClock()
+
+    assert check(ds, clock) == ()
+    assert clock.sleeps == []

@@ -163,13 +163,17 @@ its ``files`` detail their rows files. A finished commit is final and nothing wa
 written. The work of those attempts is run again under a new batch, and ``mosaic runs
 commit --leave-out`` records their files as left out. ``parent_uncommitted`` is a step
 that runs after a batch of attempts (``MOSAIC_AFTER_BATCHES``, ``mosaic run
---after-batch``) whose commit did not finish or whose generation of an index this host
-does not see within the visibility limit: its ``batch`` detail names the batch and its
-``state`` detail is ``pending``, ``failed``, ``given_up``, ``not_visible`` or
-``regressed``, the last two with the ``index``, the ``generation`` and the ``digest``
-the file held. ``regressed`` is an index that held an older generation for the limit,
-which ``mosaic runs commit --repair INDEX`` publishes again. The step computed nothing,
-and runs again once the commit has finished and the index shows it.
+--after-batch``) whose commit did not finish, whose generation of an index this host
+does not see within the visibility limit, or whose renamed runs cannot be resolved.
+Its ``batch`` detail names the batch and its ``state`` detail is ``pending``,
+``failed``, ``given_up``, ``not_visible``, ``regressed`` or
+``rename_history_unreadable``. ``not_visible`` and ``regressed`` carry the ``index``,
+the ``generation`` and the ``digest`` the file held. ``regressed`` is an index that
+held an older generation for the limit, which ``mosaic runs commit --repair INDEX``
+publishes again. ``rename_history_unreadable`` is a commit that names runs of an index
+whose ids ``mosaic reconcile`` renames, while the file that records the renames cannot
+be read, and it carries the ``path`` of that file. The step computed nothing, and runs
+again once the commit has finished, the index shows it and the file reads.
 ``execution_running`` is an attempt of an execution id whose process claim another live
 process holds, after the attempt waited the liveness window for it: its ``execution_id``
 detail names the id and its ``holder_host`` and ``holder_pid`` details the process. The

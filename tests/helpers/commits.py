@@ -371,11 +371,14 @@ def write_commit_log(
     *events: str,
     generations: Mapping[str, int] | None = None,
     dropped: Sequence[DroppedEntry] = (),
+    judged: Sequence[tuple[str, str]] | None = None,
 ) -> Path:
     """Append the named events to the commit run-log of *batch*, and return its path.
 
     Each name is an event: ``started``, ``committed``, ``finished``, ``failed`` or
-    ``commit_given_up``. A ``committed`` event reports *generations* and *dropped*.
+    ``commit_given_up``. A ``committed`` event reports *generations* and *dropped*,
+    and a ``finished`` event reports that *judged* ``(index, run_id)`` pairs were
+    judged, when *judged* is given.
     The lines append to a log that exists, as a commit placed again does.
     """
     lines: list[dict[str, object]] = []
@@ -388,6 +391,11 @@ def write_commit_log(
                 {"index": item.index, "run_id": item.run_id, "entry": list(item.entry)}
                 for item in dropped
             ]
+        elif name == "finished" and judged is not None:
+            line["expected"] = {
+                "count": 1,
+                "in": [{"index": index, "run_id": run} for index, run in judged],
+            }
         elif name == "commit_given_up":
             line["reason"] = "placed again too often"
         lines.append(line)

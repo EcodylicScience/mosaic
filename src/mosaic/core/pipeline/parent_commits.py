@@ -27,6 +27,19 @@ names of its parents' batches (``MOSAIC_AFTER_BATCHES``, or ``mosaic run
 5. returns the entries the commits dropped and the ones it found unaccounted or
    replaced, which its preflight reads as its parents' failed entries.
 
+A commit names each run by the id it had at the time, and ``mosaic reconcile`` may
+have renamed it since. Steps 3 to 5 therefore resolve each recorded id of a feature
+index, a label index, the tracks index or a tracker's run index through the history of
+:mod:`~mosaic.core.pipeline.rename_history`, from the time the commit ended, and
+report the present id. A tracker's run index can keep the old id, so its rows are
+looked up under both. An entry that names no index has its run left blank, which
+counts for every parent, when any rename since the commit starts at that run. The
+history may also lack a rename that this host does not see yet, so an id of a feature
+index, the tracks index or a tracker's run index is left blank when the index (the
+tracks index for a tracker) holds no row under it and is at a newer generation than
+the commit reached. The history is read only when there is an id to resolve, and not
+with ``accounting=False``.
+
 The check of step 3 is skipped for a batch with no expected record visible here or with
 an attempt whose run-log cannot be read here (both named on standard error), and for a
 commit whose terminal event reports no ``expected``. The check of step 4 is
@@ -37,10 +50,13 @@ the indexes of tracking registers its families first
 (``mosaic.tracking.register_ops``). A late rename after the check, and a reader that
 does not check, are not caught.
 
-A commit that did not finish refuses the child with ``parent_uncommitted``, and so
-does a generation that stays invisible past the visibility limit: with the state
+A commit that did not finish refuses the child with ``parent_uncommitted``, with the
+``state`` its run-log reads: ``pending``, ``failed`` or ``given_up``. So does a
+generation that stays invisible past the visibility limit, with the state
 ``regressed`` when the file holds an older generation, which ``mosaic runs commit
---repair`` puts right, and ``not_visible`` otherwise. A child never plans
+--repair`` puts right, and ``not_visible`` otherwise. So does a rename history that
+is needed and cannot be read, with the state ``rename_history_unreadable`` and the
+path of the file. A child never plans
 over the rows its host happens to see, ``allow_partial`` included: that flag answers
 a shortfall the parents reported, and a rows file that is not visible yet reports
 nothing. The wait writes nothing and takes no lock, so a read-only verb may make it.
@@ -52,11 +68,13 @@ and imports no commit code.
 
 from __future__ import annotations
 
+import functools
 import os
 import sys
 import time
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
@@ -86,9 +104,19 @@ from .entry_accounts import (
 from .expected_entries import read_expected_entries
 from .file_digest import output_digest_or_blank
 from .generations import IndexGenerationStale, boot_seconds
+from .index import feature_index_path
+from .labels_index import labels_index_path
 from .refusal import StepRefused
+from .rename_history import (
+    RenameHistory,
+    RenameHistoryUnreadable,
+    read_rename_history,
+    refresh_rename_history,
+)
 from .row_families import cell_text, entry_cells_by_run, entry_rows, output_family
 from .rows_file import check_batch_name
+from .tracking_roots import TRACKING_ROOTS
+from .tracks_index import tracks_index_path
 from .verified_view import process_view
 from .visibility import (
     OS_VIEW,
@@ -138,10 +166,13 @@ class _EndedCommit:
         state: How the commit stands.
         fenced: The entries its terminal event lists as ``fenced``, empty for a commit
             that did not finish or lists none.
+        ended_at: When it ended, as its terminal event says, ``None`` for a commit
+            that did not finish or names no time.
     """
 
     state: BatchCommitState
     fenced: tuple[_Fenced, ...]
+    ended_at: datetime | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -157,6 +188,133 @@ class _OutputCheck:
     report: DroppedEntry
     path: Path
     digest: str
+
+
+@dataclass(frozen=True, slots=True)
+class _IndexIds:
+    """What the run ids of an index name.
+
+    Attributes:
+        kind: ``features``, ``tracks`` or ``labels``.
+        storage: The feature storage name, the label kind, or ``""`` for tracks.
+        tracker: Whether it is a tracker's run index, whose ids are tracks variants
+            that a rename of the variant leaves as they are.
+    """
+
+    kind: str
+    storage: str
+    tracker: bool = False
+
+
+def _index_ids(ds: Dataset, index: str) -> _IndexIds | None:
+    """What the run ids of *index*, a path from the dataset root, name.
+
+    ``None`` for an index whose ids reconcile does not rename.
+    """
+    path = (ds.base_dir / index).resolve()
+    storage = path.parent.name
+    if ds.has_root("features"):
+        if path == feature_index_path(ds, storage).resolve():
+            return _IndexIds("features", storage)
+    if ds.has_root("labels"):
+        if path == labels_index_path(ds, storage).resolve():
+            return _IndexIds("labels", storage)
+    if ds.has_root("tracks") and path == tracks_index_path(ds).resolve():
+        return _IndexIds("tracks", "")
+    for key, root in TRACKING_ROOTS.items():
+        if root.retention == "tracker" and ds.has_root(key):
+            if path == (ds.get_root(key) / "index.csv").resolve():
+                return _IndexIds("tracks", "", tracker=True)
+    return None
+
+
+@dataclass(frozen=True, slots=True)
+class _Renames:
+    """The run ids that one batch's commit records, as they are now.
+
+    Attributes:
+        history: Reads the rename history of the dataset.
+        since: When the commit ended, ``None`` when it names no time.
+        reached: The generation the commit reached of each index.
+        held: The generation of the frame read of each index, ``None`` for none.
+        frame_of: The verified rows of an index, by its path from the dataset root.
+        ids_of: What the run ids of an index name.
+    """
+
+    history: Callable[[], RenameHistory]
+    since: datetime | None
+    reached: Mapping[str, int]
+    held: Mapping[str, int | None]
+    frame_of: Callable[[str], pd.DataFrame]
+    ids_of: Callable[[str], _IndexIds | None]
+    _reported: dict[tuple[str, str], str] = field(default_factory=dict)
+
+    def current(self, index: str, run_id: str) -> str:
+        """The id that the run *run_id* of *index* has now."""
+        ids = self.ids_of(index)
+        if ids is None or not run_id:
+            return run_id
+        return self.history().current(ids.kind, ids.storage, run_id, since=self.since)
+
+    def holding(self, index: str, run_id: str) -> tuple[str, ...]:
+        """The ids under which *index* can hold the rows of the run *run_id*."""
+        current = self.current(index, run_id)
+        ids = self.ids_of(index)
+        if ids is not None and ids.tracker and current != run_id:
+            return (run_id, current)
+        return (current,)
+
+    def reported(self, index: str, run_id: str) -> str:
+        """The run that a loss of the run *run_id* of *index* is reported under.
+
+        Answered once for each run of an index, because each lost entry asks and
+        the answer scans the index.
+
+        The present id, or ``""`` when the index shows a rename that the history
+        lacks: it holds no row under that id and has moved on from the generation the
+        commit reached.
+        """
+        key = (index, run_id)
+        if key not in self._reported:
+            self._reported[key] = self._find_reported(index, run_id)
+        return self._reported[key]
+
+    def _find_reported(self, index: str, run_id: str) -> str:
+        """The answer of :meth:`reported`, found in the history and the index."""
+        current = self.current(index, run_id)
+        ids = self.ids_of(index)
+        if ids is None or ids.kind == "labels" or not current:
+            return current
+        # A tracker's run index keeps the old id, so the tracks index is asked.
+        asked = (
+            next((i for i in self.reached if self.ids_of(i) == _TRACKS_IDS), None)
+            if ids.tracker
+            else index
+        )
+        if asked is None or asked not in self.reached:
+            return current
+        frame = self.frame_of(asked)
+        held = self.held.get(asked)
+        if held is None or held <= self.reached[asked]:
+            return current
+        return current if entry_cells_by_run(frame, [current])[current] else ""
+
+    def listed(self, item: DroppedEntry) -> DroppedEntry:
+        """*item*, an entry that the commit lists as dropped, under its present run."""
+        if not item.run_id:
+            return item
+        if item.index:
+            return replace(item, run_id=self.reported(item.index, item.run_id))
+        # No index, so no storage says which run is meant.
+        renamed = any(
+            entry.old_run_id == item.run_id
+            and (self.since is None or entry.renamed_at >= self.since)
+            for entry in self.history().entries
+        )
+        return replace(item, run_id="") if renamed else item
+
+
+_TRACKS_IDS: Final = _IndexIds("tracks", "")
 
 
 def after_batches_from_environment() -> tuple[str, ...]:
@@ -230,36 +388,36 @@ def await_parent_batches(
     Returns:
         The entries the commits report as dropped, those the check finds unaccounted
         and those whose fenced output no longer matches its row, each once, sorted by
-        index, run and entry. Empty when *batches* is empty.
+        index, run and entry. Empty when *batches* is empty. Each names the present id
+        of its run, or ``""`` as the module describes, except with ``accounting=False``,
+        which leaves the recorded ids.
 
     Raises:
         StepRefused: ``parent_uncommitted``. A commit ended ``failed`` or was given up,
             or stayed unfinished or invisible for the visibility limit, or an index
-            stayed older than the generation the commits reached. Nothing is written.
+            stayed older than the generation the commits reached, or an id had to be
+            resolved and the rename history cannot be read. Nothing is written.
     """
     base_dir = ds.base_dir
     reached: dict[str, tuple[int, str]] = {}
-    states: dict[str, BatchCommitState] = {}
-    fenced: dict[str, tuple[_Fenced, ...]] = {}
+    commits: dict[str, _EndedCommit] = {}
     dropped: set[DroppedEntry] = set()
     for batch in sorted(set(batches)):
         ended = _ended_commit(ds, batch, step_id, view, clock, sleep)
-        state = ended.state
-        states[batch] = state
-        fenced[batch] = ended.fenced
-        dropped.update(state.entries_dropped)
-        for index, number in state.generations.items():
+        commits[batch] = ended
+        for index, number in ended.state.generations.items():
             if index not in reached or number > reached[index][0]:
                 reached[index] = (number, batch)
 
     verified = process_view()
+    held: dict[str, int | None] = {}
 
     def read_index(index: str, number: int | None, batch: str) -> pd.DataFrame:
         path = base_dir / index
         try:
             if number is None:
                 return verified.read(path, view=view, clock=clock, sleep=sleep)
-            return verified.verify(
+            frame = verified.verify(
                 path,
                 generation=number,
                 base_dir=base_dir,
@@ -267,6 +425,9 @@ def await_parent_batches(
                 clock=clock,
                 sleep=sleep,
             )
+            # Asked at once: a later read of the process may take a newer file.
+            held[index] = verified.held_generation(path)
+            return frame
         except IndexGenerationStale as error:
             reading = (
                 f"reached generation {number} of {index}"
@@ -294,7 +455,10 @@ def await_parent_batches(
     frames: dict[str, pd.DataFrame] = {}
     for index, (number, batch) in sorted(reached.items()):
         frames[index] = read_index(index, number, batch)
-    if accounting:
+    if not accounting:
+        for ended in commits.values():
+            dropped.update(ended.state.entries_dropped)
+    else:
         cameras: dict[tuple[str, str], set[str]] | None = None
 
         def cameras_of() -> dict[tuple[str, str], set[str]]:
@@ -303,20 +467,59 @@ def await_parent_batches(
                 cameras = media_cameras(ds)
             return cameras
 
+        history: RenameHistory | None = None
+        ids: dict[str, _IndexIds | None] = {}
+
+        def history_of(batch: str) -> RenameHistory:
+            nonlocal history
+            if history is None:
+                try:
+                    refresh_rename_history(base_dir, view=view)
+                    history = read_rename_history(base_dir)
+                except RenameHistoryUnreadable as error:
+                    message = (
+                        f"{error}. The commit of batch {batch!r} names runs that it "
+                        f"may have renamed, so a loss could be missed. Make the file "
+                        f"readable by this version of mosaic, then run the step "
+                        f"again. Do not edit or delete it."
+                    )
+                    detail: dict[str, JsonValue] = {
+                        "batch": batch,
+                        "state": "rename_history_unreadable",
+                        "path": str(error.path),
+                    }
+                    raise _refused(step_id, message, detail) from error
+            return history
+
+        def ids_of(index: str) -> _IndexIds | None:
+            if index not in ids:
+                ids[index] = _index_ids(ds, index)
+            return ids[index]
+
         checks: list[_OutputCheck] = []
-        for batch, state in sorted(states.items()):
+        for batch, ended in sorted(commits.items()):
+            state = ended.state
 
             def frame_of(index: str, batch: str = batch) -> pd.DataFrame:
                 if index not in frames:
                     frames[index] = read_index(index, None, batch)
                 return frames[index]
 
+            renames = _Renames(
+                functools.partial(history_of, batch),
+                ended.ended_at,
+                state.generations,
+                held,
+                frame_of,
+                ids_of,
+            )
+            dropped.update(renames.listed(item) for item in state.entries_dropped)
             lost = _unaccounted(
-                base_dir, batch, state, scope, view, frame_of, cameras_of
+                base_dir, batch, state, scope, view, frame_of, cameras_of, renames
             )
             _report_unaccounted(batch, lost)
             dropped.update(lost)
-            checks.extend(_output_checks(ds, fenced[batch], scope, frame_of))
+            checks.extend(_output_checks(ds, ended.fenced, scope, frame_of, renames))
         replaced = _replaced_outputs(checks, view, clock, sleep)
         _report_replaced(replaced)
         dropped.update(replaced)
@@ -331,6 +534,7 @@ def _unaccounted(
     view: SharedView,
     frame_of: Callable[[str], pd.DataFrame],
     cameras_of: Callable[[], Mapping[tuple[str, str], Collection[str]]],
+    renames: _Renames,
 ) -> list[DroppedEntry]:
     """The expected entries of *batch* in *scope* that its commit did not account for.
 
@@ -352,6 +556,9 @@ def _unaccounted(
         frame_of: The verified rows of an index, by its path from *base_dir*.
         cameras_of: The cameras of each entry's media rows, read when a judged pair is
             keyed by camera.
+        renames: The ids of the commit as they are now. The attempts and the commit's
+            list are asked by the recorded id, and a loss is reported under the
+            present one.
     """
     expected = state.expected
     if expected is None:
@@ -390,7 +597,9 @@ def _unaccounted(
             if not accounted_for(accounted, entry) and not listed.holds_any_run(entry)
         )
     for index, run_id in expected.judged:
-        rows = entry_cells_by_run(frame_of(index), [run_id])[run_id]
+        holding = renames.holding(index, run_id)
+        by_run = entry_cells_by_run(frame_of(index), holding)
+        rows = frozenset(cell for cells in by_run.values() for cell in cells)
         by_camera = (index, run_id) in accounts.by_camera
         for entry in entries:
             for owed in rows_lacking(
@@ -402,7 +611,8 @@ def _unaccounted(
             ):
                 if accounted_for(accounted, owed) or listed.holds(index, run_id, owed):
                     continue
-                lost.append(DroppedEntry(index, run_id, owed, UNACCOUNTED))
+                reported = renames.reported(index, run_id)
+                lost.append(DroppedEntry(index, reported, owed, UNACCOUNTED))
     return lost
 
 
@@ -506,19 +716,37 @@ def _report_unaccounted(batch: str, lost: Sequence[DroppedEntry]) -> None:
     )
 
 
-def _fenced_of_records(records: Sequence[Mapping[str, object]]) -> tuple[_Fenced, ...]:
-    """The entries that the last terminal event of a commit lists as ``fenced``.
+def _finished_of_records(
+    records: Sequence[Mapping[str, object]],
+) -> Mapping[str, object]:
+    """The last ``finished`` event of a commit, empty when it has none.
 
     Only the events after the log's last ``started`` count, as
-    :func:`~mosaic.runlog.commit_state_of_records` counts them, and an item that does
-    not name an index, a run and an entry is left out.
+    :func:`~mosaic.runlog.commit_state_of_records` counts them.
     """
     last_start = max(
         (number for number, rec in enumerate(records) if rec.get("ev") == "started"),
         default=-1,
     )
     finished = [rec for rec in records[last_start + 1 :] if rec.get("ev") == "finished"]
-    listed = finished[-1].get("fenced") if finished else None
+    return finished[-1] if finished else {}
+
+
+def _ended_at(finished: Mapping[str, object]) -> datetime | None:
+    """The time of the event *finished*, ``None`` when it names none."""
+    try:
+        at = datetime.fromisoformat(record_text(finished, "t"))
+    except ValueError:
+        return None
+    return at if at.utcoffset() is not None else at.replace(tzinfo=UTC)
+
+
+def _fenced_of_records(finished: Mapping[str, object]) -> tuple[_Fenced, ...]:
+    """The entries that the event *finished* of a commit lists as ``fenced``.
+
+    An item that does not name an index, a run and an entry is left out.
+    """
+    listed = finished.get("fenced")
     if not is_object_list(listed):
         return ()
     found: list[_Fenced] = []
@@ -542,6 +770,7 @@ def _output_checks(
     fenced: Iterable[_Fenced],
     scope: Scope | None,
     frame_of: Callable[[str], pd.DataFrame],
+    renames: _Renames,
 ) -> list[_OutputCheck]:
     """The outputs to read for the fenced entries of a commit that *scope* selects.
 
@@ -564,14 +793,16 @@ def _output_checks(
         if family is None or family.output_column is None:
             unchecked.setdefault(index, []).append(entry_label(entry))
             continue
-        report = DroppedEntry(index, run_id, entry, OUTPUT_REPLACED)
-        rows = entry_rows(frame, run_id, entry)
-        for stored, digest in zip(
-            rows[family.output_column], rows["output_digest"], strict=True
-        ):
-            if cell_text(digest):
-                path = ds.resolve_path(cell_text(stored))
-                checks.append(_OutputCheck(report, path, cell_text(digest)))
+        current = renames.current(index, run_id)
+        report = DroppedEntry(index, current, entry, OUTPUT_REPLACED)
+        for holding in renames.holding(index, run_id):
+            rows = entry_rows(frame, holding, entry)
+            for stored, digest in zip(
+                rows[family.output_column], rows["output_digest"], strict=True
+            ):
+                if cell_text(digest):
+                    path = ds.resolve_path(cell_text(stored))
+                    checks.append(_OutputCheck(report, path, cell_text(digest)))
     _report_unchecked(unchecked)
     return checks
 
@@ -666,9 +897,12 @@ def _ended_commit(
     def look() -> Observation[_EndedCommit]:
         found = records()
         state = commit_state_of_records(found)
-        fenced = _fenced_of_records(found) if state.status == "committed" else ()
+        finished: Mapping[str, object] = {}
+        if state.status == "committed":
+            finished = _finished_of_records(found)
         return Observation(
-            _EndedCommit(state, fenced), state.status in ("committed", "given_up")
+            _EndedCommit(state, _fenced_of_records(finished), _ended_at(finished)),
+            state.status in ("committed", "given_up"),
         )
 
     def progress() -> int:
