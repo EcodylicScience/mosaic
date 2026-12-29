@@ -1060,6 +1060,7 @@ $ mosaic features define [OPTIONS] {name} {file}
 **Options**:
 
 * `-m, --manifest <path>`: Path to the dataset manifest (dataset.yaml).  [required]
+* `--helper <file>`: A .py file that the source imports by a relative import, under its file name without .py. Each version keeps a copy. Repeat the option for each file.
 * `--json`: Emit the record as JSON.
 * `--help`: Show this message and exit.
 

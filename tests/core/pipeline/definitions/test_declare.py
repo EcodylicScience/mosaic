@@ -109,6 +109,8 @@ from tests.helpers import (
     NOTED_SOURCE,
     OP_REMOVAL,
     OP_REPLACEMENT,
+    PAIRED_HELPERS,
+    PAIRED_SOURCE,
     REPLACED_OP,
     REPO_ROOT,
     SHARED_DISTANCE_NAME,
@@ -117,6 +119,7 @@ from tests.helpers import (
     SHARED_HELPER_SOURCE,
     label_field,
     redeclare_field,
+    run_child,
 )
 
 NAME: Final = "demo"
@@ -1996,6 +1999,36 @@ REFUSED_HELPERS: Final = {
     "removes": ("OPS", OP_REMOVAL),
     "replaces-and-raises": ("OPS", f"{OP_REPLACEMENT}1 / 0\n"),
 }
+
+
+def test_two_helper_paths_of_one_name_give_the_child_one_finding(
+    tmp_path: Path,
+) -> None:
+    source = tmp_path / "source.py"
+    _ = source.write_text(PAIRED_SOURCE, encoding="utf-8")
+    paths: list[str] = []
+    for directory in ("one", "two"):
+        path = tmp_path / directory / "first.py"
+        path.parent.mkdir()
+        _ = path.write_text(PAIRED_HELPERS["first"], encoding="utf-8")
+        paths.append(str(path))
+
+    child = run_child(
+        [
+            sys.executable,
+            "-m",
+            declare_module.__name__,
+            MINIMAL_NAME,
+            str(source),
+            *paths,
+        ]
+    )
+
+    assert child.returncode == 1, child.stderr
+    findings = json.loads(child.stdout)["findings"]
+    assert [(each["check"], each["field"]) for each in findings] == [
+        ("helpers", "first")
+    ]
 
 
 def assert_refused_twice_for(

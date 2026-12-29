@@ -9,10 +9,11 @@ its sidecar keeps. Each failed check is a
 :class:`~mosaic.core.pipeline.definitions.store.DefinitionFinding`, and the class
 is refused with every finding.
 
-Run as ``python -m mosaic.core.pipeline.definitions.declare <name> <path>``, the
-module declares the source at *path* and writes to its standard output the sidecar
-JSON, or, exiting with status 1, the findings as ``{"findings": [...]}``. Whatever
-the source prints goes to the standard error.
+Run as ``python -m mosaic.core.pipeline.definitions.declare <name> <path>
+[<helper.py>...]``, the module declares the source at *path* with the helper files
+and writes to its standard output the sidecar JSON, or, exiting with status 1, the
+findings as ``{"findings": [...]}``. Whatever the source prints goes to the standard
+error.
 
 The registries and the toolkit models are reached through ``graph.resolve``, so
 this module names no module of the feature library.
@@ -68,7 +69,10 @@ from mosaic.core.pipeline.column_contract import (
     provides_json,
     requirement_json,
 )
-from mosaic.core.pipeline.definitions.helper_files import helper_findings
+from mosaic.core.pipeline.definitions.helper_files import (
+    helper_findings,
+    helpers_from_paths,
+)
 from mosaic.core.pipeline.definitions.loader import (
     DefinitionFiles,
     forget_helper_modules,
@@ -406,18 +410,22 @@ def registry_findings(
 def main(argv: Sequence[str]) -> int:
     """Declare the source at ``argv[1]`` as the definition ``argv[0]``.
 
+    Each further argument is the path of a helper file, whose stem is its module
+    name.
+
     Writes the sidecar JSON to the standard output and returns 0, or writes
     ``{"findings": [...]}`` and returns 1 when the source is refused. The standard
     output is moved to the standard error while the source runs. Nothing the
     source prints appears in the result.
     """
-    name, path = argv
+    name, path, *helper_paths = argv
     sys.stdout.flush()
     result = os.fdopen(os.dup(sys.stdout.fileno()), "wb")
     _ = os.dup2(sys.stderr.fileno(), sys.stdout.fileno())
     with result:
         try:
-            sidecar = declare_source(Path(path).read_bytes(), name)
+            helpers = helpers_from_paths(name, [Path(each) for each in helper_paths])
+            sidecar = declare_source(Path(path).read_bytes(), name, helpers)
         except DefinitionInvalid as exc:
             findings = [finding.as_json() for finding in exc.findings]
             _ = result.write(json.dumps({"findings": findings}).encode("utf-8"))

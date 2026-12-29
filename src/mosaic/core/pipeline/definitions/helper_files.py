@@ -3,7 +3,8 @@
 A source imports its helpers by relative imports, and a helper imports another
 helper the same way. :func:`helper_findings` reads the syntax tree of every file and
 refuses an import that no given file answers, and a file that no import uses.
-:func:`helpers_from_paths` reads helper files from disk.
+:func:`helpers_from_paths` reads helper files from disk, and
+:func:`helper_name_finding` judges one module name without reading a file.
 
 Each finding has the check ``helpers``. Its field names the helper that the finding
 is about, an absent one included, and is ``None`` for a finding about the source.
@@ -25,7 +26,7 @@ from mosaic.core.pipeline.definitions.store import (
     is_helper_name,
 )
 
-__all__ = ["helper_findings", "helpers_from_paths"]
+__all__ = ["helper_findings", "helper_name_finding", "helpers_from_paths"]
 
 
 @dataclass(frozen=True)
@@ -65,13 +66,9 @@ def helper_findings(
         else:
             findings.extend(_import_findings(None, source_imports, helpers))
         for name, data in sorted(helpers.items()):
-            if not is_helper_name(name):
-                message = (
-                    f"the helper {name!r} has no valid module name: lowercase letters, "
-                    "digits and _, not starting with a digit or two underscores, at "
-                    "most 64 characters and no Python keyword"
-                )
-                findings.append(_finding(name, message))
+            named = helper_name_finding(name)
+            if named is not None:
+                findings.append(named)
             if data == source:
                 message = f"the helper {name!r} is the feature's own file"
                 findings.append(_finding(name, message))
@@ -97,16 +94,32 @@ def helper_findings(
         return findings
 
 
-def helpers_from_paths(name: str, paths: Sequence[Path]) -> dict[str, bytes]:
+def helper_name_finding(name: str) -> DefinitionFinding | None:
+    """Return why *name* cannot be a helper's module name, or ``None`` if it can."""
+    if is_helper_name(name):
+        return None
+    message = (
+        f"the helper {name!r} has no valid module name: lowercase letters, "
+        "digits and _, not starting with a digit or two underscores, at "
+        "most 64 characters and no Python keyword"
+    )
+    return _finding(name, message)
+
+
+def helpers_from_paths(
+    name: str, paths: Sequence[Path], *, source: Path | None = None
+) -> dict[str, bytes]:
     """Read the helper files at *paths*, each under its stem as its module name.
 
     Args:
         name: The name of the definition that the files are helpers of.
         paths: The helper files.
+        source: The feature's own file, when it is one the caller read from disk.
 
     Raises:
-        DefinitionInvalid: A path does not end in ``.py``, or two paths have one
-            stem. It has a finding for each.
+        DefinitionInvalid: A path does not end in ``.py``, two paths have one
+            stem, or a path is *source*, by any spelling or link. It has a finding
+            for each.
         OSError: A file cannot be read.
     """
     findings: list[DefinitionFinding] = []
@@ -117,6 +130,9 @@ def helpers_from_paths(name: str, paths: Sequence[Path]) -> dict[str, bytes]:
             findings.append(_finding(stem, f"the helper {path} does not end in .py"))
         elif stem in by_stem:
             message = f"the helpers {by_stem[stem]} and {path} have one module name"
+            findings.append(_finding(stem, message))
+        elif source is not None and path.samefile(source):
+            message = f"the helper {path} is the feature's own file"
             findings.append(_finding(stem, message))
         else:
             by_stem[stem] = path

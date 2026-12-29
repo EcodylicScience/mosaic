@@ -36,6 +36,8 @@ definition name of the same constant (``MINIMAL_NAME`` for ``MINIMAL_SOURCE``):
   features built on it.
 - ``NOTED_HELPER_SOURCE`` and ``NOTED_SOURCE``: the helper ``noted`` and a
   feature that imports it, each with the top level of ``CANARY_SOURCE``.
+- ``PAIRED_SOURCE``: ``MINIMAL_SOURCE`` importing the two helper files of
+  ``PAIRED_HELPERS``.
 
 ``plan_refused`` plans a recipe the dataset cannot run, refusing and not.
 """
@@ -100,6 +102,8 @@ __all__ = [
     "NOTED_SOURCE",
     "OP_REMOVAL",
     "OP_REPLACEMENT",
+    "PAIRED_HELPERS",
+    "PAIRED_SOURCE",
     "REPLACED_OP",
     "PARALLEL_APPLYING_NAME",
     "PARALLEL_APPLYING_SOURCE",
@@ -658,6 +662,10 @@ NOTED_SOURCE: Final = (
 )
 
 
+PAIRED_HELPERS: Final = {"first": "FIRST = 1\n", "second": "SECOND = 2\n"}
+PAIRED_SOURCE: Final = MINIMAL_SOURCE + "\nfrom . import first, second\n"
+
+
 def built_by_class(cls: type[Feature], params: Mapping[str, object] | None) -> Feature:
     """An instance of *cls*, built by calling the class with default inputs.
 
@@ -738,20 +746,26 @@ def distances_from_origin(group: str, sequence: str, n_ids: int = 1) -> pd.Serie
     return pd.Series(np.hypot(table["X"], table["Y"]))
 
 
-def defined_dataset(tmp_path: Path, sources: Mapping[str, str]) -> Dataset:
+def defined_dataset(
+    tmp_path: Path,
+    sources: Mapping[str, str],
+    helpers: Mapping[str, Mapping[str, str]] | None = None,
+) -> Dataset:
     """A dataset under *tmp_path* with two tracked sequences that defines *sources*.
 
     Args:
         tmp_path: The directory the dataset is made in, as ``tmp_path / "dataset"``.
         sources: Each definition name and the source defined under it, defined in
             order.
+        helpers: The helper files of the definitions that have any, by definition
+            name, each the text of a file by its module name.
     """
     from mosaic.core.pipeline.definitions.define import define_feature
 
     dataset = make_dataset(tmp_path / "dataset")
     add_track_sequences(dataset, ("g", "s1"), ("g", "s2"))
     for name, source in sources.items():
-        _ = define_feature(dataset, name, source)
+        _ = define_feature(dataset, name, source, (helpers or {}).get(name))
     return dataset
 
 

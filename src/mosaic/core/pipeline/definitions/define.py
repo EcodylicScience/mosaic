@@ -2,7 +2,8 @@
 
 :func:`define_feature` imports a source only in a child interpreter, which runs
 ``python -m mosaic.core.pipeline.definitions.declare``. The caller's registries
-and ``sys.modules`` stay as they were, whatever the source does at import.
+and ``sys.modules`` stay as they were, whatever the source and its helper files do
+at import.
 """
 
 from __future__ import annotations
@@ -10,11 +11,13 @@ from __future__ import annotations
 import subprocess
 import sys
 import tempfile
+from collections.abc import Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
 from pydantic import BaseModel, ValidationError
 
+from mosaic.core.pipeline.definitions.helper_files import helper_name_finding
 from mosaic.core.pipeline.definitions.loader import load_definition
 from mosaic.core.pipeline.definitions.sidecar import DefinitionSidecar
 from mosaic.core.pipeline.definitions.store import (
@@ -49,7 +52,12 @@ class _Refusal(BaseModel):
     findings: tuple[DefinitionFinding, ...]
 
 
-def define_feature(ds: Dataset, name: str, source: str | bytes) -> DefinitionRecord:
+def define_feature(
+    ds: Dataset,
+    name: str,
+    source: str | bytes,
+    helpers: Mapping[str, str | bytes] | None = None,
+) -> DefinitionRecord:
     """Check *source* as the definition *name* and store it in *ds*.
 
     A version is named by the digest of its source and helper files. Defining a
@@ -61,11 +69,15 @@ def define_feature(ds: Dataset, name: str, source: str | bytes) -> DefinitionRec
         ds: The dataset whose ``feature_definitions`` root holds the definition.
         name: The definition's name, lowercase kebab-case.
         source: The source, as text or as its UTF-8 bytes.
+        helpers: Each helper file that the source imports by a relative import,
+            as text or as its UTF-8 bytes, by its module name. The version stores
+            its own copy.
 
     Raises:
         DefinitionNameInvalid: *name* does not match the grammar.
         DefinitionNameTaken: *name* is the name of a built-in feature.
-        DefinitionInvalid: The source fails a check, with every finding.
+        DefinitionInvalid: The source or a helper file fails a check, with every
+            finding.
         DefinitionCorrupt: A stored file of the version's digest holds other bytes.
     """
     check_definition_name(name)
@@ -77,8 +89,10 @@ def define_feature(ds: Dataset, name: str, source: str | bytes) -> DefinitionRec
         raise DefinitionInvalid.of_source(
             name, f"the source cannot be encoded as UTF-8: {exc}"
         ) from None
-    sidecar = _declare_in_child(name, data)
-    return write_definition(ds.get_root(DEFINITIONS_ROOT), name, data, sidecar)
+    files = _helper_bytes(name, helpers or {})
+    sidecar = _declare_in_child(name, data, files)
+    root = ds.get_root(DEFINITIONS_ROOT)
+    return write_definition(root, name, data, sidecar, files)
 
 
 def load_feature_definition(ds: Dataset, slug: str) -> type[Feature]:
@@ -104,8 +118,37 @@ def load_feature_definition(ds: Dataset, slug: str) -> type[Feature]:
     return load_definition(root, name, digest)
 
 
-def _declare_in_child(name: str, source: bytes) -> DefinitionSidecar:
-    """The sidecar that a child interpreter declares for *source*.
+def _helper_bytes(name: str, helpers: Mapping[str, str | bytes]) -> dict[str, bytes]:
+    """Each helper file of *helpers* as bytes, once its name can name a file.
+
+    Only the names and the encoding of the text are judged here. The child judges
+    the files.
+
+    Raises:
+        DefinitionInvalid: A name is not a module name, or a text cannot be encoded
+            as UTF-8. It has a finding for each.
+    """
+    findings: list[DefinitionFinding] = []
+    files: dict[str, bytes] = {}
+    for helper, text in sorted(helpers.items()):
+        named = helper_name_finding(helper)
+        if named is not None:
+            findings.append(named)
+            continue
+        try:
+            files[helper] = text.encode("utf-8") if isinstance(text, str) else text
+        except UnicodeEncodeError as exc:
+            message = f"the helper {helper!r} cannot be encoded as UTF-8: {exc}"
+            findings.append(DefinitionFinding("helpers", helper, message))
+    if findings:
+        raise DefinitionInvalid(name, findings)
+    return files
+
+
+def _declare_in_child(
+    name: str, source: bytes, helpers: Mapping[str, bytes]
+) -> DefinitionSidecar:
+    """The sidecar that a child interpreter declares for *source* and *helpers*.
 
     The child inherits this process's environment and runs with ``-P``. The
     working directory is not on its import path.
@@ -113,9 +156,16 @@ def _declare_in_child(name: str, source: bytes) -> DefinitionSidecar:
     with tempfile.TemporaryDirectory(prefix="mosaic-definition-") as directory:
         path = Path(directory) / "source.py"
         _ = path.write_bytes(source)
+        command = [sys.executable, "-P", "-m", _DECLARE_MODULE, name, str(path)]
+        helper_directory = Path(directory) / "helpers"
+        helper_directory.mkdir()
+        for helper, data in helpers.items():
+            helper_path = helper_directory / f"{helper}.py"
+            _ = helper_path.write_bytes(data)
+            command.append(str(helper_path))
         try:
             completed = subprocess.run(
-                [sys.executable, "-P", "-m", _DECLARE_MODULE, name, str(path)],
+                command,
                 stdin=subprocess.DEVNULL,
                 capture_output=True,
                 timeout=DECLARE_TIMEOUT_SECONDS,

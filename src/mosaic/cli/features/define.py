@@ -27,6 +27,20 @@ def define_command(
         ),
     ],
     manifest: ManifestOption,
+    helper: Annotated[
+        list[Path] | None,
+        typer.Option(
+            "--helper",
+            help=(
+                "A .py file that the source imports by a relative import, under "
+                "its file name without .py. Each version keeps a copy. Repeat the "
+                "option for each file."
+            ),
+            exists=True,
+            dir_okay=False,
+            readable=True,
+        ),
+    ] = None,
     as_json: Annotated[
         bool, typer.Option("--json", help="Emit the record as JSON.")
     ] = False,
@@ -40,12 +54,17 @@ def define_command(
     every finding and exits 1.
     """
     from mosaic.core.pipeline.definitions.define import define_feature
+    from mosaic.core.pipeline.definitions.helper_files import helpers_from_paths
     from mosaic.core.pipeline.definitions.store import DefinitionInvalid
     from mosaic.core.pipeline.error_kind import ClassifiedError
 
     dataset = load_dataset(manifest)
     try:
-        record = define_feature(dataset, name, file.read_bytes())
+        try:
+            helpers = helpers_from_paths(name, helper or [], source=file)
+        except OSError as error:
+            raise typer.BadParameter(str(error), param_hint="'--helper'") from None
+        record = define_feature(dataset, name, file.read_bytes(), helpers)
     except DefinitionInvalid as error:
         lines = [f"the definition {error.name!r} is invalid:"]
         lines.extend(

@@ -7,6 +7,7 @@ import json
 import os
 import shutil
 import sys
+import tempfile
 import threading
 from datetime import date
 from pathlib import Path
@@ -43,8 +44,19 @@ from tests.helpers import (
     GLOBAL_SOURCE,
     MINIMAL_NAME,
     MINIMAL_SOURCE,
+    NOTED_HELPER_NAME,
+    NOTED_HELPER_SOURCE,
+    NOTED_NAME,
+    NOTED_SOURCE,
+    PAIRED_HELPERS,
+    PAIRED_SOURCE,
     POSE_NAME,
     POSE_SOURCE,
+    SHARED_DISTANCE_NAME,
+    SHARED_DISTANCE_SOURCE,
+    SHARED_HELPER_NAME,
+    SHARED_HELPER_SECOND_SOURCE,
+    SHARED_HELPER_SOURCE,
     defined_dataset,
     run_child,
 )
@@ -512,3 +524,165 @@ def test_a_subclass_of_egocentric_crop_defines_and_loads(dataset: Dataset) -> No
     assert [param.name for param in sidecar.params][-1] == "fill_limit"
     cls = load_feature_definition(dataset, f"def:{EXTENDED_CROP_NAME}")
     assert getattr(cls, "name") == f"def:{EXTENDED_CROP_NAME}"
+
+
+IMPORTING_SOURCE: Final = MINIMAL_SOURCE + "\nfrom . import h\n"
+
+
+@pytest.mark.parametrize(
+    ("source", "helpers", "expected"),
+    [
+        pytest.param(
+            IMPORTING_SOURCE,
+            {"h": "A = 1\n", "Bad": "B = 2\n"},
+            [("helpers", "Bad")],
+            id="name",
+        ),
+        pytest.param(
+            IMPORTING_SOURCE,
+            {"h": IMPORTING_SOURCE},
+            [("helpers", "h")],
+            id="the feature's file",
+        ),
+        pytest.param(
+            IMPORTING_SOURCE, {"h": b"# \xff\n"}, [("helpers", "h")], id="not UTF-8"
+        ),
+        pytest.param(
+            IMPORTING_SOURCE,
+            {"h": "# \udc80\n"},
+            [("helpers", "h")],
+            id="cannot be encoded",
+        ),
+        pytest.param(
+            IMPORTING_SOURCE, {"h": "def (\n"}, [("helpers", "h")], id="syntax"
+        ),
+        pytest.param(
+            IMPORTING_SOURCE,
+            {"h": "#" * (1024 * 1024) + "\n"},
+            [("helpers", None)],
+            id="over 1 MiB together",
+        ),
+        pytest.param(IMPORTING_SOURCE, None, [("helpers", "h")], id="not given"),
+        pytest.param(
+            IMPORTING_SOURCE,
+            {"h": "from .. import x\n"},
+            [("helpers", "h")],
+            id="above the version",
+        ),
+        pytest.param(
+            IMPORTING_SOURCE,
+            {"h": "from .a.b import x\n"},
+            [("helpers", "h")],
+            id="dotted",
+        ),
+        pytest.param(
+            IMPORTING_SOURCE,
+            {"h": "A = 1\n", "spare": "B = 2\n"},
+            [("helpers", "spare")],
+            id="unused",
+        ),
+    ],
+)
+def test_refused_helper_files_leave_the_parent_and_the_dataset_unchanged(
+    dataset: Dataset,
+    source: str,
+    helpers: dict[str, str | bytes] | None,
+    expected: list[tuple[DefinitionCheck, str | None]],
+) -> None:
+    from mosaic.behavior.feature_library import FEATURES
+    from mosaic.core.pipeline.ops import OPS
+
+    _ = feature_class_for_slug(MINIMAL_NAME)
+    features, ops, modules = set(FEATURES), set(OPS), set(sys.modules)
+
+    with pytest.raises(DefinitionInvalid) as caught:
+        _ = define_feature(dataset, MINIMAL_NAME, source, helpers)
+
+    assert _findings(caught) == expected
+    assert (set(FEATURES), set(OPS)) == (features, ops)
+    assert set(sys.modules) - modules == set()
+    assert not _directory(dataset, MINIMAL_NAME).exists()
+
+
+def test_a_helper_name_that_is_a_path_writes_no_file(
+    dataset: Dataset, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    temporary = tmp_path / "temporary"
+    temporary.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(temporary))
+    name = "../../escaped"
+
+    with pytest.raises(DefinitionInvalid) as caught:
+        _ = define_feature(dataset, MINIMAL_NAME, MINIMAL_SOURCE, {name: "A = 1\n"})
+
+    assert _findings(caught) == [("helpers", name)]
+    assert list(temporary.iterdir()) == []
+
+
+def test_helpers_are_stored_reused_and_moved_by_an_edit(dataset: Dataset) -> None:
+    helpers = {SHARED_HELPER_NAME: SHARED_HELPER_SOURCE}
+    edited = {SHARED_HELPER_NAME: SHARED_HELPER_SECOND_SOURCE.encode("utf-8")}
+
+    first = define_feature(
+        dataset, SHARED_DISTANCE_NAME, SHARED_DISTANCE_SOURCE, helpers
+    )
+    again = define_feature(
+        dataset, SHARED_DISTANCE_NAME, SHARED_DISTANCE_SOURCE, helpers
+    )
+    second = define_feature(
+        dataset, SHARED_DISTANCE_NAME, SHARED_DISTANCE_SOURCE, edited
+    )
+
+    stem = VersionStem(first.defined_on, first.digest).stem
+    directory = _directory(dataset, SHARED_DISTANCE_NAME)
+    stored = directory / stem / f"{SHARED_HELPER_NAME}.py"
+    assert stored.read_text(encoding="utf-8") == SHARED_HELPER_SOURCE
+    assert (again.reused, again.digest) == (True, first.digest)
+    assert second.digest != first.digest
+    assert (second.reused, second.previous_digest) == (False, first.digest)
+    assert read_current(directory) == VersionStem(second.defined_on, second.digest)
+
+
+def test_the_sidecar_is_the_same_bytes_for_any_order_of_the_helpers(
+    tmp_path: Path,
+) -> None:
+    source = tmp_path / "source.py"
+    _ = source.write_text(PAIRED_SOURCE, encoding="utf-8")
+    paths: list[str] = []
+    for name, text in PAIRED_HELPERS.items():
+        path = tmp_path / f"{name}.py"
+        _ = path.write_text(text, encoding="utf-8")
+        paths.append(str(path))
+    outputs: list[str] = []
+    for seed, ordered in (("1", paths), ("2", paths[::-1])):
+        child = run_child(
+            [
+                sys.executable,
+                "-m",
+                declare.__name__,
+                MINIMAL_NAME,
+                str(source),
+                *ordered,
+            ],
+            env={**os.environ, "PYTHONHASHSEED": seed},
+        )
+        assert child.returncode == 0, child.stderr
+        outputs.append(child.stdout)
+
+    assert outputs[0] == outputs[1]
+    reversed_helpers = dict(reversed(PAIRED_HELPERS.items()))
+    for directory, helpers in (("a", PAIRED_HELPERS), ("b", reversed_helpers)):
+        dataset = defined_dataset(tmp_path / directory, {})
+        record = define_feature(dataset, MINIMAL_NAME, PAIRED_SOURCE, helpers)
+        stored = _version_file(dataset, record, "json").read_bytes()
+        assert stored == outputs[0].encode("utf-8")
+
+
+def test_the_dataset_helper_defines_with_helper_files(tmp_path: Path) -> None:
+    dataset = defined_dataset(
+        tmp_path,
+        {NOTED_NAME: NOTED_SOURCE},
+        {NOTED_NAME: {NOTED_HELPER_NAME: NOTED_HELPER_SOURCE}},
+    )
+
+    assert read_current(_directory(dataset, NOTED_NAME)) is not None

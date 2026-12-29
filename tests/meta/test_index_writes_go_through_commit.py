@@ -297,6 +297,7 @@ _FILE_SITES: Final = _listing(
     core/pipeline/dataset_lock.py | _holder_record | os.replace | record | the dataset lock's holder record
     core/pipeline/definitions/declare.py | declare_source | .write_bytes | files.helper_path(helper) | a definition's helper file
     core/pipeline/definitions/declare.py | declare_source | .write_bytes | path | a definition's source file
+    core/pipeline/definitions/define.py | _declare_in_child | .write_bytes | helper_path | a definition's helper file
     core/pipeline/definitions/define.py | _declare_in_child | .write_bytes | path | a definition's source file
     core/pipeline/definitions/store.py | write_definition | atomic_write | directory / _CURRENT | a definition's pointer, record, source or helper file
     core/pipeline/definitions/store.py | write_definition | atomic_write | helper_path | a definition's pointer, record, source or helper file

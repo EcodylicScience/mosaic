@@ -2,17 +2,27 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
+from typing import Final
 
+import pytest
 from pydantic import BaseModel
 from typer.testing import CliRunner
 
 from mosaic.cli import app
-from mosaic.core.pipeline.definitions.store import DefinitionRecord
+from mosaic.core.pipeline.definitions import helper_files
+from mosaic.core.pipeline.definitions.store import (
+    DEFINITIONS_ROOT,
+    DefinitionRecord,
+    VersionStem,
+)
 from mosaic.core.pipeline.error_envelope import ErrorEnvelope
 from tests.helpers import (
     MINIMAL_NAME,
     MINIMAL_SOURCE,
+    PAIRED_HELPERS,
+    PAIRED_SOURCE,
     invoke_json,
     invoke_ok,
     make_dataset,
@@ -153,3 +163,170 @@ def test_a_missing_file_exits_without_defining(tmp_path: Path) -> None:
     # can break the file name across lines.
     joined = "".join(result.output.replace("\u2502", "").split())
     assert "absent.py" in joined
+
+
+def _with_helpers(
+    tmp_path: Path, manifest: Path, source: str, *helpers: Path
+) -> list[str]:
+    args = _define(tmp_path, manifest, MINIMAL_NAME, source)
+    for helper in helpers:
+        args.extend(["--helper", str(helper)])
+    return args
+
+
+def _written(path: Path, text: str) -> Path:
+    path.parent.mkdir(exist_ok=True)
+    _ = path.write_text(text, encoding="utf-8")
+    return path
+
+
+def test_each_helper_is_stored_under_its_stem(tmp_path: Path) -> None:
+    dataset = make_dataset(tmp_path / "dataset")
+    helpers = [
+        _written(tmp_path / "study" / f"{name}.py", text)
+        for name, text in PAIRED_HELPERS.items()
+    ]
+    args = _with_helpers(tmp_path, dataset.manifest_path, PAIRED_SOURCE, *helpers)
+
+    record = DefinitionRecord.model_validate(invoke_json([*args, "--json"]))
+
+    stem = VersionStem(record.defined_on, record.digest).stem
+    directory = dataset.get_root(DEFINITIONS_ROOT) / MINIMAL_NAME / stem
+    stored = {path.name: path.read_text() for path in directory.iterdir()}
+    assert stored == {f"{name}.py": text for name, text in PAIRED_HELPERS.items()}
+
+
+def _not_python(tmp_path: Path) -> tuple[list[Path], str]:
+    return [_written(tmp_path / "first.txt", "A = 1\n")], "does not end in .py"
+
+
+def _one_stem(tmp_path: Path) -> tuple[list[Path], str]:
+    paths = [_written(tmp_path / each / "first.py", "A = 1\n") for each in "ab"]
+    return paths, "have one module name"
+
+
+def _the_file(tmp_path: Path) -> tuple[list[Path], str]:
+    return [tmp_path / f"{MINIMAL_NAME}.py"], "is the feature's own file"
+
+
+def _a_link_to_the_file(tmp_path: Path) -> tuple[list[Path], str]:
+    link = tmp_path / "linked.py"
+    link.symlink_to(tmp_path / f"{MINIMAL_NAME}.py")
+    return [link], "is the feature's own file"
+
+
+@pytest.mark.parametrize("as_json", [False, True], ids=["text", "json"])
+@pytest.mark.parametrize(
+    "given", [_not_python, _one_stem, _the_file, _a_link_to_the_file]
+)
+def test_refused_helper_paths_store_no_version(
+    tmp_path: Path,
+    given: Callable[[Path], tuple[list[Path], str]],
+    as_json: bool,
+) -> None:
+    dataset = make_dataset(tmp_path / "dataset")
+    _ = _define(tmp_path, dataset.manifest_path, MINIMAL_NAME, MINIMAL_SOURCE)
+    helpers, sentence = given(tmp_path)
+    args = _with_helpers(tmp_path, dataset.manifest_path, MINIMAL_SOURCE, *helpers)
+
+    result = CliRunner().invoke(app, [*args, "--json"] if as_json else args)
+
+    assert result.exit_code == 1, result.output
+    assert "  helpers (" in result.stderr
+    assert sentence in result.stderr
+    if as_json:
+        error = ErrorEnvelope.model_validate_json(result.stdout)
+        assert error.reason == "definition_invalid"
+        detail = _InvalidDetail.model_validate(error.detail)
+        assert [finding.check for finding in detail.findings] == ["helpers"]
+    assert not (dataset.get_root(DEFINITIONS_ROOT) / MINIMAL_NAME).exists()
+
+
+def test_a_missing_helper_file_exits_without_defining(tmp_path: Path) -> None:
+    dataset = make_dataset(tmp_path / "dataset")
+    args = _with_helpers(
+        tmp_path, dataset.manifest_path, MINIMAL_SOURCE, tmp_path / "absent.py"
+    )
+
+    result = CliRunner().invoke(app, args)
+
+    assert result.exit_code == 2
+    assert not (dataset.get_root(DEFINITIONS_ROOT) / MINIMAL_NAME).exists()
+
+
+def test_a_helper_that_cannot_be_read_is_a_usage_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def unreadable(*_args: object, **_kwargs: object) -> dict[str, bytes]:
+        raise PermissionError("no access")
+
+    monkeypatch.setattr(helper_files, "helpers_from_paths", unreadable)
+    dataset = make_dataset(tmp_path / "dataset")
+    helper = _written(tmp_path / "first.py", "A = 1\n")
+    args = _with_helpers(tmp_path, dataset.manifest_path, MINIMAL_SOURCE, helper)
+
+    result = CliRunner().invoke(app, args)
+
+    assert result.exit_code == 2, result.output
+    assert "no access" in result.output
+    assert not (dataset.get_root(DEFINITIONS_ROOT) / MINIMAL_NAME).exists()
+
+
+EXCURSIONS: Final = '''"""Shared base of the nest-excursion features."""
+
+from mosaic.behavior.feature_library.feature_template__per_sequence import (
+    MyPerSequenceFeature,
+)
+from mosaic.core.params import Params
+
+
+class ExcursionFeature(MyPerSequenceFeature):
+    """Reads tracks per entry and leaves `measure` to the subclass."""
+
+    class Params(Params):
+        """No parameters."""
+
+    def apply(self, df):
+        return self.measure(df[df["speed"] > 0])
+'''
+
+OUTBOUND_SPEED: Final = '''from .excursions import ExcursionFeature
+
+
+class OutboundSpeed(ExcursionFeature):
+    """The speed of each animal on its way out."""
+
+    name = "outbound-speed"
+    version = "1"
+
+    def measure(self, moving):
+        return moving[["frame", "time", "id", "speed"]]
+'''
+
+
+def test_a_feature_and_its_base_define_by_relative_paths(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    manifest = make_dataset(tmp_path / "study").manifest_path
+    assert manifest == tmp_path / "study" / "dataset.yaml"
+    _ = _written(tmp_path / "excursions.py", EXCURSIONS)
+    _ = _written(tmp_path / "outbound_speed.py", OUTBOUND_SPEED)
+    monkeypatch.chdir(tmp_path)
+    command = (
+        "features define outbound-speed outbound_speed.py "
+        "--helper excursions.py --manifest study/dataset.yaml"
+    )
+
+    stdout = invoke_ok(command.split()).stdout
+
+    assert "Defined 'outbound-speed'" in stdout
+
+
+def test_a_definition_without_helpers_prints_the_same_keys(tmp_path: Path) -> None:
+    manifest = make_dataset(tmp_path / "dataset").manifest_path
+    args = _define(tmp_path, manifest, MINIMAL_NAME, MINIMAL_SOURCE)
+
+    payload = invoke_json([*args, "--json"])
+
+    keys = {"name", "digest", "defined_on", "reused", "previous_digest"}
+    assert set(payload) == keys
