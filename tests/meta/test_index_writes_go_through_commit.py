@@ -343,6 +343,7 @@ _FILE_SITES: Final = _listing(
     core/pipeline/reconcile_features.py | FeatureReconciler._finish_move | shutil.move | str(new_root) | a run directory moved to its new address
     core/pipeline/reconcile_moves.py | write_move_record | atomic_write | _record_path(ds.base_dir, record) | a move record
     core/pipeline/reconcile_variants.py | _VariantReconciler._finish_move | shutil.move | str(new_root) | a run directory moved to its new address
+    core/pipeline/rename_history.py | record_rename | atomic_write | path | the history of renamed run ids
     core/pipeline/sequence_index.py | write_sequence_compositions | .replace | sequence_index(path) | a call of IndexCSV.replace, which writes through the one index writer
     core/pipeline/staged_tables.py | TableCommitter._publish | os.replace | table.row.out_path | a staged table published at its output path
     core/pipeline/store_export.py | copy_export | .replace | partial | an export published from its partial name

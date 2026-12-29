@@ -106,6 +106,12 @@ def test_the_claim_rule_is_imported_with_the_process_rule_alone() -> None:
     assert modules_loaded_by(statement, (*HEAVY_MODULES, *toolkit)) == []
 
 
+def test_the_rename_history_is_read_without_pandas_or_the_graph() -> None:
+    statement = "import mosaic.core.pipeline.rename_history"
+    candidates = (*HEAVY_MODULES, "mosaic.core.pipeline.graph")
+    assert modules_loaded_by(statement, candidates) == []
+
+
 def test_the_run_log_module_loads_no_pydantic() -> None:
     assert modules_loaded_by("import mosaic.runlog", ("pydantic",)) == []
 
