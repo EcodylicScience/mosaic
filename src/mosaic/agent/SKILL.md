@@ -141,7 +141,10 @@ When `mosaic` is not on `PATH`, run `<python> -m mosaic` with the interpreter be
   `load_recipe`, `plan_pipeline`, `run_pipeline`.
 - `mosaic.core.pipeline`: `load_values` reads columns of runs and labels into one
   frame, aligned row by row. Name a column with `ResultColumn` and labels with
-  `GroundTruthLabelsSource`, both from `mosaic.core.pipeline.types`.
+  `GroundTruthLabelsSource`, both from `mosaic.core.pipeline.types`. It keeps the rows
+  that every source has, and `keep="first"` keeps every row of the first tracks or
+  result source, with null where another has none. A `RowsUnmatchedWarning` counts the
+  rows left out: tell the user. `tags=["treatment"]` adds sequence tags as columns.
   `plan_values(ds, sources)` checks the schemas and reports missing entries for
   selected tracks and result columns. Read its `.iter_values()` one entry at a
   time, or call `iter_values(ds, sources)` for a single pass.

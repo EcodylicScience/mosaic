@@ -572,6 +572,30 @@ during iteration. A failed read raises `SourceReadFailed` there. It is not a
 `ValuesPlanRefused`. Use `iter_values(ds, sources)` for a single pass or `load_values`
 to collect filtered rows and labels in a notebook.
 
+### Choose the rows and add tags
+
+`load_values` returns one table. By default it keeps the rows that every source has.
+With `keep="first"` it keeps every row of the first tracks or result source, and a value
+that another source lacks is null:
+
+```python
+from mosaic.core.pipeline import load_values
+
+frame = load_values(ds, sources, tags=["treatment"], keep="first")
+```
+
+When a join leaves rows out, the call issues one `RowsUnmatchedWarning`, which names
+the source, the number of rows and the number of entries. The counts are taken before
+the frame, time and pair filters. An entry that a source lacks, or has no row for, is
+left out with either value of `keep`. With `keep="first"`, a later source
+that has several rows for one value of the keys it shares with the sources before it,
+such as the tracks after a table with one row per frame, is refused.
+
+`tags` adds [sequence tags](../../dataset.md#sequence-tags) as columns, with the
+sequence's value on every row and the types that `sequence-tag-columns` writes.
+`tag_revision=` reads an earlier revision of the tags. An individual tag, an unknown tag
+and a tag named like another column are refused.
+
 ## Summaries across entries
 
 To compare groups of recordings or individuals, such as strains or sexes, reduce each

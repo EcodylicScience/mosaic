@@ -13,6 +13,7 @@ from dataclasses import dataclass, field, replace
 from functools import cache
 from collections.abc import (
     Callable,
+    Collection,
     Generator,
     Iterable,
     Iterator,
@@ -34,6 +35,7 @@ from mosaic.runlog import (
     labels_left_out_sentence,
 )
 from mosaic.version import installed_version
+from mosaic.core.annotations.tag_columns import tag_column
 from mosaic.core.filter_bounds import TimeWindow, check_one_filter_per_boundary
 from mosaic.core.helpers import UNLABELED, make_entry_key
 from mosaic.core.json_object import JSON_OBJECT
@@ -41,6 +43,8 @@ from mosaic.core.json_value import JsonValue
 from mosaic.core.params import Params
 from mosaic.core.scope import Scope, camera_scope_refusal, empty_selector_refusal
 from mosaic.core.stored_paths import stored_form
+from mosaic.core.typed_attribute import TypedAttributeType, TypedAttributeValue
+from mosaic.core.wording import and_listed
 
 from ._utils import (
     FeatureMeta,
@@ -142,6 +146,8 @@ from .loading import (
     CROSS_JOIN_FEATURES,
     UNMATCHED_SAMPLE,
     EntryRowsMissing,
+    JoinRefused,
+    MultiInputAlignmentError,
     UnmatchedRows,
     entry_bounds_filters,
     entry_summary_join,
@@ -215,6 +221,7 @@ from .labels_source import (
 )
 from .resolve import is_reference, resolution_payload, resolve_references
 from .rows_file import FeatureParams
+from .run_errors import list_names
 from .run_tables import RunTablesMissing, check_run_tables, remove_run_tables
 from .sequence_index import SourceRoot, encode_entry_composition
 from .track_space import (
@@ -6178,17 +6185,29 @@ class ValueSelection:
     positions: dict[int, int]
 
     @classmethod
-    def from_sources(cls, sources: Iterable[ValueSource]) -> ValueSelection:
-        """Assign each distinct tracks or result table its declared input position."""
+    def from_sources(
+        cls, sources: Iterable[ValueSource], *, first_is_base: bool = False
+    ) -> ValueSelection:
+        """Assign each distinct tracks or result table its declared input position.
+
+        The tracks table is input 0 and the results follow in the order of
+        *sources*. With *first_is_base* the tracks table takes its place in that
+        order too, so input 0 is the table of the first tracks or result source.
+        """
         columns = tuple(sources)
         inputs: list[TrackInput | Result] = []
-        if any(isinstance(source, TracksColumn) for source in columns):
+        tracks_position: int | None = None
+        if not first_is_base and any(isinstance(s, TracksColumn) for s in columns):
+            tracks_position = 0
             inputs.append("tracks")
         results: dict[tuple[str, str | None], int] = {}
         positions: dict[int, int] = {}
         for i, source in enumerate(columns):
             if isinstance(source, TracksColumn):
-                positions[i] = 0
+                if tracks_position is None:
+                    tracks_position = len(inputs)
+                    inputs.append("tracks")
+                positions[i] = tracks_position
             elif isinstance(source, ResultColumn):
                 key = (source.feature, source.run_id)
                 if key not in results:
@@ -6214,24 +6233,34 @@ class ValueSelection:
         filters: Iterable[Callable[[pd.DataFrame], pd.DataFrame]] = (),
         labels: Mapping[int, DependencyLookup] | None = None,
         read_frame: Callable[[int, TableReference], pd.DataFrame] | None = None,
+        keep_first: bool = False,
+        unmatched: list[UnmatchedRows] | None = None,
     ) -> pd.DataFrame | None:
         """Join one entry and project the selected columns from their owning inputs.
 
         *labels* holds the lookup of each labels source, by the source's position
-        among the labels sources of the selection.
+        among the labels sources of the selection. *keep_first* keeps every row of
+        input 0, with null where another input has no match. *unmatched* collects
+        the rows without a match, as :func:`load_entry_data` does.
         """
         locations: dict[tuple[int, str], str] = {}
         frame = load_entry_data(
-            files, filters, source_columns=locations, read_frame=read_frame
+            files,
+            filters,
+            keep_first=keep_first,
+            unmatched=unmatched,
+            source_columns=locations,
+            read_frame=read_frame,
         )
         if frame is None:
             return None
         values: dict[str, object] = {
             key: frame[key].values for key in META_COLS if key in frame.columns
         }
-        if "group" not in values:
+        # A row that input 0 alone has takes no name from the other inputs.
+        if keep_first or "group" not in values:
             values["group"] = [group] * len(frame)
-        if "sequence" not in values:
+        if keep_first or "sequence" not in values:
             values["sequence"] = [sequence] * len(frame)
         label_position = 0
         for i, (source, name) in enumerate(zip(self.sources, self.names, strict=True)):
@@ -6270,6 +6299,153 @@ class LabelsLeftOutWarning(UserWarning):
     """
 
 
+class RowsUnmatchedWarning(UserWarning):
+    """:func:`load_values` leaves out rows of an input that match no other row.
+
+    One call issues at most one. It names each side of a join that lost rows,
+    with their count and the number of entries, so a notebook can filter it apart
+    from other warnings.
+    """
+
+
+def _input_label(source: TrackInput | Result) -> str:
+    """How a message of ``load_values`` names one of its input tables."""
+    if isinstance(source, Result):
+        return (
+            f"{source.feature} ({source.run_id})" if source.run_id else source.feature
+        )
+    return source
+
+
+def _warn_rows_unmatched(
+    inputs: Sequence[TrackInput | Result],
+    records: Sequence[UnmatchedRows],
+    *,
+    keep_first: bool,
+    filtered: bool,
+) -> None:
+    """Issue one :class:`RowsUnmatchedWarning` for the rows that *records* count.
+
+    An entry has at most one record for each input position, so the records of a
+    side are its entries. Under *keep_first* the rows of the merged side are
+    kept, and only those of the later inputs are named.
+    """
+    labels = [_input_label(source) for source in inputs]
+    lost: dict[tuple[str, str], tuple[int, int]] = {}
+    for record in sorted(records, key=lambda one: one.position):
+        before = and_listed(labels[: record.position])
+        incoming = labels[record.position]
+        sides = [(incoming, before, record.incoming_unmatched)]
+        if not keep_first:
+            sides.insert(0, (before, incoming, record.merged_unmatched))
+        for side, other, count in sides:
+            if count:
+                rows, entries = lost.get((side, other), (0, 0))
+                lost[side, other] = (rows + count, entries + 1)
+    if not lost:
+        return
+    clauses = "; ".join(
+        f"{rows} {'row' if rows == 1 else 'rows'} of {side} in {entries} "
+        f"{'entry' if entries == 1 else 'entries'} without a match in {other}"
+        for (side, other), (rows, entries) in lost.items()
+    )
+    message = f"load_values left out rows: {clauses}."
+    if filtered:
+        message += " The counts include rows that the filters of the call remove."
+    if not keep_first:
+        message += " keep='first' keeps every row of the first source's table."
+    warnings.warn(message, RowsUnmatchedWarning, stacklevel=3)
+
+
+@dataclass(frozen=True, slots=True)
+class _TagColumns:
+    """The sequence tags that ``load_values`` adds as columns.
+
+    Attributes:
+        types: The type of each named tag, in the order named.
+        values: The sequence tags of each entry of the tag table.
+    """
+
+    types: Mapping[str, TypedAttributeType]
+    values: Mapping[Entry, Mapping[str, TypedAttributeValue]]
+
+    def add_to(self, frame: pd.DataFrame, entry: Entry) -> None:
+        """Add a column for each tag to *frame*, the rows of *entry*."""
+        held = self.values.get(entry, {})
+        for name, type_ in self.types.items():
+            frame[name] = tag_column(type_, name, held, frame.index)
+
+
+def _resolve_tag_columns(
+    ds: Dataset,
+    tags: Sequence[str],
+    taken: Collection[str],
+    tag_revision: int | None,
+    tag_table: ResolvedTagTable | None,
+) -> _TagColumns:
+    """The tags that ``load_values`` adds, checked against the tag table.
+
+    Without *tags* no table is read. *taken* holds the other columns of the answer.
+
+    Raises:
+        ValueError: As :func:`load_values` states for its tags.
+    """
+    if tag_table is not None and tag_revision is not None:
+        msg = (
+            "tag_table is the table to read the tags from, so it takes no "
+            "tag_revision: the revision is the table's."
+        )
+        raise ValueError(msg)
+    if not tags:
+        return _TagColumns({}, {})
+    if isinstance(tags, str):
+        msg = f"load_values: tags is a list of names; pass tags=[{tags!r}]"
+        raise ValueError(msg)
+    repeated = sorted({name for name in tags if list(tags).count(name) > 1})
+    if repeated:
+        msg = f"load_values: tags names {list_names(repeated)} more than once"
+        raise ValueError(msg)
+    clashing = [name for name in tags if name in taken]
+    if clashing:
+        msg = (
+            f"load_values: the tags {list_names(clashing)} have the name of a column "
+            "of the answer. Rename the tag to read it beside these sources"
+        )
+        raise ValueError(msg)
+    if tag_table is None:
+        from mosaic.core.annotations.sequence_tags import read_sequence_tag_table
+
+        tag_table = read_sequence_tag_table(ds, tag_revision, kind="load_values")
+    if tag_table is None:
+        msg = (
+            f"load_values: {list_names(tags)}: the dataset has no sequence tags. "
+            "Import them with `mosaic sequence-tags import`"
+        )
+        raise ValueError(msg)
+    definitions = tag_table.table.definitions
+    defined = {one.name: one.type for one in definitions.sequence}
+    individual = {one.name for one in definitions.individual}
+    unknown = [name for name in tags if name not in defined]
+    individuals = [name for name in unknown if name in individual]
+    if individuals:
+        msg = (
+            f"load_values: {list_names(individuals)} is an individual tag, and tags "
+            "takes sequence tags. Copy it into a column with id-tag-columns and "
+            "read that run"
+        )
+        raise ValueError(msg)
+    if unknown:
+        msg = (
+            f"load_values: {list_names(unknown)} is not a sequence tag of the "
+            f"dataset. The sequence tags are: {list_names(sorted(defined))}"
+        )
+        raise ValueError(msg)
+    return _TagColumns(
+        {name: defined[name] for name in tags},
+        {(one.group, one.sequence): one.tags for one in tag_table.table.sequences},
+    )
+
+
 def _warn_labels_left_out(resolved: ResolvedLabelsSource) -> None:
     """Issue one :class:`LabelsLeftOutWarning` for each entry that loses labels."""
     for entry, loss in sorted(resolved.losses.items()):
@@ -6302,12 +6478,38 @@ def load_values(
     pair_filter: NNResult | None = None,
     tracks_run_id: str | None = None,
     labels_run_id: str | None = None,
+    tags: Sequence[str] = (),
+    tag_revision: int | None = None,
+    tag_table: ResolvedTagTable | None = None,
+    keep: Literal["matching", "first"] = "matching",
 ) -> pd.DataFrame:
     """Load and align value columns from tracks, features, and labels.
 
     Sources can reference tracks columns, feature output columns, or
     ground-truth labels. All are aligned by frame/id via a single
     manifest pass.
+
+    ``keep`` chooses the rows. ``"matching"`` keeps a row that every input has.
+    ``"first"`` keeps every row of the table of the first tracks or result source
+    in ``sources`` and joins the other tables onto those rows in order. A value
+    that another table lacks is null, so an integer or boolean column of another
+    table becomes nullable (``Int64``, ``boolean``). A key that the first table
+    lacks, such as ``arena``, comes from the first table that has it for the row,
+    and a row without one is matched on its other keys where they name one row.
+    A labels source never chooses rows. Rows of the other tables that match none are left
+    out either way, and so is an entry that a table lacks or has no row for.
+
+    Rows that a join leaves out are counted in one :class:`RowsUnmatchedWarning`
+    per call, before the frame, time and pair filters. A table without frames or
+    individuals, joined by its entry alone, is not counted. Rows that ``"first"``
+    keeps with null values are not left out and are not named.
+
+    Each sequence tag in ``tags`` becomes a column after the values, with the
+    entry's value on every row, typed as ``sequence-tag-columns`` writes it: a
+    ``label`` is false where unassigned, and any other unassigned value is null.
+    ``tag_revision`` names the revision of the tag table to read, the latest when
+    ``None``, and ``tag_table`` gives a table in its place, as
+    :func:`~mosaic.core.pipeline.tag_reads.resolve_tag_table` returns it.
 
     ``scope`` is the selector every other entry point takes, as
     :class:`~mosaic.core.scope.Scope`. ``None``, the default, covers every entry
@@ -6353,12 +6555,29 @@ def load_values(
             :func:`~mosaic.core.pipeline.labels_source.resolve_labels_source` states,
             the sources read no single tracks variant and ``tracks_run_id`` does
             not name one, or no event of a revisions source maps to the tracks
-            variant, because none of them is linked in it.
+            variant, because none of them is linked in it; ``keep`` is neither
+            value; a name in ``tags`` is repeated, is no sequence tag of the
+            dataset, is an individual tag or is the name of another column of the
+            answer; or both ``tag_table`` and ``tag_revision`` are given.
+        SequenceTagRevisionNotFound: ``tag_revision`` is not indexed.
+        SequenceTagTableUnavailable: The tag table cannot be read, as
+            :func:`~mosaic.core.annotations.sequence_tags.read_sequence_tag_table`
+            states.
+        MultiInputAlignmentError: Two tables cannot be joined, such as an
+            individual table and one of pairs. Under ``"first"`` also a table that
+            has several rows for one row of the first.
     """
+    if keep not in ("matching", "first"):
+        msg = f"load_values: keep is 'matching' or 'first', not {keep!r}"
+        raise ValueError(msg)
+    keep_first = keep == "first"
     columns = tuple(sources)
     if not columns:
         return pd.DataFrame()
-    selection = ValueSelection.from_sources(columns)
+    selection = ValueSelection.from_sources(columns, first_is_base=keep_first)
+    tag_columns = _resolve_tag_columns(
+        ds, tags, META_COLS.union(selection.names), tag_revision, tag_table
+    )
     selector = scope if scope is not None else Scope()
     manifest, resolved_scope = build_manifest(
         ds, selection.inputs, selector, tracks_run_id=tracks_run_id
@@ -6403,7 +6622,9 @@ def load_values(
         labels[position] = resolved.lookup
 
     frames: list[pd.DataFrame] = []
+    unmatched: list[UnmatchedRows] = []
     for key, entry in manifest.items():
+        entry_unmatched: list[UnmatchedRows] = []
         try:
             frame = selection.read_entry(
                 entry.group,
@@ -6411,12 +6632,28 @@ def load_values(
                 entry.file_specs,
                 filters=filter_factory(key) if filter_factory is not None else (),
                 labels=labels,
+                keep_first=keep_first,
+                unmatched=entry_unmatched,
             )
+        except JoinRefused as exc:
+            # A repeated key is a refusal of the call, not an entry without rows.
+            msg = f"load_values: {key!r}: {exc}"
+            raise MultiInputAlignmentError(msg) from exc
         except EntryRowsMissing as exc:
             _note_skipped_entry(key, exc)
             continue
+        unmatched.extend(entry_unmatched)
         if frame is not None:
+            tag_columns.add_to(frame, (entry.group, entry.sequence))
             frames.append(frame)
+    _warn_rows_unmatched(
+        selection.inputs.root,
+        unmatched,
+        keep_first=keep_first,
+        filtered=filter_factory is not None,
+    )
     if not frames:
-        return pd.DataFrame(columns=[*sorted(META_COLS), *selection.names])
+        return pd.DataFrame(
+            columns=[*sorted(META_COLS), *selection.names, *tag_columns.types]
+        )
     return pd.concat(frames, ignore_index=True)

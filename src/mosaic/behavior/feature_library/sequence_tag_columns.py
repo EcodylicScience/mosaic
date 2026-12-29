@@ -6,10 +6,10 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Annotated, ClassVar, final
 
-import numpy as np
 import pandas as pd
 from pydantic import Field
 
+from mosaic.core.annotations.tag_columns import tag_column
 from mosaic.core.annotations.tag_table import TagRead, read_tag_table
 from mosaic.core.entry import Entry
 from mosaic.core.params import Declared, Params
@@ -190,7 +190,7 @@ class SequenceTagColumns:
                     "the input has as a key; rename it in field_renames"
                 )
                 raise ValueError(msg)
-            out[column] = _column(self._types[field], field, tags, df.index)
+            out[column] = tag_column(self._types[field], field, tags, df.index)
         return out
 
 
@@ -210,25 +210,3 @@ def _base(df: pd.DataFrame) -> pd.DataFrame:
     if C.seq_col not in df.columns:
         out[C.seq_col] = sequence
     return out
-
-
-def _column(
-    type_: TypedAttributeType,
-    name: str,
-    tags: Mapping[str, TypedAttributeValue],
-    index: pd.Index,
-) -> pd.Series:
-    """The column of tag *name* for an entry holding *tags*, one value per row."""
-    rows = len(index)
-    assigned = name in tags
-    value = tags.get(name)
-    if type_ == "label":
-        return pd.Series(np.full(rows, assigned, dtype=np.bool_), index=index)
-    if type_ == "float":
-        number = np.nan if value is None else float(value)
-        return pd.Series(np.full(rows, number, dtype=np.float64), index=index)
-    if type_ == "bool":
-        return pd.Series([value] * rows, index=index, dtype="boolean")
-    if type_ == "int":
-        return pd.Series([value] * rows, index=index, dtype="Int64")
-    return pd.Series([value] * rows, index=index, dtype=object)

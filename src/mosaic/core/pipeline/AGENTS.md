@@ -1544,8 +1544,14 @@ are in `graph/AGENTS.md`.
   fills. An input empty at every entry loses every entry, which raises
   `AllEntriesFailed`. `load_values` does not widen, and skips such an entry with a note
   on standard error, as it skips a missing output, so no entry of its result lacks a
-  column that the others carry (`tests/core/pipeline/test_load_values.py`). A declared
-  merge reads an empty input as a zero-row frame of its footer's columns, so none of
+  column that the others carry (`tests/core/pipeline/test_load_values.py`). With
+  `keep="first"` it reads through `merge_onto_first`. A key that a later input adds
+  is null on the rows it leaves without a match, and such a row is matched on its other
+  keys. The key's own column fills from every input that has it, so a requested key
+  column is read from the input's numbered copy. A refused join raises
+  `MultiInputAlignmentError` for the call instead of skipping the entry
+  (`tests/core/pipeline/test_load_values_rows_and_tags.py`). A declared merge of a run
+  reads an empty input as a zero-row frame of its footer's columns, so none of
   these errors applies to it. It adds two subclasses. `JoinedInputMissing` is an entry
   without a file of a later input, raised before any file is read, because the step
   keeps every row of input 0. `JoinRefused` is an entry whose rows break the

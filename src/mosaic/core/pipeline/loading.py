@@ -59,25 +59,26 @@ from .column_contract import (
     param_values,
     resolve_names,
 )
-from .input_join import InputJoin
-from .parquet_reader import ParquetUnreadable, read_parquet_column_names
 from .index import (
     feature_run_roots,
     feature_run_rows,
     latest_feature_run_root,
     resolve_artifact_file,
 )
+from .input_join import InputJoin
+from .parquet_reader import ParquetUnreadable, read_parquet_column_names
 from .types import ArtifactSpec, NNResult
-from .types.labels import GroundTruthLabelsSource, LabelsSource
 from .types.data_config import (
     ALIGN_COLS,
     COLUMNS,
     ID_COLS,
+    META_COLS,
     NON_PAYLOAD_COLS,
     SUMMARY_KEY_ORDER,
     SUMMARY_KEYS,
     resolve_order_col,
 )
+from .types.labels import GroundTruthLabelsSource, LabelsSource
 
 if TYPE_CHECKING:
     from ..dataset import Dataset
@@ -1208,7 +1209,7 @@ def _refuse_missing_summary_keys(
             ("the inputs before it", merged),
             (f"input {declared}", incoming),
         ):
-            missing = int(table[key].isna().sum())
+            missing = int(table[key].isna().sum()) if key in table else 0
             if missing:
                 raise MultiInputAlignmentError(
                     f"cannot merge input {declared}: {key} is missing in {missing} "
@@ -1422,6 +1423,28 @@ def _unmatched_refusal(
     )
 
 
+def _refuse_repeated(
+    incoming: pd.DataFrame, keys: tuple[str, ...], declared: int
+) -> None:
+    """Refuse an input with several rows for one value of *keys*, or for the entry."""
+    if keys:
+        repeated = incoming.duplicated(list(keys)).to_numpy(dtype=np.bool_)
+    else:
+        repeated = np.arange(len(incoming)) > 0
+    if not repeated.any():
+        return
+    text = (
+        f"cannot merge input {declared}: it repeats {int(repeated.sum())} rows of "
+        f"{', '.join(keys) or 'the entry'}, so a row "
+        "of the inputs before it would match more than one"
+    )
+    if keys:
+        first = _key_tuples(incoming.loc[repeated], keys)[0]
+        values = ", ".join(f"{key}={cell}" for key, cell in zip(keys, first))
+        text = f"{text}, the first at {values}"
+    raise JoinRefused(text)
+
+
 def _merge_declared(
     merged: pd.DataFrame,
     incoming: pd.DataFrame,
@@ -1443,28 +1466,16 @@ def _merge_declared(
             repeated key, or a row the declaration refuses.
         MultiInputAlignmentError: A ``NaN`` summary key.
     """
-    prefix = f"cannot merge input {declared}: "
     if step.kind == "widen":
         raise JoinRefused(widening_join_refusal(declared))
     _refuse_missing_summary_keys(merged, incoming, step, declared)
     if step.single == "merged" and len(merged) > 1:
         raise JoinRefused(step.single_refusal)
     on = list(step.keys) or [_ENTRY_KEY]
-    keys_text = ", ".join(step.keys) or "the entry"
     if not step.keys:
         merged = merged.assign(**{_ENTRY_KEY: 0})
         incoming = incoming.assign(**{_ENTRY_KEY: 0})
-    repeated = incoming.duplicated(on)
-    if repeated.any():
-        text = (
-            f"{prefix}it repeats {int(repeated.sum())} rows of {keys_text}, so a row "
-            "of the inputs before it would match more than one"
-        )
-        if step.keys:
-            first = _key_tuples(incoming.loc[repeated], on)[0]
-            values = ", ".join(f"{key}={cell}" for key, cell in zip(on, first))
-            text = f"{text}, the first at {values}"
-        raise JoinRefused(text)
+    _refuse_repeated(incoming, step.keys, declared)
     merged_without = _without_match(merged, incoming, on)
     incoming_without = _without_match(incoming, merged, on)
     merged_first = _key_tuples(merged_without, step.keys)
@@ -1537,6 +1548,131 @@ def _merge_declared_inputs(
             raise MultiInputAlignmentError(step.refusal)
         merged = _merge_declared(merged, df_next, step, declared, join, unmatched)
     return None if merged.empty else merged
+
+
+_INCOMING_ROW: Final = "_mosaic_incoming_row"
+"""The column that names a row of the later input in :func:`_matched_rows`."""
+
+_ROW_KEYS: Final = META_COLS | SUMMARY_KEYS
+"""The columns that name a row, and that :func:`merge_onto_first` keeps apart."""
+
+
+def _matched_rows(
+    known: pd.DataFrame,
+    incoming: pd.DataFrame,
+    keys: tuple[str, ...],
+    base: Collection[str],
+) -> npt.NDArray[np.int64]:
+    """The row of *incoming* that each row of *known* matches, ``-1`` for none.
+
+    *known* holds the keys of each row, and *incoming* is unique on *keys*. The
+    keys outside *base* came from other inputs and are null where those had no
+    match. A row with such a null matches on its other keys, if *incoming* is
+    unique on them, and otherwise has no match.
+    """
+    matched = np.full(len(known), -1, dtype=np.int64)
+    added = [key for key in keys if key not in base]
+    absent = known[added].isna().to_numpy(dtype=np.bool_)
+    patterns = absent @ (1 << np.arange(len(added), dtype=np.int64))
+    numbered = incoming[list(keys)].assign(**{_INCOMING_ROW: np.arange(len(incoming))})
+    for pattern in np.unique(patterns):
+        rows = patterns == pattern
+        unknown = {key for bit, key in enumerate(added) if int(pattern) >> bit & 1}
+        on = [key for key in keys if key not in unknown]
+        if unknown and (not on or bool(incoming.duplicated(on).any())):
+            continue
+        joined = known.loc[rows, on].merge(
+            numbered[[*on, _INCOMING_ROW]], how="left", on=on
+        )
+        matched[rows] = joined[_INCOMING_ROW].fillna(-1).to_numpy(dtype=np.int64)
+    return matched
+
+
+def merge_onto_first(
+    dfs: Iterable[tuple[int, pd.DataFrame]],
+    source_columns: dict[tuple[int, str], str],
+    unmatched: list[UnmatchedRows] | None,
+) -> pd.DataFrame | None:
+    """Join every later input onto the rows of the first.
+
+    The merged frame has the rows of the first input in their order. A later
+    input is matched on the keys that it shares with the inputs before it. A key
+    that the first input lacks holds the value of the first later input that
+    gives the row one, and a row where it is still null is matched without it
+    (:func:`_matched_rows`).
+
+    Such a key has its own name in the merged frame. The column of each later
+    input stands beside it under a numbered name, null where that input has no
+    match, and *source_columns* names that one. The rows of each side without a
+    match are appended to *unmatched* when it is given, as counts without key
+    tuples. A join by the entry is not counted.
+
+    Raises:
+        JoinRefused: A later input has several rows for one value of its keys.
+        MultiInputAlignmentError: A later input cannot be aligned with the inputs
+            before it, or a summary key is ``NaN``.
+    """
+    it = iter(dfs)
+    first = next(it, None)
+    if first is None:
+        return None
+    merged = first[1].reset_index(drop=True)
+    base = _column_names(merged)
+    source_columns.update(((first[0], name), name) for name in base)
+    for declared, incoming in it:
+        names = _column_names(incoming)
+        step = merge_step(
+            _column_names(merged),
+            names,
+            declared,
+            cross_join=False,
+            expands_individuals=False,
+            project_sources=True,
+        )
+        if step.refusal:
+            raise MultiInputAlignmentError(step.refusal)
+        _refuse_missing_summary_keys(merged[base], incoming, step, declared)
+        if step.single == "merged" and len(merged) > 1:
+            raise JoinRefused(step.single_refusal)
+        _refuse_repeated(incoming, step.keys, declared)
+        if step.keys:
+            matched = _matched_rows(merged, incoming, step.keys, base)
+        else:
+            matched = np.zeros(len(merged), dtype=np.int64)
+        if step.keys and unmatched is not None:
+            _record_unmatched(
+                unmatched,
+                declared,
+                step.keys,
+                int((matched < 0).sum()),
+                len(incoming) - len(np.unique(matched[matched >= 0])),
+                (),
+                (),
+            )
+        taken = _nullable_columns(incoming, ()).reset_index(drop=True).reindex(matched)
+        taken.index = merged.index
+        row_keys = [name for name in names if name in _ROW_KEYS]
+        naming = merge_naming(
+            {*_column_names(merged), *row_keys},
+            names,
+            declared,
+            keys=(),
+            project_sources=True,
+        )
+        merged = pd.concat([merged, _named(taken, naming)], axis=1)
+        for name in row_keys:
+            if name in base:
+                continue
+            values = taken[name]
+            if isinstance(values.dtype, pd.CategoricalDtype):
+                values = values.astype(object)
+            merged[name] = (
+                merged[name].combine_first(values) if name in merged else values
+            )
+        source_columns.update(
+            ((declared, name), naming.renamed.get(name, name)) for name in names
+        )
+    return merged
 
 
 def _merge_parquet_inputs(
@@ -1769,6 +1905,7 @@ def load_entry_data(
     expands_individuals: bool = False,
     projection: ColumnProjection | None = None,
     join: InputJoin | None = None,
+    keep_first: bool = False,
     unmatched: list[UnmatchedRows] | None = None,
     missing_inputs: Sequence[int] = (),
     source_columns: dict[tuple[int, str], str] | None = None,
@@ -1791,8 +1928,13 @@ def load_entry_data(
     declaration drops. *missing_inputs* lists the positions of the inputs that
     hold no file for the entry.
 
-    For an ordinary join, *source_columns* records where each input column
-    appears in the merged frame, keyed by declared position and column name.
+    With *keep_first*, every row of input 0 is kept and every other input is
+    joined onto those rows (:func:`merge_onto_first`), and *join* is not read. An
+    input that loads no rows fails the entry, as in the ordinary join.
+
+    For a join without a declaration, *source_columns* records where each input
+    column appears in the merged frame, keyed by declared position and column
+    name.
     A prepared selection supplies *read_frame* to read its checked columns
     at each input position.
 
@@ -1813,7 +1955,8 @@ def load_entry_data(
             give the entry's pair rows no ``__id1`` and ``__id2`` columns for it.
         InputRowsMissing: Another input loaded rows, and any other input whose
             footer can be read loaded none. Leaving it out would give the entry
-            fewer columns than the run's other entries.
+            fewer columns than the run's other entries. Under *keep_first*, any
+            input loaded none.
     """
     if missing_inputs:
         raise JoinedInputMissing(
@@ -1858,15 +2001,28 @@ def load_entry_data(
                 )
             yield declared, df
 
-    merged = _merge_parquet_inputs(
-        _load_dfs() if join is None else _load_declared(),
-        cross_join=cross_join,
-        expands_individuals=expands_individuals,
-        empty_inputs=empty,
-        source_columns=source_columns,
-        join=join,
-        unmatched=unmatched,
-    )
+    def _load_nonempty() -> Iterator[tuple[int, pd.DataFrame]]:
+        for declared, df in _load_declared():
+            if df.empty:
+                raise InputRowsMissing(f"input {declared} holds no rows for this entry")
+            yield declared, df
+
+    if keep_first:
+        merged = merge_onto_first(
+            _load_nonempty(),
+            {} if source_columns is None else source_columns,
+            unmatched,
+        )
+    else:
+        merged = _merge_parquet_inputs(
+            _load_dfs() if join is None else _load_declared(),
+            cross_join=cross_join,
+            expands_individuals=expands_individuals,
+            empty_inputs=empty,
+            source_columns=source_columns,
+            join=join,
+            unmatched=unmatched,
+        )
     if merged is None:
         return None
     for fn in filters:

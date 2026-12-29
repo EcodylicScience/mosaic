@@ -8,6 +8,19 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
+## Unreleased: load_values keeps unmatched rows and adds tags
+
+No run id, recipe hash, op version, feature version, entry name or golden line moves,
+and no row that `load_values` returned before changes.
+
+- New: `load_values(..., keep="first")` keeps every row of the first tracks or result
+  source, with null where another source has no match. The default, `"matching"`, is the
+  join as before.
+- New: `load_values(..., tags=[...])` adds sequence tags as columns, typed as
+  `sequence-tag-columns` writes them. `tag_revision=` and `tag_table=` choose the table.
+- New: `load_values` issues one `RowsUnmatchedWarning` per call when a join leaves rows
+  out, with the source, the rows and the entries. It left them out without a word before.
+
 ## Unreleased: claims that a holder releases while another run takes them
 
 No identifier, index column or name on disk moves.

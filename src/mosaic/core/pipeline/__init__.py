@@ -54,6 +54,7 @@ if TYPE_CHECKING:
     )
     from .run import (
         LabelsLeftOutWarning as LabelsLeftOutWarning,
+        RowsUnmatchedWarning as RowsUnmatchedWarning,
         load_values as load_values,
     )
     from .run_matrix import (
@@ -117,6 +118,7 @@ _MODULE_OF: Final[dict[str, str]] = {
     "FeatureStep": ".pipeline",
     "Pipeline": ".pipeline",
     "LabelsLeftOutWarning": ".run",
+    "RowsUnmatchedWarning": ".run",
     "load_values": ".run",
     "ValuesPlan": ".values",
     "ValuesPlanRefused": ".values",
@@ -178,6 +180,7 @@ __all__ = [
     "RunRead",
     "RunSummary",
     "RunSummaryWire",
+    "RowsUnmatchedWarning",
     "StoredTable",
     "ConvertedOnRead",
     "SourceReadFailed",
