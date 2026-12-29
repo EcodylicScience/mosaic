@@ -8,6 +8,7 @@ import json
 from collections.abc import Callable, Iterator
 from dataclasses import replace
 from pathlib import Path
+from textwrap import indent
 from typing import Final
 
 import pytest
@@ -40,7 +41,11 @@ from mosaic.core.pipeline.definitions.store import (
     definition_module_name,
     list_versions,
 )
-from mosaic.core.pipeline.graph.resolve import first_docstring_line
+from mosaic.core.pipeline.graph.resolve import (
+    fill_builtin_registries,
+    first_docstring_line,
+)
+from mosaic.core.pipeline.ops import OPS
 from mosaic.core.pipeline.types import DefinitionModel, Feature
 from tests.helpers import (
     APPLYING_NAME,
@@ -51,6 +56,9 @@ from tests.helpers import (
     MINIMAL_NAME,
     MINIMAL_SOURCE,
     MULTI_LABEL_SOURCE,
+    OP_REMOVAL,
+    OP_REPLACEMENT,
+    REPLACED_OP,
     PlainFeature,
     built_by_class,
     defined_dataset,
@@ -213,6 +221,23 @@ class OriginDistance(HeadingFeature):
     name = "{MINIMAL_NAME}"
 '''
 """A subclass of a toolkit feature with no docstring of its own, so it has its base's."""
+
+
+def _at_load(statements: str) -> str:
+    """``OS_SOURCE`` running *statements* when the registering variable is set."""
+    guard = f'\n\nif os.environ.get("{REGISTER_VARIABLE}"):\n'
+    return OS_SOURCE + guard + indent(statements, "    ")
+
+
+def _at_init(statements: str) -> str:
+    """``OS_SOURCE`` whose ``__init__`` runs *statements* when the variable is set."""
+    guard = f'        if os.environ.get("{REGISTER_VARIABLE}"):\n'
+    return OS_SOURCE.replace(
+        _PARAMS_LINE, _PARAMS_LINE + guard + indent(statements, " " * 12), 1
+    )
+
+
+RAISE_AFTER: Final = f'raise RuntimeError("{RAISING_ERROR}")\n'
 
 NEW_PARAM_COLUMN_KEYS: Final = ("key", "suffix", "open_families")
 
@@ -579,6 +604,49 @@ def test_a_registration_made_by_init_is_refused_at_every_load(
 
     assert _checks(first) == [*other_checks, ("registry", "FEATURES")]
     assert _checks(second) == [("registry", "FEATURES")]
+
+
+@pytest.mark.parametrize(
+    ("statements", "change"),
+    [(OP_REPLACEMENT, "replaced"), (OP_REMOVAL, "removed")],
+    ids=["replaced", "removed"],
+)
+@pytest.mark.parametrize("placed", [_at_load, _at_init], ids=["import", "init"])
+def test_a_source_that_changes_a_built_in_op_is_refused_and_the_op_is_put_back(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    placed: Callable[[str], str],
+    statements: str,
+    change: str,
+) -> None:
+    fill_builtin_registries()
+    built_in = OPS[REPLACED_OP]
+    monkeypatch.setitem(OPS, REPLACED_OP, built_in)
+    source = placed(statements)
+    dataset = _registering_dataset(tmp_path, monkeypatch, source)
+
+    first = _refusal(dataset, source)
+
+    assert OPS[REPLACED_OP] is built_in
+    assert _checks(first) == [("registry", "OPS")]
+    assert f"{change} {REPLACED_OP}" in first[0].message
+    assert _refusal(dataset, source) == first
+
+
+def test_a_source_that_replaces_an_op_and_raises_leaves_the_built_in(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fill_builtin_registries()
+    built_in = OPS[REPLACED_OP]
+    monkeypatch.setitem(OPS, REPLACED_OP, built_in)
+    source = _at_load(OP_REPLACEMENT + RAISE_AFTER)
+    dataset = _registering_dataset(tmp_path, monkeypatch, source)
+
+    with pytest.raises(RuntimeError, match=RAISING_ERROR):
+        _ = load_definition(_root(dataset), MINIMAL_NAME, _digest(source))
+
+    assert OPS[REPLACED_OP] is built_in
+    assert _checks(_refusal(dataset, source)) == [("registry", "OPS")]
 
 
 def test_a_remembered_refusal_is_gone_once_definitions_are_forgotten(

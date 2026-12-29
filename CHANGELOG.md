@@ -113,6 +113,10 @@ No identifier, index column or name on disk moves.
 
 - Fixed: a feature definition refused for changing a registry was accepted when the same
   process loaded it again.
+- Fixed: a feature definition that put its own object in place of a registered one, such
+  as a class registered under the kind of a built-in op, was accepted. The process then
+  ran the definition's class as that op. It is now refused, and the built-in stays in
+  place, also after a definition that removed one.
 
 ## Unreleased: claims that a holder releases while another run takes them
 

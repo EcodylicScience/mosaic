@@ -34,7 +34,7 @@ from __future__ import annotations
 
 import inspect
 import threading
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from functools import lru_cache
 from typing import TYPE_CHECKING, ClassVar, Final, Literal, cast
@@ -150,6 +150,7 @@ __all__ = [
     "op_writes_tracks",
     "params_reference_site",
     "pinned_feature_slug",
+    "registry_restorer",
     "registry_snapshot",
     "resolve_step_spec",
     "run_reference_fields",
@@ -2018,12 +2019,15 @@ type RegistryName = Literal[
 ]
 """The process-global registries that a definition's source must leave unchanged."""
 
-type RegistrySnapshot = dict[RegistryName, frozenset[str]]
-"""The keys each registry holds, a label converter's as ``<format>.<kind>``."""
+type RegistrySnapshot = dict[RegistryName, Mapping[str, object]]
+"""The object under each key of each registry.
+
+A label converter's key is ``<format>.<kind>``.
+"""
 
 
 def registry_snapshot() -> RegistrySnapshot:
-    """The keys every registry holds now, to compare with a later snapshot."""
+    """What every registry holds now, to compare with a later snapshot."""
     from mosaic.behavior.feature_library import FEATURES
     from mosaic.core.label_converter import LABEL_CONVERTERS, label_converter_name
     from mosaic.core.pipeline.ops import OPS
@@ -2031,12 +2035,40 @@ def registry_snapshot() -> RegistrySnapshot:
     from mosaic.core.track_converter import TRACK_CONVERTERS
 
     return {
-        "FEATURES": frozenset(FEATURES),
-        "OPS": frozenset(OPS),
-        "TRACK_CONVERTERS": frozenset(TRACK_CONVERTERS),
-        "LABEL_CONVERTERS": frozenset(
-            label_converter_name(source_format, label_kind)
-            for source_format, label_kind in LABEL_CONVERTERS
-        ),
-        "TRACK_SCHEMAS": frozenset(registered_track_schemas()),
+        "FEATURES": dict(FEATURES),
+        "OPS": dict(OPS),
+        "TRACK_CONVERTERS": dict(TRACK_CONVERTERS),
+        "LABEL_CONVERTERS": {
+            label_converter_name(source_format, label_kind): converter
+            for (source_format, label_kind), converter in LABEL_CONVERTERS.items()
+        },
+        "TRACK_SCHEMAS": registered_track_schemas(),
     }
+
+
+def registry_restorer() -> Callable[[], None]:
+    """What puts back every object that the registries hold now.
+
+    Calling the result restores each key that was since replaced or removed, and
+    leaves each added key.
+    """
+    from mosaic.behavior.feature_library.registry import feature_restorer
+    from mosaic.core.label_converter import LABEL_CONVERTERS
+    from mosaic.core.pipeline.ops import OPS
+    from mosaic.core.schema import track_schema_restorer
+    from mosaic.core.track_converter import TRACK_CONVERTERS
+
+    restore_features = feature_restorer()
+    restore_schemas = track_schema_restorer()
+    ops = dict(OPS)
+    track_converters = dict(TRACK_CONVERTERS)
+    label_converters = dict(LABEL_CONVERTERS)
+
+    def restore() -> None:
+        restore_features()
+        restore_schemas()
+        OPS.update(ops)
+        TRACK_CONVERTERS.update(track_converters)
+        LABEL_CONVERTERS.update(label_converters)
+
+    return restore

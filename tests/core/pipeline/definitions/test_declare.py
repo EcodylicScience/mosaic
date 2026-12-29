@@ -43,7 +43,11 @@ from mosaic.core.params import Params as ParamsBase
 import mosaic.core.pipeline.definitions.declare as declare_module
 import mosaic.core.pipeline.definitions.sidecar as sidecar_module
 from mosaic.core.pipeline.column_contract import Provides
-from mosaic.core.pipeline.definitions.declare import declare_class
+from mosaic.core.pipeline.definitions.declare import (
+    declare_class,
+    declare_source,
+    guarded_registries,
+)
 from mosaic.core.pipeline.definitions.scope import declared_class
 from mosaic.core.pipeline.definitions.sidecar import (
     Constraints,
@@ -77,7 +81,29 @@ from mosaic.core.pipeline.types.inputs import TrackInput
 from mosaic.core.pipeline.types.labels import GroundTruthLabelsSource, LabelsSource
 from mosaic.core.pipeline.types.results import DefinitionModel, Result
 from mosaic.optional_dependency import OptionalModule
-from tests.helpers import REPO_ROOT, label_field, redeclare_field
+from mosaic.core.label_converter import LABEL_CONVERTERS
+from mosaic.core.pipeline.graph.resolve import (
+    builtin_declaration_catalog,
+    feature_class_for_slug,
+    fill_builtin_registries,
+)
+from mosaic.core.pipeline.ops import OPS
+from mosaic.core.schema import (
+    TRACK_SCHEMAS,
+    builtin_track_schemas,
+    register_track_schema,
+)
+from mosaic.core.track_converter import TRACK_CONVERTERS
+from tests.helpers import (
+    MINIMAL_NAME,
+    MINIMAL_SOURCE,
+    OP_REMOVAL,
+    OP_REPLACEMENT,
+    REPLACED_OP,
+    REPO_ROOT,
+    label_field,
+    redeclare_field,
+)
 
 NAME: Final = "demo"
 DIGEST: Final = "b" * 64
@@ -1611,3 +1637,152 @@ def test_the_guide_names_the_built_ins_that_a_definition_can_extend() -> None:
     assert set(re.findall(r"`(\w+)`", listed)) == {
         cls.__name__ for cls in FEATURES.values() if _extends(cls)
     }
+
+
+@pytest.mark.parametrize("change", ["replaced", "removed"])
+@pytest.mark.parametrize(
+    ("registry", "held"),
+    [
+        ("FEATURES", FEATURES),
+        ("OPS", OPS),
+        ("TRACK_CONVERTERS", TRACK_CONVERTERS),
+        ("LABEL_CONVERTERS", LABEL_CONVERTERS),
+        ("TRACK_SCHEMAS", TRACK_SCHEMAS),
+    ],
+)
+def test_a_registered_object_that_an_import_changes_is_reported_and_put_back(
+    monkeypatch: pytest.MonkeyPatch,
+    registry: str,
+    held: dict[object, object],
+    change: str,
+) -> None:
+    fill_builtin_registries()
+    key, registered = next(iter(held.items()))
+    monkeypatch.setitem(held, key, registered)
+
+    with guarded_registries() as changed:
+        if change == "replaced":
+            held[key] = object()
+        else:
+            del held[key]
+
+    (finding,) = changed
+    assert (finding.check, finding.field) == ("registry", registry)
+    assert f"{registry}: {change} " in finding.message
+    assert held[key] is registered
+
+
+def test_a_feature_put_back_drops_the_cached_catalog(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fill_builtin_registries()
+    key, registered = next(iter(FEATURES.items()))
+    monkeypatch.setitem(FEATURES, key, registered)
+    catalog = builtin_declaration_catalog()
+
+    with guarded_registries():
+        del FEATURES[key]
+
+    assert builtin_declaration_catalog() is not catalog
+
+
+def test_a_feature_put_back_keeps_its_name_from_one_a_source_added(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fill_builtin_registries()
+    built_in = FEATURES["SpeedAngvel"]
+    monkeypatch.setitem(FEATURES, "SpeedAngvel", built_in)
+    statements = (
+        "from mosaic.behavior.feature_library.registry import FEATURES, register_feature\n"
+        "from mosaic.behavior.feature_library.speed_angvel import SpeedAngvel\n\n"
+        'del FEATURES["SpeedAngvel"]\n\n\n'
+        "@register_feature\n"
+        "class ReplacingSpeed(SpeedAngvel):\n"
+        "    pass\n"
+    )
+    source = f"{MINIMAL_SOURCE}\n\n{statements}"
+
+    try:
+        with pytest.raises(DefinitionInvalid):
+            _ = declare_source(source.encode("utf-8"), MINIMAL_NAME)
+
+        assert "ReplacingSpeed" in FEATURES
+        assert feature_class_for_slug("speed-angvel") is built_in
+    finally:
+        _ = FEATURES.pop("ReplacingSpeed", None)
+
+
+def test_a_track_schema_put_back_is_built_in_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fill_builtin_registries()
+    name, schema = next(
+        (name, schema)
+        for name, schema in builtin_track_schemas().items()
+        if schema.extends is None
+    )
+    monkeypatch.setitem(TRACK_SCHEMAS, name, schema)
+
+    with guarded_registries():
+        del TRACK_SCHEMAS[name]
+        register_track_schema(replace(schema, description="of a definition"))
+
+    assert builtin_track_schemas()[name] is schema
+
+
+@pytest.mark.parametrize(
+    ("statements", "change"),
+    [(OP_REPLACEMENT, "replaced"), (OP_REMOVAL, "removed")],
+    ids=["replaced", "removed"],
+)
+def test_a_source_that_changes_a_built_in_op_is_refused_and_the_op_is_put_back(
+    monkeypatch: pytest.MonkeyPatch, statements: str, change: str
+) -> None:
+    fill_builtin_registries()
+    built_in = OPS[REPLACED_OP]
+    monkeypatch.setitem(OPS, REPLACED_OP, built_in)
+    source = f"{MINIMAL_SOURCE}\n\n{statements}"
+
+    with pytest.raises(DefinitionInvalid) as caught:
+        _ = declare_source(source.encode("utf-8"), MINIMAL_NAME)
+
+    assert [(each.check, each.field) for each in caught.value.findings] == [
+        ("registry", "OPS")
+    ]
+    assert f"{change} {REPLACED_OP}" in caught.value.findings[0].message
+    assert OPS[REPLACED_OP] is built_in
+
+
+def test_a_source_that_replaces_an_op_and_raises_is_refused_leaving_the_built_in(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fill_builtin_registries()
+    built_in = OPS[REPLACED_OP]
+    monkeypatch.setitem(OPS, REPLACED_OP, built_in)
+    raising = 'raise RuntimeError("raised after replacing")\n'
+    source = f"{MINIMAL_SOURCE}\n\n{OP_REPLACEMENT}{raising}"
+
+    with pytest.raises(DefinitionInvalid, match="raised after replacing"):
+        _ = declare_source(source.encode("utf-8"), MINIMAL_NAME)
+
+    assert OPS[REPLACED_OP] is built_in
+
+
+def test_a_refused_source_leaves_the_key_it_added(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fill_builtin_registries()
+    built_in = OPS[REPLACED_OP]
+    monkeypatch.setitem(OPS, REPLACED_OP, built_in)
+    added = "added-by-a-definition"
+    adding = f'\n@register_op\nclass Added(Replacement):\n    kind = "{added}"\n'
+    source = f"{MINIMAL_SOURCE}\n\n{OP_REPLACEMENT}{adding}"
+
+    try:
+        with pytest.raises(DefinitionInvalid):
+            _ = declare_source(source.encode("utf-8"), MINIMAL_NAME)
+
+        assert added in OPS
+        assert OPS[REPLACED_OP] is built_in
+    finally:
+        _ = OPS.pop(added, None)

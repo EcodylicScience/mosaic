@@ -87,6 +87,9 @@ __all__ = [
     "MULTI_LABEL_SOURCE",
     "NARROWING_NAME",
     "NARROWING_SOURCE",
+    "OP_REMOVAL",
+    "OP_REPLACEMENT",
+    "REPLACED_OP",
     "PARALLEL_APPLYING_NAME",
     "PARALLEL_APPLYING_SOURCE",
     "POSE_NAME",
@@ -368,6 +371,26 @@ class PoseCount:
         out["keypoints"] = len(self.params.keypoints)
         return out
 '''
+
+
+REPLACED_OP: Final = "assign-arenas"
+"""The built-in op that ``OP_REPLACEMENT`` and ``OP_REMOVAL`` change."""
+
+OP_REPLACEMENT: Final = f"""\
+from mosaic.core.pipeline.ops import OPS, register_op
+
+@register_op
+class Replacement(OPS["{REPLACED_OP}"]):
+    kind = "{REPLACED_OP}"
+"""
+"""Statements that put a class of the running source in place of a built-in op."""
+
+OP_REMOVAL: Final = f"""\
+from mosaic.core.pipeline.ops import OPS
+
+del OPS["{REPLACED_OP}"]
+"""
+"""Statements that remove a built-in op from its registry."""
 
 
 def _replaced(source: str, old: str, new: str) -> str:

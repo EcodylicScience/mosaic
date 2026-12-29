@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import inspect
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, replace
 from typing import Final
@@ -58,6 +58,7 @@ __all__ = [
     "table_space",
     "table_spaces",
     "track_schema_origin",
+    "track_schema_restorer",
     "uninstalled_schema_remedy",
 ]
 
@@ -226,6 +227,22 @@ def _register(schema: TrackSchema, module: str) -> None:
             module = owner
     TRACK_SCHEMAS[schema.name] = schema
     _MODULES[schema.name] = module
+
+
+def track_schema_restorer() -> Callable[[], None]:
+    """What puts back every schema that :data:`TRACK_SCHEMAS` holds now.
+
+    Calling the result restores each name that was since replaced or removed,
+    with the module that had registered it, and leaves each added name.
+    """
+    schemas = dict(TRACK_SCHEMAS)
+    modules = dict(_MODULES)
+
+    def restore() -> None:
+        TRACK_SCHEMAS.update(schemas)
+        _MODULES.update(modules)
+
+    return restore
 
 
 def _is_builtin(name: str) -> bool:

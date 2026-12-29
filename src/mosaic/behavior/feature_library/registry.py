@@ -38,6 +38,7 @@ __all__ = [
     "feature_class_problem",
     "feature_distribution",
     "feature_origin",
+    "feature_restorer",
     "on_registration",
     "refused_features",
     "register_feature",
@@ -138,6 +139,27 @@ def register_feature(cls: type[_F]) -> type[_F]:
     for listener in _listeners:
         listener()
     return cls
+
+
+def feature_restorer() -> Callable[[], None]:
+    """What puts back every feature that :data:`FEATURES` holds now.
+
+    Calling the result restores each key that was since replaced or removed,
+    leaves each added key, and calls the listeners of :func:`on_registration`. The
+    added keys come last, so that a lookup by ``name`` finds a restored feature
+    before an added one of that name.
+    """
+    held = dict(FEATURES)
+
+    def restore() -> None:
+        added = {key: cls for key, cls in FEATURES.items() if key not in held}
+        FEATURES.clear()
+        FEATURES.update(held)
+        FEATURES.update(added)
+        for listener in _listeners:
+            listener()
+
+    return restore
 
 
 def ensure_features_registered() -> None:

@@ -69,9 +69,11 @@ ALLOWED: Final[frozenset[Site]] = frozenset(
         (_RESOLVE, ("builtin_declaration_catalog",), "mosaic.tracking"),
         (_RESOLVE, ("fill_builtin_registries",), _REGISTRY),
         (_RESOLVE, ("fill_builtin_registries",), "mosaic.tracking"),
-        # A snapshot of the registries' keys includes the feature registry's,
+        # A snapshot of the registries' objects includes the feature registry's,
         # which lives in the feature library.
         (_RESOLVE, ("registry_snapshot",), _FEATURES),
+        # Putting the feature registry back is the feature registry's to do.
+        (_RESOLVE, ("registry_restorer",), _REGISTRY),
     }
 )
 

@@ -1,7 +1,8 @@
 """Declaring a feature definition: the checks its source must pass and its sidecar.
 
 :func:`declare_source` checks a source's bytes, imports it with every registry
-filled and refuses an import that changes a registry. :func:`declare_class` finds
+filled and refuses an import that changes a registry, putting back what it
+replaced or removed. :func:`declare_class` finds
 the class that a definition runs in its imported module, checks it against the
 feature protocol, the identity of a run and the params rules, and records the facts
 its sidecar keeps. Each failed check is a
@@ -26,7 +27,8 @@ import os
 import sys
 import tempfile
 import types
-from collections.abc import Mapping, Sequence
+from collections.abc import Generator, Mapping, Sequence
+from contextlib import contextmanager
 from datetime import UTC, date, datetime
 from functools import partial
 from pathlib import Path
@@ -109,6 +111,7 @@ from mosaic.core.pipeline.graph.resolve import (
     RegistrySnapshot,
     fill_builtin_registries,
     first_docstring_line,
+    registry_restorer,
     registry_snapshot,
     toolkit_model_for_ref,
 )
@@ -129,6 +132,7 @@ __all__ = [
     "definition_class",
     "main",
     "registry_findings",
+    "guarded_registries",
 ]
 
 _JSON_EXAMPLES: Final = TypeAdapter(tuple[JsonValue, ...])
@@ -246,27 +250,25 @@ def declare_source(source: bytes, name: str) -> DefinitionSidecar:
     defined_on = datetime.now(UTC).date()
     module_name = definition_module_name(name, digest)
     fill_builtin_registries()
-    before = registry_snapshot()
     with tempfile.TemporaryDirectory(prefix="mosaic-definition-") as directory:
         path = Path(directory) / f"{module_name.rpartition('.')[2]}.py"
         _ = path.write_bytes(source)
         try:
-            module = _import_source(path, module_name, name)
-            changed = registry_findings(before, registry_snapshot())
+            with guarded_registries() as changed:
+                module = _import_source(path, module_name, name)
             if changed:
                 raise DefinitionInvalid(name, changed)
             try:
-                sidecar = declare_class(
-                    module,
-                    name,
-                    digest,
-                    defined_on,
-                    partial(toolkit_model_for_ref, definition=name),
-                )
+                with guarded_registries() as changed:
+                    sidecar = declare_class(
+                        module,
+                        name,
+                        digest,
+                        defined_on,
+                        partial(toolkit_model_for_ref, definition=name),
+                    )
             except DefinitionInvalid as exc:
-                changed = registry_findings(before, registry_snapshot())
                 raise DefinitionInvalid(name, [*exc.findings, *changed]) from None
-            changed = registry_findings(before, registry_snapshot())
             if changed:
                 raise DefinitionInvalid(name, changed)
             return sidecar
@@ -294,24 +296,54 @@ def _import_source(path: Path, module_name: str, name: str) -> types.ModuleType:
     return module
 
 
+@contextmanager
+def guarded_registries() -> Generator[list[DefinitionFinding]]:
+    """Judge what the block does to the registries, and undo what it took from them.
+
+    The yielded list is empty inside the block. It holds the ``registry``
+    findings of the block once it has ended, whether it returned or raised. When
+    it has any, every object that the block replaced or removed is put back. A
+    key that the block added stays, because another feature may have registered
+    under it in the meantime.
+    """
+    before = registry_snapshot()
+    restore = registry_restorer()
+    findings: list[DefinitionFinding] = []
+    try:
+        yield findings
+    finally:
+        findings.extend(registry_findings(before, registry_snapshot()))
+        if findings:
+            restore()
+
+
 def registry_findings(
     before: RegistrySnapshot, after: RegistrySnapshot
 ) -> list[DefinitionFinding]:
-    """A ``registry`` finding for each registry whose keys differ between snapshots.
+    """A ``registry`` finding for each registry that differs between snapshots.
 
-    Each names the registry as its field and the keys that were added or removed.
+    Each names the registry as its field and the keys that were added, removed or
+    given another object.
     """
     findings: list[DefinitionFinding] = []
-    for registry, keys in before.items():
-        added = sorted(after[registry] - keys)
-        removed = sorted(keys - after[registry])
-        if not (added or removed):
-            continue
+    for registry, held in before.items():
+        now = after[registry]
+        added = sorted(now.keys() - held.keys())
+        removed = sorted(held.keys() - now.keys())
+        replaced = sorted(
+            key for key in held.keys() & now.keys() if held[key] is not now[key]
+        )
         changes = [
             f"{label} {', '.join(names)}"
-            for label, names in (("added", added), ("removed", removed))
+            for label, names in (
+                ("added", added),
+                ("removed", removed),
+                ("replaced", replaced),
+            )
             if names
         ]
+        if not changes:
+            continue
         findings.append(
             DefinitionFinding(
                 "registry",
