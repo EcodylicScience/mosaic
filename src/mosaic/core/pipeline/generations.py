@@ -2795,8 +2795,9 @@ def commit_generation[V](
 
     Raises:
         IndexGenerationStale: The index matched no record, or a record did not
-            read, or the link kept being lost, within the visibility limit; or a
-            repair or replay did not give the digest its record holds.
+            read, or the link kept being lost, or the open of the index or of a
+            sidecar was refused, within the visibility limit; or a repair or replay
+            did not give the digest its record holds.
         IndexFenceUnsupported: The mount refuses hard links.
         ValueError: *index* is outside *base_dir*.
     """
@@ -2883,9 +2884,10 @@ def repair_generation(
 
     Raises:
         IndexGenerationStale: The file matched no record, a record did not read, the
-            state stayed within the limit or its writer stayed live, or the replay
-            did not give the digest its record holds. Its ``regressed`` is set when
-            the file still held an older generation.
+            state stayed within the limit or its writer stayed live, the open of the
+            index or of a sidecar was refused until the limit, or the replay did not
+            give the digest its record holds. Its ``regressed`` is set when the file
+            still held an older generation.
         IndexFenceUnsupported: The mount refuses hard links.
         ValueError: *index* is outside *base_dir*.
     """

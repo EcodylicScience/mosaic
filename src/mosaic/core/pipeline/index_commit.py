@@ -1330,7 +1330,8 @@ def repair_index(base_dir: Path, index: Path) -> bool:
     Raises:
         DatasetLockHeld: A pass holds the dataset lock exclusive.
         IndexGenerationStale: The file matched no record, its state outlasted the
-            limit with its writer live, or the replay did not reproduce the record.
+            limit with its writer live, the open of the index or of a sidecar was
+            refused until the limit, or the replay did not reproduce the record.
         ValueError: *index* is outside *base_dir*.
     """
     with _dataset_hold(base_dir, index):
