@@ -76,6 +76,7 @@
   "label-statistics/behavior-revision": "0.2-1afb2962a5",
   "label-statistics/behavior-revision-fields-unset": "0.2-1afb2962a5",
   "label-statistics/default": "0.2-fdec8babe5",
+  "label-statistics/no-transitions": "0.2-916b5e1b63",
   "lightning-action/templates": "0.8-9b93159045",
   "local-order-metrics/params-shells": "0.1-51839a5ea7",
   "local-order-metrics/radius-body-scale": "0.1-70fcbe7241",

@@ -1832,10 +1832,16 @@ def test_it_emits_the_level_of_its_input_and_needs_no_id() -> None:
 
 
 def test_the_subgroup_refusal_covers_every_column_the_output_provides() -> None:
+    provides = LabelStatistics.provides
     names = [
         a.name if isinstance(a, Column) else f"{a.prefix}state"
-        for a in LabelStatistics.provides.adds
+        for a in provides.adds
         if isinstance(a, (Column, Prefix))
+    ]
+    names += [
+        f"{c.column.prefix}state"
+        for c in provides.conditional
+        if isinstance(c.column, Prefix)
     ]
     assert len(names) > 2
 
@@ -1850,6 +1856,44 @@ def test_the_subgroup_column_enters_the_identity_only_when_set() -> None:
 
     assert "subgroup_col" not in plain.params.identity_dump()
     assert grouped.params.identity_dump()["subgroup_col"] == "event"
+
+
+# --- the transitions option ----------------------------------------------------
+
+
+def _with_transitions(transitions: bool) -> tuple[LabelStatistics, pd.DataFrame]:
+    """A feature over two individuals whose states follow one another."""
+    table = _column_table({0: [0, 0, 1, 1, 0, 2, 2], 1: [2, 1, 1, 0, 0, 0, 2]})
+    return _column_feature(states=[0, 1, 2], transitions=transitions), table
+
+
+def test_without_transitions_only_the_transition_columns_are_left_out() -> None:
+    with_them, table = _with_transitions(True)
+    without, _ = _with_transitions(False)
+    full = with_them.apply(table)
+    dropped = [name for name in full.columns if str(name).startswith("p__")]
+    assert len(dropped) == 6
+    assert (full["transition_entropy"] > 0).any()
+
+    pd.testing.assert_frame_equal(without.apply(table), full.drop(columns=dropped))
+
+
+@pytest.mark.parametrize("transitions", [True, False])
+def test_the_declaration_holds_the_transition_columns_only_when_written(
+    transitions: bool,
+) -> None:
+    feature, table = _with_transitions(transitions)
+    fields = contract_fields(LabelStatistics.requires, LabelStatistics.provides)
+    columns = frozenset(str(column) for column in table.columns)
+    predicted = output_columns(
+        LabelStatistics.provides,
+        ColumnSet(guaranteed=columns, possible=columns),
+        param_values(feature.params, fields),
+    )
+
+    assert_writes_declared_columns("label-statistics", predicted, feature.apply(table))
+    assert ("p__" in predicted.guaranteed_prefixes) == transitions
+    assert ("p__" in predicted.possible_prefixes) == transitions
 
 
 # --- a group-level recipe -------------------------------------------------------

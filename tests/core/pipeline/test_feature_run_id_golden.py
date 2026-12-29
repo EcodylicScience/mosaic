@@ -1311,6 +1311,11 @@ CASES: tuple[Case, ...] = (
         label_revisions=(_BEHAVIOR_TERM,),
     ),
     Case(
+        case_id="label-statistics/no-transitions",
+        feature="label-statistics",
+        params={"transitions": False},
+    ),
+    Case(
         case_id="evaluate-labels/behavior-revision",
         feature="evaluate-labels",
         inputs=[{"feature": "xgboost"}],
@@ -1416,6 +1421,16 @@ def test_case_ids_are_unique() -> None:
     """A duplicated case id would silently drop coverage from the golden file."""
     ids = [case.case_id for case in CASES]
     assert len(ids) == len(set(ids)), "duplicate case ids in CASES"
+
+
+def test_transitions_names_a_label_statistics_run_only_when_off() -> None:
+    """The default written out names the run that leaving it unset names."""
+    plain = Case(case_id="plain", feature="label-statistics")
+    written = replace(plain, params={"transitions": True})
+    off = replace(plain, params={"transitions": False})
+
+    assert _identifier(written) == _identifier(plain)
+    assert _identifier(off) != _identifier(plain)
 
 
 def test_a_source_with_and_without_revisions_has_one_identifier() -> None:

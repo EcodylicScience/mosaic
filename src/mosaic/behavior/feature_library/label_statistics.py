@@ -132,6 +132,13 @@ _SUBGROUP_COL_DESCRIPTION = (
     "perspective), which already key the series."
 )
 
+_TRANSITIONS_DESCRIPTION = (
+    "Write p__<a>__<b>, the probability that a bout of one state is followed "
+    "by a bout of another, for every ordered pair of distinct states. With k "
+    "states that is k (k - 1) columns. Off, they are left out, and "
+    "transition_entropy is still written."
+)
+
 _STATISTIC_COLUMNS: Final = (
     "n_frames",
     "coverage",
@@ -139,14 +146,15 @@ _STATISTIC_COLUMNS: Final = (
     "entropy",
     "transition_entropy",
 )
-_STATISTIC_PREFIXES: Final = (
+_STATE_PREFIXES: Final = (
     "usage__",
     "bouts__",
     "rate_per_min__",
     "bout_mean_s__",
     "bout_median_s__",
-    "p__",
 )
+_TRANSITION_PREFIX: Final = "p__"
+_STATISTIC_PREFIXES: Final = (*_STATE_PREFIXES, _TRANSITION_PREFIX)
 
 _UNLABELLED: Final = -1
 """The code of a frame no state names: unlabelled, ignored, or outside the labels."""
@@ -522,7 +530,8 @@ class LabelStatistics:
       - ``rate_per_min__s``: bouts of ``s`` per minute the individual was present
       - ``bout_mean_s__s`` / ``bout_median_s__s``: bout duration in seconds
       - ``p__a__b`` for every ordered pair of distinct states: the probability
-        that a bout of ``a`` is followed by one of ``b``
+        that a bout of ``a`` is followed by one of ``b``. ``transitions=False``
+        leaves these out
 
     Counts are int64 and the other measurements float32. A state that never
     occurs has zero usage, bouts and rate. What is undefined is NaN, never zero:
@@ -615,9 +624,10 @@ class LabelStatistics:
             Column(C.group_col),
             Column(C.seq_col),
             *(Column(name) for name in _STATISTIC_COLUMNS),
-            *(Prefix(prefix) for prefix in _STATISTIC_PREFIXES),
+            *(Prefix(prefix) for prefix in _STATE_PREFIXES),
         ),
         conditional=(
+            Conditional(Prefix(_TRANSITION_PREFIX), when_param="transitions"),
             *kept(C.id_col),
             # Not kept(): a table with an id and pair keys writes id alone, and
             # no condition says "present, and id absent". Unconditioned, the
@@ -674,14 +684,24 @@ class LabelStatistics:
             Declared(_SUBGROUP_COL_DESCRIPTION, descriptive_name="Subgroup column"),
         ] = None
 
+        transitions: Annotated[
+            bool,
+            Declared(
+                _TRANSITIONS_DESCRIPTION,
+                descriptive_name="Write transition probabilities",
+            ),
+        ] = True
+
         @override
         def identity_dump(self) -> dict[str, object]:
-            """The hashed params, with ``subgroup_col`` left out while it is unset.
+            """The hashed params, less each later field that holds its default.
 
-            A run over a table with an id has the identity it had before the
-            field existed.
+            A run with ``subgroup_col`` unset and ``transitions`` on has the
+            identity it had before the two fields existed.
             """
-            return self.drop_at_default(super().identity_dump(), ("subgroup_col",))
+            return self.drop_at_default(
+                super().identity_dump(), ("subgroup_col", "transitions")
+            )
 
         @model_validator(mode="after")
         def _subgroup_names_no_output_column(self) -> Self:
@@ -842,7 +862,11 @@ class LabelStatistics:
                     C.seq_col: sequence,
                     **dict(zip(keys, values, strict=True)),
                     **self._statistics(
-                        bouts, int(first.sum()), float(elapsed[-1]), suffixes
+                        bouts,
+                        int(first.sum()),
+                        float(elapsed[-1]),
+                        suffixes,
+                        transitions=self.params.transitions,
                     ),
                 }
             )
@@ -1283,6 +1307,8 @@ class LabelStatistics:
         n_frames: int,
         present_seconds: float,
         suffixes: tuple[str, ...],
+        *,
+        transitions: bool,
     ) -> dict[str, object]:
         """One individual's row, from its retained bouts; lengths are in rows."""
         n_states = len(suffixes)
@@ -1334,11 +1360,13 @@ class LabelStatistics:
             row[f"bout_median_s__{suffix}"] = (
                 float(np.median(durations)) if durations.size else float("nan")
             )
+        if not transitions:
+            return row
         for a, from_suffix in enumerate(suffixes):
             for b, to_suffix in enumerate(suffixes):
                 if a == b:
                     continue
-                row[f"p__{from_suffix}__{to_suffix}"] = (
+                row[f"{_TRANSITION_PREFIX}{from_suffix}__{to_suffix}"] = (
                     float(counts[a, b]) / float(leaving[a])
                     if leaving[a]
                     else float("nan")
