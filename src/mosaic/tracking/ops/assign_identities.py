@@ -753,6 +753,7 @@ class AssignIdentitiesOp(Op[AssignIdentitiesParams]):
     scope_dependent = False
     compares_written_tables = True
     Params = AssignIdentitiesParams
+    tracks_reference = "source_tracks_run_id"
 
     @override
     def opens_tracks_files(self, params: AssignIdentitiesParams) -> bool:

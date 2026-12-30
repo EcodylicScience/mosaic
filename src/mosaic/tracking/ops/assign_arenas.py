@@ -218,6 +218,7 @@ class AssignArenasOp(Op[AssignArenasParams]):
     scope_dependent = True
     compares_written_tables = True
     Params = AssignArenasParams
+    tracks_reference = "source_tracks_run_id"
 
     @override
     def opens_tracks_files(self, params: AssignArenasParams) -> bool:

@@ -372,6 +372,7 @@ class ConvertLabelsOp(Op[ConvertLabelsParams]):
     scope_camera = "refuses"
     scope_dependent = False
     Params = ConvertLabelsParams
+    tracks_reference = "tracks_run_id"
 
     @override
     def opens_tracks_files(self, params: ConvertLabelsParams) -> bool:

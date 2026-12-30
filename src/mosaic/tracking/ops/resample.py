@@ -196,6 +196,7 @@ class ResampleTracksOp(Op[ResampleTracksParams]):
     compares_written_tables = True
     parallelizable = True
     Params = ResampleTracksParams
+    tracks_reference = "source_tracks_run_id"
 
     def target(self, params: ResampleTracksParams, scope: ResolvedScope) -> str:
         return f"{params.target_fps:g}fps"

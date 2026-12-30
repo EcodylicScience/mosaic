@@ -157,6 +157,7 @@ __all__ = [
     "step_type_detail",
     "step_type_lane",
     "toolkit_model_for_ref",
+    "tracks_reference_field",
     "unavailable_tool",
 ]
 
@@ -340,6 +341,15 @@ def op_class_for_kind(kind: str) -> "type[Op[Params]] | None":
 
     register_ops()
     return OPS.get(kind)
+
+
+def tracks_reference_field(kind: str) -> str:
+    """The params field of op *kind* that names the tracks variant it reads.
+
+    Returns ``""`` for an op that declares none and for a kind that names no op.
+    """
+    cls = op_class_for_kind(kind)
+    return "" if cls is None else cls.tracks_reference
 
 
 def declared_version(kind: Literal["feature", "op"], name: str) -> str:
@@ -1685,7 +1695,11 @@ def _is_labels_field(annotation: object) -> bool:
 
 
 def _is_identifier_field(annotation: object) -> bool:
-    """Does this declared type hold a bare identifier -- how a model is named?"""
+    """Does this declared type hold a bare identifier?
+
+    It names a model or, in the field that an op's ``tracks_reference`` declares, a
+    tracks variant.
+    """
     candidates = [annotation, *getattr(annotation, "__args__", ())]
     return any(candidate is str for candidate in candidates)
 
@@ -1694,7 +1708,8 @@ type ReferenceSite = Literal["result", "identifier", "labels", "unsupported", "u
 """What a params field can be substituted with, read off its declared type.
 
 ``result`` takes ``{feature, run_id}`` -- a ``Result`` or an ``ArtifactSpec``.
-``identifier`` takes the bare upstream identifier, which is how an op names a model.
+``identifier`` takes a bare upstream identifier, which is how an op names a model,
+and, in the field its ``tracks_reference`` declares, a tracks variant.
 A feature has no such site: its ``str`` fields hold columns, modes, paths and text.
 ``labels`` takes a label conversion step: the field gets its label kind, and the
 step's run is pinned to the labels variant it writes.
@@ -1760,8 +1775,9 @@ def _is_definition_model_field(annotation: object) -> bool:
 def _reference_site_of(kind: str, annotation: object) -> ReferenceSite:
     """How a reference would substitute into a field declared as *annotation*.
 
-    Only an op names a model by a bare identifier. A ``str`` field of a feature
-    or a ``def:`` definition is a column, a mode, a path or free text.
+    Only an op takes a bare identifier, which names a model or, in the field that
+    its ``tracks_reference`` declares, a tracks variant. A ``str`` field of a
+    feature or a ``def:`` definition is a column, a mode, a path or free text.
     """
     if _is_labels_field(annotation):
         return "labels"
@@ -1795,7 +1811,9 @@ def resolve_step_spec(
       variant, and ``None`` leaves each entry's one variant;
     - a params field declared as a ``Result`` or ``ArtifactSpec`` becomes
       ``{feature, run_id}`` plus the reference's pattern when it gave one;
-    - an op's params field declared as a plain ``str`` becomes the bare
+    - an op's ``tracks_reference`` field becomes the upstream's tracks variant,
+      and the reference stays as written while the upstream has none;
+    - an op's other params fields declared as a plain ``str`` become the bare
       identifier, which is how an op names a model;
     - a params field declared as a labels source becomes ``{"kind": ...}``
       naming the upstream's label kind, with the reference's ``remap``, ``mask``
@@ -1828,10 +1846,16 @@ def resolve_step_spec(
 
     if isinstance(step, OpStepSpec):
         types = _params_field_types("op", step.kind)
+        tracks_field = tracks_reference_field(step.kind)
         params = dict(step.params)
         for name, reference in params_step_refs(step.params).items():
             upstream = resolved.get(reference.step)
             if upstream is None:
+                continue
+            if name == tracks_field:
+                # No fallback to "", which names the tables without a variant id.
+                if upstream.tracks_variant:
+                    params[name] = upstream.tracks_variant
                 continue
             # An op names a model by a bare identifier: the training run when
             # there is one, which is what resolve_model returns for it.

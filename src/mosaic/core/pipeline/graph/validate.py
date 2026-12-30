@@ -147,6 +147,7 @@ from .resolve import (
     params_reference_site,
     pinned_feature_slug,
     resolve_step_spec,
+    tracks_reference_field,
 )
 from .step_ids import EXPANSION_SEPARATOR
 from .topo import RecipeCycle, descendants_of, topological_order
@@ -754,12 +755,17 @@ def _check_step(step: Step, recipe: Recipe, walk: _Walk) -> list[Problem]:
             )
         )
 
+    tracks_problems = _tracks_reference_problems(step, walk)
     unsubstitutable = [
         *_reference_site_problems(step, name, expected_kind),
         *_definition_model_reference_problems(step, name),
+        # An op's field would take the run of the step it names, and its params
+        # would report that as a second fault.
+        *(tracks_problems if isinstance(step, OpStepSpec) else []),
     ]
     problems.extend(unsubstitutable)
-    problems.extend(_tracks_reference_problems(step, walk))
+    if isinstance(step, FeatureStepSpec):
+        problems.extend(tracks_problems)
     problems.extend(_labels_reference_problems(step, name, expected_kind, walk))
     problems.extend(_media_reference_problems(step, walk))
 
@@ -1705,18 +1711,32 @@ def _artifact_feature_problems(
 
 
 def _tracks_reference_problems(step: Step, walk: _Walk) -> list[Problem]:
-    """A ``tracks`` reference must name a step that writes a tracks variant."""
-    if not isinstance(step, FeatureStepSpec) or step.tracks is None:
-        return []
-    upstream = walk.declaration_behind(step.tracks.step)
+    """A reference to the tracks must name a step that writes a tracks variant.
+
+    A feature names them in ``tracks``, and an op in the params field that its
+    ``tracks_reference`` declares.
+    """
+    if isinstance(step, FeatureStepSpec):
+        if step.tracks is None:
+            return []
+        where, named = "tracks", step.tracks.step
+        unnamed = "--tracks-run-id"
+    else:
+        field_name = tracks_reference_field(step.kind)
+        reference = params_step_refs(step.params).get(field_name)
+        if reference is None:
+            return []
+        where, named = f"params.{field_name}", reference.step
+        unnamed = repr(field_name)
+    upstream = walk.declaration_behind(named)
     if upstream is None or upstream.produces.writes_tracks:
         return []
     return [
         Problem(
             step.id,
-            "tracks",
-            f"{step.tracks.step!r} runs {upstream.produces.name!r}, which writes "
-            f"no tracks variant, so there is nothing for --tracks-run-id to name",
+            where,
+            f"{named!r} runs {upstream.produces.name!r}, which writes "
+            f"no tracks variant, so there is nothing for {unnamed} to name",
         )
     ]
 

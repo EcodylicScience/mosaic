@@ -202,7 +202,6 @@ from .model import (
     params_step_refs,
     references_of,
     refuse_pins_beside_apply,
-    tracks_variant_field,
 )
 from .resolve import (
     ResolvedStep,
@@ -216,6 +215,7 @@ from .resolve import (
     feature_parallelizable,
     op_class_for_kind,
     resolve_step_spec,
+    tracks_reference_field,
 )
 from .columns import ColumnSet, measured_columns
 from .reach import UNDECLARED, feature_reach, reach_findings, recipe_reach
@@ -1300,7 +1300,7 @@ def _op_reads_unpinned(planned: PlannedStep) -> bool:
     """Whether the op step *planned* reads the tracks naming no variant."""
     if planned.runs not in _UNPINNED_TRACKS_OPS:
         return False
-    if planned.spec.params.get(tracks_variant_field(planned.runs)) is not None:
+    if planned.spec.params.get(tracks_reference_field(planned.runs)) is not None:
         return False
     if planned.runs != "convert-labels":
         return True
@@ -1957,7 +1957,7 @@ def plan_pipeline(
             variants={
                 step_id: found.spec.tracks_run_id
                 if found.kind == "feature"
-                else found.run_id
+                else found.tracks_variant or None
                 for step_id, found in planned.items()
                 if step_id not in expansion.unsettled
             },
@@ -2582,7 +2582,7 @@ def _tracks_camera_problems(
         if isinstance(step, OpStepSpec):
             cameras = {entry: named[entry] for entry in entries & named.keys()}
             if cameras and _op_reads_unpinned(planned[step.id]):
-                where = f"params.{tracks_variant_field(step.kind)}"
+                where = f"params.{tracks_reference_field(step.kind)}"
                 readings.append(TracksReading(step.id, where, cameras))
             continue
         if TRACKS_INPUT not in step.inputs or step.tracks is not None:

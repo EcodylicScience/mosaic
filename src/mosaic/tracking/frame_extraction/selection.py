@@ -1054,6 +1054,7 @@ class SelectFramesOp(Op[SelectFramesParams]):
     scope_camera = "refuses"
     scope_dependent = False
     Params = SelectFramesParams
+    tracks_reference = "source_tracks_run_id"
 
     def plan_identity(
         self,

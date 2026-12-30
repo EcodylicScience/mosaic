@@ -20,6 +20,7 @@ from mosaic.behavior.feature_library.derive_columns import DeriveColumns
 from mosaic.behavior.feature_library.heading import HeadingFeature
 from mosaic.behavior.feature_library.pair_position import PairPositionFeatures
 from mosaic.behavior.feature_library.speed_angvel import SpeedAngvel
+from mosaic.core.arenas import ArenaLayout
 from mosaic.core.dataset import Dataset
 from mosaic.core.entry import Entry
 from mosaic.core.helpers import make_entry_key
@@ -38,6 +39,7 @@ from mosaic.core.pipeline.graph import (
 from mosaic.core.pipeline.graph.step_preflight import refuse_mixed_schemas
 from mosaic.core.pipeline.index import DriftReads
 from mosaic.core.pipeline.inventory import inventory
+from mosaic.core.pipeline.ops import run_op
 from mosaic.core.pipeline.run import run_feature
 from mosaic.core.pipeline.tracks_identity import tracks_variant_root
 from mosaic.core.pipeline.tracks_index import TracksCameras
@@ -782,7 +784,11 @@ def test_a_step_reads_the_tracks_of_the_camera_that_it_follows(
 
 
 def _posed(
-    ds: Dataset, *entries: Entry, cameras: str = "ab", shift: float = 0.0
+    ds: Dataset,
+    *entries: Entry,
+    cameras: str = "ab",
+    shift: float = 0.0,
+    std_format: str = "trex_v1",
 ) -> dict[str, str]:
     """Track *entries* from each of *cameras* with the keypoints of a heading.
 
@@ -796,7 +802,7 @@ def _posed(
             for index in range(4):
                 table[f"poseX{index}"] = table["X"] + index
                 table[f"poseY{index}"] = table["Y"]
-            add_tracks_table(ds, variant, table, camera=camera)
+            add_tracks_table(ds, variant, table, camera=camera, std_format=std_format)
     return variants
 
 
@@ -1301,6 +1307,68 @@ def test_tracks_to_be_derived_are_of_the_camera_of_their_source(
     plan = plan_pipeline(two_cameras, recipe, refuse=False)
 
     assert ("below", "inputs[1]") in problem_places(plan)
+
+
+def test_a_join_with_tracks_that_arenas_assigned_is_a_problem(tmp_path: Path) -> None:
+    """The written tables say the camera of an entry whose source row is gone."""
+    ds = dataset_of_cameras(tmp_path / "ds", {S1: ["a", "b"], S2: ["a"]})
+    _ = _posed(ds, S1, cameras="b")
+    source = _posed(ds, S1, S2, cameras="a", std_format="mosaic_v1")["a"]
+    layout = ArenaLayout.grid(xs=(0, 200), ys=(0, 200), capacity=None)
+    for group, sequence in (S1, S2):
+        _ = ds.set_arena_layout(layout, group=group, sequence=sequence)
+    params: dict[str, JsonValue] = {"source_tracks_run_id": source}
+    _ = run_op(ds, "assign-arenas", params)
+    gone = tracks_variant_root(ds.get_root("tracks"), source)
+    (gone / f"{make_entry_key(*S1)}.parquet").unlink()
+    assert ds.reindex("tracks", dry_run=False)
+    arenas: Mapping[str, JsonValue] = {
+        "id": "arenas",
+        "type": "op",
+        "kind": "assign-arenas",
+        "params": params,
+    }
+    below: dict[str, JsonValue] = {**BELOW, "tracks": {"step": "tb"}}
+    recipe = recipe_of(
+        arenas, {**ABOVE, "tracks": {"step": "arenas"}}, TREX_OF_B, below
+    )
+
+    plan = plan_pipeline(ds, recipe, refuse=False)
+
+    assert ("below", "inputs[1]") in problem_places(plan)
+    (message,) = [found.message for found in plan.problems if found.step == "below"]
+    assert (
+        "train:s1, its tracks are of camera 'b' and step 'above' is of camera 'a'"
+        in message
+    )
+
+
+@pytest.mark.parametrize("held", ["bound", "pinned"])
+def test_each_camera_of_a_resampling_reads_the_variant_of_its_tracker(
+    two_cameras: Dataset, held: str
+) -> None:
+    """A step that keeps a run beside them plans as before."""
+    variant = _posed(two_cameras, S1, cameras="a")["a"]
+    resampled = _resampled({"source_tracks_run_id": {"step": "trex"}})
+    if held == "bound":
+        run = _above_of(two_cameras, variant)
+        kept, run_id = "above", run.run_id
+        recipe = recipe_of(TREX_STEP, resampled, ABOVE)
+        plan = plan_pipeline(two_cameras, recipe, bind={kept: run})
+    else:
+        _ = run_pipeline(two_cameras, CHAIN, tracks_run_id=variant)
+        ran = plan_pipeline(two_cameras, CHAIN, tracks_run_id=variant)
+        kept, run_id = "extract-templates", str(ran.run_ids["extract-templates"])
+        recipe = recipe_of(TREX_STEP, resampled, SPEED, TEMPLATES_OF_SPEED_STEP)
+        plan = plan_pipeline(two_cameras, recipe, pins={kept: run_id})
+
+    assert plan.problems == ()
+    for camera in ("a", "b"):
+        tracked = plan.step(f"trex@{camera}").tracks_variant
+        assert tracked
+        resample = plan.step(f"resampled@{camera}")
+        assert resample.spec.params["source_tracks_run_id"] == tracked
+    assert plan.step(kept).run_id == run_id
 
 
 def test_tracks_that_record_no_camera_are_joined_with_any(two_cameras: Dataset) -> None:

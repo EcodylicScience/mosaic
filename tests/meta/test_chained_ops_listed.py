@@ -1,8 +1,8 @@
 """Reconcile rebuilds a chained variant's identifier for the op kinds it lists.
 
 The list is a constant so that ``core`` reads no registry. It has to name exactly
-the registered ops that write a tracks variant from one that
-``source_tracks_run_id`` names.
+the registered ops that write a tracks variant and declare
+``source_tracks_run_id`` as their ``tracks_reference``.
 """
 
 from __future__ import annotations
@@ -18,8 +18,7 @@ def test_the_listed_kinds_are_the_registered_ops_that_chain_tracks() -> None:
     registered = {
         kind
         for kind, op in OPS.items()
-        if op_writes_tracks(kind, op)
-        and "source_tracks_run_id" in op.Params.model_fields
+        if op_writes_tracks(kind, op) and op.tracks_reference == "source_tracks_run_id"
     }
 
     assert CHAINED_OPS == registered

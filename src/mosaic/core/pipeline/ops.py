@@ -456,6 +456,13 @@ class Op(Generic[P]):
     ahead of either refuse the same references.
     """
 
+    tracks_reference: ClassVar[str] = ""
+    """The params field that names the tracks variant the op reads, ``""`` for none.
+
+    A recipe's step reference in this field gives the tracks variant that the named
+    step writes. An op whose params name a tracks variant declares it here.
+    """
+
     parallelizable: ClassVar[bool] = False
     """Whether :meth:`run` computes its entries at once when the run has workers.
 

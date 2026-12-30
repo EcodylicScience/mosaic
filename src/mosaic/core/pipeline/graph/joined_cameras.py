@@ -22,7 +22,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from functools import cached_property
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING
 
 from mosaic.core.entry import Entry, entry_token
 from mosaic.core.pipeline.index import DriftReads
@@ -30,6 +30,7 @@ from mosaic.core.wording import and_listed
 
 from .cameras import UNNAMED_CAMERA_SAMPLE, CameraCandidates, cameras_as_text
 from .model import FeatureStepSpec, OpStepSpec, Recipe, StepRef, params_step_refs
+from .resolve import tracks_reference_field
 from .topo import topological_order
 from .wire import Problem
 
@@ -37,9 +38,6 @@ if TYPE_CHECKING:
     from mosaic.core.dataset import Dataset
 
 __all__ = ["JoinedCameras"]
-
-_SOURCE_FIELD: Final = "source_tracks_run_id"
-"""The params field naming the variant that an op makes another variant from."""
 
 
 @dataclass(frozen=True)
@@ -192,10 +190,11 @@ class JoinedCameras:
             return self._read(entry, variant)
         if step.id in self.named:
             return frozenset({self.named[step.id]})
-        source = params_step_refs(step.params).get(_SOURCE_FIELD)
+        field_name = tracks_reference_field(step.kind)
+        source = params_step_refs(step.params).get(field_name)
         if source is not None:
             return self.of(source.step, entry)
-        given = step.params.get(_SOURCE_FIELD)
+        given = step.params.get(field_name)
         if isinstance(given, str):
             return self._read(entry, given)
         return self._read(entry, None) if step.id in self.unpinned else frozenset()

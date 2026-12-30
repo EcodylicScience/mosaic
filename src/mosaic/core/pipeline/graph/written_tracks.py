@@ -8,10 +8,10 @@ declared schema and ``writes_keypoints`` say which columns it always writes, and
 an op that copies its source's columns passes them on.
 
 The description follows only references the recipe states: a feature's
-``tracks``, and the ``source_tracks_run_id`` of a copying op. A feature that
-names none reads whichever variant each entry holds at run time, and an op with
-no source chooses one then, so neither is guessed at and each reads the tracks as
-the registered schemas describe them.
+``tracks``, and the field of a copying op that its ``tracks_reference`` declares.
+A feature that names none reads whichever variant each entry holds at run time,
+and an op with no source chooses one then, so neither is guessed at and each
+reads the tracks as the registered schemas describe them.
 """
 
 from __future__ import annotations
@@ -21,6 +21,7 @@ from typing import Final
 from .columns import ColumnSet, converter_tracks_columns
 from .compatibility import DeclarationCatalog
 from .model import FeatureStepSpec, OpStepSpec, Recipe, params_step_refs
+from .resolve import tracks_reference_field
 
 __all__ = ["written_tracks_columns"]
 
@@ -35,9 +36,6 @@ _COPYING_OPS: Final = frozenset(
 Validation's own list, beside ``TRACK_WRITING_OPS`` in ``topo``: an op is not
 asked, so a new copying op is added here.
 """
-
-_SOURCE_FIELD: Final = "source_tracks_run_id"
-"""The params field of a copying op that names the step whose tracks it copies."""
 
 
 def written_tracks_columns(
@@ -78,7 +76,8 @@ def _described(
         if step.kind not in _COPYING_OPS:
             return None
         try:
-            source = params_step_refs(step.params).get(_SOURCE_FIELD)
+            field_name = tracks_reference_field(step.kind)
+            source = params_step_refs(step.params).get(field_name)
         except ValueError:
             return None
         if source is None:

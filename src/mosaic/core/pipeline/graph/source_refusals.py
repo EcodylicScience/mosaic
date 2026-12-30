@@ -61,7 +61,6 @@ from .model import (
     FeatureStepSpec,
     OpStepSpec,
     params_step_refs,
-    tracks_variant_field,
 )
 from .resolve import build_step_feature, build_step_op_params, op_class_for_kind
 from .topo import ancestors_of
@@ -469,7 +468,9 @@ def _op_problem(
     op_cls = op_class_for_kind(step.kind)
     if op_cls is None:  # pragma: no cover - validation resolves every kind first
         return None
-    field = tracks_variant_field(step.kind)
+    field = op_cls.tracks_reference
+    if not field:
+        return None
     try:
         params = build_step_op_params(planned.spec)
     except ValueError:
