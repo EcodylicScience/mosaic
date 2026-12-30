@@ -65,6 +65,7 @@ from tests.helpers import (
     add_tracks_variant,
     all_logged_events,
     copy_of,
+    definitions_forgotten,
     empty_tracks_table,
     ended_entries_of,
     execution_id,
@@ -577,26 +578,27 @@ def test_an_unmapped_run_settles_its_own_entries_and_refuses_a_reader(
 
 
 def test_an_empty_output_of_a_definition_settles_its_reader(tmp_path: Path) -> None:
-    ds = _dataset(tmp_path)
-    _ = define_feature(ds, MINIMAL_NAME, MINIMAL_SOURCE)
-    recipe = _recipe(
-        _step("d", f"def:{MINIMAL_NAME}"), _step("b", "test-rowless-passes", "d")
-    )
-    _ = run_pipeline(ds, recipe)
-    plan = plan_pipeline(ds, recipe, refuse=False)
-    source, reader = plan.step("d"), plan.step("b")
-    index = Path(ds.get_root("features")) / source.storage_name / "index.csv"
-    rows = pd.read_csv(index, dtype=str, keep_default_na=False)
-    rows.loc[rows["sequence"] == DROPPED, "n_rows"] = "0"
-    rows.to_csv(index, index=False)
-    lost = feature_run_root(ds, reader.storage_name, reader.run_id or "")
-    (lost / f"{DROPPED}.parquet").unlink()
-    index = Path(ds.get_root("features")) / reader.storage_name / "index.csv"
-    rows = pd.read_csv(index, dtype=str, keep_default_na=False)
-    rows[rows["sequence"] != DROPPED].to_csv(index, index=False)
+    with definitions_forgotten():
+        ds = _dataset(tmp_path)
+        _ = define_feature(ds, MINIMAL_NAME, MINIMAL_SOURCE)
+        recipe = _recipe(
+            _step("d", f"def:{MINIMAL_NAME}"), _step("b", "test-rowless-passes", "d")
+        )
+        _ = run_pipeline(ds, recipe)
+        plan = plan_pipeline(ds, recipe, refuse=False)
+        source, reader = plan.step("d"), plan.step("b")
+        index = Path(ds.get_root("features")) / source.storage_name / "index.csv"
+        rows = pd.read_csv(index, dtype=str, keep_default_na=False)
+        rows.loc[rows["sequence"] == DROPPED, "n_rows"] = "0"
+        rows.to_csv(index, index=False)
+        lost = feature_run_root(ds, reader.storage_name, reader.run_id or "")
+        (lost / f"{DROPPED}.parquet").unlink()
+        index = Path(ds.get_root("features")) / reader.storage_name / "index.csv"
+        rows = pd.read_csv(index, dtype=str, keep_default_na=False)
+        rows[rows["sequence"] != DROPPED].to_csv(index, index=False)
 
-    read = Result(feature=reader.storage_name, run_id=reader.run_id)
-    assert _settled(ds, read) == {DROPPED}
+        read = Result(feature=reader.storage_name, run_id=reader.run_id)
+        assert _settled(ds, read) == {DROPPED}
 
 
 WINDOW: Final[dict[str, JsonValue]] = {"filter_start_frame": 400}
