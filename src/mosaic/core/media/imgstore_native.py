@@ -28,6 +28,8 @@ from __future__ import annotations
 
 import re
 import warnings
+import zipfile
+import zlib
 from bisect import bisect_right
 from pathlib import Path
 
@@ -45,6 +47,7 @@ from .store_division import ChunkRecord, StoreWindow
 _STORE_MD_FILENAME = "metadata.yaml"
 _STORE_MD_KEY = "__store"
 _FRAME_TIME_KEY = "frame_time"
+_FRAME_NUMBER_KEY = "frame_number"
 _INDEX_EXTENSIONS = (".npz", ".yaml")
 
 # Store classes. Loopbio's internal recorder tags video stores as
@@ -130,12 +133,16 @@ def _ensure_sequence(value: object, source: Path) -> None:
         raise MediaProbeError(message)
 
 
-def _load_chunk_frame_times(index_base: Path) -> npt.NDArray[np.float64] | None:
-    """Read the ``frame_time`` array from a chunk index (``.npz`` or ``.yaml``).
+def _load_chunk_index(
+    index_base: Path,
+) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.int64] | None] | None:
+    """Read ``frame_time`` and ``frame_number`` from a chunk index.
 
-    *index_base* is the index path without its extension (``.../000000/index``
-    for a directory store, ``.../000000`` for a video store). The length of the
-    returned array is the number of frames in the chunk.
+    *index_base* is the index path (``.npz`` or ``.yaml``) without its extension
+    (``.../000000/index`` for a directory store, ``.../000000`` for a video
+    store). The length of the times is the number of frames in the chunk. The
+    numbers are ``None`` unless ``frame_number`` can be read and is one whole
+    number of the int64 range for each time.
 
     Returns ``None`` if neither index file exists: an interrupted or crashed
     recording can leave its final chunk without a written index, and imgstore
@@ -150,7 +157,21 @@ def _load_chunk_frame_times(index_base: Path) -> npt.NDArray[np.float64] | None:
             if _FRAME_TIME_KEY not in data.files:
                 message = f"chunk index missing {_FRAME_TIME_KEY}: {npz_path}"
                 raise MediaProbeError(message)
-            return np.asarray(data[_FRAME_TIME_KEY], dtype=np.float64).reshape(-1)
+            times = np.asarray(data[_FRAME_TIME_KEY], dtype=np.float64).reshape(-1)
+            numbers: object = None
+            if _FRAME_NUMBER_KEY in data.files:
+                # An object array, which is not unpickled, or a damaged member.
+                try:
+                    numbers = data[_FRAME_NUMBER_KEY]
+                except (
+                    ValueError,
+                    EOFError,
+                    NotImplementedError,
+                    zipfile.BadZipFile,
+                    zlib.error,
+                ):
+                    numbers = None
+            return times, _frame_numbers(numbers, times.size)
     yaml_path = Path(f"{index_base}{_INDEX_EXTENSIONS[1]}")
     if yaml_path.is_file():
         with yaml_path.open("r") as f:
@@ -160,8 +181,31 @@ def _load_chunk_frame_times(index_base: Path) -> npt.NDArray[np.float64] | None:
         if times is None:
             message = f"chunk index missing {_FRAME_TIME_KEY}: {yaml_path}"
             raise MediaProbeError(message)
-        return np.asarray(times, dtype=np.float64).reshape(-1)
+        frame_times = np.asarray(times, dtype=np.float64).reshape(-1)
+        numbers = data.get(_FRAME_NUMBER_KEY)
+        return frame_times, _frame_numbers(numbers, frame_times.size)
     return None
+
+
+def _frame_numbers(values: object, count: int) -> npt.NDArray[np.int64] | None:
+    """*values* as int64, if they are *count* int64 whole numbers in one dimension.
+
+    The checks come before the cast, which would truncate a fraction and give a
+    value that is not finite some number.
+    """
+    try:
+        array = np.asarray(values)
+    except ValueError:  # rows of several lengths
+        return None
+    if array.ndim != 1 or array.size != count or array.dtype.kind not in "iuf":
+        return None
+    if array.dtype.kind == "f" and not (
+        np.isfinite(array).all() and (np.mod(array, 1) == 0).all()
+    ):
+        return None
+    if ((array < -(2**63)) | (array >= 2**63)).any():
+        return None
+    return array.astype(np.int64)
 
 
 def _chunk_record(
@@ -212,10 +256,10 @@ class NativeStore:
 
     A store opened on a *window* reads only the window's chunks. Frame ``i`` is
     the ``i``-th frame of those chunks, and :attr:`frame_count`,
-    :attr:`frame_times`, :attr:`duration`, :meth:`chunk_table` and
-    :meth:`chunk_spans` describe them alone. A window whose chunk is absent or
-    has no index is refused, because counting past it would renumber the
-    window's later frames.
+    :attr:`frame_times`, :attr:`frame_numbers`, :attr:`duration`,
+    :meth:`chunk_table` and :meth:`chunk_spans` describe them alone. A window
+    whose chunk is absent or has no index is refused, because counting past it
+    would renumber the window's later frames.
     """
 
     def __init__(self, path: Path | str, window: StoreWindow | None = None) -> None:
@@ -283,15 +327,16 @@ class NativeStore:
         self._chunk_starts: list[int] = []
         chunk_times: list[npt.NDArray[np.float64]] = []
         self._times_by_chunk: dict[int, npt.NDArray[np.float64]] = {}
+        chunk_numbers: list[npt.NDArray[np.int64] | None] = []
         frame_count = 0
         discovered = self._discover_chunks(store_class)
         if window is not None:
             discovered = self._window_chunks(discovered, window)
         for chunk_id in discovered:
             index_base = self._chunk_index_base(chunk_id)
-            times = _load_chunk_frame_times(index_base)
+            index = _load_chunk_index(index_base)
             path = self._chunk_path(chunk_id)
-            if times is None:
+            if index is None:
                 if window is not None:
                     message = (
                         f"chunk {chunk_id} of the imgstore {self._basedir} has no "
@@ -303,6 +348,8 @@ class NativeStore:
                 warnings.warn(message, stacklevel=2)
                 records.append(ChunkRecord(chunk_id, path, None, None, None, None))
                 continue
+            times, numbers = index
+            chunk_numbers.append(numbers)
             records.append(_chunk_record(chunk_id, path, times))
             self._chunk_ids.append(chunk_id)
             self._chunk_starts.append(frame_count)
@@ -317,6 +364,13 @@ class NativeStore:
         )
         frame_times.setflags(write=False)
         self._frame_times = frame_times
+        known = [numbers for numbers in chunk_numbers if numbers is not None]
+        self._frame_numbers: npt.NDArray[np.int64] | None = None
+        if len(known) == len(chunk_numbers):
+            self._frame_numbers = (
+                np.concatenate(known) if known else np.empty(0, np.int64)
+            )
+            self._frame_numbers.setflags(write=False)
         self.frame_count = frame_count
         if frame_times.size:
             self.duration = float(frame_times.max() - frame_times.min())
@@ -344,6 +398,16 @@ class NativeStore:
         counts frames. The array is read-only.
         """
         return self._frame_times
+
+    @property
+    def frame_numbers(self) -> npt.NDArray[np.int64] | None:
+        """The camera's ``frame_number`` of every frame, by ``frame_index``.
+
+        A number skips what the camera dropped, so it can differ from the
+        ``frame_index``. ``None`` when an indexed chunk has no number for each
+        of its frames. The array is read-only.
+        """
+        return self._frame_numbers
 
     @property
     def is_video(self) -> bool:

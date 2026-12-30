@@ -740,20 +740,22 @@ def video_store_maker(
     created_utc: str | None = None,
     store_metadata: Mapping[str, object] | None = None,
     missing_index: Collection[int] = (),
+    frame_numbers: Sequence[int] | Literal["counted"] | None = "counted",
 ) -> MakeStore:
     """Return a ``make_imgstore``-shaped factory that writes H.264 video stores.
 
     Each store has one chunk per count in *chunk_frames*, and store frame ``i`` is
     ``paint(i)``, by default the frame code of ``i`` at *size*. The chunk indexes
     record frame ``i`` at ``frame_times[i]`` seconds, by default ``i / fps``, and
-    the chunk files declare *container_fps*, by default *fps*. Motif declares 25 fps
-    on the chunks of a store recorded at another rate. The layout is the one the
-    imgstore package writes for ``avc1/mp4``: ``metadata.yaml``, ``NNNNNN.mp4``
-    chunks and ``NNNNNN.npz`` indexes. The chunks are encoded by ffmpeg
-    (:func:`write_h264_mp4`), because the imgstore package encodes through OpenCV,
-    whose Linux wheel cannot write H.264. *created_utc* is written as the store's
-    ``__store.created_utc``, which the clock that names its divisions reads, and
-    *store_metadata* is laid over the rest of ``__store``. A chunk of
+    as the camera's number ``frame_numbers[i]``, by default ``i``. ``None`` records
+    no numbers. The chunk files declare *container_fps*, by default *fps*. Motif
+    declares 25 fps on the chunks of a store recorded at another rate. The layout
+    is the one the imgstore package writes for ``avc1/mp4``: ``metadata.yaml``,
+    ``NNNNNN.mp4`` chunks and ``NNNNNN.npz`` indexes. The chunks are encoded by
+    ffmpeg (:func:`write_h264_mp4`), because the imgstore package encodes through
+    OpenCV, whose Linux wheel cannot write H.264. *created_utc* is written as the
+    store's ``__store.created_utc``, which the clock that names its divisions reads,
+    and *store_metadata* is laid over the rest of ``__store``. A chunk of
     *missing_index* is written without its ``.npz`` index, as a chunk still
     recording or a damaged one is. A chunk shorter than the first ends the store
     when it is last.
@@ -770,6 +772,14 @@ def video_store_maker(
     )
     if len(times) != total:
         message = f"{len(times)} frame times for a store of {total} frames"
+        raise ValueError(message)
+    numbers: npt.NDArray[np.int64] | None = None
+    if frame_numbers == "counted":
+        numbers = np.arange(total, dtype=np.int64)
+    elif frame_numbers is not None:
+        numbers = np.asarray(frame_numbers, dtype=np.int64)
+    if numbers is not None and len(numbers) != total:
+        message = f"{len(numbers)} frame numbers for a store of {total} frames"
         raise ValueError(message)
 
     def paint_code(frame: int) -> npt.NDArray[np.uint8]:
@@ -818,13 +828,17 @@ def video_store_maker(
                 size=size,
                 paint=paint_chunk,
             )
-            numbers = np.arange(first, first + count, dtype=np.int64)
+            index = store / f"{chunk:06d}.npz"
+            chunk_times = times[first : first + count]
             if chunk not in missing_index:
-                np.savez(
-                    store / f"{chunk:06d}.npz",
-                    frame_number=numbers,
-                    frame_time=times[first : first + count],
-                )
+                if numbers is None:
+                    np.savez(index, frame_time=chunk_times)
+                else:
+                    np.savez(
+                        index,
+                        frame_number=numbers[first : first + count],
+                        frame_time=chunk_times,
+                    )
             first += count
         return store, [paint_frame(frame) for frame in range(first)]
 
