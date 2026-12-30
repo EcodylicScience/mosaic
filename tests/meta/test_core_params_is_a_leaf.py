@@ -3,10 +3,11 @@
 its fields with, and each stays importable without dragging in the rest of the
 package. :mod:`mosaic.core.regions` declares shapes and regions of interest on
 that vocabulary and stays as light, and :mod:`mosaic.core.region_geometry`
-adds numpy to it alone. :mod:`mosaic.core.individuals` splits a tracks table
-into its individuals for both ``core.pipeline`` and the feature library, and
-imports neither. :mod:`mosaic.core.help_cards` reads the parameter help cards and
-knows parameter names as text only.
+adds numpy to it alone. :mod:`mosaic.core.session_clock` relates the frames of
+several cameras and imports numpy alone. :mod:`mosaic.core.individuals` splits a
+tracks table into its individuals for both ``core.pipeline`` and the feature
+library, and imports neither. :mod:`mosaic.core.help_cards` reads the parameter
+help cards and knows parameter names as text only.
 
 The checks below read each file's own ast rather than measuring an import at
 run time, because an ast walk covers the full tree and so catches an import
@@ -38,6 +39,7 @@ import mosaic.core.length_columns as length_columns_module
 import mosaic.core.params as params_module
 import mosaic.core.region_geometry as region_geometry_module
 import mosaic.core.regions as regions_module
+import mosaic.core.session_clock as session_clock_module
 import mosaic.core.strict_model as strict_model_module
 import mosaic.entry_points as entry_points_module
 from tests.helpers import (
@@ -55,6 +57,7 @@ LEAF_MODULES = (
     params_module,
     region_geometry_module,
     regions_module,
+    session_clock_module,
     strict_model_module,
 )
 """The modules the leaf rule covers, for the guard that reads all of them the
@@ -243,6 +246,17 @@ def test_region_geometry_imports_only_numpy_the_standard_library_and_regions() -
         and name.module.split(".", 1)[0] not in {*sys.stdlib_module_names, "mosaic"}
     }
     assert third_party == {"numpy"}
+
+
+def test_session_clock_imports_only_numpy_and_the_standard_library() -> None:
+    """``core.session_clock`` imports numpy and the standard library only.
+
+    A clock builder in ``core.pipeline``, a feature and an op can each import it
+    without loading pandas or the rest of ``core``.
+    """
+    path = Path(session_clock_module.__file__)
+    assert _mosaic_imports(path) == set()
+    assert _outside_standard_library(path) == ["numpy"]
 
 
 def test_arenas_imports_only_four_core_leaves() -> None:
