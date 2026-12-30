@@ -53,6 +53,7 @@ from tests.helpers import (
     frame_times,
     make_dataset as make_rooted_dataset,
     limit_cpus_to_quota,
+    no_entry_lost,
     originals_index_path,
     originals_rows,
     scanned_pair,
@@ -513,12 +514,13 @@ def _declare_video_beside(dataset: Dataset, tmp_path: Path) -> None:
 
 
 def _transcode(dataset: Dataset, *entries: tuple[str, str]) -> None:
-    _ = run_op(
-        dataset,
-        "transcode",
-        TranscodeParams(target="analysis"),
-        scope=Scope(entries=list(entries)),
-    )
+    with no_entry_lost(dataset):
+        _ = run_op(
+            dataset,
+            "transcode",
+            TranscodeParams(target="analysis"),
+            scope=Scope(entries=list(entries)),
+        )
 
 
 def _three_cameras(tmp_path: Path) -> Dataset:

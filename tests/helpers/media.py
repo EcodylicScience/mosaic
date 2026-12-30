@@ -132,6 +132,13 @@ def write_h264_mp4(
     )
 
 
+_TRANSCODABLE_SIZE: Final = "64x64"
+"""The smallest picture that every libsvtav1 encodes.
+
+One older than 3.0 refuses a side below 64 pixels.
+"""
+
+
 def write_mjpeg_avi(path: Path, *, frames: int = 20, fps: float = 10.0) -> None:
     """A Motion JPEG avi, whose analysis read needs a transcode for its codec."""
     _encode_test_source(path, frames=frames, fps=fps, args=("-c:v", "mjpeg"))
@@ -157,7 +164,7 @@ def _encode_test_source(
 ) -> None:
     """Encode ffmpeg's test picture, *frames* frames at *fps*, as *args* say."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    source = f"testsrc=size=64x48:rate={fps}"
+    source = f"testsrc=size={_TRANSCODABLE_SIZE}:rate={fps}"
     _ = subprocess.run(
         [
             "ffmpeg",

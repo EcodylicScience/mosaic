@@ -56,6 +56,8 @@ CONTRIBUTING.md gives the conditions of `test_suite_layout.py` and
 - `test_helpers_imports.py`: `import tests.helpers` importing the feature library.
 - `test_fresh_interpreter.py`: `run_fresh` not failing a child that outlives its
   timeout.
+- `test_no_entry_lost.py`: `no_entry_lost` passing a block that loses an entry, or
+  failing one for an entry lost before it.
 - `test_graph_imports.py`: `core.pipeline.graph` importing the feature library or a
   submodule at import, an exported name that does not resolve, or a module other
   than `resolve` importing `FEATURES`.

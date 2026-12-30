@@ -4,13 +4,23 @@ from __future__ import annotations
 
 import datetime
 import json
+from collections.abc import Generator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Final
 
 from pydantic import TypeAdapter
 
 from mosaic.core.dataset import Dataset
-from mosaic.runlog import RunLogSnapshot, reduce_run_log, run_log_dir, run_log_path
+from mosaic.core.pipeline.run import AllEntriesFailed
+from mosaic.runlog import (
+    RunLogSnapshot,
+    list_runs,
+    read_entry_errors,
+    reduce_run_log,
+    run_log_dir,
+    run_log_path,
+)
 
 _EVENT: Final = TypeAdapter(dict[str, object])
 
@@ -36,6 +46,30 @@ def entry_error_reasons(base_dir: Path, execution_id: str) -> dict[str, str]:
         error = _EVENT.validate_json(str(event["error"])) if event["error"] else {}
         reasons[str(event["key"])] = str(error.get("reason", ""))
     return reasons
+
+
+@contextmanager
+def no_entry_lost(ds: Dataset) -> Generator[None]:
+    """Fail with the recorded error of each entry that an attempt loses in the block.
+
+    ``AllEntriesFailed`` names the entries and leaves their errors to the run-log,
+    and an attempt that loses only some of its entries does not raise.
+    """
+    runs = run_log_dir(ds.base_dir)
+    before = {snapshot["execution_id"] for snapshot in list_runs(runs)["items"]}
+    failure: AllEntriesFailed | None = None
+    try:
+        yield
+    except AllEntriesFailed as raised:
+        failure = raised
+    lost = [
+        f"{record['key']}: {record['message']}"
+        for snapshot in list_runs(runs)["items"]
+        if snapshot["execution_id"] not in before
+        for record in read_entry_errors(runs, snapshot["execution_id"])["items"]
+    ]
+    if lost or failure is not None:
+        raise AssertionError("\n".join(["entries were lost:", *lost])) from failure
 
 
 def latest_snapshot(ds: Dataset) -> RunLogSnapshot:

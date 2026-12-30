@@ -42,6 +42,7 @@ from tests.helpers import (
     clock_dataset,
     clock_files,
     declare_source,
+    no_entry_lost,
     recipe_of,
     registered_features,
     write_mjpeg_avi,
@@ -218,7 +219,8 @@ def test_a_recipe_transcodes_and_reads_the_clocks_of_the_scan(
     ]
     recipe = recipe_of(*steps)
 
-    done = run_pipeline(ds, recipe)
+    with no_entry_lost(ds):
+        done = run_pipeline(ds, recipe)
 
     assert {step.step_id: step.state for step in done.outcomes} == {
         step_id: "ran"
