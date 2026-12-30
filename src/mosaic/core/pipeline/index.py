@@ -267,9 +267,10 @@ class FeatureIndexRow(RunIndexRowBase):
     # before this existed read as one-side-known, hence stale, and force a full
     # recompute of every tracks-consuming feature on every dataset. Empty here means
     # "predates the column" and is served with a warning, so only rows written from
-    # now on are checkable. A run with a feature input records its inputs' cells
-    # joined with ``+`` in input order, a feature input's cell being its upstream
-    # row's own (``build_manifest``).
+    # now on are checkable. A run with a feature input or over camera views records
+    # its inputs' cells joined with ``+`` in input order, the views in camera order.
+    # The cell of a feature input or of a view over a run is its upstream row's own
+    # (``build_manifest``).
     consumed_tracks_composition: str = ""
     # What a run's feature inputs recorded: per input in input order, joined with
     # ``+``, the upstream row's ``consumed_composition`` and
@@ -968,6 +969,8 @@ class DriftReads:
         self._recorded: dict[Entry, dict[str, str]] | None = None
         self._fit_states: dict[FitReference, str] = {}
         self._upstream_params: dict[tuple[str, str], RunParams | None] = {}
+        self._asked: dict[tuple[str, str], frozenset[Entry]] = {}
+        self._views_behind: dict[tuple[str, str], bool] = {}
         self._camera_reader: TracksCameras | None = None
         self._listed: dict[Entry, set[str]] | None = None
         self._series: tuple[RunParams, SeriesNow] | None = None
@@ -1298,16 +1301,29 @@ class DriftReads:
         """
         from .inventory.params import RunParams, linked_run_params, upstream_runs
 
-        return any(
-            params is not None and params.reads_views()
-            for _, params in upstream_runs(
-                self._ds,
-                [run],
-                self._upstream_params,
-                read_params=linked_run_params(self._ds),
-                follow=RunParams.input_runs,
+        behind = self._views_behind.get(run)
+        if behind is None:
+            behind = self._views_behind[run] = any(
+                params is not None and params.reads_views()
+                for _, params in upstream_runs(
+                    self._ds,
+                    [run],
+                    self._upstream_params,
+                    read_params=linked_run_params(self._ds),
+                    follow=RunParams.input_runs,
+                )
             )
-        )
+        return behind
+
+    def _asked_of(self, run: tuple[str, str]) -> frozenset[Entry]:
+        """The entries that *run* was asked for, none for an unreadable record."""
+        asked = self._asked.get(run)
+        if asked is None:
+            read = self.upstream_params(*run)
+            asked = self._asked[run] = frozenset(
+                () if read is None else read.asked_scope()
+            )
+        return asked
 
     def _stacked_behind_views(self, params: RunParams, entry: Entry) -> bool:
         """Whether views are behind *entry* of a stacked run whose inputs lost it.
@@ -1328,16 +1344,15 @@ class DriftReads:
             params: The ``params.json`` of a stacked run that holds a row of *entry*.
             entry: The ``(group, sequence)`` entry.
         """
-        asked: list[tuple[str, str]] = []
+        sources: list[tuple[str, str]] = []
         for source in params.input_sources():
             # The tracks, or an input that names no run, may hold the entry.
             if not isinstance(source, tuple) or not source[1]:
                 return False
             if entry in self._rows_by_entry(*source):
                 return False
-            read = self.upstream_params(*source)
-            if read is not None and entry in read.asked_scope():
-                asked.append(source)
+            sources.append(source)
+        asked = [source for source in sources if entry in self._asked_of(source)]
         return bool(asked) and all(self._behind_views(source) for source in asked)
 
     def run_cameras(self, storage: str, run_id: str) -> SuppliedCameras:
@@ -1835,7 +1850,9 @@ def drifted_entries(
       (:func:`~.tracks_index.tracks_compositions`) for a run whose only input
       is ``tracks``, or against its inputs' cells joined in input order
       (:func:`~.composition.join_input_cells`), a feature input's cell being
-      its upstream row's ``consumed_tracks_composition``;
+      its upstream row's ``consumed_tracks_composition``. The views of a run
+      count as inputs, in camera order, and a view over a variant has that
+      variant's cell;
     - its upstreams' roots and fit states: the row's
       ``consumed_input_composition`` against its feature inputs' parts
       (:func:`~.composition.input_part` of each upstream row's declared roots,
@@ -2154,22 +2171,29 @@ def _current_input_cells(
     """Per entry, the tracks cell and the upstream-roots cell a run would compare now.
 
     Built as ``build_manifest`` builds them: a run whose only input is ``tracks``
-    compares its variants' tracks rows and no upstream roots, and a run with a
-    feature input joins each input's part in input order, a ``tracks`` input's
-    roots part being blank. The third element holds the entries the inputs
-    still resolve: those every input holds a row for, or any input for a stacked
-    run or one whose file does not say, whether or not the row records a
-    composition, and those input 0 holds for a run that declares its merge
-    (``RunParams.join``), which keeps every entry of input 0.
+    compares its variants' tracks rows and no upstream roots, a run over views of
+    variants joins each camera's variant in camera order and compares no
+    upstream roots, and a run with a feature input or over views of runs joins
+    each input's part in input order, a ``tracks`` input's roots part being
+    blank. The third element holds the entries the inputs still resolve: those
+    every input holds a row for, or any input for a stacked run or one whose
+    file does not say, whether or not the row records a composition, and those
+    input 0 holds for a run that declares its merge (``RunParams.join``), which
+    keeps every entry of input 0.
     """
     tracks_variants, _ = run_params.variant_ids()
     sources = run_params.input_sources()
     if all(source == "tracks" for source in sources):
-        return (
-            reads.tracks_cells(tracks_variants),
-            {},
-            reads.tracks_entries(tracks_variants),
-        )
+        if run_params.reads_views():
+            cells = join_input_cells(
+                [
+                    reads.tracks_cells((variant,))
+                    for _, variant in run_params.variant_views()
+                ]
+            )
+        else:
+            cells = reads.tracks_cells(tracks_variants)
+        return cells, {}, reads.tracks_entries(tracks_variants)
     per_input_tracks: list[Mapping[Entry, str]] = []
     per_input_roots: list[Mapping[Entry, str]] = []
     per_input_held: list[frozenset[Entry]] = []

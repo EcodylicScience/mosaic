@@ -7,6 +7,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Final, Literal
 
+import pandas as pd
 import pytest
 
 from mosaic.behavior.feature_library.extract_templates import ExtractTemplates
@@ -21,6 +22,7 @@ from mosaic.core.helpers import make_entry_key
 from mosaic.core.manifest import DatasetLink
 from mosaic.core.pipeline.index import (
     DriftReads,
+    drifted_entries,
     feature_index,
     feature_index_path,
     feature_run_root,
@@ -33,6 +35,7 @@ from mosaic.core.pipeline.run import (
     run_feature,
 )
 from mosaic.core.pipeline.tracks_identity import tracks_variant_root
+from mosaic.core.pipeline.tracks_index import tracks_compositions, tracks_index_path
 from mosaic.core.pipeline.types import CameraViews, Inputs, Result
 from mosaic.core.scope import Scope
 from tests.helpers import (
@@ -61,6 +64,9 @@ from tests.helpers import (
 
 X: Final = ("g", "x")
 Y: Final = ("g", "y")
+Z: Final = ("g", "z")
+W: Final = ("g", "w")
+V: Final = ("g", "v")
 
 
 def _cells(ds: Dataset, storage: str, run_id: str, column: str) -> dict[str, str]:
@@ -123,6 +129,65 @@ def test_a_row_over_variants_covers_the_composition_of_every_variant(
     cell = _cells(ds, result.feature, result.run_id, "consumed_tracks_composition")
     assert "raw-a" in cell["x"]
     assert "raw-b" in cell["x"]
+
+
+def test_the_views_over_variants_join_their_compositions_in_camera_order(
+    tmp_path: Path,
+) -> None:
+    ds = make_dataset(tmp_path / "ds")
+    variants = camera_variants(ds, X)
+    expected = "+".join(tracks_compositions(ds, (variants[c],))[X] for c in ("a", "b"))
+
+    run_ids: list[str] = []
+    for order in (("b", "a"), ("a", "b")):
+        views = {camera: variants[camera] for camera in order}
+        result = run_feature(ds, ViewsFeature(params={"views": views}), overwrite=True)
+        assert result.run_id is not None
+        run_ids.append(result.run_id)
+        cells = _cells(ds, result.feature, result.run_id, "consumed_tracks_composition")
+        assert cells["x"] == expected
+        root = feature_run_root(ds, result.feature, result.run_id)
+        params = read_run_params(root).params
+        assert drifted_entries(ds, result.feature, result.run_id, params) == ()
+
+    assert run_ids[0] == run_ids[1]
+
+
+def test_a_camera_without_a_recorded_composition_is_warned_about(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    ds = make_dataset(tmp_path / "ds")
+    views = {"a": camera_variant(ds, "a", X), "b": camera_variant(ds, "b", X)}
+    path = tracks_index_path(ds)
+    rows = pd.read_csv(path, dtype=str, keep_default_na=False)
+    rows.loc[rows["run_id"] == views["b"], ["consumed_composition", "table_digest"]] = (
+        ""
+    )
+    rows.to_csv(path, index=False)
+    feature = ViewsFeature(params={"views": views})
+    _ = run_feature(ds, feature)
+    _ = capsys.readouterr()
+
+    _ = run_feature(ds, feature)
+
+    assert "record no source composition" in capsys.readouterr().err
+
+
+def test_a_run_over_the_tracks_of_two_variants_keeps_its_cells(tmp_path: Path) -> None:
+    ds = make_dataset(tmp_path / "ds")
+    _ = camera_variant(ds, "a", X)
+    _ = camera_variant(ds, "b", Y)
+
+    result = run_feature(ds, SpeedAngvel())
+
+    assert result.run_id is not None
+    assert _cells(ds, result.feature, result.run_id, "consumed_tracks_composition") == {
+        "x": "raw-a;table=0fb5b87bb54b94bf",
+        "y": "raw-b;table=6e51726810f7a1d6",
+    }
+    root = feature_run_root(ds, result.feature, result.run_id)
+    params = read_run_params(root).params
+    assert drifted_entries(ds, result.feature, result.run_id, params) == ()
 
 
 @pytest.mark.parametrize("over_runs", [False, True], ids=["variants", "runs"])
@@ -523,6 +588,47 @@ def test_a_stacked_run_reads_each_entry_from_one_input(tmp_path: Path) -> None:
     )
 
     assert _cameras_of(ds, stacked) == ({X: {"a"}, Y: {"a"}}, set())
+
+
+@pytest.mark.parametrize("lost", [False, True], ids=["rows-present", "rows-lost"])
+def test_the_scope_of_a_stacked_input_is_read_once_for_all_entries(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, lost: bool
+) -> None:
+    ds = make_dataset(tmp_path / "ds")
+    first, second = (X, Y), (Z, W, V)
+    variant = camera_variant(ds, "a", *first, *second)
+    halves = [
+        run_feature(
+            ds,
+            SpeedAngvel(params={"step_size": step}),
+            tracks_run_id=variant,
+            scope=Scope(entries=list(held)),
+        )
+        for step, held in ((1, first), (3, second))
+    ]
+    stacked = run_feature(
+        ds,
+        StackedViewsBelow(
+            StackedViewsBelow.Inputs(tuple(_input(_reference(h)) for h in halves))
+        ),
+    )
+    if lost:
+        for half, held in zip(halves, (first, second), strict=True):
+            for entry in held:
+                lose_feature_row(ds, _reference(half), entry)
+    asked: list[RunParams] = []
+    asked_scope = RunParams.asked_scope
+
+    def counting(params: RunParams) -> set[tuple[str, str]]:
+        asked.append(params)
+        return asked_scope(params)
+
+    monkeypatch.setattr(RunParams, "asked_scope", counting)
+
+    # An input that lost its rows leaves no record of a camera to read.
+    cameras = {} if lost else {entry: {"a"} for entry in (*first, *second)}
+    assert _cameras_of(ds, stacked) == (cameras, set())
+    assert len(asked) <= len(halves)
 
 
 @pytest.mark.parametrize("missing", ["keep", "refuse"])

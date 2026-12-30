@@ -5006,8 +5006,8 @@ def _run_feature_impl(
             )
             # The same question for tracks, which no feature declares as a root: the tracks
             # row records what its table was converted from, so the comparison is two index
-            # reads rather than a new digest. A run with a feature input reads, beside it,
-            # what each upstream row recorded, joined in input order by the manifest.
+            # reads rather than a new digest. A run with a feature input or over views
+            # has one cell for each input, joined in input order by the manifest.
             prior_tracks = recorded_tracks_reads(ds, storage_feature_name, run_id)
             tracks_now_by_entry = (
                 resolved.input_tracks_compositions
@@ -5055,8 +5055,8 @@ def _run_feature_impl(
             # was served in silence.
             roots_blind: set[tuple[str, str]] = set()
             # The tracks channel is judged per input: the entries whose part of the
-            # direct `tracks` input is blank, and per feature input the entries
-            # whose part of it is.
+            # direct `tracks` input, or of a view over a variant, is blank, and per
+            # feature input or view over a run the entries whose part of it is.
             tracks_blind: set[tuple[str, str]] = set()
             upstream_blind: dict[tuple[str, str], set[tuple[str, str]]] = {}
             # Entries served while a fit they read records no digest.

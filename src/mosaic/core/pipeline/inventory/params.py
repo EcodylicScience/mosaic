@@ -537,7 +537,7 @@ class RunParams(BaseModel):
         over_runs = frozenset(
             view_camera(ref.where) for ref in self.resolved if is_view_edge(ref.where)
         )
-        return over_runs or self._variant_view_cameras()
+        return over_runs or frozenset(camera for camera, _ in self.variant_views())
 
     def _view_sources(self) -> tuple[InputSource, ...]:
         """The sources of the views of a run without ``_inputs``, empty without views.
@@ -553,19 +553,27 @@ class RunParams(BaseModel):
         )
         if runs:
             return runs
-        return ("tracks",) if self._variant_view_cameras() else ()
+        return ("tracks",) if self.variant_views() else ()
 
-    def _variant_view_cameras(self) -> frozenset[str]:
-        """The cameras of the param that holds views over variants, or none."""
+    def variant_views(self) -> tuple[tuple[str, str], ...]:
+        """Each camera of views over variants with its variant, in camera order.
+
+        The cameras are sorted. Views over variants are a top-level param that
+        maps two or more names to variants on the run's tracks edge. Empty for
+        any other run, one over runs included.
+        """
         variants = set(self.consumed_tracks_variants())
         for value in self.params.values():
-            if (
-                is_str_mapping(value)
-                and len(value) >= 2
-                and all(isinstance(v, str) and v in variants for v in value.values())
-            ):
-                return frozenset(value)
-        return frozenset()
+            if not is_str_mapping(value) or len(value) < 2:
+                continue
+            views = [
+                (camera, variant)
+                for camera, variant in value.items()
+                if isinstance(variant, str) and variant in variants
+            ]
+            if len(views) == len(value):
+                return tuple(sorted(views))
+        return ()
 
     def input_runs(self) -> tuple[RunKey, ...]:
         """The feature runs that :meth:`input_sources` names with a run id.

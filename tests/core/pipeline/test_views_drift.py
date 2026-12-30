@@ -51,11 +51,13 @@ from tests.helpers import (
     ViewsBelow,
     ViewsFeature,
     ViewsReader,
+    add_tracks_table,
     camera_variant,
     camera_variants,
     entry_error_reasons,
     lose_feature_row,
     make_dataset,
+    record_no_rows,
     output_mtimes,
     recipe_of,
     registered_features,
@@ -148,6 +150,67 @@ def _remove_row_of_camera_b(lined: _Lined, entry: Entry) -> None:
     rows = pd.read_csv(path, dtype=str, keep_default_na=False)
     lost = (rows["run_id"] == run_id) & (rows["sequence"] == entry[1])
     rows[~lost].to_csv(path, index=False)
+
+
+def _add_tables(ds: Dataset, scales: Mapping[str, float], composition: str) -> None:
+    """Write the table of :data:`X` of each camera in *scales*, ``X`` scaled by it.
+
+    Every row records the source composition *composition*, ``""`` for none.
+    """
+    for camera, scale in scales.items():
+        table = track_table(*X)
+        table["X"] *= scale
+        add_tracks_table(
+            ds,
+            f"trex.0.1-{camera * 10}",
+            table,
+            camera=camera,
+            consumed_composition=composition,
+        )
+
+
+def _means_by_camera(ds: Dataset, result: Result, column: str) -> dict[str, float]:
+    """The mean of *column* of each camera in the output of :data:`X`."""
+    assert result.run_id is not None
+    root = feature_run_root(ds, result.feature, result.run_id)
+    table = pd.read_parquet(root / f"{make_entry_key(*X)}.parquet")
+    means = table.groupby("camera")[column].mean()
+    return {str(camera): float(mean) for camera, mean in means.items()}
+
+
+@pytest.mark.parametrize("composition", ["raw", ""], ids=["equal", "blank"])
+@pytest.mark.parametrize("over", OVER)
+def test_exchanged_camera_tables_are_named_and_computed_again(
+    tmp_path: Path, over: Over, composition: str
+) -> None:
+    ds = make_dataset(tmp_path / "ds")
+    _add_tables(ds, {"a": 1.0, "b": 3.0}, composition)
+    variants = {camera: f"trex.0.1-{camera * 10}" for camera in ("a", "b")}
+    runs = speed_references(ds, variants) if over == "runs" else {}
+    recipe = views_recipe(runs or variants)
+    column = "speed" if over == "runs" else "X"
+    _ = run_pipeline(ds, recipe)
+    planned = plan_pipeline(ds, recipe).step(STEP)
+    result = Result(feature=planned.storage_name, run_id=planned.run_id)
+    before = _means_by_camera(ds, result, column)
+    assert before["a"] != before["b"]
+
+    _add_tables(ds, {"a": 3.0, "b": 1.0}, composition)
+    if runs:
+        assert speed_references(ds, variants) == runs
+
+    assert result.run_id is not None
+    params = read_run_params(feature_run_root(ds, result.feature, result.run_id)).params
+    assert drifted_entries(ds, result.feature, result.run_id, params) == (X,)
+    assert _record(ds, result).drift == (X,)
+    step = plan_pipeline(ds, recipe).step(STEP)
+    assert (step.run_id, step.drift) == (result.run_id, (X,))
+    _ = run_pipeline(ds, recipe)
+    assert _means_by_camera(ds, result, column) == {
+        "a": before["b"],
+        "b": before["a"],
+    }
+    assert drifted_entries(ds, result.feature, result.run_id, params) == ()
 
 
 @pytest.mark.parametrize("over", OVER)
@@ -386,11 +449,7 @@ def _empty_entry(ds: Dataset, run_id: str, entry: Entry) -> None:
     key = make_entry_key(*entry)
     table = tracks_variant_root(ds.get_root("tracks"), run_id) / f"{key}.parquet"
     pd.read_parquet(table).iloc[0:0].to_parquet(table)
-    path = tracks_index_path(ds)
-    rows = pd.read_csv(path, dtype=str, keep_default_na=False)
-    chosen = (rows["run_id"] == run_id) & (rows["sequence"] == entry[1])
-    rows.loc[chosen, "n_rows"] = "0"
-    rows.to_csv(path, index=False)
+    record_no_rows(ds, run_id, entry)
 
 
 def test_an_entry_that_no_camera_holds_rows_of_is_settled_over_runs(

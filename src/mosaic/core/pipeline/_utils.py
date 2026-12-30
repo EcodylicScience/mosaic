@@ -60,11 +60,13 @@ class LabelRevisionTerm:
 class InputTracksPart:
     """One input's part of a run's joined tracks composition cell.
 
-    ``source`` is the ``(storage, run_id)`` of a feature input and ``None`` for
-    the ``"tracks"`` input. ``entries`` are the entries that input resolved, so a
-    stacked run does not read a blank cell of an entry the input never held as
-    that input's blindness. ``cells`` is the input's composition per entry, and
-    an entry it names no cell for reads blank. Never hashed.
+    The view of each camera counts as an input. ``source`` is the
+    ``(storage, run_id)`` of a feature input or of a view over a run, and
+    ``None`` for the ``"tracks"`` input and for a view over a variant.
+    ``entries`` are the entries that input resolved, so a stacked run does not
+    read a blank cell of an entry the input never held as that input's
+    blindness. ``cells`` is the input's composition per entry, and an entry it
+    names no cell for reads blank. Never hashed.
     """
 
     source: tuple[str, str] | None
@@ -185,11 +187,13 @@ class ResolvedScope:
     one, and a feature that must judge each input reads this instead. Never
     hashed."""
     input_tracks_compositions: Mapping[tuple[str, str], str] | None = None
-    """Per entry, the tracks compositions a run with a feature input read: each
-    input's cell joined with ``+`` in input order, ``""`` when every part is
-    blank. A feature input's cell is its upstream row's
-    ``consumed_tracks_composition``. ``None`` when no input is a feature, where
-    the tracks variants' own compositions are the cell. Never hashed."""
+    """Per entry, the tracks compositions a run with a feature input or with
+    views read: each input's cell joined with ``+`` in input order, ``""`` when
+    every part is blank. The views of a run count as inputs, in sorted camera
+    order. A feature input's cell is its upstream row's
+    ``consumed_tracks_composition``, and a view over a variant has that
+    variant's own compositions. ``None`` for any other run, where the tracks
+    variants' own compositions are the cell. Never hashed."""
     input_root_compositions: Mapping[Entry, str] | None = None
     """Per entry, the declared-root compositions and fit states a run with a feature
     input read: each input's part joined with ``+`` in input order, ``""`` when
@@ -203,11 +207,11 @@ class ResolvedScope:
     input_tracks_parts: tuple[InputTracksPart, ...] = ()
     """Each input's part of ``input_tracks_compositions``, in input order, so a
     blank part is told from a known one: the joined cell spells both ``X+`` and
-    ``+Y`` and holds ``+`` inside a feature input's own part. Empty when no input
-    is a feature. Never hashed."""
+    ``+Y`` and holds ``+`` inside a feature input's own part. Empty where
+    ``input_tracks_compositions`` is ``None``. Never hashed."""
     feature_inputs: tuple[tuple[str, str], ...] = ()
-    """The ``(storage, run_id)`` of each feature input, in input order. Never
-    hashed."""
+    """The ``(storage, run_id)`` of each feature input, in input order, or of
+    each view over a run, in sorted camera order. Never hashed."""
     entries_left_out: Mapping[Entry, tuple[int, ...]] = field(
         default_factory=dict[Entry, tuple[int, ...]]
     )

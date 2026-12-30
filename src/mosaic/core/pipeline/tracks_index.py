@@ -4374,7 +4374,8 @@ def tracks_compositions(
     composition.
 
     Joined across variants when a feature reads several, sorted so one set of inputs
-    has one spelling.
+    has one spelling. The join does not say which variant gave which part, so a run
+    over views of variants calls this once per camera and joins in camera order.
     """
     if not variants:
         return {}

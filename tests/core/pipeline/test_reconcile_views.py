@@ -31,6 +31,7 @@ from mosaic.core.pipeline.index import (
     feature_index,
     feature_index_path,
     feature_run_root,
+    recorded_tracks_reads,
 )
 from mosaic.core.pipeline.inventory.params import RunParams, read_run_params
 from mosaic.core.pipeline.reconcile import ReconcileFinding, ReconcileReport
@@ -366,12 +367,15 @@ def test_a_views_run_follows_a_variant_of_a_newer_scheme(tmp_path: Path) -> None
     moved = shift_tracks_variant(ds, variants["b"])
     result = _run(ds, {**variants, "b": moved.old_id}, execution_id="VIEWS")
     storage, old = result.feature, _run_id(result)
+    recorded = recorded_tracks_reads(ds, storage, old)
 
     report = ds.reconcile(apply=True)
 
     assert report.errors == ()
     new = _assert_moved(ds, report, storage, old)
     params = _params(ds, storage, new)
+    assert recorded_tracks_reads(ds, storage, new) == recorded
+    assert drifted_entries(ds, storage, new, params) == ()
     assert params.params["views"] == variants
     assert set(params.variant_ids()[0]) == set(variants.values())
     snapshot = read_run(run_log_dir(ds.base_dir), "VIEWS")

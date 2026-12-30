@@ -495,6 +495,12 @@ def build_manifest(
     ``ResolvedScope.feature_inputs`` names each feature input's storage and run.
     A run whose only input is ``tracks`` leaves both cells ``None``.
 
+    The views count as inputs, in sorted camera order. Over variants and over
+    runs, ``input_tracks_compositions`` joins one cell per camera. Over runs
+    ``input_root_compositions`` and ``feature_inputs`` hold the runs as for
+    feature inputs, and over variants the first is ``None`` and the second
+    empty.
+
     ``on_missing_run`` is forwarded to both resolvers; leave it at ``"raise"``
     unless you are predicting an identifier rather than resolving inputs to read.
     Under ``"raise"`` a feature input that names no stored run, such as the bare
@@ -564,7 +570,8 @@ def build_manifest(
     upstream_runs: list[tuple[str, str | None]] = []
     feature_inputs: list[tuple[str, str]] = []
     # ``None`` marks the tracks input, whose compositions are read once the
-    # variants are known and only when a feature input needs them joined.
+    # variants are known and only when a feature input needs them joined. The
+    # view of a camera over a variant reads that variant's here.
     per_input_tracks: list[Mapping[tuple[str, str], str] | None] = []
     per_input_sources: list[tuple[str, str] | None] = []
     # A tracks input's declared-root part is blank.
@@ -594,7 +601,11 @@ def build_manifest(
                 spaces = table_spaces(input_result.tracks_schemas.values())
                 result_spaces |= spaces
                 per_input_spaces.append(spaces)
-            per_input_tracks.append(None)
+            per_input_tracks.append(
+                None
+                if views is None or variant is None
+                else tracks_compositions(ds, (variant,))
+            )
             per_input_sources.append(None)
             per_input_roots.append({})
         else:
@@ -711,6 +722,9 @@ def build_manifest(
             if len(found) == 1
         }
     compositions = entry_compositions(ds, shared_entries, consumed_roots)
+    # A run over views joins its cameras' cells also over variants, so that a
+    # cell says which camera held which table.
+    joins_tracks = bool(upstream_runs) or views is not None
     tracks_parts = (
         tuple(
             InputTracksPart(
@@ -722,7 +736,7 @@ def build_manifest(
                 per_input_sources, per_input_entries, per_input_tracks, strict=True
             )
         )
-        if upstream_runs
+        if joins_tracks
         else ()
     )
     joined_cells_over = (
@@ -752,7 +766,7 @@ def build_manifest(
         ),
         input_tracks_compositions=(
             _joined_cells([part.cells for part in tracks_parts], joined_cells_over)
-            if upstream_runs
+            if joins_tracks
             else None
         ),
         input_tracks_parts=tracks_parts,

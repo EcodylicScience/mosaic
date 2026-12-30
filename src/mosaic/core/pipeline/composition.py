@@ -356,8 +356,9 @@ def blank_tracks_parts(
     Judged per input, because the joined cell is not blank while any part is
     known: ``X+`` reads as recorded although its second half cannot be checked.
     An input that did not resolve *entry* has no part of it, so a stacked run's
-    other input is not listed. A feature input is named by its
-    ``(storage, run_id)`` and the ``"tracks"`` input by ``None``.
+    other input is not listed. A feature input, or a view over a run, is named
+    by its ``(storage, run_id)``. The ``"tracks"`` input, and each view over a
+    variant, is named by ``None``.
 
     Args:
         parts: Each input's tracks part, in declared input order.
