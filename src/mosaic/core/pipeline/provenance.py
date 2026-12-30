@@ -302,9 +302,10 @@ def _current_compositions(
 ) -> dict[str, str]:
     """What every source root records for *entry* now.
 
-    The entry's layout digest joins them when *declared* holds ``arenas``, its
-    digest of the tag values that *tags* names when it holds ``tags``, and its cell
-    over the revisions that *behavior* records when it holds ``behavior``.
+    The entry's layout digest joins them when *declared* holds ``arenas``, its clock
+    digest when it holds ``clocks``, its digest of the tag values that *tags* names
+    when it holds ``tags``, and its cell over the revisions that *behavior* records
+    when it holds ``behavior``.
     """
     from .arena_index import entry_compositions
 
@@ -538,12 +539,12 @@ def reached_by(
 
     *changed* is the ``(group, sequence)`` entries whose source moved, and *root*
     the root it moved under: a source root (``media_raw``, ``tracks_raw`` or
-    ``labels_raw``), ``arenas`` for an entry's layout digest, or ``tags`` for the
-    digest of an entry's named tag values. Scoping by root is what keeps
-    invalidation honest across roots: uploading a video for visualisation changes
-    only the media composition, so kinematic features built from ``tracks_raw`` that
-    never touched a pixel are not reached at all, and re-scoring labels reaches only
-    what consumed ``labels_raw``.
+    ``labels_raw``), ``arenas`` for an entry's layout digest, ``clocks`` for its clock
+    digest, or ``tags`` for the digest of an entry's named tag values. Scoping by
+    root is what keeps invalidation honest across roots: uploading a video for
+    visualisation changes only the media composition, so kinematic features built
+    from ``tracks_raw`` that never touched a pixel are not reached at all, and
+    re-scoring labels reaches only what consumed ``labels_raw``.
 
     Four arms reach a row, and a row is listed once, the earliest arm first:
     the tracks, label and feature rows that declared *root* (``direct``); the

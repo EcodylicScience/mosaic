@@ -503,7 +503,9 @@ def build_manifest(
 
     *consumed_roots* are the roots the feature declares. When they hold
     ``arenas``, each entry's layout digest (:func:`arenas_compositions`) joins
-    ``ResolvedScope.compositions``, which otherwise holds the source roots only.
+    ``ResolvedScope.compositions``, and when they hold ``clocks``, its clock digest
+    (:func:`~.clock_index.clocks_compositions`). It otherwise holds the source roots
+    only.
 
     *projection* selects the columns each entry's tables are read for
     (:func:`~mosaic.core.pipeline.loading.input_projection`), and ``None``

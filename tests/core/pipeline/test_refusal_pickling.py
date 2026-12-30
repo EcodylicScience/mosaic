@@ -8,6 +8,7 @@ pool where the worker raised a refusal.
 
 from __future__ import annotations
 
+import json
 import pickle
 from pathlib import Path
 from typing import get_args
@@ -17,6 +18,7 @@ import pytest
 from mosaic.core.dataset import LinkUnreachableError, ResolvedMedia, ResolvedScopeEntry
 from mosaic.core.manifest import DatasetLink
 from mosaic.core.pipeline.calibration_index import CalibrationMismatch
+from mosaic.core.pipeline.clock_index import ClockMissing
 from mosaic.core.pipeline.entry_claim import RunRootHeld
 from mosaic.core.pipeline.entry_cameras import (
     CameraAbsent,
@@ -191,6 +193,24 @@ def test_an_unknown_camera_survives_pickle_with_its_reason() -> None:
     assert restored.reason == "camera_unknown"
     assert (restored.cameras, restored.camera) == (["a", "b"], "")
     assert restored.error_json("draw") == error.error_json("draw")
+
+
+def test_a_clock_missing_survives_pickle_with_its_entry_and_camera() -> None:
+    error = ClockMissing(("g", "rec"), "A", "g__rec has no clock")
+
+    restored = _round_trip(error)
+
+    assert type(restored) is ClockMissing
+    assert (restored.entry, restored.camera) == (("g", "rec"), "A")
+    assert str(restored) == "g__rec has no clock"
+    assert json.loads(restored.error_json("pool")) == {
+        "reason": "clock_missing",
+        "step": "pool",
+        "message": "g__rec has no clock",
+        "group": "g",
+        "sequence": "rec",
+        "camera": "A",
+    }
 
 
 def test_a_plain_refusal_survives_pickle() -> None:

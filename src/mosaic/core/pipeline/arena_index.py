@@ -30,6 +30,7 @@ import pandas as pd
 from mosaic.core.arenas import ArenaKey, ArenaLayout, layout_lookup_order
 from mosaic.core.entry import Entry
 from mosaic.core.pipeline._utils import atomic_write
+from mosaic.core.pipeline.clock_index import CLOCKS_ROOT, clocks_compositions
 from mosaic.core.pipeline.dataset_indexes import register_reconcilable_index
 from mosaic.core.pipeline.index_commit import (
     IndexBuild,
@@ -569,15 +570,18 @@ def entry_compositions(
     roots: Collection[str],
     *,
     lookup: ArenaLookup | None = None,
+    clock_digests: Mapping[Entry, str] | None = None,
     recorded: Mapping[Entry, Mapping[str, str]] | None = None,
     tags: TagCompositionRead | None = None,
     behavior: BehaviorCompositionRead | None = None,
 ) -> dict[Entry, dict[str, str]]:
-    """Return each entry's compositions, with its layout digest when *roots* asks.
+    """Return each entry's compositions, with those outside the source roots it asks for.
 
     Every source root's composition is :func:`read_entry_compositions`. When
     *roots* holds ``arenas``, the digest of :func:`arenas_compositions` joins
-    each entry that has a layout, under ``arenas``. When *roots* holds ``tags``
+    each entry that has a layout, under ``arenas``. When *roots* holds ``clocks``,
+    the digest of :func:`~.clock_index.clocks_compositions` joins each entry that
+    has a clock, under ``clocks``. When *roots* holds ``tags``
     and *tags* is given, the digest of :func:`~.tag_reads.tag_compositions` joins
     each entry, under ``tags``. When *roots* holds ``behavior`` and *behavior* is given,
     the digest of :func:`~.behavior_reads.behavior_compositions` joins each entry whose
@@ -588,6 +592,8 @@ def entry_compositions(
         entries: The entries to read.
         roots: The roots in play, such as a feature's ``consumed_roots``.
         lookup: The lookup to read, :func:`cached_arena_lookup` when ``None``.
+        clock_digests: The clock digest of every entry that has one, already read,
+            or ``None`` to read them for this call.
         recorded: Every entry's source root compositions, already read with
             :func:`~.sequence_index.recorded_compositions`, or ``None`` to read
             them for this call.
@@ -606,6 +612,14 @@ def entry_compositions(
     if ARENAS_ROOT in roots:
         for entry, digest in arenas_compositions(ds, wanted, lookup=lookup).items():
             compositions.setdefault(entry, {})[ARENAS_ROOT] = digest
+    if CLOCKS_ROOT in roots:
+        clocks = (
+            clocks_compositions(ds, wanted)
+            if clock_digests is None
+            else {e: clock_digests[e] for e in wanted if e in clock_digests}
+        )
+        for entry, digest in clocks.items():
+            compositions.setdefault(entry, {})[CLOCKS_ROOT] = digest
     if tags is not None:
         from mosaic.core.pipeline.tag_reads import (
             TAGS_ROOT,

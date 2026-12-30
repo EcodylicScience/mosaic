@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import gc
 import sys
+from collections import Counter
 from collections.abc import Iterable
 from pathlib import Path
 
@@ -25,7 +26,10 @@ import pytest
 from mosaic.behavior.feature_library.speed_angvel import SpeedAngvel
 from mosaic.core.dataset import Dataset
 from mosaic.core import dataset as dataset_module
+from mosaic.core.entry import Entry
+from mosaic.core.manifest import MediaClock, MediaScanSource
 from mosaic.core.pipeline import (
+    clock_index,
     loading,
     memory_watch,
     pacing,
@@ -33,6 +37,7 @@ from mosaic.core.pipeline import (
     tracks_index,
 )
 from mosaic.core.pipeline._utils import ResolvedScope
+from mosaic.core.pipeline.clock_index import ClockRow, read_entry_clocks
 from mosaic.core.pipeline.index_csv import IndexCSV
 from mosaic.core.pipeline.loading import input_projection
 from mosaic.core.pipeline.memory_watch import ESTIMATE_SAMPLE_INTERVAL_SECONDS
@@ -45,11 +50,14 @@ from mosaic.core.pipeline.tracks_index import (
     tracks_index_path,
 )
 from tests.helpers import (
+    MediaClip,
     add_tracks_variant_in_bulk,
+    add_transcode_derivative,
     count_process_tree_walks,
     count_property_reads,
     make_dataset,
     record_path_calls,
+    write_media_index,
     write_tracktor_recordings,
 )
 
@@ -287,6 +295,80 @@ def test_converting_timed_events_reads_the_tracks_index_a_fixed_number_of_times(
     assert outcome.written == TIMED_ENTRIES
     assert len(index_reads) <= READS_PER_CONVERSION, len(index_reads)
     assert len(division_reads) <= READS_PER_CONVERSION, len(division_reads)
+
+
+def _clocked_dataset(
+    root: Path, entries: int, group: str
+) -> tuple[Dataset, list[Entry]]:
+    """A dataset of *entries* videos at a declared rate, one a derivative, with clocks.
+
+    A named *group* is declared continuous.
+    """
+    ds = make_dataset(root / f"clocks{entries}", name=f"clocks{entries}")
+    clips = [
+        MediaClip(
+            group=group,
+            sequence=f"seq_{index:05d}",
+            camera="a",
+            filename=f"views/seq_{index:05d}.mp4",
+            video_uuid=f"uid-{index}",
+            frame_count=10,
+        )
+        for index in range(entries)
+    ]
+    media_root = ds.get_root("media_raw")
+    (media_root / "views").mkdir(parents=True, exist_ok=True)
+    write_media_index(ds, clips)
+    _ = add_transcode_derivative(ds, clips[0].sequence)
+    ds.add_scan_source(
+        MediaScanSource(
+            id="views",
+            path=str(media_root / "views"),
+            clock=MediaClock.model_validate(
+                {"kind": "rate_offset", "offset_s": {"a": 0.0}}
+            ),
+        )
+    )
+    if group:
+        ds.set_continuous_groups([group])
+    named = [(group, clip.sequence) for clip in clips]
+    assert not ds.build_clocks(named).failed
+    return ds, named
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("group", ["", "run"], ids=["undivided", "continuous"])
+@pytest.mark.parametrize("entries", [SMALL, ENTRIES])
+def test_reading_clocks_entry_by_entry_reads_each_index_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, entries: int, group: str
+) -> None:
+    ds, named = _clocked_dataset(tmp_path, entries, group)
+    reads: Counter[str] = Counter()
+    read_rows = clock_index.read_clock_rows
+    read_media = dataset_module.load_media_index_frame
+    read_tracks = tracks_index.read_tracks_index
+
+    def counting_rows(read: Dataset) -> list[ClockRow]:
+        reads["clocks"] += 1
+        return read_rows(read)
+
+    def counting_media(path: Path) -> pd.DataFrame:
+        reads[path.parent.name] += 1
+        return read_media(path)
+
+    def counting_tracks(read: Dataset) -> pd.DataFrame:
+        reads["tracks"] += 1
+        return read_tracks(read)
+
+    monkeypatch.setattr(clock_index, "read_clock_rows", counting_rows)
+    monkeypatch.setattr(dataset_module, "load_media_index_frame", counting_media)
+    monkeypatch.setattr(tracks_index, "read_tracks_index", counting_tracks)
+
+    for entry in named:
+        assert read_entry_clocks(ds, [entry])[entry].clocks["a"].frame.size == 10
+
+    continuous = {"tracks": 1} if group else {}
+    assert reads == {"clocks": 1, "media_raw": 1, "media": 1, **continuous}
 
 
 NAN = float("nan")

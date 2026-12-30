@@ -8,16 +8,45 @@
 The row is not an :class:`~mosaic.core.pipeline.index_csv.IndexRowBase`, which
 refuses a blank path. The root therefore registers no reconcilable index: no
 pass drops a row for the file it names.
+
+:func:`read_entry_clocks` gives the clocks of the cameras of entries, and refuses
+with :class:`ClockMissing` an entry whose clocks are not those of its media. It
+reads indexes and payloads alone, asks no media source and writes nothing.
+
+:func:`clocks_compositions` gives each entry's clock digest, the composition of the
+root ``clocks``. It is read only for a run whose feature declares the root in
+``consumed_roots``, and from the clocks index alone.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
-from dataclasses import dataclass, fields
+import io
+import json
+import shlex
+import sys
+import threading
+from collections.abc import Callable, Hashable, Iterable, Mapping
+from dataclasses import dataclass, field, fields
 from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
+import numpy as np
+import pandas as pd
+from mosaic_media import MediaProbeError
+from numpy.typing import NDArray
+
+from mosaic.core.entry import Entry
+from mosaic.core.helpers import make_entry_key
+from mosaic.core.manifest import DatasetLink, MediaScanSource
+from mosaic.core.media.facts_columns import is_store_row
+from mosaic.core.pipeline._utils import canonical_json, hash_params
+from mosaic.core.pipeline.file_digest import handle_digest
+from mosaic.core.pipeline.index_commit import (
+    overlaid_index,
+    pending_count,
+    read_index_frame,
+)
 from mosaic.core.pipeline.index_csv import (
     IndexCSV,
     SchemaRowBase,
@@ -25,19 +54,26 @@ from mosaic.core.pipeline.index_csv import (
     index_records,
     project_to_schema,
 )
-from mosaic.core.pipeline.index_commit import overlaid_index, read_index_frame
+from mosaic.core.pipeline.index_stamp import file_stamp
+from mosaic.core.pipeline.refusal import Refusal
 from mosaic.core.pipeline.row_families import register_row_family
-from mosaic.core.pipeline.verified_view import index_present
+from mosaic.core.pipeline.verified_view import index_present, read_mode
+from mosaic.core.session_clock import CameraClock, ClockKind, ClockProvenance
 
 if TYPE_CHECKING:
     from mosaic.core.dataset import Dataset
+    from mosaic.core.pipeline.clock_build import ClockCamera
 
 __all__ = [
     "CLOCKS_ROOT",
+    "ClockMissing",
     "ClockRow",
+    "EntryClocks",
     "clock_index",
     "clock_index_path",
+    "clocks_compositions",
     "read_clock_rows",
+    "read_entry_clocks",
 ]
 
 CLOCKS_ROOT: Final = "clocks"
@@ -212,3 +248,684 @@ def read_clock_rows(ds: Dataset) -> list[ClockRow]:
     if cells is None:
         cells = read_index_frame(path)
     return [_row_of(path, record) for record in index_records(cells)]
+
+
+# --- What a reader is given ---
+
+
+class ClockMissing(Refusal):
+    """An entry, or a camera of it, without a current clock.
+
+    Attributes:
+        entry: The ``(group, sequence)`` pair.
+        camera: The camera that has none, ``""`` also where the entry has no media.
+    """
+
+    def __init__(self, entry: Entry, camera: str, message: str) -> None:
+        group, sequence = entry
+        super().__init__(
+            message,
+            reason="clock_missing",
+            detail={"group": group, "sequence": sequence, "camera": camera},
+        )
+        self.entry: Entry = entry
+        self.camera: str = camera
+
+
+def _build_command(ds: Dataset, entry: Entry) -> str:
+    manifest = shlex.quote(str(ds.manifest_path))
+    return f"mosaic clocks build -m {manifest} --entry {shlex.quote(':'.join(entry))}"
+
+
+def _missing(entry: Entry, camera: str, reason: str, remedy: str) -> ClockMissing:
+    message = f"{make_entry_key(*entry)}: {reason.removesuffix('.')}. {remedy}"
+    return ClockMissing(entry, camera, message)
+
+
+def _declare_remedy(command: str) -> str:
+    return (
+        "Declare a `clock` on the media source of its videos in dataset.yaml, then "
+        f"run `{command}`."
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class EntryClocks:
+    """The current clocks of the cameras of one entry.
+
+    Attributes:
+        entry: The ``(group, sequence)`` pair.
+        clocks: The clock of each camera that has one, sorted by camera.
+        digest: The entry's clock composition, as :func:`clocks_compositions`
+            gives it.
+        without_clock: The cameras of the entry that have none: no clock source,
+            or none since its source declared one.
+    """
+
+    entry: Entry
+    clocks: Mapping[str, CameraClock]
+    digest: str
+    without_clock: tuple[str, ...]
+    _command: str = field(repr=False)
+    _without_offset: tuple[str, ...] = field(repr=False)
+
+    def require(self, cameras: Iterable[str]) -> dict[str, CameraClock]:
+        """Return the clocks of *cameras*, which can be paired with each other.
+
+        Cameras of one ``clock_id`` pair. Cameras of several pair only when every
+        camera of the entry that has a clock has an ``offset_s``.
+
+        Raises:
+            ClockMissing: If a camera has no clock, or the cameras are on several
+                clocks that are not placed on one session time.
+        """
+        found: dict[str, CameraClock] = {}
+        for camera in cameras:
+            clock = self.clocks.get(camera)
+            if clock is None:
+                raise _missing(
+                    self.entry,
+                    camera,
+                    f"camera {camera!r} has no clock",
+                    _declare_remedy(self._command),
+                )
+            found[camera] = clock
+        apart = len({clock.clock_id for clock in found.values()}) > 1
+        if apart and not all(clock.placed for clock in found.values()):
+            lacking = ", ".join(f"camera {name!r}" for name in self._without_offset)
+            raise _missing(
+                self.entry,
+                self._without_offset[0],
+                f"the cameras are on several clocks and not on one session time, "
+                f"because {lacking} has no offset_s",
+                "Declare an offset_s for each camera of the entry on its media "
+                f"source, then run `{self._command}`.",
+            )
+        return found
+
+
+# --- Kept reads ---
+
+
+type ClockCameraReading = Callable[
+    ["Dataset", Entry, Callable[[], pd.DataFrame]], tuple[ClockCamera, ...]
+]
+"""Gives the cameras that the media index lists of an entry, none without media.
+
+It holds the parsed rows of the originals and the derivative index. It is called
+with the dataset that asks, whose manifest says whether a group is continuous, and
+with what gives the merged tracks rows, which only the placement of a sequence of
+a continuous group reads. It raises ``FileNotFoundError`` for an entry that does
+not own its entry key.
+"""
+
+_camera_reader: Callable[[Dataset], ClockCameraReading] | None = None
+"""What reads the media of a dataset for its clocks, which ``Dataset`` registers."""
+
+
+def clock_camera_reading[F: Callable[[Dataset], ClockCameraReading]](read: F) -> F:
+    """Register *read*, the ``Dataset`` method that reads the media for the clocks.
+
+    Registering twice replaces.
+    """
+    global _camera_reader
+    _camera_reader = read
+    return read
+
+
+class _Kept[T]:
+    """One read of an index, made when first asked for, with the stamp it is of."""
+
+    def __init__(self, stamp: Hashable, read: Callable[[], T]) -> None:
+        self.stamp: Hashable = stamp
+        self._read = read
+        self._value: list[T] = []
+
+    def value(self) -> T:
+        if not self._value:
+            self._value.append(self._read())
+        return self._value[0]
+
+
+def _keep[K, T](
+    kept: dict[K, _Kept[T]], key: K, stamp: Hashable, read: Callable[[], T]
+) -> _Kept[T]:
+    found = kept.get(key)
+    if found is None or found.stamp != stamp:
+        found = kept[key] = _Kept(stamp, read)
+    return found
+
+
+def _stamp(path: Path | None) -> Hashable:
+    """What changes when a read of the index at *path* can give other rows."""
+    if path is None:
+        return None
+    return (file_stamp(path), read_mode(path), pending_count(path))
+
+
+type _ClockRows = Mapping[Entry, Mapping[str, ClockRow]]
+type _Tracks = tuple[pd.DataFrame, Mapping[Entry, str]]
+
+_LOCK: Final = threading.RLock()
+_KEPT_ROWS: Final[dict[Path | None, _Kept[_ClockRows]]] = {}
+_KEPT_DIGESTS: Final[dict[Path | None, _Kept[Mapping[Entry, str]]]] = {}
+_KEPT_MEDIA: Final[
+    dict[tuple[Path | None, Path | None], _Kept[ClockCameraReading]]
+] = {}
+_KEPT_TRACKS: Final[dict[Path, _Kept[_Tracks]]] = {}
+
+
+def _rows_by_entry(ds: Dataset) -> _ClockRows:
+    """The camera rows of the clocks index, by entry and camera."""
+    found: dict[Entry, dict[str, ClockRow]] = {}
+    for row in read_clock_rows(ds):
+        if not row.stream:
+            found.setdefault((row.group, row.sequence), {})[row.camera] = row
+    return found
+
+
+def _clocks_digest(rows: Mapping[str, ClockRow]) -> str:
+    """The clock composition of an entry whose camera rows are *rows*.
+
+    It holds what a result over the clocks depends on: each camera's payload digest
+    and closed-form terms. A payload's digest covers its frames and times. A
+    declared rate has no payload, and ``first_frame`` and ``session_start`` of its
+    ``source`` cell are the only record of where it starts. An unset number is
+    ``None``. The media, the declaration and the builder's version are left out: a
+    rebuild that gives equal clocks gives an equal digest.
+    """
+    from mosaic.core.pipeline.clock_build import recorded_cell
+
+    terms: list[list[object]] = []
+    for camera, row in sorted(rows.items()):
+        source = recorded_cell(row)
+        terms.append(
+            [
+                camera,
+                row.kind,
+                row.clock_id,
+                _optional_number(row.offset_s),
+                _optional_number(row.rate_hz),
+                _optional_number(row.frame_number_offset),
+                row.n_frames,
+                source.get("first_frame"),
+                source.get("session_start"),
+                row.digest,
+            ]
+        )
+    return hash_params(terms)
+
+
+def _digests_by_entry(rows: _Kept[_ClockRows]) -> Mapping[Entry, str]:
+    """The clock composition of each entry of *rows*, none for a damaged index.
+
+    The damage is printed on stderr, once for each state of the index.
+
+    Raises:
+        OSError: If the index cannot be read, which says nothing about its rows.
+    """
+    try:
+        by_entry = rows.value()
+    except ValueError as damaged:
+        print(
+            f"[clocks] {damaged} Until then no entry has a clock composition.",
+            file=sys.stderr,
+        )
+        return {}
+    return {entry: _clocks_digest(cameras) for entry, cameras in by_entry.items()}
+
+
+def _tracks_and_links(ds: Dataset) -> _Tracks:
+    """The merged tracks rows, and the link of each entry that has a linked row."""
+    from mosaic.core.pipeline.tracks_index import tracks_rows
+
+    frame = tracks_rows(ds)
+    links: dict[Entry, str] = {}
+    for group, sequence, link_id in zip(
+        frame["group"], frame["sequence"], frame["link_id"], strict=True
+    ):
+        if str(link_id):
+            _ = links.setdefault((str(group), str(sequence)), str(link_id))
+    return frame, links
+
+
+class _ClockReads:
+    """The reads of one call, of the indexes as their stamps were at its start.
+
+    The rows are kept per process, and nothing that was decided from them.
+    """
+
+    def __init__(self, ds: Dataset) -> None:
+        from mosaic.core.pipeline.tracks_index import tracks_index_path
+
+        self._ds = ds
+        clocks = clock_index_path(ds) if ds.has_root(CLOCKS_ROOT) else None
+        media_root = ds.resolve_media_root()
+        originals = (
+            ds.get_root(media_root) / "index.csv" if ds.has_root(media_root) else None
+        )
+        derivatives = (
+            ds.get_root("media") / "index.csv"
+            if ds.routes_derivatives() and ds.has_root("media")
+            else None
+        )
+        self._tracks_path = tracks_index_path(ds) if ds.has_root("tracks") else None
+        read_media = _camera_reader
+        assert read_media is not None, "importing Dataset registers the reader"
+        with _LOCK:
+            # Each stamp is taken before its read, so a write during a read makes
+            # the next call read again.
+            clocks_stamp = _stamp(clocks)
+            self._rows = _keep(
+                _KEPT_ROWS, clocks, clocks_stamp, partial(_rows_by_entry, ds)
+            )
+            self._digests = _keep(
+                _KEPT_DIGESTS,
+                clocks,
+                clocks_stamp,
+                partial(_digests_by_entry, self._rows),
+            )
+            self._media_stamps = (_stamp(originals), _stamp(derivatives))
+            self._media = _keep(
+                _KEPT_MEDIA,
+                (originals, derivatives),
+                self._media_stamps,
+                partial(read_media, ds),
+            )
+        self._tracks: _Tracks | None = None
+
+    def rows(self, entry: Entry) -> Mapping[str, ClockRow]:
+        with _LOCK:
+            return self._rows.value().get(entry, {})
+
+    def digests(self) -> Mapping[Entry, str]:
+        """The clock composition of each entry that has a clock.
+
+        Reads the clocks index alone.
+
+        Raises:
+            OSError: If the index cannot be read.
+        """
+        with _LOCK:
+            return self._digests.value()
+
+    def cameras(self, entry: Entry) -> tuple[ClockCamera, ...]:
+        """The cameras that the media index lists of *entry*.
+
+        Raises:
+            FileNotFoundError: If *entry* does not own its entry key.
+        """
+        with _LOCK:
+            return self._media.value()(self._ds, entry, self._tracks_frame)
+
+    def link_of(self, entry: Entry) -> str:
+        """The link that the tracks of *entry* come through, ``""`` without one."""
+        with _LOCK:
+            return self._kept_tracks()[1].get(entry, "")
+
+    def _tracks_frame(self) -> pd.DataFrame:
+        return self._kept_tracks()[0]
+
+    def _kept_tracks(self) -> _Tracks:
+        """The tracks rows, under the stamps of each tracks index that they merge."""
+        if self._tracks is None:
+            path = self._tracks_path
+            if path is None:
+                empty = pd.DataFrame(columns=["run_id", "group", "sequence"])
+                self._tracks = (empty, {})
+            else:
+                from mosaic.core.pipeline.tracks_index import tracks_index_path
+
+                stamps = tuple(
+                    (linked.link_id, _stamp(tracks_index_path(linked.dataset)))
+                    for linked in self._ds.lookup_order("tracks")
+                )
+                kept = _keep(
+                    _KEPT_TRACKS,
+                    path,
+                    (stamps, self._media_stamps),
+                    partial(_tracks_and_links, self._ds),
+                )
+                self._tracks = kept.value()
+        return self._tracks
+
+
+def cached_clock_rows(ds: Dataset) -> _ClockReads:
+    """Return the reads of *ds*'s clocks and media, read again when an index changed.
+
+    The clocks index, the originals index and the derivative index are each kept
+    per process and dataset, beside their modification time, size and inode, the
+    mode the context reads them in and the changes the process has not committed.
+    Each is read when first asked for. A dataset without the clocks root reads
+    none.
+    """
+    return _ClockReads(ds)
+
+
+def clocks_compositions(ds: Dataset, entries: Iterable[Entry]) -> dict[Entry, str]:
+    """Return the clock digest of each of *entries* that has a clock.
+
+    An entry without a clock is absent, as is every entry while a cell of the index
+    is damaged, which is printed on stderr. The digest is that of the rows as they
+    are. Whether they are current is not asked: a clock whose media changed keeps
+    its digest until a build. Reads the clocks index alone, without its lock, and
+    opens no payload and no media index.
+
+    Raises:
+        OSError: If the index cannot be read.
+    """
+    digests = cached_clock_rows(ds).digests()
+    return {entry: digests[entry] for entry in entries if entry in digests}
+
+
+# --- Whether a row is current ---
+
+
+def _refuse_stale(
+    ds: Dataset, entry: Entry, camera: ClockCamera, row: ClockRow
+) -> None:
+    """Refuse the clock of *camera* whose media or declaration are not *row*'s.
+
+    The declaration is that of the source that the row names. No source is asked
+    which files it claims.
+
+    Raises:
+        ClockMissing: If the clock is stale.
+    """
+    from mosaic.core.pipeline.clock_build import (
+        changed_media,
+        clock_source_cell,
+        declared_clock,
+        recorded_cell,
+    )
+
+    name = camera.camera
+    remedy = f"Run `{_build_command(ds, entry)}`."
+    recorded = recorded_cell(row)
+    named = recorded.get("scan_source")
+    source = next(
+        (
+            declared
+            for declared in ds.scan_sources("media")
+            if isinstance(declared, MediaScanSource) and declared.id == named
+        ),
+        None,
+    )
+    if json.loads(canonical_json(declared_clock(source))) != recorded.get(
+        "declaration"
+    ):
+        change = "changed" if source is not None else "is no longer there"
+        reason = (
+            f"the clock declaration of the media source {named!r}, which camera "
+            f"{name!r} was built from, {change}"
+        )
+        raise _missing(entry, name, reason, remedy)
+    try:
+        with _LOCK:
+            files = camera.files()
+            cell = clock_source_cell(
+                files,
+                source=source,
+                first_frame=camera.first_frame(),
+                rated=row.kind == "rate_offset",
+            )
+    except MediaProbeError as error:
+        raise _missing(entry, name, f"camera {name!r}: {error}", remedy) from error
+    if recorded.get("companion") is not None:
+        for file in files:
+            if file.media.companion_refusal:
+                reason = (
+                    f"camera {name!r}: {file.media.companion_refusal} (see "
+                    "`mosaic transcode`)"
+                )
+                raise _missing(entry, name, reason, remedy)
+    expected: dict[str, object] = json.loads(canonical_json(cell))
+    changed = changed_media(recorded.get("media"), expected["media"])
+    if any(key.startswith("derivative_") for key in changed):
+        reason = (
+            f"the analysis derivative of camera {name!r} changed since its clock was "
+            "built (see `mosaic transcode`)"
+        )
+        raise _missing(entry, name, reason, remedy)
+    if changed:
+        paths = ", ".join(str(file.path) for file in files)
+        reason = (
+            f"the media of camera {name!r} changed since its clock was built "
+            f"({', '.join(changed)} of {paths})"
+        )
+        raise _missing(entry, name, reason, remedy)
+    if recorded.get("first_frame") != expected["first_frame"]:
+        reason = (
+            f"camera {name!r} now starts at frame {expected['first_frame']}, and its "
+            f"clock was built from frame {recorded.get('first_frame')}"
+        )
+        raise _missing(entry, name, reason, remedy)
+
+
+# --- A clock from its row ---
+
+
+def _clock_kind(text: str) -> ClockKind | None:
+    match text:
+        case (
+            "frame_number"
+            | "frame_number_offset"
+            | "timestamps"
+            | "rate_offset"
+            | "affine"
+        ):
+            return text
+        case _:
+            return None
+
+
+def _clock_provenance(text: str) -> ClockProvenance | None:
+    match text:
+        case "measured" | "estimated" | "declared":
+            return text
+        case _:
+            return None
+
+
+def _payload_times(
+    ds: Dataset, row: ClockRow
+) -> tuple[NDArray[np.int64], NDArray[np.float64]]:
+    """The frames and session times of the payload that *row* names.
+
+    The bytes that are digested are the ones that are parsed.
+
+    Raises:
+        FileNotFoundError: If the payload is not there.
+        OSError: If it cannot be read.
+        ValueError: If its bytes are not those that the row records.
+    """
+    path = ds.resolve_path(row.abs_path)
+    content = path.read_bytes()
+    if handle_digest(io.BytesIO(content)) != row.digest:
+        message = f"the payload {path} differs from the digest of its row"
+        raise ValueError(message)
+    table = pd.read_parquet(io.BytesIO(content), columns=["frame", "session_time"])
+    return (
+        table["frame"].to_numpy(np.int64),
+        table["session_time"].to_numpy(np.float64),
+    )
+
+
+def _rate_times(
+    row: ClockRow,
+) -> tuple[NDArray[np.int64], NDArray[np.float64]]:
+    """The frames and session times of a closed-form row, which has no payload.
+
+    Raises:
+        ValueError: If the row lacks a term of its times.
+    """
+    from mosaic.core.pipeline.clock_build import recorded_cell
+
+    cell = recorded_cell(row)
+    first_frame, start = cell.get("first_frame"), cell.get("session_start")
+    rate = _optional_number(row.rate_hz)
+    if not isinstance(first_frame, int) or not isinstance(start, float) or not rate:
+        message = "its row names no payload and gives no rate, start and first frame"
+        raise ValueError(message)
+    index = np.arange(row.n_frames, dtype=np.int64)
+    return index + first_frame, start + index / rate
+
+
+def _camera_clock(
+    ds: Dataset, entry: Entry, row: ClockRow, *, placed: bool
+) -> CameraClock:
+    """The clock that *row* and its payload state.
+
+    Raises:
+        ClockMissing: If the row holds no known value, or its payload is not the
+            one that it records.
+    """
+    name = row.camera
+    remedy = f"Run `{_build_command(ds, entry)}`."
+    kind = _clock_kind(row.kind)
+    provenance = _clock_provenance(row.provenance)
+    period = _optional_number(row.period_s)
+    if kind is None or provenance is None or period is None:
+        reason = (
+            f"the clock row of camera {name!r} holds kind {row.kind!r}, provenance "
+            f"{row.provenance!r} and period_s {row.period_s!r}, which do not give a "
+            "clock"
+        )
+        raise _missing(entry, name, reason, remedy)
+    try:
+        frame, session_time = (
+            _payload_times(ds, row) if row.abs_path else _rate_times(row)
+        )
+    except FileNotFoundError as error:
+        reason = f"the payload {error.filename} of camera {name!r} is missing"
+        raise _missing(entry, name, reason, remedy) from error
+    except OSError as error:
+        reason = (
+            f"the payload {ds.resolve_path(row.abs_path)} of camera {name!r} cannot "
+            f"be read: {error.strerror or error}"
+        )
+        raise _missing(entry, name, reason, remedy) from error
+    except ValueError as error:
+        raise _missing(entry, name, f"camera {name!r}: {error}", remedy) from error
+    return CameraClock(
+        camera=name,
+        kind=kind,
+        provenance=provenance,
+        clock_id=row.clock_id,
+        placed=placed,
+        period_s=period,
+        n_gaps=row.n_gaps,
+        max_gap_s=row.max_gap_s,
+        residual_s=_optional_number(row.residual_s),
+        frame=frame,
+        session_time=session_time,
+    )
+
+
+def _without_media(ds: Dataset, reads: _ClockReads, entry: Entry) -> ClockMissing:
+    """Why an entry without media here has no clock, and where one can be built."""
+    head = "the media index of this dataset lists no media for it"
+    link_id = reads.link_of(entry)
+    link: DatasetLink | None = next(
+        (link for link in ds.manifest.links if link.id == link_id), None
+    )
+    if link is None:
+        return _missing(entry, "", head, "Index its media with `mosaic scan`.")
+    reason = (
+        f"{head}, and its tracks come through the link {link.id!r} "
+        f"({ds.resolve_link_path(link)})"
+    )
+    remedy = (
+        "Build the clocks and run the product in that dataset, or index the videos "
+        "here first."
+    )
+    return _missing(entry, "", reason, remedy)
+
+
+def _entry_clocks(ds: Dataset, reads: _ClockReads, entry: Entry) -> EntryClocks:
+    """The clocks of *entry*, each current.
+
+    Raises:
+        ClockMissing: If it has none, or one of them is not current.
+    """
+    command = _build_command(ds, entry)
+    remedy = f"Run `{command}`."
+    try:
+        cameras = {camera.camera: camera for camera in reads.cameras(entry)}
+    except FileNotFoundError as error:
+        raise _missing(entry, "", str(error), remedy) from error
+    if not cameras:
+        raise _without_media(ds, reads, entry)
+    rows = reads.rows(entry)
+    left = sorted(rows.keys() - cameras.keys())
+    if left:
+        reason = (
+            f"the clocks index has a row for camera {left[0]!r}, which the media "
+            "index no longer lists for the entry"
+        )
+        raise _missing(entry, left[0], reason, remedy)
+    unclocked = tuple(sorted(cameras.keys() - rows.keys()))
+    for name in unclocked:
+        if any(is_store_row(row) for row in cameras[name].rows):
+            reason = f"the clocks index has no row for camera {name!r}, a store"
+            raise _missing(entry, name, reason, remedy)
+    if not rows:
+        reason = f"the clocks index has no row for camera {unclocked[0]!r}"
+        raise _missing(entry, unclocked[0], reason, _declare_remedy(command))
+    ordered = sorted(rows)
+    for name in ordered:
+        _refuse_stale(ds, entry, cameras[name], rows[name])
+    one_clock = len({row.clock_id for row in rows.values()}) == 1
+    without_offset = tuple(name for name in ordered if not rows[name].offset_s)
+    placed = one_clock or not without_offset
+    return EntryClocks(
+        entry=entry,
+        clocks={
+            name: _camera_clock(ds, entry, rows[name], placed=placed)
+            for name in ordered
+        },
+        digest=_clocks_digest(rows),
+        without_clock=unclocked,
+        _command=command,
+        _without_offset=without_offset,
+    )
+
+
+def read_entry_clocks(
+    ds: Dataset,
+    entries: Iterable[Entry],
+    *,
+    errors: dict[Entry, ClockMissing] | None = None,
+) -> dict[Entry, EntryClocks]:
+    """Return the current clocks of the cameras of each of *entries*.
+
+    Reads the clocks index, the media index, the derivative index and the
+    payloads, and the tracks index for an entry of a continuous group or without
+    media here. It asks no media source, opens no media and writes nothing.
+
+    Args:
+        ds: The dataset.
+        entries: The ``(group, sequence)`` pairs.
+        errors: Gets the refusal of each entry that has no current clocks, which is
+            then left out of the result. Without it the first refusal is raised.
+
+    Returns:
+        The clocks of each entry.
+
+    Raises:
+        ClockMissing: Without *errors*, if an entry has no clock, a camera with a
+            store has none, or a clock is stale: its media, its first frame or
+            its declaration changed, or its payload is absent, cannot be
+            read or differs.
+        ValueError: If the clocks index holds a damaged number cell.
+    """
+    reads = cached_clock_rows(ds)
+    found: dict[Entry, EntryClocks] = {}
+    for entry in dict.fromkeys(entries):
+        try:
+            found[entry] = _entry_clocks(ds, reads, entry)
+        except ClockMissing as missing:
+            if errors is None:
+                raise
+            errors[entry] = missing
+    return found

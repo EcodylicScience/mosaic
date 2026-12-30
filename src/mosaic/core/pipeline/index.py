@@ -922,8 +922,8 @@ class DriftReads:
     An inventory scan builds one and passes it to the call for every run: each feature
     storage's index is read once and divided by run once, the tracks cells of each set
     of variants are computed once, each root's compositions are composed once, each
-    fit's ``fit_scope.json`` is read once, and the arenas lookup is taken once. A
-    call given none builds one for itself.
+    fit's ``fit_scope.json`` is read once, and the arenas lookup and the clock
+    digests are each taken once. A call given none builds one for itself.
 
     Args:
         ds: The dataset whose indexes are read.
@@ -953,6 +953,7 @@ class DriftReads:
         self._cameras: dict[tuple[str, ...], dict[Entry, set[str]]] = {}
         self._held: dict[tuple[str, ...], frozenset[Entry]] = {}
         self._arena_lookup: ArenaLookup | None = None
+        self._clock_digests: Mapping[Entry, str] | None = None
         self._recorded: dict[Entry, dict[str, str]] | None = None
         self._fit_states: dict[FitReference, str] = {}
         self._upstream_params: dict[tuple[str, str], RunParams | None] = {}
@@ -1317,6 +1318,17 @@ class DriftReads:
         if self._arena_lookup is None:
             self._arena_lookup = cached_arena_lookup(self._ds)
         return self._arena_lookup
+
+    def clock_digests(self) -> Mapping[Entry, str]:
+        """The clock composition of each entry that has a clock, read once.
+
+        As :func:`~.clock_index.clocks_compositions` gives them.
+        """
+        from .clock_index import cached_clock_rows
+
+        if self._clock_digests is None:
+            self._clock_digests = cached_clock_rows(self._ds).digests()
+        return self._clock_digests
 
     def upstream_params(self, storage: str, run_id: str) -> RunParams | None:
         """An upstream run's ``params.json``, ``None`` when unreadable."""
@@ -1686,9 +1698,9 @@ def drifted_entries(
 
     - its declared roots: the row's ``consumed_composition`` against the
       entry's composition under those roots, composed from each root's
-      ``index.csv`` through the verified view, and
-      its layout digest when a row or the run declares ``arenas``
-      (:func:`~.arena_index.entry_compositions`);
+      ``index.csv`` through the verified view, its layout digest when a row or
+      the run declares ``arenas``, and its clock digest when one declares
+      ``clocks`` (:func:`~.arena_index.entry_compositions`);
     - its tracks: the row's ``consumed_tracks_composition`` against the tracks
       rows of the run's variants
       (:func:`~.tracks_index.tracks_compositions`) for a run whose only input
@@ -1924,6 +1936,7 @@ def current_entry_cells(
         composition. An entry outside it has no input to read.
     """
     from .arena_index import ARENAS_ROOT, entry_compositions
+    from .clock_index import CLOCKS_ROOT
     from .sequence_index import encode_entry_composition
     from .behavior_reads import BEHAVIOR_ROOT
     from .tag_reads import TAGS_ROOT
@@ -1934,6 +1947,7 @@ def current_entry_cells(
     )
     in_play = set(declared).union(*recorded.values())
     lookup = reads.arena_lookup() if ARENAS_ROOT in in_play else None
+    clock_digests = reads.clock_digests() if CLOCKS_ROOT in in_play else None
     tags_in_play = TAGS_ROOT in in_play
     behavior_in_play = BEHAVIOR_ROOT in in_play
     compositions = entry_compositions(
@@ -1941,6 +1955,7 @@ def current_entry_cells(
         entries,
         in_play,
         lookup=lookup,
+        clock_digests=clock_digests,
         recorded=reads.recorded_compositions(),
         tags=run_params.tag_composition_read()
         if run_params and tags_in_play and tag_cells is None

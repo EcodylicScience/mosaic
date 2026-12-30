@@ -32,6 +32,8 @@ What lives where:
   the registration of stand-in features for a block.
 - ``cli`` -- a ``mosaic`` command run for its exit status or its ``--json``
   output.
+- ``camera_clocks``: datasets of clocked cameras, stores written by hand and stub
+  videos, and the edits of their media indexes.
 - ``carried_lengths`` -- a tracks table that holds the lengths a converter carries
   from its source in pixels, the duration and the heading carried beside them, and
   the names of both.
@@ -398,6 +400,30 @@ from tests.helpers.catalogs import (
     registered_features,
 )
 from tests.helpers.broken_links import BROKEN_LINKS, broken_link
+from tests.helpers.camera_clocks import (
+    STORE_CHUNK,
+    add_videos,
+    clock_dataset,
+    continuous_views,
+    declare_media_clock,
+    edit_derivative_row,
+    edit_originals,
+    frame_times,
+    frametimes_views,
+    join_stores_as_rec,
+    make_variable_rate,
+    originals_index_path,
+    originals_rows,
+    rate_views,
+    store_pair,
+    stores_dir,
+    transcode_view,
+    view_clip,
+    views_dir,
+    write_clocked_store,
+    write_store_chunk,
+    write_view_frametimes,
+)
 from tests.helpers.cameras import (
     RATIONAL_DISTORTION,
     assert_same_triangulation,
@@ -1660,6 +1686,28 @@ __all__ = [
     "broken_link",
     "assert_no_run_names_a_gone_directory",
     "make_logs_unwritable",
+    "STORE_CHUNK",
+    "add_videos",
+    "clock_dataset",
+    "continuous_views",
+    "declare_media_clock",
+    "edit_derivative_row",
+    "edit_originals",
+    "frame_times",
+    "frametimes_views",
+    "join_stores_as_rec",
+    "make_variable_rate",
+    "originals_index_path",
+    "originals_rows",
+    "rate_views",
+    "store_pair",
+    "stores_dir",
+    "transcode_view",
+    "view_clip",
+    "views_dir",
+    "write_clocked_store",
+    "write_store_chunk",
+    "write_view_frametimes",
     "fail_read",
     "CompanionReadConverter",
     "GroupValuedConverter",

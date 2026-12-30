@@ -89,10 +89,12 @@ __all__ = [
     "ClockFile",
     "ClockMedia",
     "build_entry_clocks",
+    "changed_media",
     "clock_media",
     "clock_source_cell",
     "declared_clock",
     "indexed_facts",
+    "recorded_cell",
 ]
 
 CLOCK_BUILDER_VERSION: Final = "1"
@@ -969,8 +971,8 @@ def _is_current(
         return False
     for camera, row in former.items():
         expected = json.loads(canonical_json(measured[camera].cell))
-        recorded = _recorded_cell(row)
-        if not _records_media(recorded.pop("media", None), expected.pop("media")):
+        recorded = recorded_cell(row)
+        if changed_media(recorded.pop("media", None), expected.pop("media")):
             return False
         # The start follows from the other cells, and only a build computes it.
         left_out = {"session_start", *(["companion"] if camera in unreachable else [])}
@@ -987,14 +989,27 @@ def _is_current(
     return True
 
 
-def _records_media(recorded: object, expected: Sequence[Mapping[str, object]]) -> bool:
-    """Whether the *recorded* files are the *expected* ones, an absent key as null."""
-    if not is_object_list(recorded) or len(recorded) != len(expected):
-        return False
-    return all(
-        is_str_mapping(item) and all(item.get(key) == new[key] for key in new)
-        for item, new in zip(recorded, expected, strict=True)
-    )
+def changed_media(recorded: object, expected: object) -> list[str]:
+    """Return what differs between the ``media`` values of two ``source`` cells.
+
+    A key that a *recorded* file lacks counts as null.
+
+    Returns:
+        The names of the keys whose value differs in a file, ``["files"]`` where
+        the two do not list as many files, and nothing where they are equal.
+    """
+    if (
+        not is_object_list(recorded)
+        or not is_object_list(expected)
+        or len(recorded) != len(expected)
+    ):
+        return ["files"]
+    changed: set[str] = set()
+    for item, new in zip(recorded, expected, strict=True):
+        if not is_str_mapping(item) or not is_str_mapping(new):
+            return ["files"]
+        changed.update(key for key in new if item.get(key) != new[key])
+    return sorted(changed)
 
 
 def _holds_digest(path: Path, row: ClockRow) -> bool:
@@ -1121,7 +1136,7 @@ class _EntryBuild:
         for camera in self._cameras:
             source = claimed[camera.camera]
             row = self._former.get(camera.camera)
-            named = None if row is None else _recorded_cell(row).get("scan_source")
+            named = None if row is None else recorded_cell(row).get("scan_source")
             if source is not None and self._sources.missing(source):
                 clocked = _reads(source.clock, store=is_store_row(camera.rows[0]))
                 if clocked is not None or named == source.id:
@@ -1177,7 +1192,7 @@ class _EntryBuild:
         )
 
 
-def _recorded_cell(row: ClockRow) -> dict[str, object]:
+def recorded_cell(row: ClockRow) -> dict[str, object]:
     """The ``source`` cell of *row* parsed, nothing where it does not read."""
     try:
         recorded: object = json.loads(row.source)

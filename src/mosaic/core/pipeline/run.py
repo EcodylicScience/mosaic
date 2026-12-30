@@ -232,6 +232,7 @@ from .track_space import (
     warn_of_unknown_spaces,
 )
 from .behavior_reads import BEHAVIOR_ROOT
+from .clock_index import CLOCKS_ROOT
 from .tag_reads import (
     TAGS_ROOT,
     ResolvedTagTable,
@@ -1852,6 +1853,12 @@ def _blind_upstream_tracks_warning(
     )
 
 
+def _hashed_roots(feature: Feature) -> list[str]:
+    """The declared roots whose compositions :func:`_scope_term` hashes, sorted."""
+    unhashed = (TAGS_ROOT, BEHAVIOR_ROOT, CLOCKS_ROOT)
+    return sorted({root for root in feature.consumed_roots if root} - set(unhashed))
+
+
 def _scope_term(feature: Feature, scope: ResolvedScope) -> list[list[object]]:
     """The ``_scope_entries`` term: a sorted list of ``(group, sequence[, comp])``.
 
@@ -1878,21 +1885,15 @@ def _scope_term(feature: Feature, scope: ResolvedScope) -> list[list[object]]:
     and a fit over both must move when the first changes and must not move
     because the second is unknown.
 
-    **The ``tags`` and ``behavior`` roots are left out.** A tag value, and what a run
-    reads of a behavior revision, is compared per entry on the cache check, as a
-    source root's composition is. An edit recomputes the entries it touches, and a fit
-    that read it is fitted again. Hashing either here would give every edit a new run
-    id and leave no run to recompute. A scope-dependent reader's ``behavior`` term
-    already covers its entry parts, so hashing the root as well would count them
-    twice.
+    **The ``tags``, ``behavior`` and ``clocks`` roots are left out.** A tag value,
+    what a run reads of a behavior revision, and an entry's camera clocks are compared
+    per entry on the cache check, as a source root's composition is. An edit recomputes
+    the entries it touches, and a fit that read it is fitted again. Hashing any of them
+    here would give every edit a new run id and leave no run to recompute. A
+    scope-dependent reader's ``behavior`` term already covers its entry parts, so
+    hashing the root as well would count them twice.
     """
-    roots = sorted(
-        {
-            root
-            for root in feature.consumed_roots
-            if root and root not in (TAGS_ROOT, BEHAVIOR_ROOT)
-        }
-    )
+    roots = _hashed_roots(feature)
     term: list[list[object]] = []
     for group, sequence in sorted(scope.entries):
         pairs = [
@@ -2192,11 +2193,12 @@ def resolve_feature_identity(
     else:
         reads_tracks = any(item == "tracks" for item in feature.inputs.root)
         # Hashed only for a scope-dependent feature (`_scope_term`), so another
-        # feature's identity reads no arenas index.
+        # feature's identity reads no arenas index, and no identity reads the
+        # clocks.
         compositions = entry_compositions(
             ds,
             wanted,
-            feature.consumed_roots if feature.scope_dependent else (),
+            _hashed_roots(feature) if feature.scope_dependent else (),
             recorded=None if reads is None else reads.compositions(),
         )
         # Set only by a ``tracks`` input, which is the rule the manifest
@@ -5004,8 +5006,8 @@ def _run_feature_impl(
                 for reference in fit_references(feature.params)
                 if not fit_states_now[reference.field]
             ]
-            # Only a source root can be blind. An entry without an arena layout is a
-            # known state, and one that gains a layout recomputes once.
+            # Only a source root can be blind. An entry without an arena layout or a
+            # clock is a known state, and one that gains either recomputes once.
             blind_capable = sorted(
                 {
                     root

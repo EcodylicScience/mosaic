@@ -258,11 +258,14 @@ class Feature(Protocol):
     came from": a feature consuming ``"tracks"`` declares ``()``, because
     ``tracks/`` is a *derived* root and the manifest already hands it the tables.
     It is the roots the feature reaches past its inputs to read -- today, the two
-    that open video through ``resolve_media`` / ``MultiVideoReader``. ``"arenas"``
-    and ``"tags"`` are the two roots that are not source roots: ``arenas`` is an
-    entry's arena layout digest and ``tags`` the digest of the values of the
-    sequence tags that the feature reads (``ReadsTags``). Every run compares both.
-    A feature that reads the tag table declares ``"tags"``.
+    that open video through ``resolve_media`` / ``MultiVideoReader``. ``"arenas"``,
+    ``"clocks"``, ``"tags"`` and ``"behavior"`` are the roots that are not source
+    roots: ``arenas`` is an entry's arena layout digest, ``clocks`` the digest of its
+    camera clocks, ``tags`` the digest of the values of the sequence tags that the
+    feature reads (``ReadsTags``), and ``behavior`` the digest of its part of the
+    behavior revisions. Every run compares them. A feature that calls
+    ``read_entry_clocks`` declares ``"clocks"``, and one that reads the tag table
+    declares ``"tags"``.
 
     **Why a tracks-consuming feature declares nothing.** If it carried
     ``tracks_raw``'s composition, a change under ``tracks_raw`` would move its

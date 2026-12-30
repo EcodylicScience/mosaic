@@ -91,6 +91,7 @@ type RefusalReason = Literal[
     "camera_absent",
     "camera_unknown",
     "calibration_mismatch",
+    "clock_missing",
 ]
 """The reasons a :class:`Refusal` can name. A closed set on purpose.
 
@@ -201,7 +202,10 @@ coordinates: none is recorded, or its inputs come from more than one. It refuses
 Each of the three is one entry's failure, not the run's: its ``group``, ``sequence``,
 ``cameras`` (sorted) and ``camera`` details name the entry, its cameras and, for
 ``camera_absent``, the camera that the entry lacks. ``camera`` is ``""`` for the
-other two.
+other two. ``clock_missing`` is an entry, or a camera of it, without a current
+clock: none was built, or its media, first frame, declaration or payload changed
+since. It is one entry's failure, and its ``group``, ``sequence`` and ``camera``
+details name the entry and the camera.
 
 ``calibration_mismatch`` is a camera calibration that does not fit what it is used
 with: its image size differs from that of the media, or the cameras of one entry
