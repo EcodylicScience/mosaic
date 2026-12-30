@@ -228,10 +228,11 @@ def _echo_report(report: ClockReport) -> None:
             typer.echo(f"  {entry.refusal.reason}: {entry.refusal.message}")
             continue
         for camera in entry.cameras:
+            holes = "hole" if camera.n_gaps == 1 else "holes"
             line = (
                 f"  camera {camera.camera!r}  {camera.kind}, {camera.provenance}, "
                 f"clock_id {camera.clock_id}, period {camera.period_s:.6g} s, "
-                f"{camera.n_frames} frames, {camera.n_gaps} holes"
+                f"{camera.n_frames} frames, {camera.n_gaps} {holes}"
             )
             if camera.n_gaps:
                 line += f" (longest {camera.max_gap_s:.6g} s)"

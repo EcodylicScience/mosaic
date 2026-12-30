@@ -200,7 +200,8 @@ than that without asking the user.
 - The user's files go in `media_raw/`, `tracks_raw/` or `labels_raw/`, or stay where
   they are as a declared source. Mosaic writes everything else.
 - Do not write into `tracks/` (including `tracks/<variant>/appearance/`), `labels/`,
-  `features/`, `models/`, `media/`, `frame_predictions/`, `selections/` or `_tracking/`.
+  `features/`, `models/`, `media/`, `frame_predictions/`, `selections/`, `clocks/` or
+  `_tracking/`.
   Produce outputs through `run_feature`, `mosaic run` and the ops, which keep the
   indexes and run ids consistent.
 - A table the user copied into `tracks/<variant>/` or `labels/<kind>/<variant>/` has no
@@ -348,6 +349,16 @@ than that without asking the user.
   Once an entry's cameras or media change, a tracks table that is not stored is read
   again only after `mosaic convert-tracks`.
   (https://ecodylicscience.github.io/mosaic/dataset/#several-cameras)
+- Camera clocks give the frames of an entry's cameras one session time. A store needs
+  no declaration. For plain videos, declare `clock` on the media source (`sources add
+  --clock FILE`, or `manage_dataset` `add_source` with `clock`): `kind` `frame_number`
+  (one trigger) or `timestamps` (synchronized clocks), each with `reader`
+  `frametimes_npy`, or `rate_offset` with `offset_s` per camera. A scan builds the
+  clocks of entries of several cameras. `mosaic clocks build` builds them again, after
+  a transcode or an edit of the declaration, and `mosaic clocks report` shows frames,
+  holes and pairs. `frame` is not the device's counter after a drop. A `clock_failed`
+  finding says what to change. A `clock_missing` refusal names the build to run.
+  (https://ecodylicscience.github.io/mosaic/dataset/#camera-clocks)
 - To assign media that shares a folder to several sequences, give
   `ds.write_media_index()` one `MediaIndexScope(files=(...), group=..., sequence=...)`
   per sequence and folder (`mosaic.core.pipeline.media_index`). The files stay where

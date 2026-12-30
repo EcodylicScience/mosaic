@@ -8,6 +8,31 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
+## Unreleased: camera clocks
+
+No run id, recipe hash, op version, feature version, entry name or golden line moves.
+A dataset is saved at manifest version 11 once a media source declares a `clock`, and an
+older mosaic refuses to open that version. Other datasets keep their version. The new root
+`clocks` contains `clocks/index.csv` and a parquet payload per camera, except for
+`rate_offset`.
+
+- New: a media source declares how its cameras' frames are timed, as `clock`
+  (`mosaic sources add --clock FILE`): `frame_number`, `frame_number_offset`,
+  `timestamps` or `rate_offset`. An imgstore is timed without a declaration.
+- New: `mosaic clocks build` and `mosaic clocks report`. A media scan builds the clocks
+  of the entries of several cameras that it indexed or changed.
+- New: the scan finding `clock_failed`, the refusal reason `clock_missing` and the
+  run-log event `views_unpaired`, which no op or feature writes yet.
+- New: `mosaic scan --json` has a `clocks` key, with what a media scan built.
+- Fixed: a scan of a source whose folder is empty or cannot be listed dropped the
+  source's rows. It keeps them, as for a missing path, asks every source again before it
+  writes, and with `--prune-unsourced` refuses when a source goes away during the scan.
+  The same applies to an absent source nested in the folder of another source.
+- Changed: rows also stay when the last file of a source folder is deleted, because the
+  folder is then empty. `mosaic scan --kind <kind> --prune-unsourced` drops them, and
+  every other unclaimed row of that kind. An absent source claims nothing. No scan
+  prunes a label series.
+
 ## Unreleased: a pair filter covers every overlap neighbor a run reads
 
 `temporal-stack` moves from version 0.8 to 0.9. All of its run ids move, among them the

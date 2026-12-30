@@ -120,6 +120,11 @@ A dataset is saved at version 10 once a media source declares an `entry_pattern`
 `camera_sets` ([Several cameras](#several-cameras)). An older mosaic refuses to open it.
 The version is not lowered once no source declares either.
 
+A dataset is saved at version 11 once a media source declares a `clock` ([Camera
+clocks](#camera-clocks)). An older mosaic refuses to open it. The version stays after the
+last `clock` is removed. A dataset in which no source declared a `clock` yet keeps the
+version that the rules above give it.
+
 ## Dataset folder layout
 
 ```
@@ -140,6 +145,7 @@ The version is not lowered once no source declares either.
 │   └── score-predictions/  those predictions scored against annotations
 ├── selections/
 │   └── select-frames/      frame lists chosen from tracks
+├── clocks/                 the session time of each camera's frames
 ├── cameras/                the camera calibration of each recording and camera
 ├── arenas/                 the arena layout of each recording and camera
 ├── feature_definitions/    features stored as source, one folder per name
@@ -171,6 +177,7 @@ Directory assignments:
   derivatives, `media/frames/` extracted PNGs for annotation, `media/preprocess/`
   media variants, `tracks/` standardized parquet (with `tracks/<variant>/appearance/`,
   the vectors of a run that embeds detections), `labels/` converted labels,
+  `clocks/` the [session times](#camera-clocks) of the cameras' frames,
   `frame_predictions/` model predictions on extracted frames and their scores,
   `selections/` frame lists chosen from tracks, `features/`, `models/`.
 - **Temporary files** — `_tracking/` raw tracker output before conversion, reclaimed
@@ -1178,8 +1185,12 @@ Each finding is reported once per source, with a count and up to five paths
 | `camera_named` | a store that had no camera took one. With tracks or tracker runs of unknown camera, the message says what to do with them |
 | `camera_unnamed` | a store with a serial, or a file of an entry that a pattern names, has no camera beside a named one |
 | `calibration_unmatched` | a [camera calibration](#camera-calibrations) is stored for a camera that has left its recording. Reported once per recording |
+| `clock_failed` | the [clocks](#camera-clocks) of an entry were not built. The media is indexed. Reported once per entry, and the message says what to change |
 
-`index_media` and `write_media_index` print them on stderr.
+`index_media` and `write_media_index` print them on stderr. A store that is still
+recording can close a chunk between the scan's probe and its clock build. That scan then
+reports `clock_failed`, and the next one repairs it. The `source` of a `clock_failed`
+finding can be a source that `--only` left out.
 
 #### Add a set or a pattern to a declared source
 
@@ -1313,6 +1324,245 @@ that states its serial as `camera`.
 A file without a camera cannot join a store that outputs keep at `""`. Tracks keep it
 there only while no named camera is in the entry. A scan leaves the file out
 (`file_left_out`), and `write_media_index` refuses it.
+
+### Camera clocks
+
+A clock gives each recorded frame of a camera a time in seconds on a session time that
+the cameras of an entry share. It relates the cameras by time, where a frame number does
+not: the `frame` of a camera counts its recorded frames, and after a dropped frame it
+differs from the counter of the device
+([Several cameras](concepts/tracks.md#several-cameras)).
+
+An imgstore is timed from the counters or frame times that it records, without a
+declaration. For a plain video, declare how it is timed under `clock` of its media
+source:
+
+| `kind` | Time of a frame | Needs |
+| --- | --- | --- |
+| `frame_number` | its counter times the period of one count | a store, or `reader: frametimes_npy` |
+| `frame_number_offset` | the same, after `frame_number_offset` of the camera is subtracted from its counter | a store, and `frame_number_offset` for every camera of a store |
+| `timestamps` | the recorded time of the frame | a store, or `reader: frametimes_npy` |
+| `rate_offset` | the frame's index over the video's frame rate, plus `offset_s` | `offset_s` for every camera of a plain video |
+
+`offset_s` adds seconds to the time of a camera and is optional except as the table says.
+`clock_id` names the device clock. Cameras of one `clock_id` share its time. The default
+is one for all `frametimes.npy` cameras, one for all `rate_offset` cameras, and one for
+all stores of one synchronization mode whose times are all epoch times or all relative
+ones.
+
+The maps `offset_s` and `frame_number_offset` are keyed by camera name, which for a Motif
+store is its serial. Quote a serial in `dataset.yaml` to keep it text. A camera
+without a name has the key `""`.
+
+A store is always timed from the counters or frame times that it records. Without a
+declaration a store of synchronization mode `framenumber` has the kind `frame_number`,
+and every other store `timestamps`. A declared `kind` other than `rate_offset` replaces
+that kind, also when it is declared with a `reader` for videos of the same source.
+`clock_id` and the camera's `offset_s` apply to stores too. The build notes a
+`rate_offset` or a `reader` declared for a store. To keep the kind that each store
+records, give the videos a separate source.
+
+#### Declare a clock
+
+For a source that is declared already, add `clock` to its entry in `dataset.yaml` and run
+`mosaic clocks build`.
+
+`sources add --clock` takes a JSON file with the fields of `clock`. For videos under
+`/data/arena-videos/<trial>/<camera>/0.mp4`, recorded on one hardware trigger, with a
+`frametimes.npy` beside each camera's videos, write `trigger.json`:
+
+```json
+{"kind": "frame_number", "reader": "frametimes_npy"}
+```
+
+```bash
+mosaic sources add -m dataset.yaml --kind media --id videos --path /data/arena-videos \
+    --entry-pattern '^(?P<sequence>[^/]+)/(?P<camera>[^/]+)/[^/]+\.mp4$' \
+    --clock trigger.json
+mosaic scan -m dataset.yaml
+# clocks: 1 built, 0 unchanged, 0 dropped, 0 undeclared, 0 failed
+```
+
+The source in `dataset.yaml` then has:
+
+```yaml
+      clock:
+        kind: frame_number
+        reader: frametimes_npy
+```
+
+`reader: frametimes_npy` reads a `frametimes.npy` of two rows: a whole, increasing number
+per frame, and the time of the frame in seconds. All videos of one camera are in one
+folder with one such file, which has one column per frame. A video of a variable frame
+rate is refused, because its transcode resamples the frames that the file times.
+
+Choose the `kind` by what drove the cameras:
+
+- `frame_number` for cameras on one trigger. The counter of each camera is taken from
+  the intervals between its times. A slow drift between the files therefore does not move
+  a frame.
+- `timestamps` for cameras whose clocks are synchronized. Cameras of one `clock_id` and
+  period whose times drift more than a quarter of a period apart are refused, and the
+  message names `kind: frame_number`. Cameras of different periods are not checked for
+  drift, and a note says so.
+
+```yaml
+      clock:
+        kind: timestamps
+        reader: frametimes_npy
+        clock_id: host
+```
+
+A camera that missed the first trigger cannot be seen from its times. The report shows it
+as a `last counter` below that of the other cameras, if all cameras stopped together.
+Correct it with an `offset_s` of one period for the late camera:
+
+```yaml
+      clock:
+        kind: frame_number
+        reader: frametimes_npy
+        offset_s:
+          side: 0.1
+```
+
+Where the counters of the stores started at different values, give for each camera the
+counter at one common moment:
+
+```yaml
+      clock:
+        kind: frame_number_offset
+        frame_number_offset:
+          "30000001": 1000
+          "30000002": 4000
+```
+
+For videos without recorded times, `rate_offset` states when each camera started:
+
+```yaml
+      clock:
+        kind: rate_offset
+        offset_s:
+          left: 0.0
+          right: 0.25
+```
+
+Cameras of two clocks are placed on one session time only when each of them has an
+`offset_s`. A video beside a store that is timed by `timestamps` with epoch times then
+needs its start in epoch seconds. Beside a store that is timed by a counter, its
+`offset_s` is in seconds since the smallest counter of the store's `clock_id`.
+
+#### Build and report
+
+A media scan builds the clocks of the entries of two or more cameras that it indexed or
+changed. `mosaic clocks build` builds them again, and also those of an entry of one
+camera that you name with `--entry` or `--group`:
+
+```bash
+mosaic clocks build -m dataset.yaml
+mosaic clocks build -m dataset.yaml --entry trial01
+mosaic clocks report -m dataset.yaml --entry trial01
+```
+
+`ds.build_clocks()` does the same in Python. An entry is built whole or not at all. The
+build exits 1 when an entry fails, or when none of the cameras of a named entry
+has a clock source. Such cameras are listed as `undeclared`. An entry that fails loses
+its former clocks, except when a file or a source could not be read.
+
+The report reads the clocks and writes nothing:
+
+```
+'trial01'
+  camera 'side'  frame_number, measured, clock_id frametimes_npy, period 0.1 s, 39 frames, 1 hole (longest 0.2 s), last counter 39
+  camera 'top'  frame_number, measured, clock_id frametimes_npy, period 0.1 s, 40 frames, 0 holes, last counter 39
+  pair 'side' 'top'  39 paired, 0 and 1 unpaired at 0.05 s, offsets median 0 s, 99th percentile 0 s
+```
+
+Two frames pair when each is the nearest to the other and they are no farther apart than
+the tolerance, half the smaller period unless `--tolerance-s` sets it. Two cameras half a
+period apart pair only their first frames. Near half a period, the jitter of the times
+can leave about a third of the frames unpaired. The counts of the report show both.
+
+A clock is refused, with the reason `clock_missing`, once its media, its declaration, its
+first frame, its payload or the version of mosaic's clock rules changed. Run `mosaic
+clocks build` for the entry. A feature that reads the clocks does not notice a changed
+`frametimes.npy`. `mosaic clocks report`, a build and a media scan of an entry of several
+cameras notice it. Build again after you replace one. A derivative that keeps the video's
+frame count and rate leaves the clock current. One that does not keep them needs a build
+after the transcode for a `rate_offset` clock, and a `frametimes_npy` clock of that video
+is refused, because the file does not time the derivative's frames. A video of a variable
+frame rate has no `rate_offset` clock until a build that follows `mosaic transcode`.
+
+#### JSON
+
+`mosaic clocks build --json` prints what the build did. `mosaic scan --json` puts the same
+object under `clocks`.
+
+```json
+{
+  "built": [{"group": "", "sequence": "trial01"}],
+  "unchanged": [],
+  "dropped": [],
+  "undeclared": [],
+  "failed": [],
+  "notes": [],
+  "unused_declarations": []
+}
+```
+
+Each item of `undeclared` has `group`, `sequence` and `cameras`, and each item of `notes`
+has `group`, `sequence` and `message`. `unused_declarations` lists the ids of sources
+with a `clock`: each of them indexes a camera of the entries looked at, and its `clock`
+timed none of these cameras.
+
+A failed entry loses its former clocks, except when a file or a source could not be read.
+Its `camera` and `source` can be `null`. Here a `frame_number_offset` map omits a camera:
+
+```json
+{
+  "group": "",
+  "sequence": "bout1",
+  "camera": "30000002",
+  "source": "stores",
+  "message": "camera '30000002' of the media source 'stores': the declared frame_number_offset omits this camera (serial '30000002'). Add the key \"30000002\", 0 included."
+}
+```
+
+`mosaic clocks report --json` prints:
+
+```json
+{
+  "entries": [
+    {
+      "group": "",
+      "sequence": "trial01",
+      "refusal": null,
+      "cameras": [
+        {"camera": "side", "kind": "frame_number", "provenance": "measured",
+         "clock_id": "frametimes_npy", "period_s": 0.10000000000000002,
+         "n_frames": 39, "n_gaps": 1, "max_gap_s": 0.2, "residual_s": null,
+         "last_counter": 39},
+        {"camera": "top", "kind": "frame_number", "provenance": "measured",
+         "clock_id": "frametimes_npy", "period_s": 0.10000000000000002,
+         "n_frames": 40, "n_gaps": 0, "max_gap_s": 0.0, "residual_s": null,
+         "last_counter": 39}
+      ],
+      "without_clock": [],
+      "pairs": [
+        {"camera_a": "side", "camera_b": "top", "tolerance_s": 0.05000000000000001,
+         "paired": 39, "unpaired_a": 0, "unpaired_b": 1, "median_offset_s": 0.0,
+         "p99_offset_s": 0.0, "drift": null}
+      ],
+      "notes": []
+    }
+  ]
+}
+```
+
+`refusal` is `null`, or the `reason` and `message` that refuse the entry's clocks.
+`without_clock` lists the cameras without a clock in the report. The counts of a pair are
+`null` when the two cameras are not placed on one session time. `drift` is `"checked"` or
+`"not_checked"` for two `timestamps` cameras of one `clock_id` that `frametimes.npy` times,
+else `null`.
 
 ## Entry names
 

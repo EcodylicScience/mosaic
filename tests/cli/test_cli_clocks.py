@@ -331,6 +331,7 @@ def test_report_counts_the_pairs_of_a_recording_with_drops(tmp_path: Path) -> No
     plain = invoke_ok(_clocks(ds, "report")).stdout
 
     assert "17 paired, 1 and 2 unpaired" in plain
+    assert "18 frames, 1 hole (longest 0.3 s)" in plain
     assert "trial" in plain
 
 

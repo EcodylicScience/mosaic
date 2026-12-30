@@ -12,6 +12,7 @@ covers that package. Layering and the `Params` hashing rule are in the root guid
 - `entry`, `params`, `strict_model` and `individuals` are leaves, and `length_columns`
   imports the standard library only (`tests/meta/test_core_params_is_a_leaf.py`).
   `help_cards` imports pydantic, yaml, the standard library and `strict_model`
+  (same test). `session_clock` imports numpy and the standard library only
   (same test).
   `manifest.py` and `track_converter.py` import nothing from `dataset.py`.
 - `expressions` parses at module scope with the standard library alone and imports
@@ -139,6 +140,13 @@ importing `mosaic.tracking` registers none.
   forms of the source and tag edits, which the MCP's `manage_dataset` calls. The CLI's
   `sources add` and that tool build a source through `scan_source_from_fields`
   (`source_fields.py`, `tests/core/test_source_fields.py`).
+- A media source declares how the frames of its cameras are timed under `clock`
+  (`MediaClock`, `tests/core/test_dataset_manifest.py`). A store is timed without one.
+  `session_clock.py` turns what each camera's source gives into the session time of its
+  frames and pairs the frames of two cameras. It works on arrays
+  alone (`tests/core/test_session_clock.py`). `pipeline/clock_build.py` reads the files and
+  `pipeline/clock_index.py` stores the result (the
+  [Clocks](pipeline/AGENTS.md#clocks) item of the core.pipeline guide).
 - Dataset tags use the grammar in `typed_attribute.py`, which mosaic-api shares. It
   imports only the standard library and `json_value`, both pydantic-free. The
   `JSON_OBJECT` adapter is in `json_object.py`

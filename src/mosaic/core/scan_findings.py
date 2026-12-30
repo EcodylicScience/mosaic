@@ -123,6 +123,8 @@ class ScanFinding(StrictModel):
         kind: Which raw root the source feeds. A sequence tag import reports
             ``labels``.
         source: The source's id, or the CSV's file name for a sequence tag import.
+            For ``clock_failed`` it can be a source that ``only`` left out, and it is
+            ``""`` when the source of the entry is unknown.
         problem: What happened.
         message: The problem, for a person.
         path: The path it concerns, when it concerns one.

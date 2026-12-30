@@ -1238,6 +1238,34 @@ are in `graph/AGENTS.md`.
   `_backfill_cell`, and `backfill_frame_extents` takes the lock once for its whole pass
   (`tests/core/pipeline/test_backfill_passes.py`).
 
+## Clocks
+
+- A camera's clock is a row of `clocks/index.csv` (`ClockRow`, keyed by group, sequence,
+  camera and `stream`, which is blank for a camera row) and, except for `rate_offset`, a
+  payload `clocks/<entry key>/<camera>.parquet` of `frame`, `session_time` and
+  `frame_number` (`clock_index.py`). The root `clocks` is a manifest root outside
+  `SourceRoot`. The row's `source` cell records what the clock was built from: the media
+  rows, the derivative, the companion file, the first frame, the scan source and its
+  declaration (`tests/core/pipeline/test_clock_index.py`).
+- `build_entry_clocks` (`clock_build.py`) builds an entry whole. It writes the payloads
+  through `write_parquet_digested`, then every row in one `write_index_file`, then
+  removes the parquet files of the rebuilt entries that no row names. A failed entry
+  loses its former rows, except where a file or source could not be read, which keeps
+  them. It refuses inside a batch attempt before it writes a payload
+  (`tests/core/pipeline/test_clock_build.py`).
+- `read_entry_clocks` only reads, and does not ask which files a media source claims. It
+  refuses an entry with `ClockMissing` (`clock_missing`) when the entry or one of its
+  stores is without a row, a row names a camera that left the media index, or a clock is
+  stale: another `CLOCK_BUILDER_VERSION`, a changed declaration, media or derivative,
+  another first frame, or a payload that is absent, unreadable or of another digest. It
+  does not compare the companion file. `read_reported_clocks`, for the report, does
+  (`tests/cli/test_cli_clocks.py`). Each index read is cached under the stamp of its
+  file, and an unchanged index is read once (`tests/core/pipeline/test_clock_reads.py`).
+- The clocks index is not registered as a reconcilable index. A clock is outside every
+  run id. `mosaic clocks build` or a media scan of an entry of several cameras rebuilds
+  a stale one, and `mosaic reconcile` does not
+  (`tests/core/pipeline/test_clock_index.py`).
+
 ## Compositions
 
 - A run identity is params-only. What a run consumed is recorded on its row and
@@ -1536,6 +1564,13 @@ are in `graph/AGENTS.md`.
   revision has none. `_scope_term` leaves the root out beside `tags`. The module
   imports no `behavior` module, and a read writes nothing
   (`tests/core/pipeline/test_behavior_reads.py`).
+- `clocks` is the fourth root outside `SourceRoot`: an entry's clock digest
+  (`clocks_compositions`, `clock_index.py`), over each camera's kind, clock id, offsets,
+  rate, first frame, frame count, session start and payload digest. It is read only
+  where a feature declares it in `consumed_roots`, from the rows as they are, without
+  asking whether they are current. `_scope_term` leaves it out of the run id. A reader
+  of the clocks themselves refuses one whose `builder_version` differs from the
+  installed rules (`tests/core/pipeline/test_clocks_composition.py`).
 - `mosaic reconcile` does not move a run that records a tag term and whose marker
   `tag_term_over_values` finds below `TAG_DEFINITIONS_SCHEME` (`"7"`): its recorded
   digest covers the tag values, and replaying it gives an address no run mints. It is

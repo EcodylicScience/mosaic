@@ -268,6 +268,20 @@ trained at 640 pixels. For another model, set `imgsz` to the size that the old r
 A default `infer-points` 0.5 run does not resolve those of 0.4, whose `dor` was 0.3 by
 default and is now unset. Add `"dor": 0.3` to its `--params`.
 
+### Time across cameras
+
+`frame` counts the recorded frames of one camera (see
+[above](#frame-counts-the-medias-frames)). It is not the counter of the camera's device:
+after a dropped frame the two differ, and the same `frame` of two cameras need not be
+the same moment. A [camera clock](../dataset.md#camera-clocks) gives each frame a time
+on a session time that the cameras share. An imgstore is timed from its counters or
+frame times. The media source of a plain video declares how it is timed, with one of the
+kinds `frame_number`, `timestamps` and `rate_offset`. `frame_number_offset` relates
+stores whose counters started at different values. Two frames of two cameras pair when
+each is the nearest to the other in session time, within half the smaller period by
+default. `mosaic clocks report` counts paired and unpaired frames. A clock leaves the
+tracks tables and every run id unchanged.
+
 ## The schema families
 
 Six schemas are registered. Which one a table carries is declared by the converter or
