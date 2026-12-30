@@ -1,11 +1,11 @@
 """Which params fields of a step are run-reference sites.
 
-A feature or a ``def:`` definition names a run through a ``Result`` or
-``ArtifactSpec`` field, or a labels field through a label kind. A bare ``str``
-field of a feature holds a column name, a mode, a path or free text, so it is
-no reference site. An op names a model by a bare identifier, so there a ``str``
-field stays one. One rule in ``resolve.py`` answers for cleanup, validation and
-the editor catalog.
+A feature names a run through a ``Result``, ``ArtifactSpec`` or ``CameraViews``
+field, or a labels field through a label kind. A ``def:`` definition names one
+through its ``model`` alone. A bare ``str`` field of a feature holds a column
+name, a mode, a path or free text, so it is no reference site. An op names a model
+by a bare identifier, so there a ``str`` field stays one. One rule in
+``resolve.py`` answers for cleanup, validation and the editor catalog.
 """
 
 from __future__ import annotations

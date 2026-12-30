@@ -1409,8 +1409,9 @@ def plan_pipeline(
             id narrows every camera that is not bound and ``<step>@<camera>`` one, and
             both together narrow it to what both select. A step's target is the
             graph's narrowed by its scope, and a step reading another's
-            entries through ``inputs`` or ``tracks`` must be planned over a subset of
-            that step's.
+            entries through ``inputs``, ``tracks`` or views must be planned over a
+            subset of that step's (over views, for the entries that have the
+            camera).
         bind: The out-of-graph pins, keyed by step id, which resolve a step
             outright. ``None`` falls back to the request's. A bound step is
             the run it names and is never executed, and its descendants read

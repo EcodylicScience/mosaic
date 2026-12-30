@@ -434,7 +434,8 @@ that it has not finished.
   only for its digest, its applied fit and `intended_scope`. An op step whose params are
   `MediaInputParams` with no `camera` is planned as `<step>@<camera>` for the entries of
   several cameras, and as the step itself for the entries of one. The steps that read it
-  follow. `expansion_targets` gives the entries of each id, among them an entry whose
+  follow, except a step that reads several cameras through a `CameraViews` field
+  (below). `expansion_targets` gives the entries of each id, among them an entry whose
   tracks are all of unknown camera, which `Plan.scope` leaves out. Read a step's entries
   through `step_target` and the plan's through `covered_entries`. `Plan.expansions` lists
   the planned ids of each expanded step. A request with `step_executions` is planned over

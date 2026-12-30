@@ -185,10 +185,11 @@ entries that no tracker or inference op has tracked.
 A recipe needs no camera. Where a tracker or `infer-*` step leaves `camera` unset and
 the media index lists several cameras for an entry, the plan copies the step once per
 camera, as `<step>@<camera>`, over those entries. The plain `<step>` keeps the entries of
-one camera. Each step that reads such a step is copied the same way, and so is a feature
-step without a `tracks` reference whose entries hold one variant per camera of one
-tracking recipe. The recipe file does not change. Set `camera` in a step's `params` to
-read one camera alone.
+one camera. Each step that reads such a step is copied the same way, except one that
+reads several cameras through a `cameras` reference, which runs once. Also copied is a
+feature step without a `tracks` reference whose entries hold one variant per camera of
+one tracking recipe. The recipe file does not change. Set `camera` in a step's `params`
+to read one camera alone.
 
 - `step_scopes` and `refit` take a step's id, which names every copy, or
   `<step>@<camera>`. `bind` and `pins` take `<step>@<camera>` only, and a `bind` to a

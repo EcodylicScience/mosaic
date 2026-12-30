@@ -262,8 +262,9 @@ to entries.
   covers its entries, such as `extract-templates`, is named by the narrowed set.
 - A step reading another through `inputs` or `tracks` must be narrowed to entries the
   other is asked for. The plan refuses one that is not, at the field that reads it.
-- A params reference and `after` carry no such rule: a classifier trained on templates
-  drawn from the training groups is applied to the test groups.
+- A params reference with `cameras` is checked for each camera, over the entries that
+  have it. Any other params reference and `after` carry no such rule: a classifier
+  trained on templates drawn from the training groups is applied to the test groups.
 - The plan refuses a step scope naming no step, on an op that takes no scope or a
   step `bind` pins, or selecting no entry.
 - A `convert-tracks` step takes a step scope, and the request's own scope narrows it
