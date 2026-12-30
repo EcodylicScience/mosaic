@@ -758,6 +758,24 @@ def test_no_id_is_matched_from_an_entry_without_tracklets(
     pd.testing.assert_frame_equal(out.loc[[3]], plain.loc[[3]], check_exact=True)
 
 
+def test_an_id_that_returns_later_is_not_matched_from_an_entry_without_tracklets() -> (
+    None
+):
+    """Id 3 is absent from the first frame of ``S1`` and was last seen in ``S0``."""
+    df = _two_entries(None)
+    df = df[~((df["frame"] == 2) & (df["id"] == 3))].reset_index(drop=True)
+    feature = CollectiveMotionMetrics()
+    feature.set_tracklets({("G", "S0"): False, ("G", "S1"): True})
+
+    out = feature.apply(df).set_index("frame")
+
+    alone = _apply(df[df["sequence"] == "S1"]).set_index("frame")
+    assert _cell(_apply(df).set_index("frame"), 3, "n_centroid_common") == 4
+    assert _cell(out, 3, "n_centroid_common") == 3
+    assert _cell(out, 3, "n_ids_heading") == 3
+    pd.testing.assert_frame_equal(out.loc[[2, 3]], alone)
+
+
 def test_the_count_columns_are_float_whatever_the_tracklets_map_holds() -> None:
     """Both counts are float64 on every entry, so one run id writes one dtype."""
     df = pd.concat(

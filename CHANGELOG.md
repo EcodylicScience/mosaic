@@ -15,7 +15,7 @@ message of their branch, and for both the answer was **nothing**.
 `collective-motion-metrics/*` and `local-order-metrics/*`, and their stored runs are
 stale. Values change only under `overlap_frames`, in a continuous group where an entry
 whose tracks index row records `carries_tracklets` false comes before one whose ids
-follow animals.
+follow animals or whose answer is unknown.
 
 - Fixed: in the first frame of the later entry, `collective-motion-metrics` differenced
   the positions of two different animals. No id is matched there now:
