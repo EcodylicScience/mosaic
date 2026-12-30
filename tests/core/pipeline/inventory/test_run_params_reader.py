@@ -814,3 +814,47 @@ class TestTagRead:
         assert params.entry_compositions({("g", "s1")}) == {
             ("g", "s1"): {"tags": "digest-1"}
         }
+
+
+@pytest.mark.parametrize(
+    ("params", "sources"),
+    [
+        ({}, ()),
+        ({"views": {"a": "v1", "b": "v2"}}, ("tracks",)),
+        ({"views": {"a": "v1", "b": "elsewhere"}}, ()),
+        ({"names": {"a": "v1"}}, ()),
+    ],
+    ids=["no-views", "two-variants", "other-names", "one-name"],
+)
+def test_a_run_without_inputs_reads_tracks_only_through_views(
+    params: dict[str, object], sources: tuple[str, ...]
+) -> None:
+    record = RunParams.model_validate(
+        {
+            "_inputs": [],
+            "_params": params,
+            "_resolved": [
+                _edge("inputs[tracks]", "tracks", "v1"),
+                _edge("inputs[tracks]", "tracks", "v2"),
+            ],
+        }
+    )
+
+    assert record.input_sources() == sources
+    assert record.reads_views() is bool(sources)
+
+
+def test_a_run_over_views_of_runs_reads_the_run_of_each_view() -> None:
+    record = RunParams.model_validate(
+        {
+            "_inputs": [],
+            "_resolved": [
+                _edge("views[a]", "up", "r1"),
+                _edge("views[b]", "up", "r2"),
+                _edge("params.model", "fit", "f1"),
+            ],
+        }
+    )
+
+    assert record.input_sources() == (("up", "r1"), ("up", "r2"))
+    assert record.input_runs() == (("up", "r1"), ("up", "r2"))

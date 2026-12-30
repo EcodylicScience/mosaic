@@ -222,7 +222,7 @@ from .labels_source import (
     resolve_labels_source,
     resolve_run_labels,
 )
-from .resolve import is_reference, resolution_payload, resolve_references
+from .resolve import resolution_payload, resolve_references
 from .rows_file import FeatureParams
 from .run_errors import list_names
 from .run_tables import RunTablesMissing, check_run_tables, remove_run_tables
@@ -258,6 +258,7 @@ from .tracks_index import (
 )
 from .types.data_config import META_COLS
 from .ops import IdentityDeferred, ScopeRefused
+from .types.results import is_reference
 from .types.feature import (
     BindsRunRoot,
     ReadsSeriesContext,
@@ -4344,13 +4345,19 @@ def _run_feature_impl(
     ) and feature.reads_media_scale(resolved)
     cameras_behind: dict[Entry, str] = {}
     if reads_media_scale or isinstance(feature, ReadsEntryVideo):
-        input_cameras = DriftReads(ds).input_camera_reads(
-            {
-                entry: {camera} if camera else set()
+        camera_reads = DriftReads(ds)
+        if views is not None and not views_over_runs:
+            # Each entry is made from the table of every view that holds it.
+            direct = {
+                entry: camera_reads.variant_cameras(resolved.tracks_variants, entry)
+                for entry in resolved.entries
+            }
+        else:
+            direct = {
+                entry: {camera} if camera else set[str]()
                 for entry, camera in resolved.tracks_cameras.items()
-            },
-            resolved.feature_inputs,
-        )
+            }
+        input_cameras = camera_reads.input_camera_reads(direct, resolved.feature_inputs)
         cameras_behind = input_cameras.read
         if isinstance(feature, ReadsEntryVideo):
             feature.set_mixed_cameras(input_cameras.mixed)

@@ -61,12 +61,14 @@ from tests.helpers import (
     LOOSE,
     VIEWS_FEATURE,
     VIEWS_OP,
+    ViewsFeature,
     registered_views_steps,
     add_feature_run,
     add_converted_variant,
     add_tracks_variant,
     assert_tree_unchanged,
     backdate_requests,
+    camera_variants,
     copy_of,
     make_dataset,
     managed_dataset,
@@ -75,11 +77,13 @@ from tests.helpers import (
     reasons_by_run,
     record_open_attempt,
     register_trained_model,
+    registered_features,
     run_speed,
     runs_by_id,
     shift_feature_run,
     speed_heading_recipe,
     speed_recipe_stepping,
+    speed_references,
     tree_snapshot,
     write_driver_lease,
     write_reader_params,
@@ -1726,3 +1730,21 @@ def test_a_run_a_views_mapping_of_an_unreadable_definition_names_is_held(
     run = runs_by_id(cleanup)[old]
     assert run.reason == "held_by_request"
     assert "orphaned" in run.detail
+
+
+def test_a_run_that_a_retained_views_run_names_is_kept(tmp_path: Path) -> None:
+    from mosaic.core.pipeline.run import run_feature
+
+    ds = make_dataset(tmp_path / "ds")
+    variants = camera_variants(ds, ("g", "x"))
+    runs = speed_references(ds, variants)
+    with registered_features(ViewsFeature):
+        views = run_feature(ds, ViewsFeature(params={"views": runs}))
+        recipe = speed_recipe_stepping(2)
+        _ = run_pipeline(ds, recipe, tracks_run_id=variants["b"])
+
+        cleanup = _cleanup(ds, recipe, tracks_run_id=variants["b"], now=LATER)
+
+    [run] = [run for run in cleanup.runs if run.run_id == runs["b"]["run_id"]]
+    assert run.reason == "read_by"
+    assert str(views.run_id) in run.detail

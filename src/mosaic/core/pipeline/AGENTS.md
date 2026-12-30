@@ -1333,9 +1333,24 @@ are in `graph/AGENTS.md`.
   arguments, `pair_filter`, `tracks_run_id`, a revision read) and a feature that fits.
   A feature over views whose `load_state` returns `False` is refused too, before its
   `fit`. That refusal comes once the run has its root and name, so it leaves `params.json`
-  and no row. A views run records no fit inputs (`records_fit_inputs`), so `refit` is
-  ignored, as for a feature that applies a model (`test_apply_views.py`,
-  `test_views_manifest.py`).
+  and no row. A views run records no fit inputs (`records_fit_inputs`), so `run_feature`
+  ignores `refit` for it, as for a feature that applies a model, and a request that
+  asks to fit a views step again is refused at `refit` (`_fits_again`, `graph/plan.py`;
+  `test_apply_views.py`, `test_views_manifest.py`, `test_pipeline_camera_views.py`).
+- **The runs of views over runs are pinned and checked.** `feature_references` (`_views.py`)
+  lists the `Result`s of the inputs, the params and the views, and `resolve_references`
+  refuses a view that names no run id and records each as `views[<camera>]` in `_resolved`,
+  so lineage and retirement see the reader. `build_manifest` refuses a view whose run does
+  not read, for an entry it holds, the tracks of that camera alone
+  (`DriftReads.run_cameras`, which follows data inputs and no fit). `input_camera_reads` is
+  not that check: it keeps one camera of a mixed run when the media index does not list it.
+- **A run without `_inputs` answers for its views** (`RunParams.input_sources`): the run of
+  each `views[<camera>]` entry, or `"tracks"` where a top-level param maps two or more names
+  to variants of the tracks edge. `reads_views()` says which runs these are. The drift scan
+  takes the union of their entries, over variants settles none (`_owes_nothing`), and reads
+  the media scale by the camera of every view that holds an entry. The input size of a
+  views step sums its cameras' tables and gives the refusal of the views as its reason, and
+  `verify_plan` skips an evaluation over views (`test_views_drift.py`).
 - A run with a feature input compares instead
   `ResolvedScope.input_tracks_compositions` (`build_manifest`): per entry, its inputs'
   cells joined with `+` in input order, a feature input's cell being its upstream

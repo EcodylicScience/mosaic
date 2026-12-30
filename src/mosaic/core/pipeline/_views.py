@@ -9,18 +9,30 @@ A worker imports this module, so it imports no index module when it is loaded.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from typing import TYPE_CHECKING
 
 from .loading import EntryRowsMissing, named_pair_filter
 from .refusal import Refusal
 from .types.feature import AppliesViews
+from .types.results import Result, is_reference
 from .types.views import CameraViews, is_stand_in
 
 if TYPE_CHECKING:
     from .types import Feature
 
-__all__ = ["ViewMissing", "reads_no_entries", "views_of", "views_refusals"]
+__all__ = [
+    "ViewMissing",
+    "feature_references",
+    "is_view_edge",
+    "reads_no_entries",
+    "unnamed_view",
+    "views_of",
+    "views_refusals",
+]
+
+_VIEW_EDGE = "views["
+"""How the ``where`` of a view's reference starts."""
 
 
 class ViewMissing(Refusal, EntryRowsMissing):
@@ -68,6 +80,52 @@ def views_of(feature: Feature) -> CameraViews | None:
 def reads_no_entries(feature: Feature) -> bool:
     """Whether *feature* reads neither inputs nor views, and so has no entries."""
     return feature.inputs.is_empty and views_of(feature) is None
+
+
+def feature_references(feature: Feature) -> Iterator[tuple[str, Result[str]]]:
+    """Each run reference of *feature*, with where it lives.
+
+    The ``Result`` inputs as ``inputs[<i>]``, then the top-level params that are a
+    ``Result`` as ``params.<field>``, then each view over a run as
+    ``views[<camera>]`` in sorted camera order.
+    """
+    for position, item in enumerate(feature.inputs.root):
+        # The other member of the union is the "tracks" literal.
+        if isinstance(item, Result):
+            yield f"inputs[{position}]", item
+    params = feature.params
+    for field_name in type(params).model_fields:
+        value: object = getattr(params, field_name)
+        if is_reference(value):
+            yield f"params.{field_name}", value
+    views = views_of(feature)
+    if views is not None:
+        for camera, view in views.ordered():
+            if is_reference(view):
+                yield f"{_VIEW_EDGE}{camera}]", view
+
+
+def is_view_edge(where: str) -> bool:
+    """Whether *where*, of :func:`feature_references`, names a view."""
+    return where.startswith(_VIEW_EDGE)
+
+
+def unnamed_view(feature: Feature) -> tuple[str, str] | None:
+    """The first view over a run that names no run id, as ``(where, message)``.
+
+    Such a view would be pinned to the latest run of its feature, which is the
+    same run for every camera. ``None`` when every view names its run.
+    """
+    for field_name, views in _views_fields(feature):
+        for camera, view in views.ordered():
+            if isinstance(view, Result) and view.feature and not view.run_id:
+                message = (
+                    f"view {camera!r} names feature {view.feature!r} and names no "
+                    f"run id. The latest run of the feature would be the same run "
+                    f"for every camera, so name the run of camera {camera!r}"
+                )
+                return f"params.{field_name}", message
+    return None
 
 
 def views_refusals(

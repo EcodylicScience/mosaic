@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Annotated, Generic, Self, TypeVar, override
+from typing import Annotated, Generic, Self, TypeGuard, TypeVar, override
 
 from pydantic import Field
 
@@ -167,3 +167,14 @@ class ResultColumn(Result[str]):
         return self.model_copy(
             update={"feature": result.feature, "run_id": result.run_id}
         )
+
+
+def is_reference(value: object) -> TypeGuard[Result[str]]:
+    """Is *value* a run reference?
+
+    ``isinstance`` alone leaves the type argument unknown, because a bare
+    ``object`` gives the checker nothing to infer it from. ``Result``'s TypeVar
+    is bound to ``str`` and defaults to it, so ``Result[str]`` is the only
+    argument it can have -- stated once here rather than at each call site.
+    """
+    return isinstance(value, Result)

@@ -50,13 +50,16 @@ from tests.helpers import (
     add_recorded_variant,
     add_tracks_table,
     as_source_rows,
+    assert_run_refused,
     entry_error_reasons,
+    features_tree,
     install_read_converters,
     logged_events,
     make_dataset,
     registered_read_converters,
     registered_track_schema,
     result_outputs,
+    run_log_names,
     scanned_read_dataset,
     set_tracks_cell,
     track_table,
@@ -104,56 +107,6 @@ def _variant_of(
             camera=camera,
         )
     return run_id
-
-
-def _run_log_names(ds: Dataset) -> set[str]:
-    return {path.name for path in run_log_dir(ds.base_dir).glob("*.jsonl")}
-
-
-def _features_tree(ds: Dataset) -> set[Path]:
-    return set(ds.get_root("features").rglob("*"))
-
-
-def _assert_refused(
-    ds: Dataset,
-    feature: ViewsReader,
-    message: str,
-    *,
-    tracks_run_id: str | None = None,
-    overlap_frames: int = 0,
-    filter_start_frame: int | None = None,
-    filter_end_frame: int | None = None,
-    filter_start_time: float | None = None,
-    filter_end_time: float | None = None,
-) -> str:
-    """Refuse the run of *feature*, and leave one failed attempt that names no run.
-
-    Returns:
-        The message of the refusal.
-    """
-    logs, tree = _run_log_names(ds), _features_tree(ds)
-
-    with pytest.raises((ValueError, Refusal), match=message) as refused:
-        _ = run_feature(
-            ds,
-            feature,
-            tracks_run_id=tracks_run_id,
-            overlap_frames=overlap_frames,
-            filter_start_frame=filter_start_frame,
-            filter_end_frame=filter_end_frame,
-            filter_start_time=filter_start_time,
-            filter_end_time=filter_end_time,
-            execution_id="REFUSED",
-        )
-
-    assert _run_log_names(ds) - logs == {"REFUSED.jsonl"}
-    snapshot = read_run(run_log_dir(ds.base_dir), "REFUSED")
-    assert snapshot is not None
-    assert snapshot["status"] == "failed"
-    assert snapshot["run_id"] == ""
-    assert str(refused.value) in json.loads(snapshot["error_json"])["message"]
-    assert _features_tree(ds) == tree
-    return str(refused.value)
 
 
 def test_each_entry_is_computed_from_the_table_of_each_camera(tmp_path: Path) -> None:
@@ -335,7 +288,7 @@ def test_a_feature_that_cannot_read_views_is_refused(
     ds = make_dataset(tmp_path / "ds")
     views = _two_cameras(ds, X)
 
-    _ = _assert_refused(ds, build(views), message)
+    _ = assert_run_refused(ds, build(views), message)
 
 
 class _Overlapping(ViewsFeature):
@@ -347,7 +300,7 @@ def test_overlap_is_refused(tmp_path: Path) -> None:
     views = _two_cameras(ds, X)
     feature = _Overlapping(params={"views": views})
 
-    _ = _assert_refused(ds, feature, "own frames", overlap_frames=5)
+    _ = assert_run_refused(ds, feature, "own frames", overlap_frames=5)
 
 
 def test_a_tracks_run_id_is_refused(tmp_path: Path) -> None:
@@ -355,7 +308,7 @@ def test_a_tracks_run_id_is_refused(tmp_path: Path) -> None:
     views = _two_cameras(ds, X)
     feature = ViewsFeature(params={"views": views})
 
-    _ = _assert_refused(ds, feature, "tracks_run_id", tracks_run_id=views["a"])
+    _ = assert_run_refused(ds, feature, "tracks_run_id", tracks_run_id=views["a"])
 
 
 def test_an_empty_pair_filter_is_accepted(tmp_path: Path) -> None:
@@ -383,7 +336,7 @@ def test_a_filter_argument_is_refused(tmp_path: Path, argument: str) -> None:
     ds = make_dataset(tmp_path / "ds")
     feature = ViewsFeature(params={"views": _two_cameras(ds, X)})
 
-    message = _assert_refused(
+    message = assert_run_refused(
         ds,
         feature,
         argument,
@@ -404,7 +357,7 @@ def test_views_of_two_schema_families_are_refused(tmp_path: Path) -> None:
         "b": _variant_of(ds, "b", X, std_format="mosaic_v1"),
     }
 
-    _ = _assert_refused(ds, _EverySpace(params={"views": views}), "schema|famil")
+    _ = assert_run_refused(ds, _EverySpace(params={"views": views}), "schema|famil")
 
 
 def test_variants_under_swapped_keys_are_refused(tmp_path: Path) -> None:
@@ -412,7 +365,7 @@ def test_variants_under_swapped_keys_are_refused(tmp_path: Path) -> None:
     views = _two_cameras(ds, X)
     swapped = {"a": views["b"], "b": views["a"]}
 
-    _ = _assert_refused(ds, ViewsFeature(params={"views": swapped}), "camera")
+    _ = assert_run_refused(ds, ViewsFeature(params={"views": swapped}), "camera")
 
 
 @pytest.mark.parametrize("producer", ["extract-templates", "global-tsne"])
@@ -449,7 +402,7 @@ def test_a_view_over_a_run_that_wrote_no_rows_is_refused(
     reference = {"feature": empty.feature, "run_id": empty.run_id}
     feature = ViewsFeature(params={"views": {"a": reference, "b": reference}})
 
-    _ = _assert_refused(ds, feature, r"views\[a\]")
+    _ = assert_run_refused(ds, feature, r"views\[a\]")
 
 
 def test_a_run_over_again_is_a_cache_hit(tmp_path: Path) -> None:
@@ -815,14 +768,14 @@ def test_a_run_over_views_that_would_fit_is_refused(
     if over_runs:
         views = {camera: _passed(ds, run_id) for camera, run_id in variants.items()}
     feature = build(params={"views": views})
-    logs, tree = _run_log_names(ds), _features_tree(ds)
+    logs, tree = run_log_names(ds), features_tree(ds)
 
     with pytest.raises(ValueError, match="fits no model") as refused:
         _ = run_feature(ds, feature, refit=refit, execution_id="REFUSED")
 
     assert "load_state returned False" in str(refused.value)
     assert not feature.fit_called
-    assert _run_log_names(ds) - logs == {"REFUSED.jsonl"}
+    assert run_log_names(ds) - logs == {"REFUSED.jsonl"}
     snapshot = read_run(run_log_dir(ds.base_dir), "REFUSED")
     assert snapshot is not None
     assert snapshot["status"] == "failed"
@@ -831,7 +784,7 @@ def test_a_run_over_views_that_would_fit_is_refused(
     run_id = snapshot["run_id"]
     assert run_id
     root = ds.get_root("features") / VIEWS_FEATURE
-    left = {path for path in _features_tree(ds) - tree if path.is_file()}
+    left = {path for path in features_tree(ds) - tree if path.is_file()}
     assert left == {
         root / "index.csv",
         root / "index.csv.lock",
@@ -866,7 +819,7 @@ def test_a_variant_row_of_unknown_camera_is_refused(tmp_path: Path) -> None:
     }
 
     feature = ViewsFeature(params={"views": views})
-    _ = _assert_refused(ds, feature, "camera is unknown")
+    _ = assert_run_refused(ds, feature, "camera is unknown")
 
 
 def test_a_row_of_another_camera_outside_the_scope_is_not_read(

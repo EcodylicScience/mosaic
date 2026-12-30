@@ -1493,6 +1493,7 @@ def verify_plan(
     """
     from threadpoolctl import threadpool_limits
 
+    from .graph.resolve import views_params
     from .graph.step_ids import id_is_named
 
     named = None if steps is None else set(steps)
@@ -1527,6 +1528,13 @@ def verify_plan(
             if not planned.fits and not evaluation:
                 verdicts.append(
                     skipped.model_copy(update={"reason": "it fits nothing"})
+                )
+                continue
+            if evaluation and views_params(
+                "feature", planned.spec.feature, planned.spec.params
+            ):
+                verdicts.append(
+                    skipped.model_copy(update={"reason": "it reads several cameras"})
                 )
                 continue
             if planned.emptied:

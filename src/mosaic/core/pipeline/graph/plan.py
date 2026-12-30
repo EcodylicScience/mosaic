@@ -214,6 +214,7 @@ from .resolve import (
     build_step_op_params,
     declaration_catalog,
     declared_fit,
+    views_params,
     definition_model_field,
     feature_class_for_slug,
     feature_parallelizable,
@@ -3456,10 +3457,13 @@ def _fits_again(
 ) -> bool:
     """Whether *step* records the inputs of its fit, which a refit needs.
 
-    Read off the built feature, as ``records_fit_inputs`` reads it, and off the
-    class and the step's params (:func:`~.resolve.declared_fit`) for a step whose
-    identity is unresolved, which a feature that could not be built leaves.
+    A step that reads several cameras records none, as its params say. Any other
+    step is read off the built feature, as ``records_fit_inputs`` reads it, and off
+    the class and the step's params (:func:`~.resolve.declared_fit`) for a step
+    whose identity is unresolved, which a feature that could not be built leaves.
     """
+    if views_params("feature", step.feature, step.params):
+        return False
     if planned.run_id is not None:
         return planned.fits or planned.scope_dependent
     fits, scope_dependent = declared_fit(
@@ -3558,10 +3562,16 @@ def _refit_problems(
                 )
             found.append(Problem(step_id, "refit", message))
         elif fitted and not _fits_again(step, planned[fitted[0]], catalog):
-            message = (
-                f"{step.feature} fits nothing here, as a step given a model "
-                f"applies it, and cannot be fitted again"
-            )
+            if views_params("feature", step.feature, step.params):
+                message = (
+                    f"{step.feature} reads several cameras and fits no model, and "
+                    f"cannot be fitted again"
+                )
+            else:
+                message = (
+                    f"{step.feature} fits nothing here, as a step given a model "
+                    f"applies it, and cannot be fitted again"
+                )
             found.append(Problem(step_id, "refit", message))
     return found
 

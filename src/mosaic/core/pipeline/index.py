@@ -1506,11 +1506,16 @@ class DriftReads:
         params = self.upstream_params(storage, run_id)
         if params is None:
             return False
+        views = params.reads_views()
+        # Over views of variants an entry whose tables all have no rows lacks
+        # every view, which a run records as its loss, so nothing settles it.
+        if views and "tracks" in params.input_sources():
+            return False
         if not self.inputs_hold_no_rows(
             params.input_sources(),
             params.consumed_tracks_variants(),
             entry,
-            stacked=params.scope.stacks_inputs is True,
+            stacked=not views and params.scope.stacks_inputs is True,
         ):
             return False
         return not (
@@ -2071,7 +2076,7 @@ def _current_input_cells(
         )
     if run_params.join is not None:
         held = per_input_held[0]
-    elif run_params.scope.stacks_inputs is not False:
+    elif run_params.scope.stacks_inputs is not False or run_params.reads_views():
         held = frozenset[Entry]().union(*per_input_held)
     else:
         held = per_input_held[0].intersection(*per_input_held[1:])

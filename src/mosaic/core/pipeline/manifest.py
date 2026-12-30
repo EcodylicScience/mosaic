@@ -533,7 +533,9 @@ def build_manifest(
     No neighbor and no series layout is computed. A variant's row that names
     another camera than its key, or none, is refused
     (:func:`~.tracks_index.select_view_rows`), and so are tables of mixed schema
-    families.
+    families. A view over a run is refused for an entry of the run whose tracks
+    are not of the view's camera alone
+    (:meth:`~.index.DriftReads.run_cameras`).
 
     A table that is converted when it is read is prepared for each file of the
     manifest and of the series members
@@ -637,6 +639,8 @@ def build_manifest(
         )
         if variants:
             _refuse_other_camera(ds, views, selector)
+        else:
+            _refuse_runs_of_other_cameras(ds, views, per_input_entries, feature_inputs)
         tracks_cameras = {}
         _refuse_mixed_schemas(
             item for schemas in view_schemas for item in schemas.items()
@@ -902,6 +906,52 @@ def _prepare_tables(ds: Dataset, manifest: Manifest, resolved: ResolvedScope) ->
         )
         for key, member in resolved.series_files.items()
     }
+
+
+def _refuse_runs_of_other_cameras(
+    ds: Dataset,
+    views: CameraViews,
+    entries_per_view: Sequence[Set[Entry]],
+    runs: Sequence[tuple[str, str]],
+) -> None:
+    """Refuse a view over a run that did not read the tracks of its camera alone.
+
+    The tracks behind a run are followed through its data inputs
+    (:meth:`~.index.DriftReads.run_cameras`), so the cameras that a fit it read
+    was made from do not count.
+
+    Args:
+        ds: The dataset.
+        views: The views, all over runs.
+        entries_per_view: In camera order, the entries in scope that each run holds.
+        runs: In camera order, each view's ``(storage, run_id)``.
+
+    Raises:
+        ValueError: A run read another camera, several cameras or a camera that
+            nothing names for one of its entries.
+    """
+    reads = DriftReads(ds)
+    for (camera, _), entries, (storage, run_id) in zip(
+        views.ordered(), entries_per_view, runs, strict=True
+    ):
+        supplied = reads.run_cameras(storage, run_id)
+        for entry in sorted(entries):
+            found = supplied.named.get(entry, set[str]())
+            if found == {camera} and entry not in supplied.unknown:
+                continue
+            if len(found) > 1:
+                read = "mixed cameras"
+            elif found and entry not in supplied.unknown:
+                read = f"camera {next(iter(found))!r}"
+            else:
+                read = "unknown camera"
+            token = entry_token(*entry)
+            message = (
+                f"view {camera!r} names run {run_id!r} of {storage!r}, which read "
+                f"{read} for entry {token!r}, not camera {camera!r}. Name a run "
+                f"over the tracks of camera {camera!r} alone"
+            )
+            raise ValueError(message)
 
 
 def _refuse_other_camera(ds: Dataset, views: CameraViews, selector: Scope) -> None:

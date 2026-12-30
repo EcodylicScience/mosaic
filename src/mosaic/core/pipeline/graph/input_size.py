@@ -28,6 +28,7 @@ from typing import TYPE_CHECKING, Literal
 from mosaic.core.entry import Entry, entry_token
 from mosaic.core.scope import Scope
 
+from .._views import reads_no_entries, views_of
 from ..definitions.scope import definition_scope
 from ..feature_levels import EmitsLevel
 from ..input_size import (
@@ -309,7 +310,11 @@ def _step_input_size(ds: Dataset, request: Request, step_id: str) -> StepInputSi
 
     rows_of = {entry: (sizes[entry].rows if entry in sizes else 0) for entry in asked}
     ordered = by_rows(rows_of)
-    covariates = _covariates(ds, planned, measured.resolved, ordered)
+    # A run over views records no covariate of its cameras' tracks.
+    views_step = feature is not None and views_of(feature) is not None
+    covariates = _covariates(
+        ds, planned, None if views_step else measured.resolved, ordered
+    )
     return StepInputSizeWire(
         request_id=request.request_id,
         step=step_id,
@@ -374,7 +379,7 @@ def _covariates(
     resolved: ResolvedScope | None,
     entries: list[Entry],
 ) -> dict[Entry, EntryCovariates]:
-    """Return the covariates of *entries*, none where the step's inputs did not resolve."""
+    """Return the covariates of *entries*, none where *resolved* is ``None``."""
     if resolved is None:
         return {entry: NO_COVARIATES for entry in entries}
     return tracks_covariates(
@@ -428,7 +433,7 @@ def step_entry_sizes(
         The sizes keyed by entry and what the inputs resolved to, or the reason
         they could not be read.
     """
-    if feature.inputs.is_empty:
+    if reads_no_entries(feature):
         return _unmeasured(f"step {planned.step_id!r} reads no inputs")
     if not target:
         return _unmeasured(f"step {planned.step_id!r} covers no entries yet")
@@ -437,6 +442,7 @@ def step_entry_sizes(
     _ = resolve_references(
         ds, feature, unchecked_models=type(feature.params).model_fields
     )
+    views = views_of(feature)
     try:
         manifest, resolved = build_manifest(
             ds,
@@ -445,11 +451,17 @@ def step_entry_sizes(
             tracks_run_id=planned.spec.tracks_run_id,
             stack=stacks_inputs(feature),
             join=planned.spec.join,
+            views=views,
         )
     except UnrunFeatureInput as exc:
         return _unmeasured(
             f"an input of step {planned.step_id!r} is not written: {exc}"
         )
+    except ValueError as exc:
+        # The views are refused, and the attempt of the step refuses with this.
+        if views is None:
+            raise
+        return _unmeasured(str(exc))
     if not manifest:
         return _unmeasured(
             f"the inputs of step {planned.step_id!r} hold none of its entries"

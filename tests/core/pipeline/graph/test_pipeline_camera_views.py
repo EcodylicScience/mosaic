@@ -28,6 +28,7 @@ from mosaic.core.pipeline.graph import (
     Plan,
     Recipe,
     RecipeInvalid,
+    RecipeRefused,
     Request,
     declaration_catalog,
     plan_pipeline,
@@ -71,12 +72,14 @@ from tests.helpers import (
     CONVERT_LABELS_STEP,
     CONVERT_TREX_STEP,
     REPO_ROOT,
+    ScopeViewsFeature,
     TREX_STEP,
     VIEWS_FEATURE,
     VIEWS_OP,
     ViewsFeature,
     ViewsParams,
     add_tracks_table,
+    camera_variants,
     all_logged_events,
     dataset_of_cameras,
     make_dataset,
@@ -88,6 +91,7 @@ from tests.helpers import (
     step_targets,
     track_table,
     trex_step_variant,
+    views_recipe,
     wait_for,
 )
 
@@ -1338,18 +1342,6 @@ def test_an_apply_over_a_views_step_that_cannot_run_is_a_problem_of_the_plan(
     assert _places_of(plan, "lined")
 
 
-def _literal(views: Mapping[str, str]) -> Recipe:
-    return recipe_of(
-        {
-            "id": "lined",
-            "type": "feature",
-            "feature": VIEWS_FEATURE,
-            "inputs": [],
-            "params": {"views": dict(views)},
-        }
-    )
-
-
 def _variants_of(ds: Dataset, *entries: Entry) -> dict[str, str]:
     """A variant of each of ``a`` and ``b`` over *entries*."""
     run_ids: dict[str, str] = {}
@@ -1388,7 +1380,7 @@ def test_a_refused_views_step_records_why_and_is_not_orphaned(
 ) -> None:
     ds = make_dataset(tmp_path / "ds")
     variants = _variants_of(ds, X)
-    swapped = _literal({"a": variants["b"], "b": variants["a"]})
+    swapped = views_recipe({"a": variants["b"], "b": variants["a"]})
     request = submit_request(ds, swapped).request
 
     if detached:
@@ -1416,7 +1408,7 @@ def test_a_request_with_a_tracks_run_id_runs_a_views_step(tmp_path: Path) -> Non
     ds = make_dataset(tmp_path / "ds")
     variants = _variants_of(ds, X)
 
-    done = run_pipeline(ds, _literal(variants), tracks_run_id=variants["a"])
+    done = run_pipeline(ds, views_recipe(variants), tracks_run_id=variants["a"])
 
     assert all(outcome.run_id for outcome in done.outcomes)
 
@@ -1427,7 +1419,7 @@ def test_an_entry_that_loses_a_camera_keeps_its_earlier_result(
 ) -> None:
     ds = make_dataset(tmp_path / "ds")
     variants = _variants_of(ds, X, Y)
-    _ = run_pipeline(ds, _literal(variants))
+    _ = run_pipeline(ds, views_recipe(variants))
     path = tracks_index_path(ds)
     rows = pd.read_csv(path, dtype=str, keep_default_na=False)
     lost = (rows["run_id"] == variants["b"]) & (rows["sequence"] == "x")
@@ -1435,7 +1427,78 @@ def test_an_entry_that_loses_a_camera_keeps_its_earlier_result(
 
     if not allow_partial:
         with pytest.raises(EarlierResultKept, match="g:x"):
-            _ = run_pipeline(ds, _literal(variants))
+            _ = run_pipeline(ds, views_recipe(variants))
         return
     with pytest.warns(UserWarning, match="g:x"):
-        _ = run_pipeline(ds, _literal(variants), allow_partial=True)
+        _ = run_pipeline(ds, views_recipe(variants), allow_partial=True)
+
+
+# --- A refit of a step that reads several cameras ---------------------------------
+
+_VIEWS_REFIT: Final = "reads several cameras and fits no model, and cannot be fitted"
+
+
+def _scope_views(views: JsonValue) -> dict[str, JsonValue]:
+    return {
+        "id": "lined",
+        "type": "feature",
+        "feature": ScopeViewsFeature.name,
+        "inputs": [],
+        "params": {"views": views},
+    }
+
+
+@pytest.mark.parametrize(
+    ("by", "resolved"),
+    [("reference", True), ("reference", False), ("literal", True)],
+    ids=["reference", "reference-unresolved", "literal"],
+)
+def test_a_refit_of_a_scope_dependent_views_step_is_a_problem(
+    tmp_path: Path, by: str, resolved: bool
+) -> None:
+    ds = dataset_of_cameras(tmp_path / "ds", {X: ["a", "b"]})
+    steps: list[dict[str, JsonValue]] = []
+    views: JsonValue
+    if by == "reference":
+        steps.append(TREX_STEP)
+        cameras: list[JsonValue] = ["a", "b"] if resolved else ["a", "z"]
+        views = {"step": "trex", "cameras": cameras}
+    else:
+        views = dict(camera_variants(ds, X))
+    steps.append(_scope_views(views))
+
+    with registered_features(ScopeViewsFeature):
+        plan = plan_pipeline(ds, recipe_of(*steps), refit=["lined"], refuse=False)
+
+    assert (plan.step("lined").run_id is not None) == resolved
+    refused = [found for found in plan.problems if found.where == "refit"]
+    assert [found.step for found in refused] == ["lined"]
+    assert _VIEWS_REFIT in refused[0].message
+    assert not plan.step("lined").refit_asked
+
+
+def test_a_request_to_refit_a_scope_dependent_views_step_is_refused(
+    tmp_path: Path,
+) -> None:
+    ds = dataset_of_cameras(tmp_path / "ds", {X: ["a", "b"]})
+    recipe = recipe_of(_scope_views(dict(camera_variants(ds, X))))
+
+    with registered_features(ScopeViewsFeature), pytest.raises(RecipeRefused) as got:
+        _ = submit_request(ds, recipe, refit=["lined"])
+
+    assert _VIEWS_REFIT in str(got.value)
+
+
+def test_a_refit_of_a_step_given_a_model_keeps_its_message(
+    two_cameras: Dataset,
+) -> None:
+    speed: dict[str, JsonValue] = {**SPEED, "tracks": {"step": "trex"}}
+
+    plan = plan_pipeline(
+        two_cameras, recipe_of(TREX_STEP, speed), refit=["speed"], refuse=False
+    )
+
+    assert {found.message for found in plan.problems if found.where == "refit"} == {
+        "speed-angvel fits nothing here, as a step given a model applies it, and "
+        "cannot be fitted again"
+    }

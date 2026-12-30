@@ -59,17 +59,20 @@ stays unpinned here and is refused when the manifest is built, where
 identifier with ``on_missing_run="empty"``. A params reference with no index is
 refused by whichever consumer needs the file.
 
-Only top-level params fields are scanned, matching ``_resolve_dependencies`` and
-``Params.identity_dump()``. The dump asks a nested model for its own dump, and no
-reference is found below the top level.
+The references are those of :func:`~._views.feature_references`: the inputs, the
+top-level params fields, matching ``_resolve_dependencies`` and
+``Params.identity_dump()``, and the views over runs of a ``CameraViews`` field. The
+dump asks a nested model for its own dump, and no other reference is found below
+the top level. A view that names no run id is refused and never pinned.
 """
 
 from __future__ import annotations
 
 from collections.abc import Collection
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, TypeGuard
+from typing import TYPE_CHECKING
 
+from ._views import feature_references, unnamed_view
 from .applied_model import refuse_applied_model
 from .definitions.fit_run import refuse_unpinned_model
 from .track_universe import current_run_id
@@ -87,9 +90,9 @@ class Resolution:
     """One reference and the run it was pinned to.
 
     Attributes:
-        where: Where the reference lives on the feature -- ``inputs[<i>]`` or
-            ``params.<field>``. Names the site rather than the object so a
-            reader of ``params.json`` can find it again.
+        where: Where the reference lives on the feature -- ``inputs[<i>]``,
+            ``params.<field>`` or ``views[<camera>]``. Names the site rather than
+            the object so a reader of ``params.json`` can find it again.
         feature: Storage name of the upstream feature.
         run_id: The concrete run, or None when the upstream has not run yet.
             An honest None beats a confident wrong value.
@@ -106,7 +109,8 @@ def resolve_references(
     """Pin every unpinned reference on *feature*, and report what was pinned.
 
     Mutates ``run_id`` on each ``Result``-shaped reference reachable from
-    ``feature.inputs`` and from the top-level fields of ``feature.params``.
+    ``feature.inputs``, from the top-level fields of ``feature.params`` and from
+    its views over runs.
     Already-pinned references are left exactly as the caller wrote them --
     resolution never overrides an explicit choice, and re-running the pass is a
     no-op.
@@ -134,11 +138,12 @@ def resolve_references(
 
     Returns:
         One :class:`Resolution` per reference examined, in the order examined:
-        inputs first, then params fields in declaration order. References with
-        an empty feature name are skipped and absent from the report -- that is
-        the unset ``GlobalModelParams.templates`` default, not a dependency.
+        inputs first, then params fields in declaration order, then views in
+        camera order. References with an empty feature name are skipped and
+        absent from the report -- that is the unset ``GlobalModelParams.templates`` default, not a dependency.
 
     Raises:
+        ValueError: A view over a run names no run id.
         DefinitionModelMissing: A definition's ``model`` names no run, or a
             built-in's model reference leads to no model, or names no run while
             the storage holds more than one fit.
@@ -151,22 +156,14 @@ def resolve_references(
     """
     refuse_unpinned_model(ds, feature)
     refuse_applied_model(ds, feature, unchecked=unchecked_models)
+    unnamed = unnamed_view(feature)
+    if unnamed is not None:
+        raise ValueError(unnamed[1])
     resolutions: list[Resolution] = []
-
-    for position, item in enumerate(feature.inputs.root):
-        # The other member of the union is the "tracks" literal.
-        if isinstance(item, Result):
-            record = _pin(ds, item, f"inputs[{position}]")
-            if record is not None:
-                resolutions.append(record)
-
-    params = feature.params
-    for field_name in type(params).model_fields:
-        value: object = getattr(params, field_name)
-        if is_reference(value):
-            record = _pin(ds, value, f"params.{field_name}")
-            if record is not None:
-                resolutions.append(record)
+    for where, reference in feature_references(feature):
+        record = _pin(ds, reference, where)
+        if record is not None:
+            resolutions.append(record)
 
     if isinstance(feature, PinsFromDataset):
         feature.pin_from_dataset(ds)
@@ -188,17 +185,6 @@ def resolution_payload(
         {"where": r.where, "feature": r.feature, "run_id": r.run_id}
         for r in resolutions
     ]
-
-
-def is_reference(value: object) -> TypeGuard[Result[str]]:
-    """Is *value* a run reference?
-
-    ``isinstance`` alone leaves the type argument unknown, because a bare
-    ``object`` gives the checker nothing to infer it from. ``Result``'s TypeVar
-    is bound to ``str`` and defaults to it, so ``Result[str]`` is the only
-    argument it can have -- stated once here rather than at each call site.
-    """
-    return isinstance(value, Result)
 
 
 def _pin(ds: Dataset, reference: Result[str], where: str) -> Resolution | None:

@@ -50,6 +50,7 @@ from mosaic.core.filter_bounds import TimeWindow
 from mosaic.core.helpers import make_entry_key
 from mosaic.core.narrowing import is_str_mapping
 from mosaic.core.pipeline._utils import LabelRevisionTerm
+from mosaic.core.pipeline._views import is_view_edge
 from mosaic.core.pipeline.definitions.sidecar import DefinitionRef
 from mosaic.core.pipeline.definitions.store import MODEL_FIELD
 from mosaic.core.pipeline.input_join import InputJoin
@@ -501,8 +502,13 @@ class RunParams(BaseModel):
         """The run's inputs in input order, each ``"tracks"`` or the feature run it read.
 
         A feature input's run is the ``inputs[<i>]`` pin of ``_resolved`` when the
-        file records one, else the run id ``_inputs`` names, else ``""``.
+        file records one, else the run id ``_inputs`` names, else ``""``. A run
+        without ``_inputs`` answers for its views (:meth:`reads_views`): the run of
+        each ``views[<camera>]`` entry of ``_resolved`` in recorded order, or one
+        ``"tracks"`` for views over variants.
         """
+        if not self.inputs:
+            return self._view_sources()
         pins = {ref.where: ref.run_id for ref in self.resolved if ref.run_id}
         sources: list[InputSource] = []
         for position, item in enumerate(self.inputs):
@@ -515,6 +521,34 @@ class RunParams(BaseModel):
             feature, run_id = named
             sources.append((feature, pins.get(f"inputs[{position}]") or run_id))
         return tuple(sources)
+
+    def reads_views(self) -> bool:
+        """Whether the run read one table per camera, over runs or over variants."""
+        return not self.inputs and bool(self._view_sources())
+
+    def _view_sources(self) -> tuple[InputSource, ...]:
+        """The sources of the views of a run without ``_inputs``, empty without views.
+
+        Views over variants are a top-level param that maps two or more names to
+        tracks variants on the run's tracks edge. A run that records a tracks
+        variant and no such param has no source.
+        """
+        runs = tuple(
+            (ref.feature, ref.run_id)
+            for ref in self.resolved
+            if is_view_edge(ref.where) and ref.run_id
+        )
+        if runs:
+            return runs
+        variants = set(self.consumed_tracks_variants())
+        for value in self.params.values():
+            if (
+                is_str_mapping(value)
+                and len(value) >= 2
+                and all(isinstance(v, str) and v in variants for v in value.values())
+            ):
+                return ("tracks",)
+        return ()
 
     def input_runs(self) -> tuple[RunKey, ...]:
         """The feature runs that :meth:`input_sources` names with a run id.

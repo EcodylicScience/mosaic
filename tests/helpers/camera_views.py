@@ -11,20 +11,27 @@ process can run.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Generator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
 from typing import ClassVar
 
 import pandas as pd
+import pytest
 
 from mosaic.core import params as params_module
 from mosaic.core.dataset import Dataset
+from mosaic.core.entry import Entry
+from mosaic.core.json_value import JsonValue
 from mosaic.core.params import Params
 from mosaic.core.pipeline._utils import ResolvedScope, hash_params
 from mosaic.core.pipeline.feature_levels import EmitsLevel
+from mosaic.core.pipeline.graph import Recipe
 from mosaic.core.pipeline.job import JobContext
 from mosaic.core.pipeline.ops import OPS, Op, OpIdentity
+from mosaic.core.pipeline.refusal import Refusal
+from mosaic.core.pipeline.run import run_feature
 from mosaic.core.pipeline.types import (
     CameraViews,
     DependencyLookup,
@@ -33,7 +40,10 @@ from mosaic.core.pipeline.types import (
     InputStream,
     TrackInput,
 )
+from mosaic.runlog import read_run, run_log_dir
+from tests.helpers.camera_plans import recipe_of
 from tests.helpers.catalogs import registered_features
+from tests.helpers.tracks import add_tracks_table, track_table
 
 VIEWS_FEATURE = "views-probe"
 VIEWS_OP = "views-probe-op"
@@ -95,6 +105,13 @@ class ViewsFeature(ViewsReader):
         )
 
 
+class ScopeViewsFeature(ViewsFeature):
+    """A :class:`ViewsFeature` whose run identity depends on its scope."""
+
+    name = "views-probe-scope"
+    scope_dependent = True
+
+
 class ParallelViewsFeature(ViewsFeature):
     """A :class:`ViewsFeature` whose entries a worker pool can compute."""
 
@@ -148,3 +165,129 @@ def registered_views_steps() -> Generator[None]:
             yield
         finally:
             del OPS[VIEWS_OP]
+
+
+def camera_variant(
+    ds: Dataset,
+    camera: str,
+    *entries: Entry,
+    composition: str = "",
+    std_format: str = "trex_v1",
+    moved: float = 0.0,
+) -> str:
+    """Write a variant of *camera* over *entries* and return its run id.
+
+    Args:
+        ds: The dataset to write into.
+        camera: The camera of each row.
+        entries: The ``(group, sequence)`` entries to write.
+        composition: The composition each row records, by default one of the
+            camera.
+        std_format: The schema of each row.
+        moved: What is added to each ``X``.
+    """
+    run_id = f"trex.0.1-{camera * 10}"
+    for group, sequence in entries:
+        table = track_table(group, sequence)
+        table["X"] += moved
+        add_tracks_table(
+            ds,
+            run_id,
+            table,
+            camera=camera,
+            std_format=std_format,
+            consumed_composition=composition or f"raw-{camera}",
+        )
+    return run_id
+
+
+def camera_variants(ds: Dataset, *entries: Entry) -> dict[str, str]:
+    """A variant of each of the cameras ``a`` and ``b`` over *entries*."""
+    return {camera: camera_variant(ds, camera, *entries) for camera in ("a", "b")}
+
+
+def speed_reference(ds: Dataset, variant: str) -> dict[str, str]:
+    """Run ``speed-angvel`` over *variant* and return the reference to the run."""
+    from mosaic.behavior.feature_library.speed_angvel import SpeedAngvel
+
+    result = run_feature(ds, SpeedAngvel(), tracks_run_id=variant)
+    assert result.run_id is not None
+    return {"feature": result.feature, "run_id": result.run_id}
+
+
+def speed_references(
+    ds: Dataset, variants: Mapping[str, str]
+) -> dict[str, dict[str, str]]:
+    """The :func:`speed_reference` of each camera's variant in *variants*."""
+    return {camera: speed_reference(ds, run_id) for camera, run_id in variants.items()}
+
+
+def views_recipe(
+    views: Mapping[str, str | Mapping[str, str]], step_id: str = "lined"
+) -> Recipe:
+    """A recipe whose one step reads *views*, named as a literal mapping."""
+    named: dict[str, JsonValue] = {
+        camera: view if isinstance(view, str) else dict[str, JsonValue](view)
+        for camera, view in views.items()
+    }
+    return recipe_of(
+        {
+            "id": step_id,
+            "type": "feature",
+            "feature": VIEWS_FEATURE,
+            "inputs": [],
+            "params": {"views": named},
+        }
+    )
+
+
+def assert_run_refused(
+    ds: Dataset,
+    feature: ViewsReader,
+    message: str,
+    *,
+    tracks_run_id: str | None = None,
+    overlap_frames: int = 0,
+    filter_start_frame: int | None = None,
+    filter_end_frame: int | None = None,
+    filter_start_time: float | None = None,
+    filter_end_time: float | None = None,
+) -> str:
+    """Refuse the run of *feature*, and leave one failed attempt that names no run.
+
+    Returns:
+        The message of the refusal.
+    """
+    logs, tree = run_log_names(ds), features_tree(ds)
+
+    with pytest.raises((ValueError, Refusal), match=message) as refused:
+        _ = run_feature(
+            ds,
+            feature,
+            tracks_run_id=tracks_run_id,
+            overlap_frames=overlap_frames,
+            filter_start_frame=filter_start_frame,
+            filter_end_frame=filter_end_frame,
+            filter_start_time=filter_start_time,
+            filter_end_time=filter_end_time,
+            execution_id="REFUSED",
+        )
+
+    assert run_log_names(ds) - logs == {"REFUSED.jsonl"}
+    snapshot = read_run(run_log_dir(ds.base_dir), "REFUSED")
+    assert snapshot is not None
+    assert snapshot["status"] == "failed"
+    assert snapshot["run_id"] == ""
+    assert str(refused.value) in json.loads(snapshot["error_json"])["message"]
+    assert features_tree(ds) == tree
+    return str(refused.value)
+
+
+def run_log_names(ds: Dataset) -> set[str]:
+    """The names of the run logs of *ds*."""
+    return {path.name for path in run_log_dir(ds.base_dir).glob("*.jsonl")}
+
+
+def features_tree(ds: Dataset) -> set[Path]:
+    """Every path under the features root of *ds*."""
+    return set(ds.get_root("features").rglob("*"))
