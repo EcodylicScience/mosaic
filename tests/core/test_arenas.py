@@ -37,7 +37,7 @@ TWO_ARENAS_DIGEST = "de511afdfccdc88cebe112053afc690e9bef213ea3ce9297d5b4d6cda14
 FITTED_LAYOUT_DIGEST = (
     "1f8c5b43a3cbe09a589f8d42176aa56661f1050ca1af938ae28cd8da35986190"
 )
-FITTED_LAYOUT_RUN_ID = "assign-arenas.0.1-afb0b50bcd"
+FITTED_LAYOUT_RUN_ID = "assign-arenas.0.1-dd1ff4aede"
 
 
 def _two_arenas(width: int = 200) -> ArenaLayout:
@@ -291,7 +291,7 @@ class TestDigestStability:
         run_id = assign_arenas_run_id(
             "assign-arenas",
             "0.1",
-            AssignArenasParams(),
+            AssignArenasParams(source_tracks_run_id="upstream-tracks-run"),
             "upstream-tracks-run",
             {"rec__s1": layout.assignment_digest()},
         )

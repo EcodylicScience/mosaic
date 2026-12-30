@@ -602,7 +602,7 @@ def run_op(manifest: Path, *arguments: str) -> tuple[int, str, str]:
             "--kind",
             "resample-tracks",
             "--params",
-            '{"target_fps": 30.0}',
+            '{"target_fps": 30.0, "source_tracks_run_id": ""}',
             "--json",
             *arguments,
         ],

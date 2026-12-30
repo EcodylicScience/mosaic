@@ -28,7 +28,6 @@ from mosaic.behavior.feature_library.individual_wavelet import IndividualWavelet
 from mosaic.behavior.feature_library.speed_angvel import SpeedAngvel
 from mosaic.behavior.feature_library.temporal_stacking import TemporalStackingFeature
 from mosaic.core.annotations.tag_table import TagRead
-from mosaic.core.arenas import ArenaLayout
 from mosaic.core.dataset import Dataset, TrackVariantRecord
 from mosaic.core.pipeline import parquet_reader
 from mosaic.core.pipeline.error_kind import ClassifiedError
@@ -119,6 +118,14 @@ from mosaic.core.scope import Scope
 from mosaic.core.track_library.sleap import SleapAnalysisH5Converter
 
 from tests.helpers import (
+    CHAINED_KINDS,
+    TESTFMT_OP,
+    TESTFMT_PARAMS,
+    TESTFMT_VERSION,
+    ChainedKind,
+    chain_dataset,
+    chained_test_params,
+    write_unsourced_variant,
     assert_tree_unchanged,
     converted_read_dataset,
     registered_read_converters,
@@ -150,8 +157,6 @@ from tests.helpers import (
     shift_feature_run,
     add_tracks_variant,
     make_dataset,
-    add_tracks_table,
-    track_table,
     binned_run,
     converted_source,
     copy_of,
@@ -648,10 +653,6 @@ def test_missing_provenance_is_never_relocated(
 
 # --- Tracks variants -------------------------------------------------------
 
-_TRACKS_OP = "convert-testfmt"
-_TRACKS_VERSION = "0.1"
-_TRACKS_PARAMS: dict[str, object] = {"threshold": 1}
-
 
 def _make_tracks_variant(
     ds: Dataset,
@@ -662,7 +663,7 @@ def _make_tracks_variant(
 ) -> str:
     """Build a tracks variant with a proper sidecar: parquet, index row, params.json."""
     variant = run_id or tracks_run_id(
-        _TRACKS_OP, _TRACKS_VERSION, convert_variant_payload(_TRACKS_PARAMS)
+        TESTFMT_OP, TESTFMT_VERSION, convert_variant_payload(TESTFMT_PARAMS)
     )
     add_tracks_variant(
         ds,
@@ -674,7 +675,7 @@ def _make_tracks_variant(
         consumed_source_roots=() if source else ("tracks_raw",),
     )
     _ = write_tracks_variant(
-        ds.get_root("tracks"), variant, _TRACKS_OP, _TRACKS_VERSION, _TRACKS_PARAMS
+        ds.get_root("tracks"), variant, TESTFMT_OP, TESTFMT_VERSION, TESTFMT_PARAMS
     )
     return variant
 
@@ -999,39 +1000,9 @@ def test_an_assign_identities_variant_reconciles_ok(
 # --- variants that an op computed from another variant ----------------------
 
 
-def _chain_dataset(tmp_path: Path, *, labeled: bool) -> tuple[Dataset, str]:
-    """A dataset with one pixel-space source, and arenas for its two sequences.
-
-    Returns the dataset and the source variant, ``""`` for unlabeled tables.
-    """
-    ds = make_dataset(tmp_path / "chain", name="chain")
-    source = (
-        tracks_run_id(
-            _TRACKS_OP, _TRACKS_VERSION, convert_variant_payload(_TRACKS_PARAMS)
-        )
-        if labeled
-        else ""
-    )
-    for sequence in ("seq_a", "seq_b"):
-        table = track_table("", sequence, n_ids=2)
-        add_tracks_table(ds, source, table, std_format="mosaic_v1")
-    if labeled:
-        _ = write_tracks_variant(
-            ds.get_root("tracks"), source, _TRACKS_OP, _TRACKS_VERSION, _TRACKS_PARAMS
-        )
-    layout = ArenaLayout.grid(xs=(0, 50), ys=(0, 50), capacity=None)
-    for sequence in ("seq_a", "seq_b"):
-        _ = ds.set_arena_layout(layout, group="", sequence=sequence)
-    return ds, source
-
-
-def _run_chained(ds: Dataset, kind: str, source: str | None) -> str:
-    """Run the chained op *kind* over *source*, unset when None, and return its variant."""
-    params: dict[str, object] = {}
-    if kind == "resample-tracks":
-        params["target_fps"] = 15.0
-    if source is not None:
-        params["source_tracks_run_id"] = source
+def _run_chained(ds: Dataset, kind: ChainedKind, source: str) -> str:
+    """Run the chained op *kind* over *source* and return its variant."""
+    params = {**chained_test_params(kind), "source_tracks_run_id": source}
     index = tracks_index(tracks_index_path(ds))
     before = {str(run_id) for run_id in index.read()["run_id"]}
     _ = run_op(ds, kind, params, track=False)
@@ -1049,7 +1020,9 @@ def _tracks_findings(report: object) -> dict[str, ReconcileFinding]:
     }
 
 
-_CHAINED_KINDS = ["resample-tracks", "assign-arenas"]
+def _write_unsourced(ds: Dataset, kind: ChainedKind, source: str) -> str:
+    """Leave the record of a run of *kind* over *source* that named no source."""
+    return write_unsourced_variant(ds, kind, source, chained_test_params(kind))
 
 
 @pytest.mark.parametrize(
@@ -1057,18 +1030,22 @@ _CHAINED_KINDS = ["resample-tracks", "assign-arenas"]
     [(True, "source"), (True, None), (False, None), (False, "")],
     ids=["named", "unset", "unset-unlabeled", "empty"],
 )
-@pytest.mark.parametrize("kind", _CHAINED_KINDS)
+@pytest.mark.parametrize("kind", CHAINED_KINDS)
 def test_a_chained_variant_and_the_run_that_reads_it_reconcile_ok(
     tmp_path: Path,
     registered_feature: type[Feature],
-    kind: str,
+    kind: ChainedKind,
     labeled: bool,
     asked: str | None,
 ) -> None:
     del registered_feature
-    ds, source = _chain_dataset(tmp_path, labeled=labeled)
+    ds, source = chain_dataset(tmp_path / "chain", labeled=labeled)
     given = source if asked == "source" else asked
-    chained = _run_chained(ds, kind, given)
+    chained = (
+        _write_unsourced(ds, kind, source)
+        if given is None
+        else _run_chained(ds, kind, given)
+    )
     sidecar = json.loads((ds.get_root("tracks") / chained / "params.json").read_text())
     assert sidecar["params"].get("source_tracks_run_id") == given
     run_id = run_feature(ds, _ReconcileFeature(), tracks_run_id=chained).run_id
@@ -1111,8 +1088,8 @@ def test_a_record_without_a_source_that_the_rows_do_not_settle_is_unresolvable(
     scheme: str,
 ) -> None:
     del registered_feature
-    ds, source = _chain_dataset(tmp_path, labeled=True)
-    chained = _run_chained(ds, "resample-tracks", None)
+    ds, source = chain_dataset(tmp_path / "chain", labeled=True)
+    chained = _write_unsourced(ds, "resample-tracks", source)
     run_id = run_feature(ds, _ReconcileFeature(), tracks_run_id=chained).run_id
     assert run_id is not None
     other = "convert-trex_npz.0.2-bbbbbbbbbb"
@@ -1150,8 +1127,8 @@ def test_a_record_without_a_source_that_the_rows_do_not_settle_is_unresolvable(
 def test_the_source_is_read_from_a_path_written_on_another_host(
     tmp_path: Path, labeled: bool, cell: str
 ) -> None:
-    ds, source = _chain_dataset(tmp_path, labeled=labeled)
-    chained = _run_chained(ds, "resample-tracks", None)
+    ds, source = chain_dataset(tmp_path / "chain", labeled=labeled)
+    chained = _write_unsourced(ds, "resample-tracks", source)
     _set_source_cells(
         ds,
         chained,
@@ -1167,7 +1144,7 @@ def test_the_source_is_read_from_a_path_written_on_another_host(
 def test_an_old_scheme_chained_variant_moves_to_the_id_of_its_recorded_source(
     tmp_path: Path, apply: bool
 ) -> None:
-    ds, source = _chain_dataset(tmp_path, labeled=True)
+    ds, source = chain_dataset(tmp_path / "chain", labeled=True)
     true_id = _run_chained(ds, "resample-tracks", source)
     shifted = _fabricate_tracks_shift(ds, true_id, scheme="1")
 
@@ -1179,8 +1156,8 @@ def test_an_old_scheme_chained_variant_moves_to_the_id_of_its_recorded_source(
 
 
 def test_an_old_scheme_record_without_a_source_is_refreshed(tmp_path: Path) -> None:
-    ds, _ = _chain_dataset(tmp_path, labeled=True)
-    chained = _run_chained(ds, "resample-tracks", None)
+    ds, source = chain_dataset(tmp_path / "chain", labeled=True)
+    chained = _write_unsourced(ds, "resample-tracks", source)
     _set_variant_scheme(ds.get_root("tracks") / chained, "1")
 
     report = ds.reconcile(apply=True, only=("tracks",))
@@ -1202,12 +1179,12 @@ def test_an_old_scheme_record_without_a_source_is_refreshed(tmp_path: Path) -> N
 )
 def test_a_chained_variant_over_a_chained_one_that_moves_says_so(
     tmp_path: Path,
-    middle_kind: str,
-    top_kind: str,
+    middle_kind: ChainedKind,
+    top_kind: ChainedKind,
     top_sorts_first: bool,
     apply: bool,
 ) -> None:
-    ds, source = _chain_dataset(tmp_path, labeled=True)
+    ds, source = chain_dataset(tmp_path / "chain", labeled=True)
     true_id = _run_chained(ds, middle_kind, source)
     middle = _fabricate_tracks_shift(ds, true_id, scheme="1")
     top = _run_chained(ds, top_kind, middle)
@@ -1221,9 +1198,14 @@ def test_a_chained_variant_over_a_chained_one_that_moves_says_so(
 
 
 def test_every_link_of_a_chain_names_the_move_below_it(tmp_path: Path) -> None:
-    ds, source = _chain_dataset(tmp_path, labeled=True)
+    ds, source = chain_dataset(tmp_path / "chain", labeled=True)
     ids = [source]
-    for kind in ("resample-tracks", "assign-arenas", "resample-tracks"):
+    kinds: tuple[ChainedKind, ...] = (
+        "resample-tracks",
+        "assign-arenas",
+        "resample-tracks",
+    )
+    for kind in kinds:
         true_id = _run_chained(ds, kind, ids[-1])
         ids.append(_fabricate_tracks_shift(ds, true_id, scheme="1"))
 
@@ -1238,7 +1220,7 @@ def test_every_link_of_a_chain_names_the_move_below_it(tmp_path: Path) -> None:
 def test_a_chained_variant_that_moves_with_its_source_says_so(
     tmp_path: Path, apply: bool
 ) -> None:
-    ds, true_id = _chain_dataset(tmp_path, labeled=True)
+    ds, true_id = chain_dataset(tmp_path / "chain", labeled=True)
     source = _fabricate_tracks_shift(ds, true_id, scheme="1")
     chained_id = _run_chained(ds, "resample-tracks", source)
     chained = _fabricate_tracks_shift(ds, chained_id, scheme="1")
@@ -1254,7 +1236,7 @@ def test_a_chained_variant_that_moves_with_its_source_says_so(
 def test_chained_records_that_cannot_be_ordered_are_all_reported(
     tmp_path: Path,
 ) -> None:
-    ds, source = _chain_dataset(tmp_path, labeled=True)
+    ds, source = chain_dataset(tmp_path / "chain", labeled=True)
     first = _run_chained(ds, "resample-tracks", source)
     second = _run_chained(ds, "assign-arenas", first)
     third = _run_chained(ds, "resample-tracks", second)
@@ -1273,7 +1255,7 @@ def test_chained_records_that_cannot_be_ordered_are_all_reported(
 def test_a_record_with_a_source_that_does_not_reproduce_its_id_says_so(
     tmp_path: Path,
 ) -> None:
-    ds, source = _chain_dataset(tmp_path, labeled=True)
+    ds, source = chain_dataset(tmp_path / "chain", labeled=True)
     chained = _run_chained(ds, "resample-tracks", source)
     path = ds.get_root("tracks") / chained / "params.json"
     record = json.loads(path.read_text())
@@ -1295,15 +1277,15 @@ def test_a_record_with_a_source_that_does_not_reproduce_its_id_says_so(
 def test_a_chained_variant_whose_source_moves_stays_and_says_so(
     tmp_path: Path,
     registered_feature: type[Feature],
-    kind: str,
+    kind: ChainedKind,
     sorts_before_source: bool,
     named: bool,
     apply: bool,
 ) -> None:
     del registered_feature
-    ds, true_id = _chain_dataset(tmp_path, labeled=True)
+    ds, true_id = chain_dataset(tmp_path / "chain", labeled=True)
     source = _fabricate_tracks_shift(ds, true_id, scheme="1")
-    chained = _run_chained(ds, kind, source if named else None)
+    chained = (_run_chained if named else _write_unsourced)(ds, kind, source)
     assert (chained < source) is sorts_before_source
     run_id = run_feature(ds, _ReconcileFeature(), tracks_run_id=chained).run_id
     assert run_id is not None
@@ -1332,7 +1314,7 @@ def test_a_variant_directory_that_cannot_be_entered_is_reported_alone(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A refused directory is an error of its own variant and ends no sweep."""
-    ds, source = _chain_dataset(tmp_path, labeled=True)
+    ds, source = chain_dataset(tmp_path / "chain", labeled=True)
     refused = _run_chained(ds, "resample-tracks", source)
     read_sidecar = reconcile_variants_module.read_variant_sidecar
 
@@ -1354,7 +1336,7 @@ def test_tracks_missing_sidecar_is_unresolvable(scenario_dataset: Dataset) -> No
     """A variant with no sidecar cannot be recomputed, so it is reported, never moved."""
     ds = scenario_dataset
     variant = tracks_run_id(
-        _TRACKS_OP, _TRACKS_VERSION, convert_variant_payload(_TRACKS_PARAMS)
+        TESTFMT_OP, TESTFMT_VERSION, convert_variant_payload(TESTFMT_PARAMS)
     )
     add_tracks_variant(ds, variant, "seq_a")  # no write_tracks_variant -> no sidecar
     _only_finding(ds.reconcile(only=("tracks",)), "unresolvable_pre_provenance")
@@ -1368,7 +1350,7 @@ def test_tracks_move_cascades_into_features(
     ds = scenario_dataset
     # A variant sitting at a wrong digest under an older scheme, that a feature read.
     true_id = tracks_run_id(
-        _TRACKS_OP, _TRACKS_VERSION, convert_variant_payload(_TRACKS_PARAMS)
+        TESTFMT_OP, TESTFMT_VERSION, convert_variant_payload(TESTFMT_PARAMS)
     )
     prefix, digest = true_id.rsplit("-", 1)
     fake_id = f"{prefix}-{('1' if digest[-1] == '0' else '0')}{digest[1:]}"
@@ -2292,7 +2274,7 @@ def _chain_over_a_shifted_variant(
     the consumer.
     """
     true_id = tracks_run_id(
-        _TRACKS_OP, _TRACKS_VERSION, convert_variant_payload(_TRACKS_PARAMS)
+        TESTFMT_OP, TESTFMT_VERSION, convert_variant_payload(TESTFMT_PARAMS)
     )
     prefix, digest = true_id.rsplit("-", 1)
     shifted = f"{prefix}-{('1' if digest[-1] == '0' else '0')}{digest[1:]}"
@@ -2394,7 +2376,7 @@ def test_a_variant_whose_new_address_is_taken_is_blocked_with_the_runs_that_read
     del registered_feature
     ds = scenario_dataset
     true_id = tracks_run_id(
-        _TRACKS_OP, _TRACKS_VERSION, convert_variant_payload(_TRACKS_PARAMS)
+        TESTFMT_OP, TESTFMT_VERSION, convert_variant_payload(TESTFMT_PARAMS)
     )
     prefix, digest = true_id.rsplit("-", 1)
     shifted = f"{prefix}-{('1' if digest[-1] == '0' else '0')}{digest[1:]}"
@@ -2792,12 +2774,12 @@ def test_a_variant_of_an_older_scheme_drops_the_rows_of_a_deleted_one(
 def _shifted_variant(ds: Dataset, op: str, *, target_taken: bool) -> tuple[str, str]:
     """Add a variant of *op* that sits on a wrong digest under the old scheme."""
     params: dict[str, object] = {"threshold": 1}
-    true_id = tracks_run_id(op, _TRACKS_VERSION, convert_variant_payload(params))
+    true_id = tracks_run_id(op, TESTFMT_VERSION, convert_variant_payload(params))
     prefix, digest = true_id.rsplit("-", 1)
     fake_id = f"{prefix}-{('1' if digest[-1] == '0' else '0')}{digest[1:]}"
     add_tracks_variant(ds, fake_id, "seq_a", "seq_b")
     _ = write_tracks_variant(
-        ds.get_root("tracks"), fake_id, op, _TRACKS_VERSION, params
+        ds.get_root("tracks"), fake_id, op, TESTFMT_VERSION, params
     )
     _set_variant_scheme(ds.get_root("tracks") / fake_id, "1")
     if target_taken:
@@ -3432,7 +3414,7 @@ def test_a_variant_of_source_rows_made_again_under_its_old_id_is_both(
     # A conversion under the old id makes the directory for its params.json
     # before it writes a row.
     _ = write_tracks_variant(
-        ds.get_root("tracks"), fake_id, _TRACKS_OP, _TRACKS_VERSION, _TRACKS_PARAMS
+        ds.get_root("tracks"), fake_id, TESTFMT_OP, TESTFMT_VERSION, TESTFMT_PARAMS
     )
     _one_modification_time(ds.base_dir)
     before = tree_snapshot(ds.base_dir)
@@ -3468,7 +3450,7 @@ def test_stored_rows_under_the_old_id_let_a_cut_off_move_finish(
     fake_id = _fabricate_tracks_shift(ds, true_id, scheme="1")
     _cut_off_move(ds, monkeypatch)
     _ = write_tracks_variant(
-        ds.get_root("tracks"), fake_id, _TRACKS_OP, _TRACKS_VERSION, _TRACKS_PARAMS
+        ds.get_root("tracks"), fake_id, TESTFMT_OP, TESTFMT_VERSION, TESTFMT_PARAMS
     )
 
     applied = ds.reconcile(apply=True, only=("tracks",))
@@ -3647,7 +3629,7 @@ def test_an_unreadable_storage_cell_is_an_error_of_the_recorded_move(
     ds, fake_id, _ = _shifted_source_variant(tmp_path, source=[("g", "b")])
     _cut_off_move(ds, monkeypatch)
     _ = write_tracks_variant(
-        ds.get_root("tracks"), fake_id, _TRACKS_OP, _TRACKS_VERSION, _TRACKS_PARAMS
+        ds.get_root("tracks"), fake_id, TESTFMT_OP, TESTFMT_VERSION, TESTFMT_PARAMS
     )
     rows = read_tracks_index(ds)
     rows.loc[rows["sequence"] == "a", "storage"] = "remote"

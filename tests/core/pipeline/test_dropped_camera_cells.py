@@ -231,7 +231,8 @@ def test_a_derived_row_whose_source_row_is_gone_reads_the_source_record(
 ) -> None:
     ds = _dataset(tmp_path)
     source = _track(ds, "left")
-    _ = run_op(ds, "resample-tracks", {"target_fps": 25.0}, track=False)
+    params = {"target_fps": 25.0, "source_tracks_run_id": source}
+    _ = run_op(ds, "resample-tracks", params, track=False)
     drop_camera_column(ds)
     path = ds.get_root("tracks") / "index.csv"
     rows = pd.read_csv(path, dtype=str, keep_default_na=False)

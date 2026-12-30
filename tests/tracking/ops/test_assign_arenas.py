@@ -51,6 +51,7 @@ XS = (0, 506, 1012)
 YS = (0, 170, 346, 524, 702, 878, 1068)
 STRIP = 95, 105
 SOURCE = "convert-trex_npz.0.2-aaaaaaaaaa"
+NAMED: dict[str, object] = {"source_tracks_run_id": SOURCE}
 
 
 def _strip(row: int) -> Rect:
@@ -267,7 +268,7 @@ class TestAssignArenasOp:
         ran = run_killed_after_rowing(
             monkeypatch,
             dataset,
-            lambda ds: run_op(ds, "assign-arenas", {}),
+            lambda ds: run_op(ds, "assign-arenas", NAMED),
         )
 
         assert ran.rowed == {"rec__s1": True, "rec__s2": True}
@@ -278,7 +279,7 @@ class TestAssignArenasOp:
         ]
 
     def test_ids_name_one_tank_in_both_sequences(self, dataset: Dataset) -> None:
-        _ = run_op(dataset, "assign-arenas", {}, track=False)
+        _ = run_op(dataset, "assign-arenas", NAMED, track=False)
 
         rows = _assigned_rows(dataset)
         assert sorted(rows["sequence"]) == ["s1", "s2"]
@@ -312,7 +313,7 @@ class TestAssignArenasOp:
         ds.set_continuous_groups(["rec"])
         _ = ds.set_arena_layout(princeton_layout(), group="rec")
 
-        _ = run_op(ds, "assign-arenas", {}, track=False)
+        _ = run_op(ds, "assign-arenas", NAMED, track=False)
 
         rows = _assigned_rows(ds).set_index("sequence")
         assert rows.loc["s1", "carries_tracklets"] == "false"
@@ -330,7 +331,7 @@ class TestAssignArenasOp:
         ds.set_continuous_groups(["rec"])
         _ = ds.set_arena_layout(princeton_layout(), group="rec")
 
-        _ = run_op(ds, "assign-arenas", {}, track=False)
+        _ = run_op(ds, "assign-arenas", NAMED, track=False)
 
         rows = _assigned_rows(ds).set_index("sequence")
         assert rows.loc["s1", "camera"] == "cam1"
@@ -345,12 +346,12 @@ class TestAssignArenasOp:
         ds.set_continuous_groups(["rec"])
         _ = ds.set_arena_layout(princeton_layout(), group="rec")
 
-        _ = run_op(ds, "assign-arenas", {}, track=False)
+        _ = run_op(ds, "assign-arenas", NAMED, track=False)
 
         assert _assigned_rows(ds).set_index("sequence").loc["s1", "camera"] == "cam1"
 
     def test_the_variant_keeps_its_source_s_frame_axis(self, dataset: Dataset) -> None:
-        _ = run_op(dataset, "assign-arenas", {}, track=False)
+        _ = run_op(dataset, "assign-arenas", NAMED, track=False)
 
         rows = _assigned_rows(dataset).set_index("sequence")
         assert rows.loc["s2", "first_frame"] == "4"
@@ -361,7 +362,7 @@ class TestAssignArenasOp:
     def test_the_layout_digest_is_in_each_table_s_composition(
         self, dataset: Dataset
     ) -> None:
-        _ = run_op(dataset, "assign-arenas", {}, track=False)
+        _ = run_op(dataset, "assign-arenas", NAMED, track=False)
         variant = str(_assigned_rows(dataset)["run_id"].iloc[0])
         digest = princeton_layout().digest()
 
@@ -372,13 +373,13 @@ class TestAssignArenasOp:
     def test_a_new_layout_recomputes_under_the_same_variant(
         self, dataset: Dataset
     ) -> None:
-        first = run_op(dataset, "assign-arenas", {}, track=False)
-        again = run_op(dataset, "assign-arenas", {}, track=False)
+        first = run_op(dataset, "assign-arenas", NAMED, track=False)
+        again = run_op(dataset, "assign-arenas", NAMED, track=False)
         before = _assigned_rows(dataset)
         moved = ArenaLayout.grid(xs=XS, ys=YS, width=1024, height=1080)
         _ = dataset.set_arena_layout(moved, group="rec")
 
-        changed = run_op(dataset, "assign-arenas", {}, track=False)
+        changed = run_op(dataset, "assign-arenas", NAMED, track=False)
 
         after = _assigned_rows(dataset)
         assert first == again != changed
@@ -392,13 +393,13 @@ class TestAssignArenasOp:
         )
 
         with pytest.raises(RuntimeError, match="1 of 1 entries unwritten"):
-            _ = run_op(ds, "assign-arenas", {}, track=False)
+            _ = run_op(ds, "assign-arenas", NAMED, track=False)
 
     def test_a_scoped_run_reads_only_its_entries(self, dataset: Dataset) -> None:
         _ = run_op(
             dataset,
             "assign-arenas",
-            {},
+            NAMED,
             track=False,
             scope=Scope(entries=[("rec", "s2")]),
         )
@@ -417,7 +418,7 @@ class TestAssignArenasOp:
         ds.set_continuous_groups(["rec"])
         _ = ds.set_arena_layout(princeton_layout(), group="rec")
 
-        _ = run_op(ds, "assign-arenas", {})
+        _ = run_op(ds, "assign-arenas", NAMED)
 
         events = _run_events(ds, "rows_dropped")
         assert [(event["key"], event["counts"]) for event in events] == [
@@ -446,7 +447,7 @@ class TestAssignArenasOp:
         replaced = built_from.assign(X=built_from["X"] + 1.0)
         swapped = replace_before_first_read(monkeypatch, source, replaced)
 
-        _ = run_op(dataset, "assign-arenas", {}, track=False)
+        _ = run_op(dataset, "assign-arenas", NAMED, track=False)
 
         assert swapped == [source]
         assert file_digest(source) != digest
@@ -470,7 +471,7 @@ class TestAssignArenasOp:
         _ = dataset.set_arena_layout(moved, group="rec", camera="side")
 
         with pytest.raises(RuntimeError, match="1 of 2 entries unwritten"):
-            _ = run_op(dataset, "assign-arenas", {})
+            _ = run_op(dataset, "assign-arenas", NAMED)
 
         (failure,) = _run_events(dataset, "entry_error")
         assert failure["key"] == "rec__s1"
@@ -501,7 +502,7 @@ class TestTrackSpace:
         _ = ds.set_arena_layout(princeton_layout(), group="rec")
 
         with pytest.raises(RuntimeError, match="1 of 2 entries unwritten"):
-            _ = run_op(ds, "assign-arenas", {})
+            _ = run_op(ds, "assign-arenas", NAMED)
 
         (failure,) = _run_events(ds, "entry_error")
         assert failure["key"] == "rec__s2"
@@ -523,7 +524,7 @@ class TestAssignmentDigestIdentity:
     def test_adding_rois_leaves_the_identity_and_recomputes_no_table(
         self, dataset: Dataset
     ) -> None:
-        first = run_op(dataset, "assign-arenas", {}, track=False)
+        first = run_op(dataset, "assign-arenas", NAMED, track=False)
         before = _assigned_rows(dataset)
         written = {
             path: path.stat().st_mtime_ns
@@ -535,7 +536,7 @@ class TestAssignmentDigestIdentity:
         assert with_rois.digest() != princeton_layout().digest()
         _ = dataset.set_arena_layout(with_rois, group="rec")
 
-        again = run_op(dataset, "assign-arenas", {}, track=False)
+        again = run_op(dataset, "assign-arenas", NAMED, track=False)
 
         after = _assigned_rows(dataset)
         assert again == first
@@ -551,7 +552,7 @@ def _arenas_recipe() -> Recipe:
         {
             "schema_version": 1,
             "steps": [
-                {"id": "arenas", "type": "op", "kind": "assign-arenas", "params": {}}
+                {"id": "arenas", "type": "op", "kind": "assign-arenas", "params": NAMED}
             ],
         }
     )
@@ -631,7 +632,7 @@ class TestRecipeDrift:
         assert plan_pipeline(dataset, recipe).step("arenas").is_complete
         again = submit_request(dataset, recipe).request
         assert execute_step(dataset, again, "arenas").state == "cached"
-        _ = run_op(dataset, "assign-arenas", {}, track=False)
+        _ = run_op(dataset, "assign-arenas", NAMED, track=False)
         assert {path: path.stat().st_mtime_ns for path in written} == written
         recorded = _assigned_rows(dataset)["consumed_composition"]
         assert [value.count("table=") for value in recorded] == [0, 0]
@@ -639,7 +640,7 @@ class TestRecipeDrift:
     def test_a_variant_written_before_the_table_term_still_moves_with_its_layout(
         self, dataset: Dataset
     ) -> None:
-        _ = run_op(dataset, "assign-arenas", {}, track=False)
+        _ = run_op(dataset, "assign-arenas", NAMED, track=False)
         drop_table_terms(dataset, "assign-arenas")
         rows = _assigned_rows(dataset)
         path = dataset.resolve_path(str(rows["abs_path"].iloc[0]))
@@ -648,7 +649,7 @@ class TestRecipeDrift:
         assert whole.assignment_digest() != princeton_layout().assignment_digest()
         _ = dataset.set_arena_layout(whole, group="rec")
 
-        _ = run_op(dataset, "assign-arenas", {}, track=False)
+        _ = run_op(dataset, "assign-arenas", NAMED, track=False)
 
         assert path.stat().st_mtime_ns != before
 
@@ -684,7 +685,7 @@ class TestLayoutFileFailures:
         )
 
         with pytest.raises(RuntimeError, match="1 of 2 entries unwritten"):
-            _ = run_op(ds, "assign-arenas", {})
+            _ = run_op(ds, "assign-arenas", NAMED)
 
         (failure,) = _run_events(ds, "entry_error")
         assert failure["key"] == make_entry_key("", "b")
@@ -702,7 +703,7 @@ class TestLayoutFileFailures:
         _ = run_op(
             ds,
             "assign-arenas",
-            {},
+            NAMED,
             scope=Scope(entries=[("", "a")]),
         )
 
@@ -715,7 +716,7 @@ class TestLayoutFileFailures:
         ds = _undivided_dataset(tmp_path)
         _store_missing_absolute(ds, "b")
 
-        _ = run_op(ds, "assign-arenas", {}, scope=Scope(entries=[("", "a")]))
+        _ = run_op(ds, "assign-arenas", NAMED, scope=Scope(entries=[("", "a")]))
 
         assert list(_assigned_rows(ds)["sequence"]) == ["a"]
         assert _run_events(ds, "entry_error") == []
@@ -727,7 +728,7 @@ class TestLayoutFileFailures:
         _store_missing_absolute(ds, "b")
 
         with pytest.raises(RuntimeError, match="1 of 2 entries unwritten"):
-            _ = run_op(ds, "assign-arenas", {})
+            _ = run_op(ds, "assign-arenas", NAMED)
 
         (failure,) = _run_events(ds, "entry_error")
         assert failure["key"] == make_entry_key("", "b")
@@ -743,7 +744,7 @@ class TestLayoutFileFailures:
         _ = path.write_text("\n".join([*lines, lines[-1]]) + "\n")
 
         with pytest.raises(ArenaIndexError, match="two layouts"):
-            _ = run_op(ds, "assign-arenas", {})
+            _ = run_op(ds, "assign-arenas", NAMED)
 
         assert _assigned_rows(ds).empty
 
@@ -768,7 +769,7 @@ class TestUninstalledSchema:
     def test_the_output_row_carries_the_record(self, tmp_path: Path) -> None:
         ds = self._dataset(tmp_path / "ds", "mosaic_v1")
 
-        _ = run_op(ds, "assign-arenas", {})
+        _ = run_op(ds, "assign-arenas", NAMED)
 
         (row,) = _assigned_rows(ds).to_dict("records")
         assert (row["std_format"], row["std_format_base"]) == (self.FISH, "mosaic_v1")
@@ -785,7 +786,7 @@ class TestUninstalledSchema:
         ds = self._dataset(tmp_path / "ds", extends)
 
         with pytest.raises(RuntimeError, match="1 of 1 entries unwritten"):
-            _ = run_op(ds, "assign-arenas", {})
+            _ = run_op(ds, "assign-arenas", NAMED)
 
         (failure,) = _run_events(ds, "entry_error")
         assert message in str(failure["error"])

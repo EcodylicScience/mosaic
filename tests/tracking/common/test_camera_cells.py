@@ -134,7 +134,8 @@ def test_resample_tracks_copies_the_camera_of_its_source_row(tmp_path: Path) -> 
             camera=camera,
         )
 
-    _ = run_op(ds, "resample-tracks", {"target_fps": 25.0}, track=False)
+    params = {"target_fps": 25.0, "source_tracks_run_id": _SOURCE}
+    _ = run_op(ds, "resample-tracks", params, track=False)
 
     index = read_tracks_index(ds)
     derived = index[index["producer"] == "resample-tracks"].set_index("sequence")

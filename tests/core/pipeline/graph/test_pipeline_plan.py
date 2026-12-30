@@ -2643,7 +2643,7 @@ def test_a_refit_of_a_step_that_cannot_fit_again_is_a_plan_problem(
             "id": "regrid",
             "type": "op",
             "kind": "resample-tracks",
-            "params": {"target_fps": 15.0},
+            "params": {"target_fps": 15.0, "source_tracks_run_id": VARIANT},
         },
         {
             "id": "fit",

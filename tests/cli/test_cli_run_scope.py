@@ -138,7 +138,7 @@ def _regrid(dataset: Dataset, *flags: str, stdin: str | None = None) -> Result:
             "--kind",
             "resample-tracks",
             "--params",
-            json.dumps({"target_fps": 30.0}),
+            json.dumps({"target_fps": 30.0, "source_tracks_run_id": SOURCE_VARIANT}),
             *flags,
         ],
         input=stdin,
@@ -615,7 +615,13 @@ def test_an_entry_list_in_params_is_not_resolved_as_a_selection(
             "--kind",
             "resample-tracks",
             "--params",
-            json.dumps({"target_fps": 30.0, "entries": ["@day1"]}),
+            json.dumps(
+                {
+                    "target_fps": 30.0,
+                    "source_tracks_run_id": SOURCE_VARIANT,
+                    "entries": ["@day1"],
+                }
+            ),
         ],
     )
 
@@ -686,7 +692,13 @@ def test_a_scope_key_in_params_is_refused_for_an_op(scoped: Dataset) -> None:
             "--kind",
             "resample-tracks",
             "--params",
-            json.dumps({"target_fps": 30.0, "entries": [["A", "one"]]}),
+            json.dumps(
+                {
+                    "target_fps": 30.0,
+                    "source_tracks_run_id": SOURCE_VARIANT,
+                    "entries": [["A", "one"]],
+                }
+            ),
         ],
     )
 

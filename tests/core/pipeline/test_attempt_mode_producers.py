@@ -72,6 +72,7 @@ from mosaic.tracking.trex.params import TrexParams
 from mosaic.tracking.trex.run import TRexTrackResult
 from tests.helpers import (
     assert_attempt_matches_shared,
+    DROPPED_FRAMES_VARIANT,
     MOUSE,
     PRODUCERS,
     STAGED_VARIANT,
@@ -291,7 +292,7 @@ def test_resample_tracks_with_two_workers_commits_the_rows_a_shared_run_writes(
         lambda ds: run_op(
             ds,
             "resample-tracks",
-            {"target_fps": 30.0},
+            {"target_fps": 30.0, "source_tracks_run_id": DROPPED_FRAMES_VARIANT},
             parallel=ParallelSettings(workers=2, mode=mode),
         ),
         ignore_row_order=True,

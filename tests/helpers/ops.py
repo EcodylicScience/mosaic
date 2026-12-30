@@ -13,7 +13,7 @@ from mosaic.tracking import register_ops
 register_ops()
 
 _MINIMAL: dict[str, dict[str, object]] = {
-    "assign-arenas": {},
+    "assign-arenas": {"source_tracks_run_id": "trex.0.1-abcdef0123"},
     "assign-identities": {
         "source_tracks_run_id": "sleap.1.6-abcdef0123",
         "references": [
@@ -58,7 +58,10 @@ _MINIMAL: dict[str, dict[str, object]] = {
     "rebuild-lmt-events": {
         "lmt_analysis_commit": "0123456789abcdef0123456789abcdef01234567"
     },
-    "resample-tracks": {"target_fps": 30.0},
+    "resample-tracks": {
+        "target_fps": 30.0,
+        "source_tracks_run_id": "trex.0.1-abcdef0123",
+    },
     "retire-recipes": {"retirement": {"planned_at": "2026-01-01T00:00:00+00:00"}},
     "score-predictions": {
         "prediction_runs": ["predict-frames.0.1-abcdef0123"],

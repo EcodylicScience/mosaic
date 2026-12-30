@@ -296,7 +296,7 @@ SPEED_THEN_RESAMPLE: Final = Recipe.model_validate(
                 "id": "regrid",
                 "type": "op",
                 "kind": "resample-tracks",
-                "params": {"target_fps": 30.0},
+                "params": {"target_fps": 30.0, "source_tracks_run_id": ""},
                 "after": ["speed"],
             },
         ],

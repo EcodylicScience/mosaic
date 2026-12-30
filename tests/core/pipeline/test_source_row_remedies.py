@@ -105,11 +105,9 @@ def _assert_stores(
     assert _variant_of(command) == variant
 
 
-def _resample_refusal(ds: Dataset, source: str | None) -> str:
+def _resample_refusal(ds: Dataset, source: str) -> str:
     """The refusal of a resampling of *ds* from the variant *source*."""
-    params: dict[str, object] = {"target_fps": 5.0}
-    if source is not None:
-        params["source_tracks_run_id"] = source
+    params: dict[str, object] = {"target_fps": 5.0, "source_tracks_run_id": source}
     with pytest.raises(ClassifiedError) as refusal:
         _ = run_op(ds, "resample-tracks", params)
     return str(refusal.value)
@@ -181,7 +179,10 @@ def test_each_variant_has_its_own_command(tmp_path: Path) -> None:
     assert len(set(variants.values())) == 2
     as_source_rows(ds)
 
-    commands = printed_commands(_resample_refusal(ds, None))
+    rows = (row for _, row in read_tracks_index(ds).iterrows())
+    with pytest.raises(ClassifiedError) as refusal:
+        refuse_source_rows(ds, rows, "resample-tracks")
+    commands = printed_commands(str(refusal.value))
 
     named = {
         _variant_of(command): parse_entry_tokens(option_values(command, "--entries"))

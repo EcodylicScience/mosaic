@@ -1297,7 +1297,7 @@ def test_a_resample_then_read_recipe_runs_and_resubmits(
                     "id": "regrid",
                     "type": "op",
                     "kind": "resample-tracks",
-                    "params": {"target_fps": 15.0},
+                    "params": {"target_fps": 15.0, "source_tracks_run_id": VARIANT},
                 },
                 {
                     "id": "speed",
@@ -1643,7 +1643,7 @@ def test_a_graph_op_step_passes_overwrite_to_the_op(
                     "id": "regrid",
                     "type": "op",
                     "kind": "resample-tracks",
-                    "params": {"target_fps": 30.0},
+                    "params": {"target_fps": 30.0, "source_tracks_run_id": VARIANT},
                 }
             ],
         }
@@ -1684,7 +1684,7 @@ def test_an_op_step_is_given_the_entries_its_plan_resolved(
                     "id": "regrid",
                     "type": "op",
                     "kind": "resample-tracks",
-                    "params": {"target_fps": 30.0},
+                    "params": {"target_fps": 30.0, "source_tracks_run_id": VARIANT},
                 }
             ],
         }
@@ -2377,7 +2377,7 @@ def test_a_tracker_codec_refusal_leaves_one_terminal_event(
                     "id": "regrid",
                     "type": "op",
                     "kind": "resample-tracks",
-                    "params": {"target_fps": 30.0},
+                    "params": {"target_fps": 30.0, "source_tracks_run_id": VARIANT},
                 }
             ],
         }

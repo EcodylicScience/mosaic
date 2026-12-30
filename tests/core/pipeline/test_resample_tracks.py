@@ -38,7 +38,11 @@ from mosaic.core.pipeline.run_log import read_runs, run_log_dir
 from mosaic.core.pipeline.file_digest import file_digest
 from mosaic.core.pipeline.resample_tracks import resample_entry_table
 from mosaic.core.timebase import measure_time_axis
-from mosaic.core.pipeline.tracks_identity import tracks_variant_root
+from mosaic.core.pipeline.tracks_identity import (
+    chained_variant_payload,
+    tracks_run_id,
+    tracks_variant_root,
+)
 from mosaic.core.pipeline.tracks_index import read_tracks_index, write_tracks_row
 from mosaic.core.pipeline.writers import write_parquet_atomic
 from mosaic.core.scope import Scope
@@ -64,6 +68,11 @@ from tests.helpers import (
 )
 
 SOURCE_VARIANT = "convert-trex_npz.0.2-aaaaaaaaaa"
+OTHER_VARIANT = "trex.0.1-bbbbbbbbbb"
+AT_30_FPS: dict[str, object] = {
+    "target_fps": 30.0,
+    "source_tracks_run_id": SOURCE_VARIANT,
+}
 
 
 def _table(
@@ -626,19 +635,28 @@ def test_a_target_rate_that_is_no_frame_rate_is_refused_by_the_params(
     rate: float,
 ) -> None:
     with pytest.raises(ValidationError, match="target_fps"):
-        _ = ResampleTracksParams(target_fps=rate)
+        _ = ResampleTracksParams(target_fps=rate, source_tracks_run_id=SOURCE_VARIANT)
 
 
 @pytest.mark.parametrize("rate", _UNUSABLE_RATES)
 def test_a_prefilter_that_is_no_rate_is_refused_by_the_params(rate: float) -> None:
     with pytest.raises(ValidationError, match="prefilter"):
-        _ = ResampleTracksParams(target_fps=30.0, prefilter=rate)
+        _ = ResampleTracksParams(
+            target_fps=30.0, prefilter=rate, source_tracks_run_id=SOURCE_VARIANT
+        )
 
 
 def test_a_usable_rate_is_accepted_and_prefilter_stays_optional() -> None:
-    params = ResampleTracksParams(target_fps=30.0, prefilter=80.0)
+    params = ResampleTracksParams(
+        target_fps=30.0, prefilter=80.0, source_tracks_run_id=SOURCE_VARIANT
+    )
     assert (params.target_fps, params.prefilter) == (30.0, 80.0)
-    assert ResampleTracksParams(target_fps=30.0).prefilter is None
+    assert (
+        ResampleTracksParams(
+            target_fps=30.0, source_tracks_run_id=SOURCE_VARIANT
+        ).prefilter
+        is None
+    )
 
 
 @pytest.mark.parametrize(
@@ -655,7 +673,9 @@ def test_a_recipe_step_with_an_unusable_rate_does_not_build(
     params: dict[str, float],
 ) -> None:
     with pytest.raises(StepBuildError):
-        _ = build_op_params("resample-tracks", params)
+        _ = build_op_params(
+            "resample-tracks", {**params, "source_tracks_run_id": SOURCE_VARIANT}
+        )
 
 
 @pytest.mark.parametrize(
@@ -673,7 +693,12 @@ def test_a_run_with_an_unusable_rate_writes_no_tracks(
     tracks_root = ds.get_root("tracks")
 
     with pytest.raises(ValidationError):
-        _ = run_op(ds, "resample-tracks", params, track=False)
+        _ = run_op(
+            ds,
+            "resample-tracks",
+            {**params, "source_tracks_run_id": SOURCE_VARIANT},
+            track=False,
+        )
 
     assert not tracks_root.exists() or not any(tracks_root.iterdir())
 
@@ -684,7 +709,12 @@ def test_the_op_writes_a_second_variant_and_leaves_the_first_alone(
     ds = make_dataset(tmp_path / "ds")
     _seed_variant(ds, ("s1", "s2"), 34.679)
 
-    run_id = run_op(ds, "resample-tracks", {"target_fps": 30.0}, track=False)
+    run_id = run_op(
+        ds,
+        "resample-tracks",
+        AT_30_FPS,
+        track=False,
+    )
 
     index = read_tracks_index(ds)
     variants = sorted(set(index["run_id"]))
@@ -713,7 +743,12 @@ def test_each_resampled_row_records_the_digest_of_the_bytes_its_worker_staged(
     _seed_variant(ds, ("s1", "s2"), 34.679)
     staged = rename_over_late(monkeypatch, {".parquet"})
 
-    _ = run_op(ds, "resample-tracks", {"target_fps": 30.0}, track=False)
+    _ = run_op(
+        ds,
+        "resample-tracks",
+        AT_30_FPS,
+        track=False,
+    )
 
     index = read_tracks_index(ds)
     rows = index[index["run_id"] != SOURCE_VARIANT]
@@ -729,7 +764,12 @@ def test_a_run_removes_the_orphan_temporary_files_of_its_variant(
 ) -> None:
     ds = make_dataset(tmp_path / "ds")
     _seed_variant(ds, ("s1",), 34.679)
-    _ = run_op(ds, "resample-tracks", {"target_fps": 30.0}, track=False)
+    _ = run_op(
+        ds,
+        "resample-tracks",
+        AT_30_FPS,
+        track=False,
+    )
     index = read_tracks_index(ds)
     [produced] = index[index["producer"] == "resample-tracks"]["abs_path"]
     variant_root = ds.resolve_path(str(produced)).parent
@@ -737,7 +777,12 @@ def test_a_run_removes_the_orphan_temporary_files_of_its_variant(
     orphan = variant_root / f".s1-{dead}-ab12cd34.tmp"
     _ = orphan.write_bytes(b"partial")
 
-    _ = run_op(ds, "resample-tracks", {"target_fps": 30.0}, track=False)
+    _ = run_op(
+        ds,
+        "resample-tracks",
+        AT_30_FPS,
+        track=False,
+    )
 
     assert not orphan.exists()
 
@@ -751,7 +796,11 @@ def test_a_killed_attempt_whose_rows_are_lost_reports_each_entry_it_rowed(
     ran = run_killed_after_rowing(
         monkeypatch,
         ds,
-        lambda made: run_op(made, "resample-tracks", {"target_fps": 30.0}),
+        lambda made: run_op(
+            made,
+            "resample-tracks",
+            AT_30_FPS,
+        ),
     )
 
     assert ran.rowed == {"s1": True, "s2": True}
@@ -769,7 +818,12 @@ def test_the_op_copies_the_sources_tracklets_answer(
     ds = make_dataset(tmp_path / "ds")
     _seed_variant(ds, ("s1",), 34.679, carries_tracklets=answer)
 
-    _ = run_op(ds, "resample-tracks", {"target_fps": 30.0}, track=False)
+    _ = run_op(
+        ds,
+        "resample-tracks",
+        AT_30_FPS,
+        track=False,
+    )
 
     index = read_tracks_index(ds)
     produced = index[index["producer"] == "resample-tracks"]
@@ -784,7 +838,12 @@ def test_the_op_records_the_new_frame_extent(tmp_path: Path) -> None:
     """
     ds = make_dataset(tmp_path / "ds")
     _seed_variant(ds, ("s1",), 34.679)
-    _ = run_op(ds, "resample-tracks", {"target_fps": 30.0}, track=False)
+    _ = run_op(
+        ds,
+        "resample-tracks",
+        AT_30_FPS,
+        track=False,
+    )
 
     index = read_tracks_index(ds)
     produced = index[index["run_id"] != SOURCE_VARIANT].iloc[0]
@@ -794,17 +853,17 @@ def test_the_op_records_the_new_frame_extent(tmp_path: Path) -> None:
 
 
 def test_the_variant_chains_from_the_source_it_read(tmp_path: Path) -> None:
-    """One recipe over two sources is two variants, via the ``upstream`` term."""
+    """Two sources give two variants, each carrying its own as ``upstream``."""
     first = make_dataset(tmp_path / "a")
     _seed_variant(first, ("s1",), 34.679)
     second = make_dataset(tmp_path / "b")
-    root = tracks_variant_root(second.get_root("tracks"), "trex.0.1-bbbbbbbbbb")
+    root = tracks_variant_root(second.get_root("tracks"), OTHER_VARIANT)
     frame = _table(34.679, n=400, sequence="s1")
     out_path = root / "s1.parquet"
     _ = write_parquet_atomic(frame, out_path)
     write_tracks_row(
         second,
-        run_id="trex.0.1-bbbbbbbbbb",
+        run_id=OTHER_VARIANT,
         group="",
         sequence="s1",
         out_path=out_path,
@@ -816,25 +875,37 @@ def test_the_variant_chains_from_the_source_it_read(tmp_path: Path) -> None:
         camera="",
     )
 
-    params = ResampleTracksParams(target_fps=30.0)
+    params = ResampleTracksParams(target_fps=30.0, source_tracks_run_id=SOURCE_VARIANT)
+    other = ResampleTracksParams(target_fps=30.0, source_tracks_run_id=OTHER_VARIANT)
     op = ResampleTracksOp()
-    assert (
-        op.plan_identity(first, params, ResolvedScope()).tracks_variant
-        != op.plan_identity(second, params, ResolvedScope()).tracks_variant
-    )
+
+    variants: list[str | None] = []
+    for dataset, named, source in (
+        (first, params, SOURCE_VARIANT),
+        (second, other, OTHER_VARIANT),
+    ):
+        variant = op.plan_identity(dataset, named, ResolvedScope()).tracks_variant
+        assert variant == tracks_run_id(
+            op.kind,
+            op.version,
+            chained_variant_payload(named.identity_dump()),
+            upstream=source,
+        )
+        variants.append(variant)
+    assert variants[0] != variants[1]
 
 
 def test_two_source_variants_in_scope_are_refused(tmp_path: Path) -> None:
     """Its identity carries one upstream, so it cannot span two."""
     ds = make_dataset(tmp_path / "ds")
     _seed_variant(ds, ("s1",), 34.679)
-    root = tracks_variant_root(ds.get_root("tracks"), "trex.0.1-bbbbbbbbbb")
+    root = tracks_variant_root(ds.get_root("tracks"), OTHER_VARIANT)
     frame = _table(30.0, n=100, sequence="s2")
     out_path = root / "s2.parquet"
     _ = write_parquet_atomic(frame, out_path)
     write_tracks_row(
         ds,
-        run_id="trex.0.1-bbbbbbbbbb",
+        run_id=OTHER_VARIANT,
         group="",
         sequence="s2",
         out_path=out_path,
@@ -859,7 +930,9 @@ def test_an_empty_scope_defers_its_identity_rather_than_guessing(
     ds = make_dataset(tmp_path / "ds")
     with pytest.raises(IdentityDeferred):
         _ = ResampleTracksOp().plan_identity(
-            ds, ResampleTracksParams(target_fps=30.0), ResolvedScope()
+            ds,
+            ResampleTracksParams(target_fps=30.0, source_tracks_run_id=SOURCE_VARIANT),
+            ResolvedScope(),
         )
 
 
@@ -890,7 +963,7 @@ def _resample_recipe() -> Recipe:
                     "id": "grid",
                     "type": "op",
                     "kind": "resample-tracks",
-                    "params": {"target_fps": 30.0},
+                    "params": AT_30_FPS,
                 }
             ],
         }
@@ -958,14 +1031,24 @@ def test_a_direct_run_after_a_source_table_changed_makes_that_table_again(
 ) -> None:
     ds = make_dataset(tmp_path / "ds")
     _seed_variant(ds, ("s1", "s2"), 34.679)
-    _ = run_op(ds, "resample-tracks", {"target_fps": 30.0}, track=False)
+    _ = run_op(
+        ds,
+        "resample-tracks",
+        AT_30_FPS,
+        track=False,
+    )
     produced = read_tracks_index(ds)
     produced = produced[produced["producer"] == "resample-tracks"].set_index("sequence")
     redone = ds.resolve_path(str(produced.loc["s2", "abs_path"]))
     before = pd.read_parquet(redone)["X"].to_numpy()
 
     _rewrite_source(ds, "s2")
-    _ = run_op(ds, "resample-tracks", {"target_fps": 30.0}, track=False)
+    _ = run_op(
+        ds,
+        "resample-tracks",
+        AT_30_FPS,
+        track=False,
+    )
 
     assert not np.array_equal(pd.read_parquet(redone)["X"].to_numpy(), before)
 
@@ -984,7 +1067,12 @@ def test_a_source_replaced_before_the_read_is_neither_read_nor_recorded(
         monkeypatch, source, built_from.iloc[: len(built_from) // 2]
     )
 
-    _ = run_op(ds, "resample-tracks", {"target_fps": 30.0}, track=False)
+    _ = run_op(
+        ds,
+        "resample-tracks",
+        AT_30_FPS,
+        track=False,
+    )
 
     assert swapped == [source]
     assert file_digest(source) != digest
@@ -1017,7 +1105,12 @@ def test_a_variant_written_before_the_table_term_is_served_as_it_is(
     assert plan_pipeline(ds, recipe).step("grid").is_complete
     again = submit_request(ds, recipe).request
     assert execute_step(ds, again, "grid").state == "cached"
-    _ = run_op(ds, "resample-tracks", {"target_fps": 30.0}, track=False)
+    _ = run_op(
+        ds,
+        "resample-tracks",
+        AT_30_FPS,
+        track=False,
+    )
     assert {path: path.stat().st_mtime_ns for path in written} == written
 
 
@@ -1028,7 +1121,7 @@ def test_a_scoped_run_reads_only_the_entries_it_names(tmp_path: Path) -> None:
     run_id = run_op(
         ds,
         "resample-tracks",
-        {"target_fps": 30.0},
+        AT_30_FPS,
         track=False,
         scope=Scope(entries=[("", "s1")]),
     )
@@ -1045,8 +1138,18 @@ def test_a_second_target_rate_is_a_second_variant_beside_the_first(
     ds = make_dataset(tmp_path / "ds")
     _seed_variant(ds, ("s1",), 34.679)
 
-    slow = run_op(ds, "resample-tracks", {"target_fps": 30.0}, track=False)
-    fast = run_op(ds, "resample-tracks", {"target_fps": 25.0}, track=False)
+    slow = run_op(
+        ds,
+        "resample-tracks",
+        AT_30_FPS,
+        track=False,
+    )
+    fast = run_op(
+        ds,
+        "resample-tracks",
+        {**AT_30_FPS, "target_fps": 25.0},
+        track=False,
+    )
 
     assert slow != fast
     index = read_tracks_index(ds)
@@ -1087,7 +1190,12 @@ def test_a_copy_re_grids_the_tables_of_its_source(tmp_path: Path) -> None:
     _seed_variant(source, ("s1", "s2"), 34.679)
     copy = copy_of(source, tmp_path / "copy")
 
-    _ = run_op(copy, "resample-tracks", {"target_fps": 30.0}, track=False)
+    _ = run_op(
+        copy,
+        "resample-tracks",
+        AT_30_FPS,
+        track=False,
+    )
 
     produced = read_tracks_index(copy)
     assert sorted(produced["sequence"]) == ["s1", "s2"]
@@ -1134,7 +1242,11 @@ def _records_of(rows: pd.DataFrame) -> dict[str, tuple[str, str, str]]:
 
 
 def _resample(ds: Dataset) -> None:
-    _ = run_op(ds, "resample-tracks", {"target_fps": 25.0})
+    _ = run_op(
+        ds,
+        "resample-tracks",
+        {**AT_30_FPS, "target_fps": 25.0},
+    )
 
 
 def _resample_errors(ds: Dataset) -> str:

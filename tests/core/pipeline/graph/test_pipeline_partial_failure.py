@@ -857,7 +857,7 @@ SECOND_STEPS: dict[str, Document] = {
         "id": "second",
         "type": "op",
         "kind": "resample-tracks",
-        "params": {"target_fps": 10.0},
+        "params": {"target_fps": 10.0, "source_tracks_run_id": VARIANT},
         "after": ["first"],
     },
 }

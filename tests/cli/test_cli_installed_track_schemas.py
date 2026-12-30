@@ -8,6 +8,7 @@ give the same run ids and values.
 
 from __future__ import annotations
 
+import json
 import shutil
 import sys
 from collections.abc import Sequence
@@ -142,7 +143,8 @@ def _outputs(ds: Dataset) -> dict[str, pd.DataFrame]:
     }
 
 
-def _planar_commands(manifest: Path) -> list[list[str]]:
+def _planar_commands(manifest: Path, source: str) -> list[list[str]]:
+    params = {"target_fps": 15, "source_tracks_run_id": source}
     return [
         _mosaic("run", "-m", str(manifest), "--feature", "trajectory-smooth", *PLANAR),
         _mosaic(
@@ -152,7 +154,7 @@ def _planar_commands(manifest: Path) -> list[list[str]]:
             "--kind",
             "resample-tracks",
             "--params",
-            '{"target_fps": 15}',
+            json.dumps(params),
             "--entries",
             ":fish",
         ),
@@ -187,9 +189,10 @@ def test_an_installed_schemas_tables_work_the_same_without_the_distribution(
     assert refused.returncode != 0
     assert "schema_family_mismatch" in refused.stdout + refused.stderr
 
-    for command in _planar_commands(ds.manifest_path):
+    source = str(index.loc["fish", "run_id"])
+    for command in _planar_commands(ds.manifest_path, source):
         _ = _ok(_installed(plugin, command))
-    for command in _planar_commands(other.manifest_path):
+    for command in _planar_commands(other.manifest_path, source):
         _ = _ok(run_child(command))
 
     assert _run_ids(other, "resample-tracks") == _run_ids(ds, "resample-tracks")

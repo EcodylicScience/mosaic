@@ -219,7 +219,10 @@ def resample_tracks(path: Path, request: pytest.FixtureRequest) -> Scenario:
     return Scenario(
         ds,
         lambda name: run_op(
-            ds, "resample-tracks", {"target_fps": 30.0}, execution_id=name
+            ds,
+            "resample-tracks",
+            {"target_fps": 30.0, "source_tracks_run_id": TRACKS_SOURCE},
+            execution_id=name,
         ),
     )
 
@@ -245,7 +248,10 @@ def assign_arenas(path: Path, request: pytest.FixtureRequest) -> Scenario:
         )
         add_tracks_table(ds, ARENA_SOURCE, table, std_format="mosaic_v1")
         _ = ds.set_arena_layout(layout, group="", sequence=sequence)
-    return Scenario(ds, lambda name: run_op(ds, "assign-arenas", {}, execution_id=name))
+    params = {"source_tracks_run_id": ARENA_SOURCE}
+    return Scenario(
+        ds, lambda name: run_op(ds, "assign-arenas", params, execution_id=name)
+    )
 
 
 def before_an_arena_row(

@@ -163,7 +163,11 @@ def test_a_recipe_that_tracks_no_video_plans_as_it_did_without_the_video(
     tmp_path: Path, step: dict[str, JsonValue]
 ) -> None:
     ds = dataset_of_cameras(tmp_path / "ds", {OLD: ["x"]})
-    _ = trex_step_variant(ds, OLD)
+    variant = trex_step_variant(ds, OLD)
+    if step["type"] == "op":
+        declared = step["params"]
+        assert isinstance(declared, dict)
+        step = {**step, "params": {**declared, "source_tracks_run_id": variant}}
     before = plan_pipeline(ds, recipe_of(step))
     write_cameras(ds, {OLD: ["x"], NEW: ["x"]})
 

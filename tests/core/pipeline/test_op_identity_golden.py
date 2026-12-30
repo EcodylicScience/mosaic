@@ -44,6 +44,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 
 import pytest
@@ -734,6 +735,90 @@ def _assign_arenas_variant() -> str:
         chained_variant_payload(AssignArenasOp.Params().identity_dump()),
         upstream="convert-trex_npz.0.2-aaaaaaaaaa",
     )
+
+
+_NAMED_SOURCES: dict[str, str] = {
+    "converted": "convert-trex_npz.0.2-aaaaaaaaaa",
+    "tracked": "trex.0.4-bbbbbbbbbb",
+    "unlabeled": "",
+}
+"""The sources that the ``*-named-*`` cases name, ``""`` the unlabeled tables."""
+
+
+def _resample_named_run_id(source: str) -> str:
+    """The run id of a resampling that names *source* and reads it."""
+    from mosaic.tracking.ops.resample import (
+        ResampleTracksOp,
+        ResampleTracksParams,
+        resample_tracks_run_id,
+    )
+
+    params = ResampleTracksParams(target_fps=30.0, source_tracks_run_id=source)
+    return resample_tracks_run_id(
+        ResampleTracksOp.kind, ResampleTracksOp.version, params, source
+    )
+
+
+def _resample_named_variant(source: str) -> str:
+    """The variant of a resampling that names *source* and reads it."""
+    from mosaic.core.pipeline.tracks_identity import chained_variant_payload
+    from mosaic.tracking.ops.resample import ResampleTracksOp, ResampleTracksParams
+
+    params = ResampleTracksParams(target_fps=30.0, source_tracks_run_id=source)
+    return tracks_run_id(
+        ResampleTracksOp.kind,
+        ResampleTracksOp.version,
+        chained_variant_payload(params.identity_dump()),
+        upstream=source,
+    )
+
+
+def _assign_arenas_named_variant(source: str) -> str:
+    """The variant of an arena assignment that names *source* and reads it."""
+    from mosaic.core.pipeline.tracks_identity import chained_variant_payload
+    from mosaic.tracking.ops.assign_arenas import AssignArenasOp, AssignArenasParams
+
+    params = AssignArenasParams(source_tracks_run_id=source)
+    return tracks_run_id(
+        AssignArenasOp.kind,
+        AssignArenasOp.version,
+        chained_variant_payload(params.identity_dump()),
+        upstream=source,
+    )
+
+
+def _assign_arenas_run_id() -> str:
+    """The run id of an arena assignment over one fixed layout."""
+    from mosaic.tracking.ops.assign_arenas import (
+        AssignArenasOp,
+        AssignArenasParams,
+        assign_arenas_run_id,
+    )
+
+    source = _NAMED_SOURCES["converted"]
+    return assign_arenas_run_id(
+        AssignArenasOp.kind,
+        AssignArenasOp.version,
+        AssignArenasParams(source_tracks_run_id=source),
+        source,
+        {"g__s1": "0123456789abcdef"},
+    )
+
+
+def _named_source_cases() -> dict[str, Callable[[], str]]:
+    """One case per chained identifier and named source."""
+    cases: dict[str, Callable[[], str]] = {}
+    for label, source in _NAMED_SOURCES.items():
+        cases[f"resample-tracks/run-id-named-{label}"] = partial(
+            _resample_named_run_id, source
+        )
+        cases[f"tracks/resample-variant-named-{label}"] = partial(
+            _resample_named_variant, source
+        )
+        cases[f"tracks/assign-arenas-variant-named-{label}"] = partial(
+            _assign_arenas_named_variant, source
+        )
+    return cases
 
 
 def _trex_run_id_settings(media: str = "", camera: str = "") -> str:
@@ -1647,6 +1732,8 @@ FUNCTION_CASES: dict[str, Callable[[], str]] = {
     "score-predictions/sources-read": _score_predictions_sources_read,
     "score-predictions/pool": _score_predictions_pool,
     "rebuild-lmt-events/run-id": _rebuild_lmt_events_run_id,
+    "assign-arenas/run-id": _assign_arenas_run_id,
+    **_named_source_cases(),
 }
 
 
@@ -1713,6 +1800,7 @@ def test_every_family_is_covered() -> None:
         "assign-identities",
         "preprocess",
         "resample-tracks",
+        "assign-arenas",
         "retire-recipes",
         "infer-pose",
         "infer-points",

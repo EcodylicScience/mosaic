@@ -231,6 +231,10 @@ def _convert_tracks(ds: Dataset) -> object:
     return run_op(ds, "convert-tracks", {"source_format": "calms21_npy"})
 
 
+DROPPED_FRAMES_VARIANT: Final = "convert-trex_npz.0.2-aaaaaaaaaa"
+"""The tracks variant of the tables that dropped frames."""
+
+
 def _dropped_frame_tracks(path: Path, monkeypatch: pytest.MonkeyPatch) -> Dataset:
     """Two tables of one tracks variant, each of which dropped frames."""
     del monkeypatch
@@ -238,7 +242,7 @@ def _dropped_frame_tracks(path: Path, monkeypatch: pytest.MonkeyPatch) -> Datase
     for sequence in ("s1", "s2"):
         add_tracks_table(
             ds,
-            "convert-trex_npz.0.2-aaaaaaaaaa",
+            DROPPED_FRAMES_VARIANT,
             dropped_frame_tracks(sequence=sequence),
         )
     return ds
@@ -249,7 +253,8 @@ def _resample_tracks(ds: Dataset) -> object:
     from mosaic.tracking import register_ops
 
     register_ops()
-    return run_op(ds, "resample-tracks", {"target_fps": 30.0})
+    params = {"target_fps": 30.0, "source_tracks_run_id": DROPPED_FRAMES_VARIANT}
+    return run_op(ds, "resample-tracks", params)
 
 
 def _run_tracker(ds: Dataset) -> object:

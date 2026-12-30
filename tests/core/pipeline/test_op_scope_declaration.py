@@ -472,7 +472,7 @@ class TestTheIndirectPathIsMeasured:
             entries: list[Entry] = [("", sequence)]
             return op().plan_identity(
                 dataset,
-                op.Params.model_validate(minimal_op_params("resample-tracks")),
+                op.Params.model_validate({"target_fps": 30.0}),
                 dataset.resolve_scope(_selector(entries)),
             )
 

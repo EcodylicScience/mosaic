@@ -256,6 +256,8 @@ What lives where:
   counts the table it receives, and the checks that runs of them share: a lost
   entry without pair rows, a corrupt input, and a run that ends without an
   ``entry_error``.
+- ``unsourced_variants`` -- a dataset with one source and arenas, and the record
+  that a chained run without a source leaves, for the tests that read such a record.
 - ``stored_tables`` -- the file specs of parquet tables at given paths, and a
   stand-in that answers a table reference from a copy of its file, for the tests
   of what reads through the reference.
@@ -330,6 +332,7 @@ from tests.helpers.agents import RecordingStarter
 from tests.helpers.arenas import Counted, refuse_index
 from tests.helpers.attempt_runs import (
     ATTEMPT_MODE_VARIABLES,
+    DROPPED_FRAMES_VARIANT,
     PRODUCERS,
     KilledRun,
     Producer,
@@ -1637,6 +1640,16 @@ from tests.helpers.variants import (
     record_variant_recipe,
     write_two_camera_entry,
 )
+from tests.helpers.unsourced_variants import (
+    CHAINED_KINDS,
+    TESTFMT_OP,
+    TESTFMT_PARAMS,
+    TESTFMT_VERSION,
+    ChainedKind,
+    chain_dataset,
+    chained_test_params,
+    write_unsourced_variant,
+)
 
 __all__ = [
     "BROKEN_LINKS",
@@ -1685,6 +1698,7 @@ __all__ = [
     "PreCameraEntry",
     "write_pre_camera_variant",
     "ATTEMPT_MODE_VARIABLES",
+    "DROPPED_FRAMES_VARIANT",
     "PRODUCERS",
     "KilledRun",
     "Producer",
@@ -2328,6 +2342,14 @@ __all__ = [
     "KEYPOINT_CONVERTER_FORMATS",
     "keypoint_rows",
     "kpms_params",
+    "CHAINED_KINDS",
+    "TESTFMT_OP",
+    "TESTFMT_PARAMS",
+    "TESTFMT_VERSION",
+    "ChainedKind",
+    "chain_dataset",
+    "chained_test_params",
+    "write_unsourced_variant",
     "labeled_run",
     "load_results_after_each_failed_write",
     "latest_events",

@@ -752,7 +752,7 @@ def test_a_variant_an_op_mints_is_refused_when_the_reader_starts(
                     "id": "regrid",
                     "type": "op",
                     "kind": "resample-tracks",
-                    "params": {"target_fps": 15.0},
+                    "params": {"target_fps": 15.0, "source_tracks_run_id": VARIANT},
                 },
                 {
                     "id": "speed",

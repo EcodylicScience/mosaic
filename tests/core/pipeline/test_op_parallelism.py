@@ -190,7 +190,7 @@ SCENARIOS = [
     pytest.param(
         Scenario(
             kind="resample-tracks",
-            params={"target_fps": 30.0},
+            params={"target_fps": 30.0, "source_tracks_run_id": SOURCE_VARIANT},
             build=_resample,
             breaks=_break_resample,
             broken="s3",

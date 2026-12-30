@@ -86,7 +86,7 @@ REGRID: dict[str, object] = {
     "id": "regrid",
     "type": "op",
     "kind": "resample-tracks",
-    "params": {"target_fps": 15.0},
+    "params": {"target_fps": 15.0, "source_tracks_run_id": VARIANT},
 }
 
 

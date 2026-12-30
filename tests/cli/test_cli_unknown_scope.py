@@ -156,7 +156,7 @@ def test_an_op_run_refuses_a_name_the_dataset_lacks(held: Dataset) -> None:
         "--kind",
         "resample-tracks",
         "--params",
-        '{"target_fps": 10.0}',
+        '{"target_fps": 10.0, "source_tracks_run_id": "trex"}',
         "--entries",
         "A:one",
         "--entries",
