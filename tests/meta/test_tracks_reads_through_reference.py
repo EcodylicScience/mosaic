@@ -87,6 +87,8 @@ READERS: Final = frozenset(
         "output_n_rows",
         "parquet_is_readable",
         "values_digest",
+        "buffer_column_names",
+        "read_buffer_columns",
     }
 )
 RESOLVERS: Final = frozenset(
@@ -446,7 +448,12 @@ ALLOWED: Final[tuple[Group, ...]] = (
     ),
     Group(
         "A clock payload, which is parsed from the bytes that were digested.",
-        _in("core/pipeline/clock_index.py", "_payload_table: read_parquet"),
+        _in("core/pipeline/clock_index.py", "_payload_table: read_buffer_columns"),
+    ),
+    Group(
+        "A file of the clocks root, read for its columns to tell a payload from a "
+        "file that mosaic did not write.",
+        _in("core/pipeline/clock_index.py", "is_clock_payload: buffer_column_names"),
     ),
     Group(
         "A feature's result or state read outside a manifest, never a tracks row.",

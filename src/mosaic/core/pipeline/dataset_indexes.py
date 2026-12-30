@@ -243,9 +243,11 @@ def iter_dataset_indexes(
     the passes each decide what an absent file means, and for the reconciler it
     means "nothing to reconcile" rather than "error".
 
-    A ``cameras`` root whose directory another root declares too has no index of
-    its own: the ``index.csv`` there is the other root's, and no pass may open it
-    as the camera files' index (:mod:`~mosaic.core.pipeline.camera_index`).
+    A ``cameras`` or ``clocks`` root whose directory another root declares too has
+    no index of its own: the ``index.csv`` there is the other root's, and no pass may
+    open it as the index of the camera files
+    (:mod:`~mosaic.core.pipeline.camera_index`) or of the clocks
+    (:mod:`~mosaic.core.pipeline.clock_index`).
 
     *path_columns* is a mapping rather than a callback so that a root it does not
     mention yields ``()`` instead of whatever ``Mapping.get`` hands back. Passing
@@ -257,7 +259,7 @@ def iter_dataset_indexes(
         root_key = MEDIA_ROOT_KEY if shape == "media_kind" else key
         if not ds.has_root(root_key):
             continue
-        if root_key == "cameras" and roots_sharing_directory(ds, root_key):
+        if root_key in ("cameras", "clocks") and roots_sharing_directory(ds, root_key):
             continue
         root = ds.get_root(root_key)
         if not root.exists():

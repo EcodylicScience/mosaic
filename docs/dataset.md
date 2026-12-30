@@ -1185,7 +1185,7 @@ Each finding is reported once per source, with a count and up to five paths
 | `camera_named` | a store that had no camera took one. With tracks or tracker runs of unknown camera, the message says what to do with them |
 | `camera_unnamed` | a store with a serial, or a file of an entry that a pattern names, has no camera beside a named one |
 | `calibration_unmatched` | a [camera calibration](#camera-calibrations) is stored for a camera that has left its recording. Reported once per recording |
-| `clock_failed` | the [clocks](#camera-clocks) of an entry were not built. The media is indexed. Reported once per entry, and the message says what to change |
+| `clock_failed` | the [clocks](#camera-clocks) of an entry were not built. The media is indexed. Reported once per entry, or once for a clocks root that shares its directory or a clocks index that cannot be read, and the message says what to change |
 
 `index_media` and `write_media_index` print them on stderr. A store that is still
 recording can close a chunk between the scan's probe and its clock build. That scan then
@@ -1350,9 +1350,20 @@ is one for all `frametimes.npy` cameras, one for all `rate_offset` cameras, and 
 all stores of one synchronization mode whose times are all epoch times or all relative
 ones.
 
+Cameras of one `clock_id` must therefore count their time from one zero. `timestamps`
+keeps the recorded time, `frame_number` and `frame_number_offset` count from the smallest
+counter of the `clock_id`, and `rate_offset` counts from the first frame of its video. A
+`clock_id` that holds a camera of a counter kind beside one of `timestamps` is refused
+unless each of its cameras has an `offset_s`, also where the `clock_id` is a default one,
+such as that of two sources of stores. A `rate_offset` camera beside a camera of another
+kind has its `offset_s`, which is its start in the time of the `clock_id`. A build notes
+two cameras that can be paired and have no time in common.
+
 The maps `offset_s` and `frame_number_offset` are keyed by camera name, which for a Motif
 store is its serial. Quote a serial in `dataset.yaml` to keep it text. A camera
-without a name has the key `""`.
+without a name has the key `""`. A build notes a key of `offset_s` that names no camera of
+the dataset, and a video whose source declares `frame_number` or `timestamps` without a
+`reader`.
 
 A store is always timed from the counters or frame times that it records. Without a
 declaration a store of synchronization mode `framenumber` has the kind `frame_number`,
@@ -1468,6 +1479,13 @@ build exits 1 when an entry fails, or when none of the cameras of a named entry
 has a clock source. Such cameras are listed as `undeclared`. An entry that fails loses
 its former clocks, except when a file or a source could not be read.
 
+The `clocks` root needs a directory of its own. While another root is that directory, no
+clock is built or read, and a media scan reports `clock_failed`. In a directory of its
+own, a build changes only its own files. It deletes or replaces a parquet file that a
+clock row names, or that has the columns of a payload. An entry whose payload would
+replace any other file fails, and the message names the file. An `index.csv` without the
+columns of a clocks index is kept too.
+
 The report reads the clocks and writes nothing:
 
 ```
@@ -1490,7 +1508,8 @@ cameras notice it. Build again after you replace one. A derivative that keeps th
 frame count and rate leaves the clock current. One that does not keep them needs a build
 after the transcode for a `rate_offset` clock, and a `frametimes_npy` clock of that video
 is refused, because the file does not time the derivative's frames. A video of a variable
-frame rate has no `rate_offset` clock until a build that follows `mosaic transcode`.
+frame rate has no `rate_offset` clock until a build that follows
+`mosaic run -m dataset.yaml --kind transcode --entries <entry>`.
 
 #### JSON
 
@@ -1511,11 +1530,12 @@ object under `clocks`.
 
 Each item of `undeclared` has `group`, `sequence` and `cameras`, and each item of `notes`
 has `group`, `sequence` and `message`. `unused_declarations` lists the ids of sources
-with a `clock`: each of them indexes a camera of the entries looked at, and its `clock`
-timed none of these cameras.
+with a `clock`: each of them indexes a camera of the entries looked at, and nothing of its
+`clock` applied to any of these cameras. A store takes the declared `kind` other than
+`rate_offset`, the `clock_id` and its `offset_s`. A video takes a `clock` that is
+`rate_offset` or names a `reader`.
 
-A failed entry loses its former clocks, except when a file or a source could not be read.
-Its `camera` and `source` can be `null`. Here a `frame_number_offset` map omits a camera:
+The `camera` and `source` of a failed entry can be `null`. Here a `frame_number_offset` map omits a camera:
 
 ```json
 {

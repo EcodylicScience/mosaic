@@ -33,8 +33,18 @@ from mosaic.core.pipeline.camera_index import (
     read_camera_rows,
     write_camera_files,
 )
+from mosaic.core.pipeline.clock_index import (
+    ClockMissing,
+    read_clock_rows,
+    read_entry_clocks,
+)
 from mosaic.core.recording import RecordingKey
-from tests.helpers import add_track_sequences, make_dataset, ring_system
+from tests.helpers import (
+    add_track_sequences,
+    make_dataset,
+    ring_system,
+    scanned_pair,
+)
 
 _RECORDING: Final = RecordingKey("", "solo")
 
@@ -177,3 +187,21 @@ def test_any_other_failed_open_keeps_its_advice(
     message = str(raised.value)
     assert "Permission denied" in message
     assert message.endswith(advice)
+
+
+def test_a_refused_clock_payload_advises_no_build(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = scanned_pair(tmp_path)
+    row = next(row for row in read_clock_rows(ds) if row.camera == "A")
+    payload = ds.resolve_path(row.abs_path)
+    refusal = OSError(errno.EINVAL, "Invalid argument")
+
+    with _failing_open(monkeypatch, payload, refusal):
+        with pytest.raises(ClockMissing) as raised:
+            _ = read_entry_clocks(ds, [("", "rec")])
+
+    message = str(raised.value)
+    assert f"refused to open the payload {payload} of camera 'A'" in message
+    assert message.endswith("Run the command again.")
+    assert "mosaic clocks build" not in message

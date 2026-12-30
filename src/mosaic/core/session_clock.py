@@ -73,7 +73,12 @@ _PHASE_LIMIT: Final = 0.25
 """The part of a period by which a frame may miss its trigger's place."""
 
 _RATE_AGREEMENT: Final = 1e-3
-"""The relative difference up to which two periods are one."""
+"""The relative difference up to which two periods, or two rates, are one."""
+
+_COUNTER_KINDS: Final[frozenset[ClockKind]] = frozenset(
+    {"frame_number", "frame_number_offset"}
+)
+"""The kinds whose times count from the smallest counter of their ``clock_id``."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -332,7 +337,15 @@ def trigger_slots(times: NDArray[np.float64]) -> NDArray[np.int64]:
 def session_clocks(sources: Mapping[str, SourceClock]) -> dict[str, CameraClock]:
     """The clocks of the cameras of one entry, sorted by camera.
 
-    Cameras of one ``clock_id`` share one session time. Cameras of several
+    Cameras of one ``clock_id`` share one session time, so their source times must
+    count from one zero. ``timestamps`` keeps the recorded time, a counter kind
+    counts from the smallest counter of the ``clock_id``, and ``rate_offset`` counts
+    from the camera's first frame, which its ``offset_s`` places. A ``clock_id``
+    that holds a counter kind beside ``timestamps`` therefore needs an ``offset_s``
+    for each of its cameras, and a ``rate_offset`` camera beside another kind needs
+    its own. Cameras of one kind need none.
+
+    Cameras of several
     ``clock_id``s are placed on one session time only when each of them has an
     ``offset_s``. Its zero is the earliest first frame over the cameras that share
     the ``clock_id`` of the first camera in sorted order. Otherwise each
@@ -344,7 +357,8 @@ def session_clocks(sources: Mapping[str, SourceClock]) -> dict[str, CameraClock]
 
     Raises:
         ValueError: A source does not give a clock, the periods of two cameras on one
-            trigger differ, or one session time has epoch times and other ones.
+            trigger differ, one session time has epoch times and other ones, or the
+            cameras of one ``clock_id`` do not count from one zero.
     """
     cameras = sorted(sources)
     by_clock: dict[str, list[str]] = {}
@@ -365,6 +379,8 @@ def session_clocks(sources: Mapping[str, SourceClock]) -> dict[str, CameraClock]
             clocks[camera] = _camera_clock(
                 camera, sources[camera], timelines[camera], zero=zero, placed=placed
             )
+    for clock_id, members in by_clock.items():
+        _refuse_two_zeros(clock_id, {camera: sources[camera] for camera in members})
     return {camera: clocks[camera] for camera in cameras}
 
 
@@ -508,6 +524,29 @@ def _refuse_two_triggers(triggered: Mapping[str, tuple[_Floats, _Integers]]) -> 
         raise ValueError(message)
 
 
+def _refuse_two_zeros(clock_id: str, sources: Mapping[str, SourceClock]) -> None:
+    """Refuse cameras of one ``clock_id`` whose times do not count from one zero."""
+    kinds = {source.kind for source in sources.values()}
+    without = [camera for camera, source in sources.items() if source.offset_s is None]
+    if "timestamps" in kinds and kinds & _COUNTER_KINDS:
+        lacking = without
+    elif len(kinds) > 1:
+        lacking = [c for c in without if sources[c].kind == "rate_offset"]
+    else:
+        return
+    if not lacking:
+        return
+    held = ", ".join(f"camera {c!r} ({source.kind})" for c, source in sources.items())
+    named = ", ".join(f"camera {camera!r}" for camera in lacking)
+    message = (
+        f"the cameras of clock_id {clock_id!r} do not count from one zero: {held}. "
+        f"timestamps keeps the recorded time, a frame counter counts from the "
+        f"smallest counter of the clock_id, and rate_offset from the first frame. "
+        f"Declare an offset_s for {named} that places it on one time."
+    )
+    raise ValueError(message)
+
+
 def _refuse_epoch_beside_other_times(
     cameras: Sequence[str],
     sources: Mapping[str, SourceClock],
@@ -536,7 +575,7 @@ def _described(camera: str, clock_id: str, seconds: _Floats) -> str:
 
 
 def one_period(periods: Iterable[float]) -> bool:
-    """Whether *periods* agree within 0.1% of the smallest."""
+    """Whether *periods*, or rates, agree within 0.1% of the smallest."""
     known = list(periods)
     return max(known) - min(known) <= _RATE_AGREEMENT * min(known)
 
@@ -586,17 +625,18 @@ def refuse_drift(sources: Mapping[str, SourceClock]) -> tuple[tuple[str, str], .
 
 
 def common_time_notes(clocks: Iterable[CameraClock]) -> tuple[str, ...]:
-    """One note for each two cameras that are placed together and do not overlap.
+    """One note for each two cameras that can be paired and do not overlap.
 
-    Cameras of two ``clock_id``s can have recorded one after the other. They are
-    therefore noted and not refused.
+    These are the cameras of one ``clock_id``, and those of two that are placed
+    together. They can have recorded one after the other, and are therefore noted
+    and not refused.
 
     Args:
         clocks: The clocks of one entry.
     """
     notes: list[str] = []
     for a, b in combinations(clocks, 2):
-        if a.clock_id == b.clock_id or not (a.placed and b.placed):
+        if a.clock_id != b.clock_id and not (a.placed and b.placed):
             continue
         overlap_start = max(a.session_time[0], b.session_time[0])
         if overlap_start <= min(a.session_time[-1], b.session_time[-1]):
@@ -615,8 +655,14 @@ def pair_tolerance(
     Args:
         clocks: The clocks to pair.
         tolerance_s: The tolerance to use, or ``None`` for half the smallest period.
+
+    Raises:
+        ValueError: *tolerance_s* is negative or not a number.
     """
     if tolerance_s is not None:
+        if not tolerance_s >= 0:
+            message = f"a tolerance_s of {tolerance_s} is not a number of seconds"
+            raise ValueError(message)
         return tolerance_s
     return min(clock.period_s for clock in clocks) / 2
 
@@ -637,7 +683,8 @@ def pair_frames(
         tolerance_s: The largest offset, by default that of :func:`pair_tolerance`.
 
     Raises:
-        ValueError: The cameras are on two clocks that are not placed together.
+        ValueError: The cameras are on two clocks that are not placed together, or
+            *tolerance_s* is negative or not a number.
     """
     if a.clock_id != b.clock_id and not (a.placed and b.placed):
         message = (

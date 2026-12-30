@@ -105,6 +105,7 @@ if TYPE_CHECKING:
     from mosaic.core.manifest import DatasetManifest
     from mosaic.core.media.store_division import DivisionRefused
     from mosaic.core.pipeline.cancel import RequestCancel
+    from mosaic.core.pipeline.clock_build import ClockBuildReport
     from mosaic.core.pipeline.definitions.store import DefinitionRecord
     from mosaic.core.pipeline.graph import (
         CatalogEntry,
@@ -1304,7 +1305,10 @@ class LocalBackend:
                     else imported.model_copy(update={"findings": ()})
                 ),
                 "selection": saved,
-                "next_steps": dataset_next_steps(held.dataset),
+                "next_steps": (
+                    *dataset_next_steps(held.dataset),
+                    *scanned.clock_steps,
+                ),
             }
         )
 
@@ -2236,11 +2240,36 @@ class _Scanned:
         divisions: What the dividing media sources divided, held back and
             refused.
         findings: What the scan dropped or could not place.
+        clock_steps: What the clock build of a media scan left to do or to know.
     """
 
     rows: dict[str, int] = field(default_factory=dict)
     divisions: DivisionReportWire = field(default_factory=DivisionReportWire)
     findings: tuple[ScanFinding, ...] = ()
+    clock_steps: tuple[str, ...] = ()
+
+
+_MAX_CLOCK_STEPS: Final = 10
+"""The remarks about clocks that one scan answer lists, as a result is capped."""
+
+
+def _clock_steps(report: ClockBuildReport) -> tuple[str, ...]:
+    """What the clock build of a scan says beside its findings, bounded."""
+    from mosaic.core.pipeline.clock_wire import (
+        clock_build_wire,
+        clock_remarks,
+        undeclared_remarks,
+    )
+
+    clocks = clock_build_wire(report)
+    steps = (*clock_remarks(clocks, run="scan"), *undeclared_remarks(clocks))
+    if len(steps) <= _MAX_CLOCK_STEPS:
+        return steps
+    more = (
+        f"{len(steps) - _MAX_CLOCK_STEPS} more remarks about the clocks. "
+        "`mosaic clocks build` prints them all."
+    )
+    return (*steps[:_MAX_CLOCK_STEPS], more)
 
 
 def _scan(dataset: Dataset, args: ManageDatasetInput) -> _Scanned:
@@ -2279,6 +2308,7 @@ def _scan(dataset: Dataset, args: ManageDatasetInput) -> _Scanned:
     scanned: dict[str, int] = {}
     divisions = DivisionReportWire()
     findings: list[ScanFinding] = []
+    clock_steps: tuple[str, ...] = ()
     register_ops()
     for kind in kinds:
         try:
@@ -2288,6 +2318,7 @@ def _scan(dataset: Dataset, args: ManageDatasetInput) -> _Scanned:
                 )
                 divisions = division_report_wire(media.divisions)
                 findings.extend(media.findings)
+                clock_steps = _clock_steps(media.clocks)
                 scanned[kind] = len(dataset.read_media_index())
             elif kind == "tracks":
                 tracks = dataset.scan_tracks(only=only)
@@ -2301,7 +2332,12 @@ def _scan(dataset: Dataset, args: ManageDatasetInput) -> _Scanned:
             raise ToolFailure(_division_refused(refused)) from refused
         except (KeyError, ValueError, NotImplementedError) as invalid:
             raise ToolFailure(_invalid_source(str(invalid))) from invalid
-    return _Scanned(rows=scanned, divisions=divisions, findings=tuple(findings))
+    return _Scanned(
+        rows=scanned,
+        divisions=divisions,
+        findings=tuple(findings),
+        clock_steps=clock_steps,
+    )
 
 
 def _division_refused(refused: DivisionRefused) -> ErrorEnvelope:

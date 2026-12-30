@@ -496,10 +496,100 @@ def test_clocks_that_are_not_placed_together_give_no_note() -> None:
         {
             "a": _timed(times, clock_id="one"),
             "b": _timed(times, clock_id="two", offset_s=12.0),
-            "c": _timed(times, clock_id="two", offset_s=20.0),
+            "c": _timed(times, clock_id="two", offset_s=12.5),
         }
     )
     assert common_time_notes(unplaced.values()) == ()
+
+
+@pytest.mark.parametrize("start", [5.0, 1233.4], ids=["overlap-in-part", "no-overlap"])
+def test_a_counter_beside_recorded_times_on_one_clock_is_refused(
+    start: float,
+) -> None:
+    times = start + _every(1000, 0.1)
+    numbers = np.arange(1000, dtype=np.int64)
+    with pytest.raises(ValueError, match="offset_s") as refused:
+        _ = session_clocks(
+            {
+                "a": _counted(numbers, times=times, clock_id="rig"),
+                "b": _timed(times, clock_id="rig"),
+            }
+        )
+    message = str(refused.value)
+    assert "clock_id 'rig'" in message
+    assert "camera 'a' (frame_number)" in message
+    assert "camera 'b' (timestamps)" in message
+
+
+@pytest.mark.parametrize(("counter", "recorded"), [(5.0, None), (None, 0.0)])
+def test_one_offset_of_two_does_not_join_a_counter_and_recorded_times(
+    counter: float | None, recorded: float | None
+) -> None:
+    times = 5.0 + _every(20, 0.1)
+    numbers = np.arange(20, dtype=np.int64)
+    with pytest.raises(ValueError, match="offset_s"):
+        _ = session_clocks(
+            {
+                "a": _counted(numbers, times=times, offset_s=counter),
+                "b": _timed(times, clock_id="counter", offset_s=recorded),
+            }
+        )
+
+
+def test_offsets_join_a_counter_and_recorded_times_on_one_clock() -> None:
+    times = 5.0 + _every(20, 0.1)
+    numbers = np.arange(20, dtype=np.int64)
+    a, b = _pair(
+        _counted(numbers, times=times, offset_s=5.0),
+        _timed(times, clock_id="counter", offset_s=0.0),
+    )
+    pairs = pair_frames(a, b)
+    assert pairs.counts.paired == 20
+    assert pairs.frame_a.tolist() == pairs.frame_b.tolist()
+
+
+def test_a_declared_rate_beside_a_counter_on_one_clock_needs_its_offset_alone() -> None:
+    numbers = np.arange(20, dtype=np.int64)
+    a, b = _pair(_counted(numbers), _rated(10.0, 20, 0.5, clock_id="counter"))
+    pairs = pair_frames(a, b)
+    assert (pairs.frame_a - pairs.frame_b).tolist() == [5] * 15
+
+
+@pytest.mark.parametrize("other", ["counter", "timestamps"])
+def test_a_rate_without_an_offset_beside_another_kind_is_refused(other: str) -> None:
+    numbers = np.arange(20, dtype=np.int64)
+    beside = (
+        _counted(numbers)
+        if other == "counter"
+        else _timed(_every(20, 0.1), clock_id="counter")
+    )
+    rated = SourceClock(
+        kind="rate_offset", clock_id="counter", rate_hz=10.0, n_frames=20
+    )
+    with pytest.raises(ValueError, match="offset_s for camera 'b'"):
+        _ = session_clocks({"a": beside, "b": rated})
+
+
+def test_cameras_of_one_clock_without_a_common_time_give_a_note() -> None:
+    times = _every(11, 0.1)
+    apart = session_clocks({"a": _timed(times), "b": _timed(times + 1233.4)})
+    (note,) = common_time_notes(apart.values())
+    assert "'a' (clock_id 'device', 0 to 1 s)" in note
+    assert "'b' (clock_id 'device', 1233.4 to 1234.4 s)" in note
+
+
+@pytest.mark.parametrize("tolerance", [float("nan"), -0.1])
+def test_a_tolerance_that_pairs_nothing_by_mistake_is_refused(
+    tolerance: float,
+) -> None:
+    a, b = _pair(_timed(_every(5, 0.1)), _timed(_every(5, 0.1)))
+    with pytest.raises(ValueError, match="tolerance_s"):
+        _ = pair_frames(a, b, tolerance)
+
+
+def test_an_unbounded_tolerance_pairs_the_nearest_frames() -> None:
+    a, b = _pair(_timed(_every(5, 0.1)), _timed(_every(5, 0.1) + 0.04))
+    assert pair_frames(a, b, float("inf")).counts.paired == 5
 
 
 def test_counters_with_rounded_times_keep_the_rate() -> None:

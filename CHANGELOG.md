@@ -21,6 +21,15 @@ older mosaic refuses to open that version. Other datasets keep their version. Th
   `timestamps` or `rate_offset`. An imgstore is timed without a declaration.
 - New: `mosaic clocks build` and `mosaic clocks report`. A media scan builds the clocks
   of the entries of several cameras that it indexed or changed.
+  It refuses a `clock_id` that holds a camera of a counter kind beside one of
+  `timestamps` unless each of its cameras has an `offset_s`.
+- A `clocks` root that another root's directory is, is neither read nor built. A build
+  deletes or replaces no parquet file that mosaic did not write. A dataset whose manifest
+  predates the root takes `clocks/` in its folder, so a `clocks/` folder of your own
+  there is used and its other files are kept.
+- A clocks index that cannot be read is one `clock_failed` finding of a media scan, which
+  builds no clock and scans on. The MCP's `manage_dataset` `scan` lists the unused clock
+  declarations, the clock notes and the undeclared cameras under `next_steps`.
 - New: the scan finding `clock_failed`, the refusal reason `clock_missing` and the
   run-log event `views_unpaired`, which no op or feature writes yet.
 - New: `mosaic scan --json` has a `clocks` key, with what a media scan built.

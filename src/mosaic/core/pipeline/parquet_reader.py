@@ -56,6 +56,8 @@ __all__ = [
     "memoized_footers",
     "output_n_rows",
     "parquet_is_readable",
+    "buffer_column_names",
+    "read_buffer_columns",
     "parse_footer",
     "read_distinct",
     "read_footer",
@@ -449,6 +451,27 @@ def memoized_footers(memo: ParquetFooterMemo) -> Generator[None]:
         yield
     finally:
         _MEMO.reset(token)
+
+
+def buffer_column_names(content: bytes) -> tuple[str, ...] | None:
+    """The column names of the parquet in *content*, ``None`` where it is none."""
+    try:
+        schema = pq.read_schema(pa.BufferReader(content))
+    except pa.ArrowException:
+        return None
+    return tuple(str(name) for name in schema.names)
+
+
+def read_buffer_columns(content: bytes, columns: Sequence[str]) -> pd.DataFrame:
+    """The *columns* of the parquet in *content*, for a caller that holds the bytes.
+
+    Arrow gets the bytes in a buffer of its own, not in a Python file object. One
+    of its threads releases such an object, and can still be doing so while the
+    interpreter shuts down, so that the process never exits.
+    """
+    import pandas as pd
+
+    return pd.read_parquet(pa.BufferReader(content), columns=list(columns))
 
 
 def read_parquet_column_names(path: Path) -> tuple[str, ...] | None:

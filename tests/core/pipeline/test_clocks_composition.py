@@ -31,7 +31,7 @@ from mosaic.core.pipeline.clock_index import (
 from mosaic.core.pipeline.feature_levels import EmitsLevel
 from mosaic.core.pipeline.graph import Recipe, plan_pipeline, run_pipeline
 from mosaic.core.pipeline.index import DriftReads, feature_index_path
-from mosaic.core.pipeline.inventory import FeatureRunRef, inventory
+from mosaic.core.pipeline.inventory import FeatureRunRef, InventoryCache, inventory
 from mosaic.core.pipeline.provenance import reached_by
 from mosaic.core.pipeline.run import resolve_feature_identity, run_feature
 from mosaic.core.pipeline.sequence_index import read_entry_compositions
@@ -42,6 +42,7 @@ from mosaic.core.pipeline.types import (
     Result,
     TrackInput,
 )
+from mosaic.core.pipeline.verified_view import display_reads
 from mosaic.core.pipeline.verify import verify_plan
 from mosaic.core.scope import Scope
 from tests.helpers import (
@@ -51,7 +52,7 @@ from tests.helpers import (
     add_videos,
     clock_dataset,
     continuous_views,
-    declare_media_clock,
+    declare_source,
     drifted,
     edit_originals,
     frame_times,
@@ -59,10 +60,12 @@ from tests.helpers import (
     originals_index_path,
     originals_rows,
     rate_views,
+    refused_reads,
     registered_features,
     result_run_root,
     store_pair,
     stores_dir,
+    track_index,
     transcode_view,
     view_clip,
     views_dir,
@@ -93,8 +96,10 @@ def _digest(ds: Dataset, entry: Entry = REC) -> str | None:
 
 def _declare_offsets(ds: Dataset, **offsets: float) -> None:
     """Declare the rate clocks of :func:`_study` with *offsets* in place of its own."""
-    declare_media_clock(
-        ds, views_dir(ds), {"kind": "rate_offset", "offset_s": {**OFFSETS, **offsets}}
+    declare_source(
+        ds,
+        views_dir(ds),
+        clock={"kind": "rate_offset", "offset_s": {**OFFSETS, **offsets}},
     )
 
 
@@ -298,8 +303,10 @@ def _another_rate(ds: Dataset) -> None:
 
 
 def _another_offset(ds: Dataset) -> None:
-    declare_media_clock(
-        ds, views_dir(ds), {"kind": "rate_offset", "offset_s": {"a": 0.5, "b": 0.0}}
+    declare_source(
+        ds,
+        views_dir(ds),
+        clock={"kind": "rate_offset", "offset_s": {"a": 0.5, "b": 0.0}},
     )
 
 
@@ -331,10 +338,10 @@ def test_another_declaration_of_stores_moves_the_digest(
     tmp_path: Path, first: Mapping[str, object], second: Mapping[str, object]
 ) -> None:
     ds = store_pair(tmp_path)
-    declare_media_clock(ds, stores_dir(tmp_path), first)
+    declare_source(ds, stores_dir(tmp_path), clock=first)
     before = _digest(_built(ds))
 
-    declare_media_clock(ds, stores_dir(tmp_path), second)
+    declare_source(ds, stores_dir(tmp_path), clock=second)
 
     assert _digest(_built(ds)) not in (before, None)
 
@@ -413,8 +420,8 @@ def test_a_video_moves_the_digest_with_its_first_clock(tmp_path: Path) -> None:
     add_videos(ds, view_clip("v"))
     assert _digest(_built(ds)) == before
 
-    declare_media_clock(
-        ds, views_dir(ds), {"kind": "rate_offset", "offset_s": {"v": 0.0}}
+    declare_source(
+        ds, views_dir(ds), clock={"kind": "rate_offset", "offset_s": {"v": 0.0}}
     )
 
     assert _digest(_built(ds)) not in (before, None)
@@ -542,10 +549,32 @@ def test_another_offset_recomputes_its_entry_alone(study: Dataset) -> None:
     assert drifted(study, result) == ()
 
 
+def test_an_inventory_over_a_refused_clocks_index_is_read_again(
+    study: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    result, _ = _run(study)
+    assert result.run_id is not None
+    ref = FeatureRunRef(name=result.feature, run_id=result.run_id)
+    _declare_offsets(study, b=0.75)
+    _ = _built(study)
+    index = clock_index_path(study)
+    track_index(study.base_dir, index)
+    held = InventoryCache(study)
+
+    with display_reads():
+        with refused_reads(monkeypatch, index):
+            _ = held.get()
+        _ = held.revalidate()
+        record = held.get().record(ref)
+
+    assert record is not None
+    assert record.drift == (ONE,)
+
+
 def test_an_entry_that_gains_a_clock_recomputes_once(study: Dataset) -> None:
     result, _ = _run(study)
     folder = study.get_root("media_raw") / "other"
-    declare_media_clock(study, folder, {"kind": "rate_offset", "offset_s": {"e": 0.0}})
+    declare_source(study, folder, clock={"kind": "rate_offset", "offset_s": {"e": 0.0}})
     _ = _built(study, BARE)
     assert drifted(study, result) == (BARE,)
 

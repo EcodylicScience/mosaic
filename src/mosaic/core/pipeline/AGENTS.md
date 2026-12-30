@@ -135,7 +135,8 @@ are in `graph/AGENTS.md`.
   file's stamp reads inside `refused_opens()` and holds no answer when the block
   collected a path, because the stamp does not describe that answer:
   `cached_arena_lookup`, `cached_series_revision`, `overlaid_index`,
-  `_cached_multi_camera_entries`, `Dataset.media_rows_of` and `Dataset._rate_media_read`.
+  `_cached_multi_camera_entries`, `cached_clock_rows`, `Dataset.media_rows_of` and
+  `Dataset._rate_media_read`.
   `InventoryCache` holds the view with an unknown stamp for each such index, so the
   next `revalidate()` reads it again. A
   shared-mode writer of an untracked index reads it without a digest to check against
@@ -1249,7 +1250,10 @@ are in `graph/AGENTS.md`.
   declaration (`tests/core/pipeline/test_clock_index.py`).
 - `build_entry_clocks` (`clock_build.py`) builds an entry whole. It writes the payloads
   through `write_parquet_digested`, then every row in one `write_index_file`, then
-  removes the parquet files of the rebuilt entries that no row names. A failed entry
+  removes the parquet files of the rebuilt entries that no row names. It removes and
+  replaces its own files alone: one that a former row names, or of the columns of a
+  payload. A root whose directory another root declares too is unusable
+  (`shared_clocks_root`). A failed entry
   loses its former rows, except where a file or source could not be read, which keeps
   them. It refuses inside a batch attempt before it writes a payload
   (`tests/core/pipeline/test_clock_build.py`).

@@ -20,6 +20,7 @@ from __future__ import annotations
 import json
 import math
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from functools import cache, partial
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Final, Literal, NamedTuple
@@ -49,10 +50,13 @@ from mosaic.core.pipeline.clock_index import (
     CLOCKS_ROOT,
     ClockRow,
     clock_index,
+    camera_clock_rows,
     clock_index_path,
-    read_clock_rows,
+    is_clock_payload,
+    transcode_command,
 )
 from mosaic.core.pipeline.file_digest import file_digest
+from mosaic.core.pipeline.visibility import is_refused_open, refused_open_cause
 from mosaic.core.pipeline.index_commit import (
     DirectIndexWriteRefused,
     IndexBuild,
@@ -70,6 +74,7 @@ from mosaic.core.session_clock import (
     ClockKind,
     SourceClock,
     common_time_notes,
+    one_period,
     refuse_drift,
     session_clocks,
     trigger_slots,
@@ -105,9 +110,6 @@ CLOCK_BUILDER_VERSION: Final = "1"
 """The version of the rules below. A row of another version is stale."""
 
 _FRAMETIMES_NAME: Final = "frametimes.npy"
-
-_RATE_AGREEMENT: Final = 1e-3
-"""The relative difference up to which two rates are one."""
 
 _PERIOD_FACTOR: Final = 2.0
 """How far a companion's median interval may be from the media's frame period."""
@@ -163,7 +165,7 @@ class ClockBuildReport:
         failed: Why an entry failed.
         notes: What a reader of the clocks should know, by entry.
         unused_declarations: The ids of the sources that index a camera of the
-            entries and whose declared kind timed none of them.
+            entries and nothing of whose ``clock`` applied to any of them.
     """
 
     built: tuple[Entry, ...] = ()
@@ -213,10 +215,7 @@ class ClockMedia:
             AnalysisDerivativeMissingError: If the video needs a transcode first.
         """
         if self.rated is None:
-            message = (
-                "the video has a variable_frame_rate and no analysis derivative. "
-                "Run `mosaic transcode` first."
-            )
+            message = "the video has a variable_frame_rate and no analysis derivative"
             raise AnalysisDerivativeMissingError(message)
         return self.rated
 
@@ -290,7 +289,8 @@ def clock_media(
             return ClockMedia(original, None, companion_refusal=refusal)
         return ClockMedia(original, made, made.video_uuid, made.frame_count, refusal)
     if made is None or (
-        made.frame_count == original.frame_count and _one_rate((made.fps, original.fps))
+        made.frame_count == original.frame_count
+        and one_period((made.fps, original.fps))
     ):
         return ClockMedia(original, original)
     refusal = (
@@ -299,10 +299,6 @@ def clock_media(
         "frames"
     )
     return ClockMedia(original, made, made.video_uuid, made.frame_count, refusal)
-
-
-def _one_rate(rates: Collection[float]) -> bool:
-    return max(rates) - min(rates) <= _RATE_AGREEMENT * min(rates)
 
 
 @dataclass(frozen=True, slots=True)
@@ -464,11 +460,18 @@ def _reads(clock: MediaClock | None, *, store: bool) -> _Reads | None:
     return "companion" if clock.reader is not None else None
 
 
-def _times_a_camera(clock: MediaClock, *, store: bool) -> bool:
-    """Whether the declared kind of *clock* is the one that the camera has."""
-    if store:
-        return clock.kind != "rate_offset"
-    return _reads(clock, store=False) is not None
+def _takes_from(clock: MediaClock, camera: str, *, store: bool) -> bool:
+    """Whether anything of *clock* applies to the camera: its kind, id or offset.
+
+    A store takes the ``clock_id`` and the offset also under ``rate_offset``, whose
+    kind it does not take.
+    """
+    if not store:
+        return _reads(clock, store=False) is not None
+    offsets = clock.offset_s or {}
+    return (
+        clock.kind != "rate_offset" or clock.clock_id is not None or camera in offsets
+    )
 
 
 def _camera_source(
@@ -496,8 +499,12 @@ def _camera_source(
     return first
 
 
-def _plan(camera: ClockCamera, source: MediaScanSource | None) -> _Plan | None:
+def _plan(
+    camera: ClockCamera, source: MediaScanSource | None, held: Sequence[str]
+) -> _Plan | None:
     """Return how *camera* is timed, ``None`` for a camera without a clock source.
+
+    *held* names the cameras of the entry.
 
     Raises:
         ClockBuildError: If a map that the declared kind needs omits the camera, or a
@@ -515,14 +522,23 @@ def _plan(camera: ClockCamera, source: MediaScanSource | None) -> _Plan | None:
     plan = _Plan(camera, source, clock, reads)
     if clock is not None:
         if clock.kind == "rate_offset" and not store:
-            _refuse_omitted(plan, "offset_s", clock.offset_s)
+            _refuse_omitted(plan, "offset_s", clock.offset_s, held)
         if clock.kind == "frame_number_offset":
-            _refuse_omitted(plan, "frame_number_offset", clock.frame_number_offset)
+            _refuse_omitted(
+                plan, "frame_number_offset", clock.frame_number_offset, held
+            )
     return plan
 
 
+def _quoted_names(names: Iterable[str]) -> str:
+    return ", ".join(repr(name) for name in sorted(names))
+
+
 def _refuse_omitted(
-    plan: _Plan, column: str, declared: Mapping[str, float] | None
+    plan: _Plan,
+    column: str,
+    declared: Mapping[str, float] | None,
+    held: Sequence[str],
 ) -> None:
     """Refuse a map *declared* as *column* that omits the plan's camera."""
     camera = plan.camera
@@ -533,7 +549,15 @@ def _refuse_omitted(
     remedy = f"Add the key {json.dumps(camera.camera)}, 0 included"
     if not camera.camera:
         remedy += ", or name the camera as the scan's camera_unnamed finding describes"
-    raise plan.error(f"the declared {column} omits this camera{recorded}. {remedy}.")
+    found = f"The entry's cameras are {_quoted_names(held)}"
+    strays = set(declared or ()) - set(held)
+    if strays:
+        found += (
+            f", and the map also names {_quoted_names(strays)}, which the entry has "
+            "no camera of"
+        )
+    reason = f"the declared {column} omits this camera{recorded}. {found}. {remedy}."
+    raise plan.error(reason)
 
 
 def declaration_note(
@@ -569,6 +593,18 @@ def _plan_note(plan: _Plan) -> str | None:
     )
 
 
+def _reader_note(camera: str, source: MediaScanSource | None) -> str | None:
+    """Say what a video lacks whose source declares a kind that needs a reader."""
+    if source is None or source.clock is None:
+        return None
+    if source.clock.kind not in ("frame_number", "timestamps"):
+        return None
+    return (
+        f"camera {camera!r}: the media source {source.id!r} declares kind: "
+        f"{source.clock.kind}, and a video needs reader: frametimes_npy for it."
+    )
+
+
 # --- The source cell ---
 
 
@@ -586,7 +622,15 @@ def _companion_cell(plan: _Plan, files: Sequence[ClockFile]) -> dict[str, object
     Raises:
         OSError: If the file is not there.
     """
-    return companion_cell(_companion_path(plan, files))
+    path = _companion_path(plan, files)
+    try:
+        return companion_cell(path)
+    except FileNotFoundError as error:
+        message = (
+            f"{path.name} is not in {path.parent}. Put the camera's file there, or "
+            "change the declared reader."
+        )
+        raise FileNotFoundError(message) from error
 
 
 def companion_cell(path: Path) -> dict[str, object]:
@@ -742,7 +786,7 @@ def _rate_source(measured: _Measured) -> SourceClock:
         message = "the media index has no frame rate of a file"
         raise ClockBuildError(message)
     rates = {item.fps for item in facts}
-    if not _one_rate(rates):
+    if not one_period(rates):
         listed = ", ".join(f"{fps:g}" for fps in sorted(rates))
         message = f"its files have different frame rates ({listed} fps)"
         raise ClockBuildError(message)
@@ -1081,14 +1125,19 @@ class _EntryBuild:
         former: Mapping[str, ClockRow],
         sources: _ClockSources,
         used: dict[str, bool],
+        named: Callable[[], frozenset[str]],
     ) -> None:
-        """*used* gathers whether the declared kind of each source times a camera."""
+        """*used* gathers whether anything of each source's clock applies to a camera.
+
+        *named* gives the names of all cameras of the media index.
+        """
         self._ds = ds
         self._entry = entry
         self._cameras = cameras
         self._former = former
         self._sources = sources
         self._used = used
+        self._named = named
         self.undeclared: list[str] = []
         self.notes: list[str] = []
 
@@ -1117,10 +1166,22 @@ class _EntryBuild:
                 f"{absence.description}, so the clock cannot be built again"
             )
             raise self._kept(_camera_error(camera, source, reason))
-        measured = {
-            camera: _measured(plan, reachable=True)
-            for camera, plan in self._planned(claimed).items()
-        }
+        planned = self._planned(claimed)
+        try:
+            measured = {
+                camera: _measured(plan, reachable=True)
+                for camera, plan in planned.items()
+            }
+        except ClockBuildError as error:
+            if not isinstance(error.__cause__, AnalysisDerivativeMissingError):
+                raise
+            message = (
+                f"{error}. Run `{transcode_command(self._ds, self._entry)}`, then "
+                "build the clocks again."
+            )
+            raise ClockBuildError(
+                message, camera=error.camera, source=error.source
+            ) from error
         if only_stale and self._former:
             if _is_current(self._ds, self._former, measured, ()):
                 return None
@@ -1137,7 +1198,37 @@ class _EntryBuild:
             else:
                 built.payloads[camera] = _payload(clock, source)
             built.rows[camera] = _row(self._entry, clock, source, cell)
+        for camera in built.payloads:
+            self._refuse_foreign_target(measured[camera].plan)
         return built
+
+    def _refuse_foreign_target(self, plan: _Plan) -> None:
+        """Refuse the entry where its payload would replace another's file.
+
+        Raises:
+            _Unreadable: If the file at the payload's path cannot be read.
+            ClockBuildError: If mosaic did not write it.
+        """
+        camera = plan.camera.camera
+        path = _payload_path(self._ds, self._entry, camera)
+        try:
+            foreign = _foreign_target(self._ds, self._former.values(), path)
+        except OSError as error:
+            reason = (
+                refused_open_cause(str(path))
+                if is_refused_open(error)
+                else f"{path} cannot be read ({error.strerror or error})"
+            )
+            failure = plan.error(reason)
+            raise _Unreadable(
+                str(failure), camera=camera, source=failure.source
+            ) from error
+        if foreign:
+            reason = (
+                f"mosaic did not write {path}, which the payload would replace. "
+                "Move it out of the clocks root."
+            )
+            raise plan.error(reason)
 
     def _claimed(self) -> dict[str, MediaScanSource | None]:
         """The source of each camera.
@@ -1152,8 +1243,8 @@ class _EntryBuild:
             claimed[camera.camera] = source
             if source is not None and source.clock is not None:
                 store = is_store_row(camera.rows[0])
-                times = _times_a_camera(source.clock, store=store)
-                self._used[source.id] = self._used.get(source.id, False) or times
+                takes = _takes_from(source.clock, camera.camera, store=store)
+                self._used[source.id] = self._used.get(source.id, False) or takes
         return claimed
 
     def _lost(
@@ -1211,16 +1302,49 @@ class _EntryBuild:
     ) -> dict[str, _Plan]:
         """The plan of each camera with a clock source. The others are undeclared."""
         planned: dict[str, _Plan] = {}
+        held = [camera.camera for camera in self._cameras]
+        told: set[str] = set()
         for camera in self._cameras:
-            plan = _plan(camera, claimed[camera.camera])
+            source = claimed[camera.camera]
+            plan = _plan(camera, source, held)
             if plan is None:
                 self.undeclared.append(camera.camera)
-                continue
-            planned[camera.camera] = plan
-            for note in (_plan_note(plan), self._offset_note(plan)):
+                note = _reader_note(camera.camera, source)
                 if note is not None:
                     self.notes.append(note)
+                continue
+            planned[camera.camera] = plan
+            stray = self._offset_note(plan)
+            if stray is not None and plan.source is not None:
+                told.add(plan.source.id)
+            for note in (_plan_note(plan), stray):
+                if note is not None:
+                    self.notes.append(note)
+        self.notes.extend(self._unknown_key_notes(planned.values(), told))
         return planned
+
+    def _unknown_key_notes(
+        self, plans: Iterable[_Plan], told: Collection[str]
+    ) -> list[str]:
+        """Say that an ``offset_s`` names a camera that the dataset does not have.
+
+        A source in *told* has a note that names its stray keys already.
+        """
+        notes: dict[str, str] = {}
+        for plan in plans:
+            clock, source = plan.clock, plan.source
+            if clock is None or source is None or not clock.offset_s:
+                continue
+            if source.id in told or source.id in notes:
+                continue
+            unknown = set(clock.offset_s) - self._named()
+            if unknown:
+                notes[source.id] = (
+                    f"the offset_s of the media source {source.id!r} names "
+                    f"{_quoted_names(unknown)}, which no camera of the dataset has. "
+                    "No camera takes this offset."
+                )
+        return list(notes.values())
 
     def _offset_note(self, plan: _Plan) -> str | None:
         """Say that an ``offset_s`` may name the plan's camera by another name.
@@ -1266,15 +1390,35 @@ def recorded_cell(row: ClockRow) -> dict[str, object]:
 # --- Publication ---
 
 
+def _payload_path(ds: Dataset, entry: Entry, camera: str) -> Path:
+    stem = entry_camera_path(ds.get_root(CLOCKS_ROOT), *entry, camera)
+    return stem.with_name(f"{stem.name}.parquet")
+
+
+def _foreign_target(ds: Dataset, former: Collection[ClockRow], path: Path) -> bool:
+    """Whether *path* holds a file that a write of a payload must not replace.
+
+    A file that a *former* row names is mosaic's, whatever it holds.
+
+    Raises:
+        OSError: If the file is there and cannot be read.
+    """
+    named = {ds.resolve_path(row.abs_path).resolve() for row in former if row.abs_path}
+    if path.resolve() in named:
+        return False
+    try:
+        return not is_clock_payload(path)
+    except FileNotFoundError:
+        return False
+
+
 def _write_payloads(ds: Dataset, entry: Entry, built: _Built) -> list[ClockRow]:
     """Write the payloads of an entry, and return its rows with their paths and digests."""
-    root = ds.get_root(CLOCKS_ROOT)
     rows: list[ClockRow] = []
     for camera, row in built.rows.items():
         payload = built.payloads.get(camera)
         if payload is not None:
-            stem = entry_camera_path(root, *entry, camera)
-            path = stem.with_name(f"{stem.name}.parquet")
+            path = _payload_path(ds, entry, camera)
             digest = write_parquet_digested(payload, path)
             row = replace(row, abs_path=ds.relative_to_root(path), digest=digest)
         rows.append(row)
@@ -1324,15 +1468,18 @@ def _remove_unnamed(
 ) -> None:
     """Remove the payloads of *entries* that no row names.
 
-    It deletes every ``*.parquet`` of an entry's folder that no row names, whatever
-    wrote it. What writes the payload of a stream must keep it out of that folder
-    until its row is in the index.
+    Of the ``*.parquet`` files of an entry that no row names, it deletes those that a
+    *former* row names and those of the columns of a camera's payload, such as one
+    that a killed build left. It keeps every other file, one that cannot be read
+    included. What writes the payload of a stream must keep it out of an entry's
+    folder until its row is in the index, or give it other columns.
 
     A path is compared as it resolves, and by the file it leads to: a root can pass
     through a link, and a disk that ignores case gives one file two names.
     """
     root = ds.get_root(CLOCKS_ROOT)
-    found = {ds.resolve_path(row.abs_path) for row in former if row.abs_path}
+    recorded = {ds.resolve_path(row.abs_path) for row in former if row.abs_path}
+    found = set(recorded)
     for group, sequence in entries:
         entry = entry_camera_path(root, group, sequence, "")
         found.add(entry.with_name(f"{entry.name}.parquet"))
@@ -1343,8 +1490,18 @@ def _remove_unnamed(
         return
     files = {_file_identity(path) for path in kept} - {None}
     for path in unnamed:
-        if _file_identity(path) not in files:
+        if _file_identity(path) not in files and (
+            path in recorded or _left_by_a_build(path)
+        ):
             path.unlink(missing_ok=True)
+
+
+def _left_by_a_build(path: Path) -> bool:
+    """Whether the file at *path*, which no row names, is a payload."""
+    try:
+        return is_clock_payload(path)
+    except OSError:
+        return False
 
 
 def _file_identity(path: Path) -> tuple[int, int] | None:
@@ -1369,15 +1526,6 @@ def _publish(
     rows = [row for entry_rows in written.values() for row in entry_rows]
     named, _ = _publish_rows(ds, rows, lambda _: replaced)
     _remove_unnamed(ds, replaced, gone, named)
-
-
-def _camera_rows(ds: Dataset) -> dict[Entry, dict[str, ClockRow]]:
-    """The clock rows of the cameras of each entry, by camera."""
-    rows: dict[Entry, dict[str, ClockRow]] = {}
-    for row in read_clock_rows(ds):
-        if not row.stream:
-            rows.setdefault((row.group, row.sequence), {})[row.camera] = row
-    return rows
 
 
 def drop_clock_rows(ds: Dataset, rows: Sequence[ClockRow]) -> tuple[Entry, ...]:
@@ -1420,6 +1568,11 @@ def drop_clock_rows(ds: Dataset, rows: Sequence[ClockRow]) -> tuple[Entry, ...]:
     return tuple(sorted(dropped))
 
 
+def _camera_names(ds: Dataset) -> frozenset[str]:
+    """The names of the cameras of every entry of the media index."""
+    return frozenset(read_link_cell(row, "camera") for row in ds.read_media_index())
+
+
 def build_entry_clocks(
     ds: Dataset,
     entries: Mapping[Entry, Sequence[ClockCamera]],
@@ -1442,7 +1595,7 @@ def build_entry_clocks(
             id. The others are asked when a file of theirs needs it.
 
     Raises:
-        ValueError: If the clocks index holds a damaged number cell.
+        ValueError: If the clocks index cannot be used (:func:`read_clock_rows`).
         DirectIndexWriteRefused: If a batch attempt runs the build. The index write
             would be refused after the payloads were replaced.
     """
@@ -1452,9 +1605,10 @@ def build_entry_clocks(
             "of an index and does not write it. Build them outside the attempt."
         )
         raise DirectIndexWriteRefused(message)
-    former = _camera_rows(ds)
+    former = camera_clock_rows(ds)
     sources = _ClockSources(ds, claims, absences)
     used: dict[str, bool] = {}
+    named = cache(partial(_camera_names, ds))
     unchanged: list[Entry] = []
     replaced: list[Entry] = []
     written: dict[Entry, list[ClockRow]] = {}
@@ -1468,7 +1622,7 @@ def build_entry_clocks(
                 replaced.append(entry)
                 continue
             rows = former.get(entry, {})
-            build = _EntryBuild(ds, entry, entries[entry], rows, sources, used)
+            build = _EntryBuild(ds, entry, entries[entry], rows, sources, used, named)
             try:
                 built = build.run(only_stale=only_stale)
             except ClockBuildError as error:

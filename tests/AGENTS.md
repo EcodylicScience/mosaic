@@ -94,6 +94,7 @@ CONTRIBUTING.md gives the conditions of `test_suite_layout.py` and
   `core.strict_model` importing mosaic, `core.params` beyond `strict_model`,
   `core.regions` beyond pydantic, the standard library, `params` and `strict_model`,
   `core.region_geometry` beyond numpy, the standard library and `regions`,
+  `core.session_clock` beyond numpy and the standard library,
   `mosaic.entry_points` or `core.length_columns` importing anything but the standard
   library, `agent/mcp/spec.py` importing `core.region_geometry`, `core/expressions.py`
   importing anything outside the standard library at module scope,

@@ -255,9 +255,11 @@ from .pipeline.index_stamp import IndexStamp, file_stamp
 from .pipeline.refusal import Refusal
 from .pipeline.clock_index import (
     CLOCKS_ROOT,
+    ClockRow,
     ClockCameraReading,
     clock_camera_reading,
     read_clock_rows,
+    transcode_command,
 )
 from .pipeline.clock_build import (
     ClockBuildReport,
@@ -6091,9 +6093,23 @@ class Dataset:
         clocks = ClockBuildReport()
         if index_filename == "index.csv" and self.has_root(CLOCKS_ROOT):
             after = _read_media_index(path)
-            clocks = self._build_scanned_clocks(
-                committed, after, rows, claims, absences.found
-            )
+            try:
+                # Before the media index is read again, as the build requires.
+                former = read_clock_rows(self)
+            except ValueError as error:
+                # The media is indexed, and the other kinds are still scanned.
+                logs[0].add(
+                    ScanFinding(
+                        kind="media",
+                        source="",
+                        problem="clock_failed",
+                        message=str(error),
+                    )
+                )
+            else:
+                clocks = self._build_scanned_clocks(
+                    former, committed, after, rows, claims, absences.found
+                )
             if clocks.failed:
                 blocks = self._scoped_media_blocks()
                 _report_clock_failures(clocks, blocks, sources, logs)
@@ -6110,6 +6126,7 @@ class Dataset:
 
     def _build_scanned_clocks(
         self,
+        rows: Sequence[ClockRow],
         before: Sequence[Mapping[str, str]],
         after: Sequence[Mapping[str, str]],
         scanned: Sequence[Mapping[str, object]],
@@ -6128,13 +6145,14 @@ class Dataset:
         is dropped, so that the clocks a concurrent scan builds stay.
 
         Args:
+            rows: The rows of the clocks index, read before the media index.
             before: The media rows before the scan.
             after: The media rows that the scan left.
             scanned: The rows of the files that the scan found.
             claims: The claim of each source that the scan searched.
             absences: What the scan found of the path of each source that it asked.
         """
-        former = [row for row in read_clock_rows(self) if not row.stream]
+        former = [row for row in rows if not row.stream]
         if not former and not _holds_two_cameras(after):
             return ClockBuildReport()
         found = {read_link_cell(row, "abs_path") for row in scanned}
@@ -13744,11 +13762,17 @@ class Dataset:
         divided: dict[str, dict[str, OrderFacts] | UnplacedSequence] = {}
         members: dict[tuple[str, str], _MemberPlacement] = {}
 
-        def route(_sequence: str, rows: pd.DataFrame) -> ResolvedMedia:
+        def route(sequence: str, rows: pd.DataFrame) -> ResolvedMedia:
             cells = [row_mapping(row) for _, row in rows.iterrows()]
+            try:
+                facts = [media(row).rated_facts() for row in cells]
+            except AnalysisDerivativeMissingError as error:
+                entry = (str(cells[0]["group"]), sequence)
+                message = f"{error}. Run `{transcode_command(self, entry)}` first"
+                raise MediaProbeError(message) from error
             return ResolvedMedia(
                 paths=[self.resolve_path(str(row["abs_path"])) for row in cells],
-                facts=[media(row).rated_facts() for row in cells],
+                facts=facts,
                 windows=[None] * len(cells),
             )
 

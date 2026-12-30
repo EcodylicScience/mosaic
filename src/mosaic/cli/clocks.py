@@ -7,6 +7,7 @@ JSON model are shared with ``mosaic scan``.
 
 from __future__ import annotations
 
+import math
 from typing import TYPE_CHECKING, Annotated, NamedTuple
 
 import typer
@@ -91,7 +92,7 @@ def _selected(
     scope = resolve_choices(dataset, choice, None, as_json=as_json).scope
     try:
         entries = dataset.resolve_scope(scope).entries
-    except FileNotFoundError as error:
+    except (OSError, ValueError) as error:
         fail(f"the groups cannot be listed: {error}")
     if scope.groups is not None:
         _refuse_groups_without_media(scope.groups, entries, as_json=as_json)
@@ -114,10 +115,6 @@ def _refuse_groups_without_media(
     fail_classified(error, as_json=as_json)
 
 
-def _label(group: str, sequence: str) -> str:
-    return repr(f"{group}:{sequence}" if group else sequence)
-
-
 def echo_clock_counts(clocks: ClockBuildWire) -> None:
     """Print the line that counts the entries of a build by what became of them."""
     typer.echo(
@@ -134,13 +131,10 @@ def echo_clock_remarks(clocks: ClockBuildWire, *, run: str) -> None:
         clocks: What the build did.
         run: What looked at the clocks, ``scan`` or ``build``.
     """
-    for source_id in clocks.unused_declarations:
-        log(
-            f"unused clock declaration: the clock of media source {source_id!r} "
-            f"timed no camera of the entries whose clocks this {run} looked at"
-        )
-    for note in clocks.notes:
-        log(f"clock note: {_label(note.group, note.sequence)}: {note.message}")
+    from mosaic.core.pipeline.clock_wire import clock_remarks
+
+    for remark in clock_remarks(clocks, run=run):
+        log(remark)
 
 
 @clocks_app.command("build")
@@ -157,8 +151,11 @@ def build_clocks(
     clock source, after writing the others. A camera without a clock source is
     listed and does not otherwise change the exit code.
     """
-    from mosaic.core.pipeline.clock_index import linked_clock_refusal
-    from mosaic.core.pipeline.clock_wire import clock_build_wire
+    from mosaic.core.pipeline.clock_index import linked_clock_refusal, quoted_entry
+    from mosaic.core.pipeline.clock_wire import (
+        clock_build_wire,
+        undeclared_remarks,
+    )
     from mosaic.core.pipeline.error_kind import ClassifiedError
 
     dataset = load_dataset(manifest)
@@ -177,12 +174,10 @@ def build_clocks(
     else:
         echo_clock_counts(clocks)
         for failure in clocks.failed:
-            label = _label(failure.group, failure.sequence)
+            label = quoted_entry(failure.group, failure.sequence)
             log(f"clock failed: {label}: {failure.message}")
-        for undeclared in clocks.undeclared:
-            label = _label(undeclared.group, undeclared.sequence)
-            for camera in undeclared.cameras:
-                log(f"undeclared: {label}: camera {camera!r} has no clock source")
+        for remark in undeclared_remarks(clocks):
+            log(remark)
         echo_clock_remarks(clocks, run="build")
 
     named: set[Entry] = set() if selected is None else selected.named
@@ -198,8 +193,8 @@ def build_clocks(
             log(f"no clock: {linked}")
             continue
         log(
-            f"no clock: {_label(*found)}: no camera of the entry has a clock source, "
-            "or the media index lists no media for it. Declare a `clock` on the "
+            f"no clock: {quoted_entry(*found)}: no camera of the entry has a clock "
+            "source, or the media index lists no media for it. Declare a `clock` on the "
             "media source of its videos in dataset.yaml."
         )
     if report.failed or without_source:
@@ -208,22 +203,21 @@ def build_clocks(
 
 def _default_entries(dataset: Dataset) -> set[Entry]:
     """Every entry of several cameras, and each other entry that has a clock row."""
-    from mosaic.core.pipeline.clock_index import read_clock_rows
+    from mosaic.core.pipeline.clock_index import camera_clock_rows
     from mosaic.core.pipeline.entry_cameras import multi_camera_entries
 
-    rowed = {
-        (row.group, row.sequence) for row in read_clock_rows(dataset) if not row.stream
-    }
-    return rowed | multi_camera_entries(dataset).keys()
+    return camera_clock_rows(dataset).keys() | multi_camera_entries(dataset).keys()
 
 
 def _echo_report(report: ClockReport) -> None:
     """Print each entry of *report* with its cameras, pairs and notes."""
+    from mosaic.core.pipeline.clock_index import quoted_entry
+
     if not report.entries:
         typer.echo("No entry has a clock to report.")
         return
     for entry in report.entries:
-        typer.echo(_label(entry.group, entry.sequence))
+        typer.echo(quoted_entry(entry.group, entry.sequence))
         if entry.refusal is not None:
             typer.echo(f"  {entry.refusal.reason}: {entry.refusal.message}")
             continue
@@ -292,6 +286,9 @@ def report_clocks(
     """
     from mosaic.core.pipeline.clock_report import clock_report
 
+    if tolerance_s is not None and not math.isfinite(tolerance_s):
+        message = f"{tolerance_s} is not a finite number of seconds"
+        raise typer.BadParameter(message, param_hint="'--tolerance-s'")
     with displayed_reads():
         dataset = load_dataset(manifest, read_only=True)
         selected = _selected(dataset, entry, group, as_json=as_json)

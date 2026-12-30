@@ -1585,7 +1585,8 @@ class DatasetChange(StrictModel):
         tag_import: Under ``import_sequence_tags``, the revision written and the
             change to each tag. Its rows that named no entry are in ``findings``.
         selection: Under ``save_selection``, the selection saved.
-        next_steps: What the dataset needs before a pipeline runs on it.
+        next_steps: What the dataset needs before a pipeline runs on it. Under
+            ``scan`` it also says what the clock build left to do or to know.
     """
 
     action: DatasetAction

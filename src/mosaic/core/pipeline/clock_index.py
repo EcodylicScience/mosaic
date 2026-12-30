@@ -39,11 +39,15 @@ from mosaic_media import MediaProbeError
 from numpy.typing import NDArray
 
 from mosaic.core.entry import Entry
-from mosaic.core.helpers import make_entry_key
 from mosaic.core.manifest import DatasetLink, MediaScanSource
-from mosaic.core.media.facts_columns import is_store_row
+from mosaic.core.media.facts_columns import (
+    AnalysisDerivativeMissingError,
+    is_store_row,
+)
 from mosaic.core.narrowing import is_str_mapping
+from mosaic.core.pipeline.parquet_reader import buffer_column_names, read_buffer_columns
 from mosaic.core.pipeline._utils import canonical_json, hash_params
+from mosaic.core.pipeline.dataset_indexes import roots_sharing_directory
 from mosaic.core.pipeline.file_digest import handle_digest
 from mosaic.core.pipeline.index_commit import (
     overlaid_index,
@@ -60,7 +64,8 @@ from mosaic.core.pipeline.index_csv import (
 from mosaic.core.pipeline.index_stamp import file_stamp
 from mosaic.core.pipeline.refusal import Refusal
 from mosaic.core.pipeline.row_families import register_row_family
-from mosaic.core.pipeline.verified_view import index_present, read_mode
+from mosaic.core.pipeline.verified_view import index_present, read_mode, refused_opens
+from mosaic.core.pipeline.visibility import is_refused_open, refused_open_cause
 from mosaic.core.scan_findings import source_absence
 from mosaic.core.session_clock import CameraClock, ClockKind, ClockProvenance
 
@@ -70,20 +75,29 @@ if TYPE_CHECKING:
 
 __all__ = [
     "CLOCKS_ROOT",
+    "PAYLOAD_COLUMNS",
     "ClockMissing",
     "ClockRow",
     "EntryClocks",
     "ReportedClocks",
     "clock_index",
+    "camera_clock_rows",
     "clock_index_path",
+    "is_clock_payload",
+    "quoted_entry",
+    "shared_clocks_root",
     "clocks_compositions",
     "linked_clock_refusal",
     "read_clock_rows",
     "read_entry_clocks",
+    "transcode_command",
     "read_reported_clocks",
 ]
 
 CLOCKS_ROOT: Final = "clocks"
+
+PAYLOAD_COLUMNS: Final = ("frame", "session_time", "frame_number")
+"""The columns of a camera's payload."""
 """The root key, which the default manifest also uses as the directory name."""
 
 _NUMBER_COLUMNS: Final = (
@@ -183,6 +197,45 @@ def clock_index_path(ds: Dataset) -> Path:
     return ds.get_root(CLOCKS_ROOT) / "index.csv"
 
 
+def shared_clocks_root(ds: Dataset) -> str | None:
+    """Say why the clocks root cannot be used where another root is its directory.
+
+    A clock build writes an ``index.csv`` there and deletes payloads, so it needs a
+    directory of its own.
+
+    Returns:
+        The reason, ``None`` where no other declared root is that directory.
+    """
+    others = roots_sharing_directory(ds, CLOCKS_ROOT)
+    if not others:
+        return None
+    named = " and ".join(repr(other) for other in others)
+    return (
+        f"the root {CLOCKS_ROOT!r} and the root {named} are one directory, "
+        f"{ds.get_root(CLOCKS_ROOT)}, and would share its files. Clocks are neither "
+        "read nor built while they are. Give the clocks root a directory of its "
+        'own, for example Dataset.set_root("clocks", "camera_clocks") and then '
+        "Dataset.save()."
+    )
+
+
+def is_clock_payload(path: Path) -> bool:
+    """Whether the file at *path* holds the columns of a clock payload and no other.
+
+    Raises:
+        OSError: If the file cannot be read, a file that is not there included.
+    """
+    # A file that is not there is not opened.
+    _ = path.stat()
+    columns = buffer_column_names(path.read_bytes())
+    return columns is not None and sorted(columns) == sorted(PAYLOAD_COLUMNS)
+
+
+def quoted_entry(group: str, sequence: str) -> str:
+    """The entry ``(group, sequence)`` as a message about clocks names it."""
+    return repr(f"{group}:{sequence}" if group else sequence)
+
+
 def clock_index(path: Path) -> IndexCSV[ClockRow]:
     """Open the clocks index at *path*."""
     return family_index(path, CLOCK_FAMILY)
@@ -241,11 +294,16 @@ def read_clock_rows(ds: Dataset) -> list[ClockRow]:
     read of the whole index.
 
     Raises:
-        ValueError: A number cell does not hold its column's number. The message
-            names the index, the row, the column and the cell's text.
+        ValueError: A number cell does not hold its column's number, the message
+            naming the index, the row, the column and the cell's text. Or the
+            clocks root is the directory of another root, or the ``index.csv``
+            there lacks a column of a clocks index.
     """
     if not ds.has_root(CLOCKS_ROOT):
         return []
+    shared = shared_clocks_root(ds)
+    if shared is not None:
+        raise ValueError(shared)
     path = clock_index_path(ds)
     if not index_present(path):
         return []
@@ -254,6 +312,13 @@ def read_clock_rows(ds: Dataset) -> list[ClockRow]:
     cells = overlaid_index(path)
     if cells is None:
         cells = read_index_frame(path)
+    lacking = [column.name for column in fields(ClockRow) if column.name not in cells]
+    if lacking:
+        message = (
+            f"{path} is not a clocks index: it lacks the column {lacking[0]!r}. "
+            "Move it out of the clocks root."
+        )
+        raise ValueError(message)
     return [_row_of(path, record) for record in index_records(cells)]
 
 
@@ -284,8 +349,17 @@ def _build_command(ds: Dataset, entry: Entry) -> str:
     return f"mosaic clocks build -m {manifest} --entry {shlex.quote(':'.join(entry))}"
 
 
+def transcode_command(ds: Dataset, entry: Entry) -> str:
+    """The command that transcodes the videos of *entry* that need it."""
+    manifest = shlex.quote(str(ds.manifest_path))
+    scoped = shlex.quote(":".join(entry))
+    return f"mosaic run -m {manifest} --kind transcode --entries {scoped}"
+
+
 def _missing(entry: Entry, camera: str, reason: str, remedy: str) -> ClockMissing:
-    message = f"{make_entry_key(*entry)}: {reason.removesuffix('.')}. {remedy}"
+    message = f"{quoted_entry(*entry)}: {reason.removesuffix('.')}."
+    if remedy:
+        message = f"{message} {remedy}"
     return ClockMissing(entry, camera, message)
 
 
@@ -381,7 +455,11 @@ def clock_camera_reading[F: Callable[[Dataset], ClockCameraReading]](read: F) ->
 
 
 class _Kept[T]:
-    """One read of an index, made when first asked for, with the stamp it is of."""
+    """One read of an index, made when first asked for, with the stamp it is of.
+
+    A read over a refused open is returned and not kept, because the stamp of the
+    file does not describe what it answered (:func:`refused_opens`).
+    """
 
     def __init__(self, stamp: Hashable, read: Callable[[], T]) -> None:
         self.stamp: Hashable = stamp
@@ -389,9 +467,13 @@ class _Kept[T]:
         self._value: list[T] = []
 
     def value(self) -> T:
-        if not self._value:
-            self._value.append(self._read())
-        return self._value[0]
+        if self._value:
+            return self._value[0]
+        with refused_opens() as refused:
+            value = self._read()
+        if not refused:
+            self._value.append(value)
+        return value
 
 
 def _keep[K, T](
@@ -422,8 +504,11 @@ _KEPT_MEDIA: Final[
 _KEPT_TRACKS: Final[dict[Path, _Kept[_Tracks]]] = {}
 
 
-def _rows_by_entry(ds: Dataset) -> _ClockRows:
-    """The camera rows of the clocks index, by entry and camera."""
+def camera_clock_rows(ds: Dataset) -> dict[Entry, dict[str, ClockRow]]:
+    """The rows of the clocks index that are cameras', by entry and camera.
+
+    Reads as :func:`read_clock_rows` does, and keeps nothing.
+    """
     found: dict[Entry, dict[str, ClockRow]] = {}
     for row in read_clock_rows(ds):
         if not row.stream:
@@ -522,9 +607,10 @@ class _ClockReads:
         with _LOCK:
             # Each stamp is taken before its read, so a write during a read makes
             # the next call read again.
-            clocks_stamp = _stamp(clocks)
+            # The roots that share the directory decide what a read answers too.
+            clocks_stamp = (_stamp(clocks), shared_clocks_root(ds))
             self._rows = _keep(
-                _KEPT_ROWS, clocks, clocks_stamp, partial(_rows_by_entry, ds)
+                _KEPT_ROWS, clocks, clocks_stamp, partial(camera_clock_rows, ds)
             )
             self._digests = _keep(
                 _KEPT_DIGESTS,
@@ -640,6 +726,21 @@ def _declared_source(ds: Dataset, named: object) -> MediaScanSource | None:
     )
 
 
+def _declares_a_clock(ds: Dataset, camera: ClockCamera) -> bool:
+    """Whether a media source that declares a ``clock`` holds a file of *camera*.
+
+    It compares paths, and asks no source which files it claims.
+    """
+    roots = [
+        ds.resolve_source_path(declared).resolve()
+        for declared in ds.scan_sources("media")
+        if isinstance(declared, MediaScanSource) and declared.clock is not None
+    ]
+    return any(
+        path.resolve().is_relative_to(root) for path in camera.paths for root in roots
+    )
+
+
 def _refuse_stale(
     ds: Dataset, entry: Entry, camera: ClockCamera, row: ClockRow
 ) -> None:
@@ -689,14 +790,19 @@ def _refuse_stale(
                 first_frame=camera.first_frame(),
                 rated=row.kind == "rate_offset",
             )
+    except AnalysisDerivativeMissingError as error:
+        steps = (
+            f"Run `{transcode_command(ds, entry)}`, then `{_build_command(ds, entry)}`."
+        )
+        raise _missing(entry, name, f"camera {name!r}: {error}", steps) from error
     except MediaProbeError as error:
         raise _missing(entry, name, f"camera {name!r}: {error}", remedy) from error
     if recorded.get("companion") is not None:
         for file in files:
             if file.media.companion_refusal:
                 reason = (
-                    f"camera {name!r}: {file.media.companion_refusal} (see "
-                    "`mosaic transcode`)"
+                    f"camera {name!r}: {file.media.companion_refusal} "
+                    f"(`{transcode_command(ds, entry)}` writes the derivative)"
                 )
                 raise _missing(entry, name, reason, remedy)
     expected: dict[str, object] = json.loads(canonical_json(cell))
@@ -704,7 +810,7 @@ def _refuse_stale(
     if any(key.startswith("derivative_") for key in changed):
         reason = (
             f"the analysis derivative of camera {name!r} changed since its clock was "
-            "built (see `mosaic transcode`)"
+            f"built (`{transcode_command(ds, entry)}` writes it)"
         )
         raise _missing(entry, name, reason, remedy)
     if changed:
@@ -762,7 +868,7 @@ def _payload_table(ds: Dataset, row: ClockRow, *columns: str) -> pd.DataFrame:
     if handle_digest(io.BytesIO(content)) != row.digest:
         message = f"the payload {path} differs from the digest of its row"
         raise ValueError(message)
-    return pd.read_parquet(io.BytesIO(content), columns=list(columns))
+    return read_buffer_columns(content, columns)
 
 
 def _payload_times(
@@ -813,8 +919,12 @@ def _from_payload[T](
         reason = f"the payload {error.filename} of camera {name!r} is missing"
         raise _missing(entry, name, reason, remedy) from error
     except OSError as error:
+        path = ds.resolve_path(row.abs_path)
+        if is_refused_open(error):
+            cause = refused_open_cause(f"the payload {path} of camera {name!r}")
+            raise _missing(entry, name, cause, "") from error
         reason = (
-            f"the payload {ds.resolve_path(row.abs_path)} of camera {name!r} cannot "
+            f"the payload {path} of camera {name!r} cannot "
             f"be read: {error.strerror or error}"
         )
         raise _missing(entry, name, reason, remedy) from error
@@ -925,7 +1035,13 @@ def _entry_clocks(ds: Dataset, reads: _ClockReads, entry: Entry) -> EntryClocks:
             raise _missing(entry, name, reason, remedy)
     if not rows:
         reason = f"the clocks index has no row for camera {unclocked[0]!r}"
-        raise _missing(entry, unclocked[0], reason, _declare_remedy(command))
+        advice = _declare_remedy(command)
+        if _declares_a_clock(ds, cameras[unclocked[0]]):
+            advice = (
+                "A `clock` is declared on its media source, and the last build "
+                f"stored no clock for it. `{command}` gives the reason."
+            )
+        raise _missing(entry, unclocked[0], reason, advice)
     ordered = sorted(rows)
     for name in ordered:
         _refuse_stale(ds, entry, cameras[name], rows[name])

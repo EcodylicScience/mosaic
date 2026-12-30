@@ -9,6 +9,7 @@ from __future__ import annotations
 import dataclasses
 import errno
 import json
+import shlex
 import os
 import shutil
 from collections.abc import Callable, Mapping
@@ -18,18 +19,23 @@ from typing import IO, NoReturn
 import numpy as np
 import pandas as pd
 import pytest
+from typer.core import TyperGroup
+from typer.main import get_command
 
+from mosaic.cli import app
 from mosaic.core.dataset import Dataset
 from mosaic.core.manifest import MediaScanSource
 from mosaic.core.media import imgstore_io
 from mosaic.core.pipeline import clock_build
 from mosaic.core.pipeline.clock_build import ClockBuildReport
+from mosaic.core.entry import parse_entry_tokens
 from mosaic.core.pipeline.clock_index import (
     ClockRow,
     clock_index,
     clock_index_path,
     read_clock_rows,
 )
+from mosaic.core.pipeline.dataset_indexes import iter_dataset_indexes
 from mosaic.core.pipeline.file_digest import file_digest
 from mosaic.core.pipeline.index_commit import DirectIndexWriteRefused, IndexBuild
 from mosaic.core.pipeline.scan_claim import ScanClaim
@@ -39,7 +45,7 @@ from tests.helpers import (
     clock_dataset,
     clock_files,
     continuous_views,
-    declare_media_clock,
+    declare_source,
     edit_derivative_row,
     edit_originals,
     frame_times,
@@ -268,10 +274,10 @@ def test_a_declared_counter_offset_pairs_and_is_recorded(tmp_path: Path) -> None
     _ = write_clocked_store(stores_dir(tmp_path), "B", frame_times(10))
     ds.index_media([stores_dir(tmp_path)])
     offsets = {"A": 79, "B": 0}
-    declare_media_clock(
+    declare_source(
         ds,
         stores_dir(tmp_path),
-        {"kind": "frame_number_offset", "frame_number_offset": offsets},
+        clock={"kind": "frame_number_offset", "frame_number_offset": offsets},
     )
 
     _ = ds.build_clocks()
@@ -307,7 +313,7 @@ def test_an_offset_map_that_names_a_camera_the_entry_lacks_is_noted(
 ) -> None:
     ds = store_pair(tmp_path)
     clock = {"kind": "timestamps", "offset_s": {"A": 0.0, "C": 1.0}}
-    declare_media_clock(ds, stores_dir(tmp_path), clock)
+    declare_source(ds, stores_dir(tmp_path), clock=clock)
 
     report = ds.build_clocks()
 
@@ -323,12 +329,16 @@ def test_an_offset_map_that_names_a_camera_the_entry_lacks_is_noted(
     [{"A": 0.0}, {"A": 0.0, "B": 0.0, "C": 1.0}],
     ids=["a_camera_is_not_named", "a_camera_of_another_entry_is_named"],
 )
-def test_an_offset_map_without_both_an_omission_and_a_stray_key_is_not_noted(
+def test_an_offset_map_that_names_only_cameras_of_the_dataset_is_not_noted(
     tmp_path: Path, offsets: dict[str, float]
 ) -> None:
     ds = store_pair(tmp_path)
-    declare_media_clock(
-        ds, stores_dir(tmp_path), {"kind": "timestamps", "offset_s": offsets}
+    _ = write_clocked_store(
+        stores_dir(tmp_path), "C", frame_times(10), recording="other"
+    )
+    ds.index_media([stores_dir(tmp_path)])
+    declare_source(
+        ds, stores_dir(tmp_path), clock={"kind": "timestamps", "offset_s": offsets}
     )
 
     report = ds.build_clocks()
@@ -336,10 +346,120 @@ def test_an_offset_map_without_both_an_omission_and_a_stray_key_is_not_noted(
     assert not report.notes
 
 
+def test_a_key_that_no_camera_of_the_dataset_has_is_noted(tmp_path: Path) -> None:
+    ds = store_pair(tmp_path)
+    clock = {"kind": "timestamps", "offset_s": {"A": 0.0, "B": 0.0, "x": 1.0}}
+    declare_source(ds, stores_dir(tmp_path), clock=clock)
+
+    report = ds.build_clocks()
+
+    assert not report.failed
+    (note,) = report.notes[REC]
+    assert "'stores'" in note and "'x'" in note
+    assert "'A'" not in note
+
+
+@pytest.mark.parametrize("column", ["offset_s", "frame_number_offset"])
+def test_a_required_map_that_omits_a_camera_names_the_keys_and_the_cameras(
+    tmp_path: Path, column: str
+) -> None:
+    if column == "offset_s":
+        ds = rate_views(
+            tmp_path, view_clip("a"), view_clip("b"), offsets={"a": 0.0, "B": 0.0}
+        )
+    else:
+        ds = store_pair(tmp_path)
+        clock = {
+            "kind": "frame_number_offset",
+            "frame_number_offset": {"A": 0, "b": 0},
+        }
+        declare_source(ds, stores_dir(tmp_path), clock=clock)
+
+    message = _failure(ds.build_clocks())
+
+    held, stray = ("'a', 'b'", "'B'") if column == "offset_s" else ("'A', 'B'", "'b'")
+    assert f"The entry's cameras are {held}" in message
+    assert f"names {stray}, which the entry has no camera of" in message
+
+
+@pytest.mark.parametrize(
+    "declared",
+    [{"offset_s": {"A": 0.0, "B": 0.0}}, {"offset_s": {}, "clock_id": "host"}],
+    ids=["offset_s", "clock_id"],
+)
+def test_a_declaration_of_which_a_store_takes_something_is_used(
+    tmp_path: Path, declared: dict[str, object]
+) -> None:
+    ds = store_pair(tmp_path)
+    clock = {"kind": "rate_offset", **declared}
+    declare_source(ds, stores_dir(tmp_path), clock=clock)
+
+    report = ds.build_clocks()
+
+    assert not report.failed
+    assert report.unused_declarations == ()
+
+
+@pytest.mark.parametrize("kind", ["frame_number", "timestamps"])
+def test_a_video_without_a_reader_is_told_to_declare_one(
+    tmp_path: Path, kind: str
+) -> None:
+    ds = frametimes_views(
+        tmp_path, {"a": frame_times(20), "b": frame_times(20)}, "timestamps"
+    )
+    declare_source(ds, views_dir(ds), clock={"kind": kind})
+
+    report = ds.build_clocks()
+
+    assert report.undeclared[REC] == ("a", "b")
+    for camera, note in zip("ab", report.notes[REC], strict=True):
+        assert f"camera {camera!r}" in note
+        assert "reader: frametimes_npy" in note and "'views'" in note
+
+
+def test_a_missing_companion_file_names_the_camera_and_the_folder(
+    tmp_path: Path,
+) -> None:
+    ds = frametimes_views(
+        tmp_path, {"a": frame_times(20), "b": frame_times(20)}, "timestamps"
+    )
+    path = write_view_frametimes(ds, "a", frame_times(20))
+    path.unlink()
+
+    message = _failure(ds.build_clocks())
+
+    assert "camera 'a'" in message
+    assert f"frametimes.npy is not in {path.parent}" in message
+    assert "Errno" not in message
+
+
+def _command_of(message: str) -> list[str]:
+    """The words of the one transcode command that *message* prints."""
+    commands = [part for part in message.split("`") if part.startswith("mosaic run ")]
+    (command,) = commands
+    return shlex.split(command)
+
+
+def test_the_printed_transcode_command_parses(tmp_path: Path) -> None:
+    ds = rate_views(tmp_path / "a folder", view_clip("a"), view_clip("b"))
+    make_variable_rate(ds, "a", reasons=True)
+
+    words = _command_of(_failure(ds.build_clocks()))
+
+    assert words[:2] == ["mosaic", "run"]
+    root = get_command(app)
+    assert isinstance(root, TyperGroup)
+    run = root.commands["run"]
+    params = run.make_context("run", words[2:]).params
+    assert Path(str(params["manifest"])) == ds.manifest_path
+    assert params["kind"] == "transcode"
+    assert parse_entry_tokens(params["entries"]) == [REC]
+
+
 def test_a_map_that_omits_a_camera_fails_the_entry(tmp_path: Path) -> None:
     ds = store_pair(tmp_path)
     clock = {"kind": "frame_number_offset", "frame_number_offset": {"A": 0}}
-    declare_media_clock(ds, stores_dir(tmp_path), clock)
+    declare_source(ds, stores_dir(tmp_path), clock=clock)
 
     report = ds.build_clocks()
 
@@ -356,7 +476,7 @@ def test_a_map_keyed_by_serial_does_not_name_an_unnamed_store(tmp_path: Path) ->
     ds = store_pair(tmp_path)
     edit_originals(ds, "A", camera="")
     clock = {"kind": "frame_number_offset", "frame_number_offset": {"A": 0, "B": 0}}
-    declare_media_clock(ds, stores_dir(tmp_path), clock)
+    declare_source(ds, stores_dir(tmp_path), clock=clock)
 
     report = ds.build_clocks()
 
@@ -595,8 +715,8 @@ def test_one_companion_covers_the_files_of_a_camera(tmp_path: Path) -> None:
     )
     for camera in "ab":
         _ = write_view_frametimes(ds, camera, frame_times(20))
-    declare_media_clock(
-        ds, views_dir(ds), {"kind": "timestamps", "reader": "frametimes_npy"}
+    declare_source(
+        ds, views_dir(ds), clock={"kind": "timestamps", "reader": "frametimes_npy"}
     )
 
     report = ds.build_clocks()
@@ -658,8 +778,8 @@ def test_the_files_of_a_companion_lie_in_one_folder(tmp_path: Path) -> None:
     add_videos(ds, view_clip("a"), apart, view_clip("b"))
     for camera in "ab":
         _ = write_view_frametimes(ds, camera, frame_times(20))
-    declare_media_clock(
-        ds, views_dir(ds), {"kind": "timestamps", "reader": "frametimes_npy"}
+    declare_source(
+        ds, views_dir(ds), clock={"kind": "timestamps", "reader": "frametimes_npy"}
     )
 
     assert "one folder" in _failure(ds.build_clocks())
@@ -725,8 +845,8 @@ def test_two_periods_on_one_trigger_fail(tmp_path: Path) -> None:
     add_videos(ds, view_clip("a", fps=50.0), view_clip("b", fps=25.0))
     _ = write_view_frametimes(ds, "a", frame_times(20, period=0.02))
     _ = write_view_frametimes(ds, "b", frame_times(20, period=0.04))
-    declare_media_clock(
-        ds, views_dir(ds), {"kind": "frame_number", "reader": "frametimes_npy"}
+    declare_source(
+        ds, views_dir(ds), clock={"kind": "frame_number", "reader": "frametimes_npy"}
     )
 
     report = ds.build_clocks()
@@ -742,8 +862,8 @@ def test_two_periods_on_their_own_times_are_noted(tmp_path: Path) -> None:
     add_videos(ds, view_clip("a", fps=50.0), view_clip("b", fps=30.0))
     _ = write_view_frametimes(ds, "a", frame_times(20, period=0.02))
     _ = write_view_frametimes(ds, "b", frame_times(20, period=1 / 30))
-    declare_media_clock(
-        ds, views_dir(ds), {"kind": "timestamps", "reader": "frametimes_npy"}
+    declare_source(
+        ds, views_dir(ds), clock={"kind": "timestamps", "reader": "frametimes_npy"}
     )
 
     report = ds.build_clocks()
@@ -766,8 +886,8 @@ def test_a_transcode_that_keeps_the_frames_changes_no_clock(
     if kind == "frametimes_npy":
         for camera in "ab":
             _ = write_view_frametimes(ds, camera, frame_times(20))
-        declare_media_clock(
-            ds, views_dir(ds), {"kind": "timestamps", "reader": "frametimes_npy"}
+        declare_source(
+            ds, views_dir(ds), clock={"kind": "timestamps", "reader": "frametimes_npy"}
         )
     assert set(originals_rows(ds)["analysis_transcode"]) == {"required"}
     report = ds.build_clocks()
@@ -846,8 +966,8 @@ def test_a_derivative_that_changes_the_frames_refuses_a_companion(
     ds = rate_views(tmp_path, *clips)
     for camera in "ab":
         _ = write_view_frametimes(ds, camera, frame_times(20))
-    declare_media_clock(
-        ds, views_dir(ds), {"kind": "timestamps", "reader": "frametimes_npy"}
+    declare_source(
+        ds, views_dir(ds), clock={"kind": "timestamps", "reader": "frametimes_npy"}
     )
     _ = transcode_view(ds, clips[0], frames=frames, fps=fps)
 
@@ -881,7 +1001,7 @@ def test_a_variable_rate_video_has_a_rate_after_its_transcode(
 ) -> None:
     ds = rate_views(tmp_path, view_clip("a"), view_clip("b"))
     make_variable_rate(ds, "a", reasons=reasons)
-    assert "mosaic transcode" in _failure(ds.build_clocks())
+    assert "--kind transcode" in _failure(ds.build_clocks())
 
     uuid = transcode_view(ds, view_clip("a"), frames=23, fps=11.5)
     report = ds.build_clocks()
@@ -950,8 +1070,8 @@ def test_a_payload_starts_at_the_member_s_first_frame(tmp_path: Path) -> None:
         np.save(folder / "frametimes.npy", np.array([np.arange(15.0), frame_times(15)]))
         folder = views_dir(ds) / f"a-{camera}"
         np.save(folder / "frametimes.npy", np.array([np.arange(20.0), frame_times(20)]))
-    declare_media_clock(
-        ds, views_dir(ds), {"kind": "timestamps", "reader": "frametimes_npy"}
+    declare_source(
+        ds, views_dir(ds), clock={"kind": "timestamps", "reader": "frametimes_npy"}
     )
 
     assert not ds.build_clocks().failed
@@ -975,7 +1095,7 @@ def test_a_second_stale_build_writes_nothing(tmp_path: Path) -> None:
 
 
 def _change_declaration(ds: Dataset, stores: Path) -> None:
-    declare_media_clock(ds, stores, {"kind": "timestamps"})
+    declare_source(ds, stores, clock={"kind": "timestamps"})
 
 
 def _change_identity(ds: Dataset, stores: Path) -> None:
@@ -1154,7 +1274,7 @@ def test_an_entry_that_left_the_media_index_is_dropped(tmp_path: Path) -> None:
 def test_a_withdrawn_declaration_drops_the_clocks(tmp_path: Path) -> None:
     ds = rate_views(tmp_path, view_clip("a"), view_clip("b"))
     _ = ds.build_clocks()
-    declare_media_clock(ds, views_dir(ds))
+    declare_source(ds, views_dir(ds))
 
     report = ds.build_clocks(only_stale=True)
 
@@ -1171,7 +1291,7 @@ def test_a_grown_store_fails_until_it_is_indexed_again(tmp_path: Path) -> None:
     unclaimed = _failure(ds.build_clocks())
     assert "Index the media again the way it was indexed" in unclaimed
     assert "mosaic scan" not in unclaimed
-    declare_media_clock(ds, stores)
+    declare_source(ds, stores)
     assert "mosaic scan" in _failure(ds.build_clocks())
 
     assert ds.scan_media().clocks.built == (REC,)
@@ -1223,7 +1343,7 @@ def test_a_failing_entry_loses_its_rows_and_the_other_is_written(
 ) -> None:
     ds = _two_recordings(tmp_path)
     if source is not None:
-        declare_media_clock(ds, stores_dir(tmp_path))
+        declare_source(ds, stores_dir(tmp_path))
     _ = ds.build_clocks()
     repeated = [0, 1, 2, 2, 3, 4, 5, 6, 7, 8]
     folder = stores_dir(tmp_path)
@@ -1591,7 +1711,7 @@ def test_stores_build_as_if_an_undeclared_video_were_absent(
     tmp_path: Path, clock: Mapping[str, object] | None
 ) -> None:
     ds = _mixed(tmp_path)
-    declare_media_clock(ds, views_dir(ds), clock)
+    declare_source(ds, views_dir(ds), clock=clock)
     rows = originals_rows(ds)
     rows[rows["camera"] != "C"].to_csv(originals_index_path(ds), index=False)
     assert not ds.build_clocks().undeclared
@@ -1613,7 +1733,7 @@ def test_stores_build_as_if_an_undeclared_video_were_absent(
 def test_a_reader_times_the_video_and_notes_the_stores(tmp_path: Path) -> None:
     ds = _mixed(tmp_path)
     clock = {"kind": "timestamps", "reader": "frametimes_npy"}
-    declare_media_clock(ds, views_dir(ds), clock)
+    declare_source(ds, views_dir(ds), clock=clock)
 
     report = ds.build_clocks()
 
@@ -1633,8 +1753,8 @@ def test_a_reader_times_the_video_and_notes_the_stores(tmp_path: Path) -> None:
 
 def test_a_rate_beside_stores_places_no_camera(tmp_path: Path) -> None:
     ds = _mixed(tmp_path)
-    declare_media_clock(
-        ds, views_dir(ds), {"kind": "rate_offset", "offset_s": {"C": 0.0}}
+    declare_source(
+        ds, views_dir(ds), clock={"kind": "rate_offset", "offset_s": {"C": 0.0}}
     )
 
     report = ds.build_clocks()
@@ -1655,7 +1775,9 @@ def test_a_rate_with_every_offset_places_all_cameras(
 ) -> None:
     ds = _mixed(tmp_path, video)
     offsets = {"A": 0.0, "B": 0.0, video: EPOCH + 0.3}
-    declare_media_clock(ds, views_dir(ds), {"kind": "rate_offset", "offset_s": offsets})
+    declare_source(
+        ds, views_dir(ds), clock={"kind": "rate_offset", "offset_s": offsets}
+    )
 
     report = ds.build_clocks()
 
@@ -1671,7 +1793,9 @@ def test_a_rate_with_every_offset_places_all_cameras(
 def test_a_rate_at_zero_beside_epoch_stores_fails(tmp_path: Path, video: str) -> None:
     ds = _mixed(tmp_path, video)
     offsets = {"A": 0.0, "B": 0.0, video: 0.0}
-    declare_media_clock(ds, views_dir(ds), {"kind": "rate_offset", "offset_s": offsets})
+    declare_source(
+        ds, views_dir(ds), clock={"kind": "rate_offset", "offset_s": offsets}
+    )
 
     report = ds.build_clocks()
 
@@ -1681,8 +1805,8 @@ def test_a_rate_at_zero_beside_epoch_stores_fails(tmp_path: Path, video: str) ->
 
 def test_a_declaration_that_times_nothing_is_reported(tmp_path: Path) -> None:
     ds = store_pair(tmp_path)
-    declare_media_clock(
-        ds, stores_dir(tmp_path), {"kind": "rate_offset", "offset_s": {}}
+    declare_source(
+        ds, stores_dir(tmp_path), clock={"kind": "rate_offset", "offset_s": {}}
     )
 
     report = ds.build_clocks()
@@ -1694,8 +1818,8 @@ def test_a_declaration_that_times_nothing_is_reported(tmp_path: Path) -> None:
 
 def test_a_declared_clock_id_names_every_camera_of_the_source(tmp_path: Path) -> None:
     ds = store_pair(tmp_path)
-    declare_media_clock(
-        ds, stores_dir(tmp_path), {"kind": "timestamps", "clock_id": "host"}
+    declare_source(
+        ds, stores_dir(tmp_path), clock={"kind": "timestamps", "clock_id": "host"}
     )
 
     _ = ds.build_clocks()
@@ -1705,6 +1829,25 @@ def test_a_declared_clock_id_names_every_camera_of_the_source(tmp_path: Path) ->
     for row in _rows(ds).values():
         assert _source(row)["scan_source"] == "stores"
         assert _source(row)["declaration"] == declaration
+
+
+def test_two_sources_of_one_default_clock_and_two_kinds_fail(
+    tmp_path: Path,
+) -> None:
+    ds = clock_dataset(tmp_path)
+    for serial, folder in (("A", "counted"), ("B", "timed")):
+        path = (tmp_path / folder).resolve()
+        _ = write_clocked_store(path, serial, frame_times(20, start=5.0))
+        ds.index_media([path])
+    declare_source(ds, (tmp_path / "timed").resolve(), clock={"kind": "timestamps"})
+
+    report = ds.build_clocks()
+
+    message = _failure(report)
+    assert "clock_id 'motif:framenumber:relative'" in message
+    assert "camera 'A' (frame_number)" in message
+    assert "camera 'B' (timestamps)" in message
+    assert report.failed[REC].camera is None
 
 
 def test_a_store_that_no_source_claims_has_its_default(tmp_path: Path) -> None:
@@ -1723,11 +1866,11 @@ def test_each_camera_takes_the_declaration_of_its_own_source(tmp_path: Path) -> 
     add_videos(ds, view_clip("a", folder="one"), view_clip("b", folder="two"))
     _ = write_view_frametimes(ds, "b", frame_times(20), folder="two")
     media_root = ds.get_root("media_raw")
-    declare_media_clock(
-        ds, media_root / "one", {"kind": "rate_offset", "offset_s": {"a": 0.0}}
+    declare_source(
+        ds, media_root / "one", clock={"kind": "rate_offset", "offset_s": {"a": 0.0}}
     )
     clock = {"kind": "timestamps", "reader": "frametimes_npy"}
-    declare_media_clock(ds, media_root / "two", clock)
+    declare_source(ds, media_root / "two", clock=clock)
 
     assert not ds.build_clocks().failed
 
@@ -1760,8 +1903,8 @@ def test_an_unreadable_source_keeps_the_clocks_of_later_ones(
     ds = store_pair(tmp_path)
     offline = tmp_path / "offline"
     offline.mkdir()
-    declare_media_clock(ds, offline)
-    declare_media_clock(ds, stores_dir(tmp_path), {"kind": "frame_number"})
+    declare_source(ds, offline)
+    declare_source(ds, stores_dir(tmp_path), clock={"kind": "frame_number"})
     _ = ds.build_clocks()
     before = _files(ds)
     _refuse_claim(monkeypatch, "offline")
@@ -1783,8 +1926,8 @@ def test_an_unreadable_source_gives_a_new_entry_no_clock(
     ds = store_pair(tmp_path)
     offline = tmp_path / "offline"
     offline.mkdir()
-    declare_media_clock(ds, offline)
-    declare_media_clock(ds, stores_dir(tmp_path), {"kind": "frame_number"})
+    declare_source(ds, offline)
+    declare_source(ds, stores_dir(tmp_path), clock={"kind": "frame_number"})
     _refuse_claim(monkeypatch, "offline")
 
     report = ds.build_clocks()
@@ -1799,8 +1942,8 @@ def test_a_source_before_the_unreadable_one_builds(
     ds = store_pair(tmp_path)
     offline = tmp_path / "offline"
     offline.mkdir()
-    declare_media_clock(ds, stores_dir(tmp_path))
-    declare_media_clock(ds, offline)
+    declare_source(ds, stores_dir(tmp_path))
+    declare_source(ds, offline)
     _refuse_claim(monkeypatch, "offline")
 
     assert ds.build_clocks().built == (REC,)
@@ -1812,7 +1955,7 @@ def _split_stores(tmp_path: Path) -> Dataset:
     for name, serial in (("one", "A"), ("two", "B")):
         folder = tmp_path.resolve() / name
         _ = write_clocked_store(folder, serial, frame_times(10))
-        declare_media_clock(ds, folder)
+        declare_source(ds, folder)
     _ = ds.scan_media()
     return ds
 
@@ -1824,7 +1967,7 @@ def _split_views(tmp_path: Path) -> Dataset:
     clock = {"kind": "timestamps", "reader": "frametimes_npy"}
     for name, camera in (("one", "A"), ("two", "B")):
         _ = write_view_frametimes(ds, camera, frame_times(20), folder=name)
-        declare_media_clock(ds, ds.get_root("media_raw") / name, clock)
+        declare_source(ds, ds.get_root("media_raw") / name, clock=clock)
     return ds
 
 
@@ -1863,11 +2006,11 @@ def test_a_missing_source_fails_a_changed_entry_and_keeps_it(
         case "A" | "B":
             edit_originals(ds, change, frame_count=21)
         case "clock":
-            declare_media_clock(
-                ds, folder, {"kind": "frame_number", "reader": "frametimes_npy"}
+            declare_source(
+                ds, folder, clock={"kind": "frame_number", "reader": "frametimes_npy"}
             )
         case "withdrawn":
-            declare_media_clock(ds, folder)
+            declare_source(ds, folder)
         case _:
             pass
 
@@ -1889,7 +2032,7 @@ def test_a_missing_source_may_own_a_file_through_a_link(tmp_path: Path) -> None:
     for serial in "AB":
         store = write_clocked_store(outside, serial, frame_times(10))
         (linked / store.name).symlink_to(store)
-    declare_media_clock(ds, linked)
+    declare_source(ds, linked)
     _ = ds.scan_media()
     assert ds.build_clocks().built == (REC,)
     before = _files(ds)
@@ -1909,13 +2052,147 @@ def test_a_source_before_the_missing_one_takes_a_linked_file(tmp_path: Path) -> 
     for serial in "AB":
         store = write_clocked_store(outside, serial, frame_times(10))
         (linked / store.name).symlink_to(store)
-    declare_media_clock(ds, linked)
+    declare_source(ds, linked)
     _ = ds.scan_media()
     _ = ds.build_clocks()
     _lose(ds, "one")
     _ = ds.remove_scan_source("media", "one")
-    declare_media_clock(ds, outside)
-    declare_media_clock(ds, linked)
+    declare_source(ds, outside)
+    declare_source(ds, linked)
 
     assert ds.build_clocks(only_stale=True).built == (REC,)
     assert {_source(row)["scan_source"] for row in _rows(ds).values()} == {"outside"}
+
+
+# --- Files that mosaic did not write ---
+
+
+def _user_table(path: Path) -> bytes:
+    """Write a parquet table of other columns than a payload's, and return its bytes."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    pd.DataFrame({"frame": [0], "trigger": [1]}).to_parquet(path, index=False)
+    return path.read_bytes()
+
+
+def _junk(path: Path) -> bytes:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    _ = path.write_bytes(b"not parquet")
+    return b"not parquet"
+
+
+def _shared_findings(ds: Dataset) -> list[str]:
+    return [
+        finding.message
+        for finding in ds.scan_media().findings
+        if finding.problem == "clock_failed"
+    ]
+
+
+def test_a_clocks_root_that_is_tracks_raw_keeps_its_files(tmp_path: Path) -> None:
+    ds = store_pair(tmp_path)
+    declare_source(ds, stores_dir(tmp_path))
+    ds.set_root("tracks_raw", "clocks")
+    ds.save()
+    root = ds.get_root("clocks")
+    held = {
+        path: _user_table(path)
+        for path in (root / "rec.parquet", root / "rec" / "raw.parquet")
+    }
+
+    (message,) = _shared_findings(ds)
+
+    assert "'tracks_raw'" in message and "one directory" in message
+    assert {path: path.read_bytes() for path in held} == held
+    assert not (root / "index.csv").exists()
+    with pytest.raises(ValueError, match="one directory"):
+        _ = ds.build_clocks()
+    with pytest.raises(ValueError, match="one directory"):
+        _ = read_clock_rows(ds)
+    assert {path: path.read_bytes() for path in held} == held
+    assert "clocks" not in {index.root_key for index in iter_dataset_indexes(ds)}
+
+
+def test_a_clocks_root_that_is_media_raw_lets_one_camera_scan(tmp_path: Path) -> None:
+    ds = clock_dataset(tmp_path)
+    _ = write_clocked_store(stores_dir(tmp_path), "A", frame_times(10))
+    ds.set_root("clocks", "media_raw")
+    ds.save()
+    declare_source(ds, stores_dir(tmp_path))
+
+    (message,) = _shared_findings(ds)
+
+    assert "'media_raw'" in message
+    assert len(originals_rows(ds)) == 1
+
+
+def test_a_build_keeps_the_parquet_files_it_did_not_write(tmp_path: Path) -> None:
+    ds = store_pair(tmp_path)
+    root = ds.get_root("clocks")
+    held = {
+        root / "rec.parquet": _user_table(root / "rec.parquet"),
+        root / "rec" / "trigger_log.parquet": _user_table(
+            root / "rec" / "trigger_log.parquet"
+        ),
+        root / "rec" / "torn.parquet": _junk(root / "rec" / "torn.parquet"),
+    }
+
+    report = ds.build_clocks()
+
+    assert report.built == (REC,)
+    assert {path: path.read_bytes() for path in held} == held
+    assert {"rec/A.parquet", "rec/B.parquet"} <= set(clock_files(ds))
+
+
+@pytest.mark.parametrize("content", [_user_table, _junk], ids=["table", "junk"])
+def test_a_build_does_not_overwrite_a_file_it_did_not_write(
+    tmp_path: Path, content: Callable[[Path], bytes]
+) -> None:
+    ds = store_pair(tmp_path)
+    target = ds.get_root("clocks") / "rec" / "A.parquet"
+    held = content(target)
+
+    report = ds.build_clocks()
+
+    message = _failure(report)
+    assert str(target) in message
+    assert "did not write" in message
+    assert target.read_bytes() == held
+    assert set(clock_files(ds)) == {"rec/A.parquet"}
+
+
+def test_a_build_replaces_a_damaged_payload_that_its_row_names(
+    tmp_path: Path,
+) -> None:
+    ds = store_pair(tmp_path)
+    _ = ds.build_clocks()
+    target = ds.resolve_path(_rows(ds)["A"].abs_path)
+    _ = _junk(target)
+
+    report = ds.build_clocks()
+
+    assert report.built == (REC,)
+    assert file_digest(target) == _rows(ds)["A"].digest
+
+
+def test_a_build_clears_the_payload_of_a_killed_build(tmp_path: Path) -> None:
+    ds = store_pair(tmp_path)
+    _ = ds.build_clocks()
+    root = ds.get_root("clocks")
+    left = root / "rec" / "C.parquet"
+    _ = shutil.copyfile(root / "rec" / "A.parquet", left)
+
+    _ = ds.build_clocks()
+
+    assert not left.exists()
+
+
+def test_a_build_keeps_an_index_that_is_not_a_clocks_index(tmp_path: Path) -> None:
+    ds = store_pair(tmp_path)
+    index = ds.get_root("clocks") / "index.csv"
+    index.parent.mkdir(parents=True, exist_ok=True)
+    _ = index.write_text("trial,trigger\n1,2\n")
+
+    with pytest.raises(ValueError, match="not a clocks index"):
+        _ = ds.build_clocks()
+
+    assert index.read_text() == "trial,trigger\n1,2\n"

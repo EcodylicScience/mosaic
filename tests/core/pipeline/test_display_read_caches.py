@@ -11,8 +11,8 @@ from __future__ import annotations
 
 import errno
 import shutil
-from collections.abc import Generator, Iterator
-from contextlib import contextmanager, nullcontext
+from collections.abc import Iterator
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Final
 
@@ -21,9 +21,17 @@ import pytest
 from mosaic.core.arenas import Arena, ArenaLayout, Rect
 from mosaic.core.dataset import Dataset
 from mosaic.core.entry import Entry
+from mosaic.core.manifest import DatasetLink
 from mosaic.core.media.store_division import MediaRowKey
 from mosaic.core.pipeline import label_series_index
 from mosaic.core.pipeline.arena_index import arena_index_path, cached_arena_lookup
+from mosaic.core.pipeline.clock_index import (
+    ClockMissing,
+    cached_clock_rows,
+    clock_index_path,
+    clocks_compositions,
+    read_entry_clocks,
+)
 from mosaic.core.pipeline.generations import GenerationBuild, IndexGenerationStale
 from mosaic.core.pipeline.index_commit import (
     ROWS_BATCH_VARIABLE,
@@ -54,14 +62,20 @@ from tests.helpers import (
     add_track_sequences,
     camera_clips,
     commit_over,
+    declare_source,
     index_text,
     key_append,
     make_dataset,
     observed,
+    rate_views,
     record_numbers,
+    refused_reads,
     replace_file,
+    scanned_pair,
     tag_table,
     track_index,
+    view_clip,
+    views_dir,
     write_media_index,
     write_tags,
 )
@@ -227,24 +241,6 @@ def test_a_display_read_keeps_using_its_own_cache_entry(
     assert again.rows == first.rows
 
 
-@contextmanager
-def _refused(monkeypatch: pytest.MonkeyPatch, index: Path) -> Generator[None]:
-    """Refuse every open of *index* in the block, as a caching CIFS client does."""
-    real_read_bytes = Path.read_bytes
-    refusals: list[Path] = []
-
-    def read_bytes(path: Path) -> bytes:
-        if path == index:
-            refusals.append(path)
-            raise OSError(errno.EINVAL, "Invalid argument", str(path))
-        return real_read_bytes(path)
-
-    with monkeypatch.context() as patched:
-        patched.setattr(Path, "read_bytes", read_bytes)
-        yield
-    assert refusals
-
-
 @pytest.mark.parametrize("tracked", [True, False])
 def test_an_arena_lookup_from_a_refused_open_is_not_cached(
     ds: Dataset, monkeypatch: pytest.MonkeyPatch, tracked: bool
@@ -255,7 +251,7 @@ def test_an_arena_lookup_from_a_refused_open_is_not_cached(
         track_index(ds.base_dir, index)
 
     with display_reads():
-        with _refused(monkeypatch, index):
+        with refused_reads(monkeypatch, index):
             assert not cached_arena_lookup(ds).rows
         again = cached_arena_lookup(ds)
 
@@ -271,7 +267,7 @@ def test_an_arena_lookup_from_a_refused_media_index_is_not_cached(
     track_index(ds.base_dir, media)
 
     with display_reads():
-        with _refused(monkeypatch, media):
+        with refused_reads(monkeypatch, media):
             assert A not in cached_arena_lookup(ds).cameras
         again = cached_arena_lookup(ds)
 
@@ -289,7 +285,7 @@ def test_an_arena_lookup_of_the_held_frame_behind_a_refused_open_is_not_cached(
     _ = ds.set_arena_layout(_layout(300), group="", sequence="seq_b")
 
     with display_reads() if display else nullcontext():
-        with _refused(monkeypatch, index):
+        with refused_reads(monkeypatch, index):
             assert cached_arena_lookup(ds).row(ds, B) is None
         again = cached_arena_lookup(ds)
 
@@ -306,7 +302,7 @@ def test_a_tag_table_from_a_refused_open_is_not_cached(
         track_index(ds.base_dir, index)
 
     with display_reads():
-        with _refused(monkeypatch, index):
+        with refused_reads(monkeypatch, index):
             assert cached_tag_table(ds, None) is None
         again = cached_tag_table(ds, None)
 
@@ -349,7 +345,7 @@ def test_an_overlay_merged_over_a_refused_open_is_not_cached(
     hold_pending(tmp_path, [key_append(INDEX_NAME, "z")])
 
     with display_reads():
-        with _refused(monkeypatch, index):
+        with refused_reads(monkeypatch, index):
             shown = overlaid_index(index)
         again = overlaid_index(index)
 
@@ -367,7 +363,7 @@ def test_an_inventory_built_over_a_refused_open_is_read_again(
     held = InventoryCache(ds)
 
     with display_reads():
-        with _refused(monkeypatch, index):
+        with refused_reads(monkeypatch, index):
             assert not held.get().of_kind("tracks-variant")
         report = held.revalidate()
         again = held.get()
@@ -406,7 +402,7 @@ def test_a_partial_reread_over_a_refused_open_is_made_again(
     with display_reads():
         assert _feature_runs(held) == [FIRST_RUN]
         _ = add_feature_run(ds, STORAGE, SECOND_RUN, entries=[A])
-        with _refused(monkeypatch, index):
+        with refused_reads(monkeypatch, index):
             assert held.revalidate().changed == (index,)
             assert SECOND_RUN not in _feature_runs(held)
         report = held.revalidate()
@@ -428,7 +424,7 @@ def test_a_partial_reread_over_a_refused_tracks_index_rereads_every_kind(
     with display_reads():
         _ = held.get()
         _ = add_feature_run(ds, STORAGE, SECOND_RUN, entries=[A])
-        with _refused(monkeypatch, tracks):
+        with refused_reads(monkeypatch, tracks):
             _ = held.revalidate()
         report = held.revalidate()
 
@@ -443,7 +439,7 @@ def test_an_inventory_that_could_not_open_a_params_file_is_read_again(
     held = InventoryCache(ds)
 
     with display_reads():
-        with _refused(monkeypatch, run_root / "params.json"):
+        with refused_reads(monkeypatch, run_root / "params.json"):
             _ = held.get()
         report = held.revalidate()
 
@@ -462,7 +458,7 @@ def test_a_refused_index_whose_folder_then_goes_leaves_the_inventory(
     with display_reads():
         assert _feature_runs(held) == [FIRST_RUN]
         _ = add_feature_run(ds, STORAGE, SECOND_RUN, entries=[A])
-        with _refused(monkeypatch, index):
+        with refused_reads(monkeypatch, index):
             _ = held.revalidate()
         shutil.rmtree(index.parent)
         report = held.revalidate()
@@ -490,7 +486,7 @@ def test_a_params_file_refused_past_the_limit_is_read_again(
     held = InventoryCache(ds)
     _shorten_the_limit(monkeypatch)
 
-    with _refused(monkeypatch, params):
+    with refused_reads(monkeypatch, params):
         _ = held.get()
     report = held.revalidate()
 
@@ -511,7 +507,7 @@ def test_an_inventory_over_a_refused_index_it_does_not_stamp_is_read_again(
 
     held = InventoryCache(ds)
     with display_reads():
-        with monkeypatch.context() as patched, _refused(monkeypatch, unstamped):
+        with monkeypatch.context() as patched, refused_reads(monkeypatch, unstamped):
             patched.setattr(
                 cache_module,
                 "inventory",
@@ -552,7 +548,7 @@ def test_a_media_rate_of_the_held_frame_behind_a_refused_open_is_not_cached(
     index = _held_media_index(ds)
 
     with display_reads() if display else nullcontext():
-        with _refused(monkeypatch, index):
+        with refused_reads(monkeypatch, index):
             assert ds.measured_entry_fps(*A) == 30.0
         assert ds.measured_entry_fps(*A) == 15.0
 
@@ -568,7 +564,7 @@ def test_media_rows_of_the_held_frame_behind_a_refused_open_are_not_cached(
         return float(str(ds.media_rows_of([key])[key]["fps"]))
 
     with display_reads() if display else nullcontext():
-        with _refused(monkeypatch, index):
+        with refused_reads(monkeypatch, index):
             assert rate() == 30.0
         assert rate() == 15.0
 
@@ -589,6 +585,85 @@ def test_the_cameras_of_a_refused_media_index_are_not_cached(
         return "seq_c" not in set(rows["sequence"])
 
     with display_reads():
-        with _refused(monkeypatch, media):
+        with refused_reads(monkeypatch, media):
             assert not tracks_of_unknown_camera_left_out()
         assert tracks_of_unknown_camera_left_out()
+
+
+REC: Entry = ("", "rec")
+
+
+def _built_pair(tmp_path: Path) -> Dataset:
+    ds = scanned_pair(tmp_path)
+    assert clock_index_path(ds).is_file()
+    return ds
+
+
+def test_a_clock_digest_and_row_from_a_refused_open_are_not_cached(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = _built_pair(tmp_path)
+    index = clock_index_path(ds)
+    track_index(ds.base_dir, index)
+
+    with display_reads():
+        with refused_reads(monkeypatch, index):
+            assert not clocks_compositions(ds, [REC])
+        assert clocks_compositions(ds, [REC])
+        assert read_entry_clocks(ds, [REC])
+
+
+@pytest.mark.parametrize("display", [True, False])
+def test_a_clock_digest_of_the_held_frame_behind_a_refused_open_is_not_cached(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, display: bool
+) -> None:
+    ds = rate_views(
+        tmp_path, view_clip("a"), view_clip("b"), offsets={"a": 0.0, "b": 0.25}
+    )
+    _ = ds.build_clocks()
+    index = clock_index_path(ds)
+    track_index(ds.base_dir, index)
+    first = clocks_compositions(ds, [REC])
+    declare_source(
+        ds,
+        views_dir(ds),
+        clock={"kind": "rate_offset", "offset_s": {"a": 0.0, "b": 0.5}},
+    )
+    _ = ds.build_clocks()
+
+    with display_reads() if display else nullcontext():
+        with refused_reads(monkeypatch, index):
+            assert clocks_compositions(ds, [REC]) == first
+        assert clocks_compositions(ds, [REC]) != first
+
+
+def test_the_media_of_a_refused_open_is_not_cached_for_the_clocks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = _built_pair(tmp_path)
+    media = ds.get_root(ds.resolve_media_root()) / "index.csv"
+    track_index(ds.base_dir, media)
+
+    with display_reads():
+        with refused_reads(monkeypatch, media):
+            with pytest.raises(ClockMissing, match="lists no media"):
+                _ = read_entry_clocks(ds, [REC])
+        assert read_entry_clocks(ds, [REC])
+
+
+def test_a_link_read_behind_a_refused_open_is_not_cached_for_the_clocks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = make_dataset(tmp_path / "library", name="library")
+    add_track_sequences(source, "rec")
+    reader = make_dataset(tmp_path / "reader", name="reader")
+    _ = reader.add_link(
+        DatasetLink(id="library", path=str(source.base_dir), provides=("tracks",))
+    )
+    index = tracks_index_path(source)
+    track_index(source.base_dir, index)
+
+    with display_reads():
+        with refused_reads(monkeypatch, index):
+            assert cached_clock_rows(reader).link_of(REC) == ""
+        assert cached_clock_rows(reader).link_of(REC) == "library"

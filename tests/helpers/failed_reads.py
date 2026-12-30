@@ -1,16 +1,17 @@
-"""A file whose content stops coming partway, as on a share that goes offline."""
+"""Reads that fail as they do on a share: partway, or at the open."""
 
 from __future__ import annotations
 
 import errno
 import io
-from collections.abc import Buffer
+from collections.abc import Buffer, Generator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import IO, override
 
 import pytest
 
-__all__ = ["fail_read"]
+__all__ = ["fail_read", "refused_reads"]
 
 
 class _FailingFile(io.RawIOBase):
@@ -58,3 +59,21 @@ def fail_read(monkeypatch: pytest.MonkeyPatch, path: Path, nth: int) -> None:
         return opened(self, mode, buffering)
 
     monkeypatch.setattr(Path, "open", failing)
+
+
+@contextmanager
+def refused_reads(monkeypatch: pytest.MonkeyPatch, path: Path) -> Generator[None]:
+    """Refuse every read of *path* in the block, as a caching CIFS client does."""
+    real_read_bytes = Path.read_bytes
+    refusals: list[Path] = []
+
+    def read_bytes(read: Path) -> bytes:
+        if read == path:
+            refusals.append(read)
+            raise OSError(errno.EINVAL, "Invalid argument", str(read))
+        return real_read_bytes(read)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(Path, "read_bytes", read_bytes)
+        yield
+    assert refusals

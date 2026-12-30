@@ -39,7 +39,7 @@ from tests.helpers import (
     add_videos,
     clock_dataset,
     continuous_views,
-    declare_media_clock,
+    declare_source,
     edit_derivative_row,
     edit_originals,
     fail_read,
@@ -48,6 +48,7 @@ from tests.helpers import (
     join_stores_as_rec,
     latest_events,
     make_dataset,
+    make_variable_rate,
     originals_index_path,
     originals_rows,
     rate_views,
@@ -197,7 +198,7 @@ def _change_uuid(ds: Dataset, _tmp_path: Path) -> None:
 
 
 def _change_declaration(ds: Dataset, tmp_path: Path) -> None:
-    declare_media_clock(ds, stores_dir(tmp_path), {"kind": "frame_number"})
+    declare_source(ds, stores_dir(tmp_path), clock={"kind": "frame_number"})
 
 
 def _delete_payload(ds: Dataset, _tmp_path: Path) -> None:
@@ -230,7 +231,7 @@ def test_a_clock_that_is_not_current_is_refused(
     said: str,
 ) -> None:
     ds = store_pair(tmp_path)
-    declare_media_clock(ds, stores_dir(tmp_path))
+    declare_source(ds, stores_dir(tmp_path))
     _ = _built(ds)
     change(ds, tmp_path)
 
@@ -280,8 +281,8 @@ def test_require_refuses_cameras_that_are_not_placed_together(
     ds = store_pair(tmp_path)
     add_videos(ds, view_clip(video))
     _ = write_view_frametimes(ds, video, frame_times(20))
-    declare_media_clock(
-        ds, views_dir(ds), {"kind": "timestamps", "reader": "frametimes_npy"}
+    declare_source(
+        ds, views_dir(ds), clock={"kind": "timestamps", "reader": "frametimes_npy"}
     )
     found = _read(_built(ds))
 
@@ -303,10 +304,10 @@ def test_require_names_the_camera_that_lacks_the_offset(tmp_path: Path) -> None:
             stores_dir(tmp_path), serial, frame_times(10), sync=sync
         )
     ds.index_media([stores_dir(tmp_path)])
-    declare_media_clock(
+    declare_source(
         ds,
         stores_dir(tmp_path),
-        {"kind": "timestamps", "offset_s": {"A": 0.0, "B": 0.0}},
+        clock={"kind": "timestamps", "offset_s": {"A": 0.0, "B": 0.0}},
     )
     found = _read(_built(ds))
     assert len({clock.clock_id for clock in found.clocks.values()}) == 3
@@ -567,7 +568,7 @@ def test_a_read_asks_no_source(
 ) -> None:
     if kind == "stores":
         ds = store_pair(tmp_path)
-        declare_media_clock(ds, stores_dir(tmp_path))
+        declare_source(ds, stores_dir(tmp_path))
         folder = stores_dir(tmp_path)
     else:
         ds = rate_views(tmp_path, view_clip("a"), view_clip("b"))
@@ -585,7 +586,7 @@ def test_a_removed_source_refuses_a_declared_clock(
     tmp_path: Path, assignment: str
 ) -> None:
     ds = store_pair(tmp_path)
-    declare_media_clock(ds, stores_dir(tmp_path), {"kind": "timestamps"})
+    declare_source(ds, stores_dir(tmp_path), clock={"kind": "timestamps"})
     if assignment:
         for camera in "AB":
             edit_originals(ds, camera, assignment_source=assignment)
@@ -598,7 +599,7 @@ def test_a_removed_source_refuses_a_declared_clock(
 
 def test_a_default_clock_outlives_its_source(tmp_path: Path) -> None:
     ds = store_pair(tmp_path)
-    declare_media_clock(ds, stores_dir(tmp_path))
+    declare_source(ds, stores_dir(tmp_path))
     _ = _built(ds)
     records = originals_rows(ds)
 
@@ -610,10 +611,10 @@ def test_a_default_clock_outlives_its_source(tmp_path: Path) -> None:
 
 def test_a_source_that_gains_a_clock_refuses_a_default_one(tmp_path: Path) -> None:
     ds = store_pair(tmp_path)
-    declare_media_clock(ds, stores_dir(tmp_path))
+    declare_source(ds, stores_dir(tmp_path))
     _ = _built(ds)
 
-    declare_media_clock(ds, stores_dir(tmp_path), {"kind": "timestamps"})
+    declare_source(ds, stores_dir(tmp_path), clock={"kind": "timestamps"})
 
     assert "'stores'" in str(_refused(ds))
     assert _read(_built(ds)).clocks["A"].kind == "timestamps"
@@ -657,8 +658,10 @@ def test_a_rebuild_in_the_same_process_is_read(tmp_path: Path) -> None:
     index = clock_index_path(ds)
     former = index.stat()
 
-    declare_media_clock(
-        ds, views_dir(ds), {"kind": "rate_offset", "offset_s": {"a": 0.0, "b": 0.75}}
+    declare_source(
+        ds,
+        views_dir(ds),
+        clock={"kind": "rate_offset", "offset_s": {"a": 0.0, "b": 0.75}},
     )
     _ = _built(ds)
     os.utime(index, ns=(former.st_atime_ns, former.st_mtime_ns))
@@ -690,6 +693,41 @@ def test_a_change_between_two_reads_is_seen(
     assert _refused(ds).camera == "a"
 
 
+def test_a_refusal_names_the_entry_as_it_is_called(tmp_path: Path) -> None:
+    ds = rate_views(tmp_path, view_clip("a", sequence="mouse 10_2"))
+    entry = ("", "mouse 10_2")
+
+    message = str(_refused(ds, entry))
+
+    assert message.startswith("'mouse 10_2': ")
+    assert "%" not in message
+    assert "--entry ':mouse 10_2'" in message
+
+
+def test_a_declared_clock_without_a_row_points_to_the_build(tmp_path: Path) -> None:
+    ds = rate_views(tmp_path, view_clip("a"), view_clip("b"))
+    make_variable_rate(ds, "a", reasons=True)
+    assert ds.build_clocks().failed
+
+    message = str(_refused(ds))
+
+    assert "the last build stored no clock" in message
+    assert "`mosaic clocks build" in message
+    assert "Declare a `clock`" not in message
+
+
+def test_a_changed_derivative_prints_the_transcode_command(tmp_path: Path) -> None:
+    ds = rate_views(tmp_path, view_clip("a"), view_clip("b"))
+    make_variable_rate(ds, "a", reasons=True)
+    _ = transcode_view(ds, view_clip("a"), frames=23, fps=11.5)
+    _ = _built(ds)
+    _ = transcode_view(ds, view_clip("a"), frames=24, fps=12.0)
+
+    message = str(_refused(ds))
+
+    assert "--kind transcode --entries :rec" in message
+
+
 def test_a_payload_edited_between_two_reads_is_refused(tmp_path: Path) -> None:
     ds = _built(store_pair(tmp_path))
     _ = _read(ds)
@@ -697,6 +735,25 @@ def test_a_payload_edited_between_two_reads_is_refused(tmp_path: Path) -> None:
     _edit_payload(ds, tmp_path)
 
     assert _refused(ds).camera == "B"
+
+
+def test_a_payload_read_hands_arrow_no_python_file_object(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = _built(store_pair(tmp_path))
+    sources: list[str] = []
+
+    read = pd.read_parquet
+
+    def recorded(path: Path, columns: list[str]) -> pd.DataFrame:
+        sources.append(type(path).__name__)
+        return read(path, columns=columns)
+
+    monkeypatch.setattr(pd, "read_parquet", recorded)
+
+    _ = _read(ds)
+
+    assert set(sources) == {"BufferReader"}
 
 
 def test_an_unreadable_payload_refuses_its_entry(
@@ -886,7 +943,7 @@ def test_rows_kept_beside_an_unreadable_source_read_while_current(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     ds = store_pair(tmp_path)
-    declare_media_clock(ds, stores_dir(tmp_path))
+    declare_source(ds, stores_dir(tmp_path))
     _ = _built(ds)
     claim = Dataset.source_claim
 
@@ -901,5 +958,5 @@ def test_rows_kept_beside_an_unreadable_source_read_while_current(
     edit_originals(ds, "A", video_uuid="another")
     assert _refused(ds).camera == "A"
     edit_originals(ds, "A", video_uuid=originals_rows(ds)["video_uuid"].iloc[1])
-    declare_media_clock(ds, stores_dir(tmp_path), {"kind": "timestamps"})
+    declare_source(ds, stores_dir(tmp_path), clock={"kind": "timestamps"})
     assert "declaration" in str(_refused(ds))

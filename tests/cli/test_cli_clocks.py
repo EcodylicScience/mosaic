@@ -19,13 +19,13 @@ from mosaic.core.dataset import Dataset
 from mosaic.core.manifest import DatasetLink
 from mosaic.core.pipeline.clock_index import ClockMissing
 from tests.helpers import (
+    originals_index_path,
     add_track_sequences,
     add_videos,
     assert_tree_unchanged,
     clock_dataset,
     clock_files,
     clock_rows,
-    declare_media_clock,
     declare_source,
     frame_times,
     frametimes_views,
@@ -560,8 +560,8 @@ def test_clocks_without_a_common_time_are_noted(tmp_path: Path) -> None:
     folder = stores_dir(tmp_path)
     _ = write_clocked_store(folder, "A", frame_times(10))
     _ = write_clocked_store(folder, "B", frame_times(10, start=100.0), sync="timestamp")
-    declare_media_clock(
-        ds, folder, {"kind": "timestamps", "offset_s": {"A": 0.0, "B": 0.0}}
+    declare_source(
+        ds, folder, clock={"kind": "timestamps", "offset_s": {"A": 0.0, "B": 0.0}}
     )
     ds.index_media([folder])
     _ = ds.build_clocks()
@@ -765,3 +765,33 @@ def test_a_damaged_tracks_index_of_a_link_leaves_one_line_per_named_entry(
     assert [line.split(":")[0] for line in lines] == ["no clock", "no clock"]
     assert "'rec'" in lines[0]
     assert "'rec_2'" in lines[1]
+
+
+@pytest.mark.parametrize("tolerance", ["nan", "inf", "-inf"])
+def test_report_refuses_a_tolerance_that_is_not_a_number(
+    tmp_path: Path, tolerance: str
+) -> None:
+    ds = clock_dataset(tmp_path)
+
+    result = _run(_clocks(ds, "report", "--tolerance-s", tolerance, "--json"))
+
+    assert result.exit_code == 2
+    assert result.stdout == ""
+    assert "--tolerance-s" in result.stderr
+
+
+@pytest.mark.parametrize("verb", ["build", "report"])
+def test_a_group_of_an_unreadable_media_index_is_one_line(
+    tmp_path: Path, verb: str
+) -> None:
+    ds = clock_dataset(tmp_path)
+    index = originals_index_path(ds)
+    index.parent.mkdir(parents=True, exist_ok=True)
+    _ = index.write_bytes(b"\xff\xfe\x00")
+
+    result = _run(_clocks(ds, verb, "--group", "g"))
+
+    assert result.exit_code == 1
+    assert isinstance(result.exception, SystemExit)
+    assert result.stderr.startswith("the groups cannot be listed: ")
+    assert result.stderr.count("\n") == 1

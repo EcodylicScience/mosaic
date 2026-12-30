@@ -50,6 +50,10 @@ from mosaic.core.regions import CircleShape, RectShape, Roi
 from mosaic.core.scope import Scope
 from mosaic.core.selections import read_selection, save_selection
 from tests.helpers import (
+    declare_source,
+    frame_times,
+    write_clocked_store,
+    write_h264_mp4,
     add_raw_track_files,
     add_track_sequences,
     CONVERT_TRACKS_STEP,
@@ -2422,3 +2426,51 @@ class TestDescribeDatasetRaw:
             "gone"
         ]
         assert not (tmp_path / "unmounted").exists()
+
+
+def test_a_scan_says_what_its_clock_build_left_to_do(
+    backend: LocalBackend, roots: tuple[Path, Path], requires_ffmpeg: None
+) -> None:
+    created = _created(backend)
+    ds = open_dataset(Path(created.manifest))
+    stores = ds.base_dir / "stores"
+    for serial in "AB":
+        _ = write_clocked_store(stores, serial, frame_times(10))
+    declare_source(ds, stores)
+    views = ds.base_dir / "views"
+    views.mkdir()
+    write_h264_mp4(views / "rec_v.mp4")
+    declare_source(
+        ds,
+        views,
+        clock={"kind": "timestamps"},
+        entry_pattern=r"(?P<sequence>rec)_(?P<camera>v)\.mp4",
+    )
+
+    scanned = _call(backend, DatasetChange, action="scan", dataset=created.dataset)
+
+    steps = "\n".join(scanned.next_steps)
+    assert "'views'" in steps and "timed no camera" in steps
+    assert "'rec'" in steps and "camera 'v' has no clock source" in steps
+
+
+def test_a_scan_bounds_what_it_says_of_clocks(
+    backend: LocalBackend, roots: tuple[Path, Path]
+) -> None:
+    created = _created(backend)
+    ds = open_dataset(Path(created.manifest))
+    stores = ds.base_dir / "stores"
+    for number in range(15):
+        for serial in "AB":
+            _ = write_clocked_store(
+                stores, serial, frame_times(10), recording=f"r{number:02d}"
+            )
+    declare_source(
+        ds, stores, clock={"kind": "rate_offset", "offset_s": {"A": 0.0, "B": 0.0}}
+    )
+
+    scanned = _call(backend, DatasetChange, action="scan", dataset=created.dataset)
+
+    clock_steps = [step for step in scanned.next_steps if "clock" in step]
+    assert len(clock_steps) == 11
+    assert "more remarks about the clocks" in clock_steps[-1]

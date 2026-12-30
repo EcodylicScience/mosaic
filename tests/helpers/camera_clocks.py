@@ -186,21 +186,6 @@ def clock_files(ds: Dataset) -> dict[str, tuple[bytes, int]]:
     }
 
 
-def declare_media_clock(
-    ds: Dataset, path: Path, clock: Mapping[str, object] | None = None
-) -> None:
-    """Declare *path* a media source named by its folder, in place of an earlier one."""
-    if any(source.id == path.name for source in ds.scan_sources("media")):
-        _ = ds.remove_scan_source("media", path.name)
-    ds.add_scan_source(
-        MediaScanSource(
-            id=path.name,
-            path=str(path),
-            clock=None if clock is None else MediaClock.model_validate(clock),
-        )
-    )
-
-
 def originals_index_path(ds: Dataset) -> Path:
     return ds.get_root("media_raw") / "index.csv"
 
@@ -284,7 +269,7 @@ def frametimes_views(
     add_videos(ds, *clips)
     for camera, at in times.items():
         _ = write_view_frametimes(ds, camera, at)
-    declare_media_clock(ds, views_dir(ds), {"kind": kind, "reader": "frametimes_npy"})
+    declare_source(ds, views_dir(ds), clock={"kind": kind, "reader": "frametimes_npy"})
     return ds
 
 
@@ -296,8 +281,8 @@ def rate_views(
     add_videos(ds, *clips)
     cameras = {clip.camera for clip in clips}
     declared = dict.fromkeys(cameras, 0.0) if offsets is None else dict(offsets)
-    declare_media_clock(
-        ds, views_dir(ds), {"kind": "rate_offset", "offset_s": declared}
+    declare_source(
+        ds, views_dir(ds), clock={"kind": "rate_offset", "offset_s": declared}
     )
     return ds
 
