@@ -318,8 +318,10 @@ than that without asking the user.
   (https://ecodylicscience.github.io/mosaic/guides/analysis/classifier-score-and-evaluate/#score-another-datasets-recordings)
 - A scan replaces the rows its sources claim and keeps every other row. A files source
   (`mosaic sources add --file ...`) claims only the paths it lists, and indexes each
-  that exists, whatever its suffix. A source whose path is missing keeps its rows
-  through a scan.
+  that exists, whatever its suffix. A source whose path is missing, or whose folder is
+  empty or cannot be listed, keeps its rows through a scan. No scan prunes a label series:
+  `mosaic sources remove --kind labels --id ID --drop-rows` drops the rows of its source
+  and removes the source's declaration.
 - Cameras that record one entry: synchronized Motif stores share a `synchronizationuuid`
   and need no declaration. Declare `--camera-set SERIAL,SERIAL` (`camera_sets`) for
   stores of cameras that record together without one, and `--entry-pattern REGEX`
@@ -358,7 +360,8 @@ than that without asking the user.
   feature run or a file write there happens once more per worker. The scan then warns
   and probes one file at a time. The CLI and notebooks need no guard.
 - Read a scan's `findings` (`mosaic scan --json`, or `manage_dataset` `scan`): a source
-  whose path is missing or a dangling link, a listed file that a rule skips, a group
+  whose path is missing, a dangling link, an empty folder with indexed rows or a folder
+  that cannot be listed, a listed file that a rule skips, a group
   pattern that matches no file and a `group_pattern_missed` finding each name their
   source. An empty index after a scan is a finding to read, not a result. A file that a
   group pattern misses is not indexed: the finding gives the `count` and a `sample` of

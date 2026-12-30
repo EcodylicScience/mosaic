@@ -14,6 +14,8 @@ spelled here once, because :mod:`mosaic.core.manifest` loads pandas.
 
 from __future__ import annotations
 
+import os
+import shlex
 import sys
 from collections.abc import Sequence
 from dataclasses import dataclass, field
@@ -29,8 +31,11 @@ __all__ = [
     "RawKind",
     "ScanFinding",
     "ScanProblem",
+    "SourceAbsence",
+    "absence_finding",
     "merged",
     "missing_path_finding",
+    "source_absence",
 ]
 
 MISSED_SAMPLE = 5
@@ -64,8 +69,10 @@ ScanProblem = Literal[
 ]
 """Why a source's files were dropped, kept or renamed, or a row names no entry.
 
-``path_missing``: the source's directory does not exist, or is a link to one that
-does not. ``listed_file_missing``: a file source lists a file that is not there.
+``path_missing``: the source's directory does not exist, is a link to one that does
+not, contains nothing while the index has rows of the source, or cannot be listed
+(a source of listed files is there while one of them exists).
+``listed_file_missing``: a file source lists a file that is not there.
 ``listed_file_skipped``: a file source lists a file that a rule skips, such as a
 resource fork. ``group_pattern_missed``: the source declares a group pattern that
 some of its files miss, and a missed file is skipped, not indexed.
@@ -137,31 +144,127 @@ class ScanFinding(StrictModel):
     sample: tuple[str, ...] = ()
 
 
-def missing_path_finding(
-    kind: FindingKind, source: str, resolved: Path
-) -> ScanFinding | None:
-    """The finding for a source whose path is *resolved*, or ``None`` when it exists.
+type AbsenceState = Literal["missing", "dangling", "empty", "unlistable"]
 
-    A link whose target is gone is missing: ``exists`` follows it.
+
+@dataclass(frozen=True, slots=True)
+class SourceAbsence:
+    """Why a source's path gives a scan nothing to replace its rows with.
+
+    Attributes:
+        path: The source's resolved path.
+        state: ``missing``, ``dangling`` (a link to a path that does not exist),
+            ``empty`` (a folder that contains nothing at all) or ``unlistable``.
+        reason: The system's reason, for ``unlistable``.
     """
-    if resolved.exists():
-        return None
-    what = (
-        "is a link to a path that does not exist"
-        if resolved.is_symlink()
-        else "does not exist"
-    )
+
+    path: Path
+    state: AbsenceState
+    reason: str = ""
+
+    @property
+    def description(self) -> str:
+        """What the path is, to follow it in a sentence."""
+        match self.state:
+            case "missing":
+                return "is missing"
+            case "dangling":
+                return "is a link to a path that does not exist"
+            case "empty":
+                return "is an empty folder"
+            case "unlistable":
+                return f"cannot be listed ({self.reason})"
+
+
+def source_absence(path: Path, listed: Sequence[str] = ()) -> SourceAbsence | None:
+    """Return why the source at *path* is absent, or ``None`` when it is there.
+
+    A source is absent when its path does not exist, is a link to one that does
+    not, is a folder that contains nothing at all, or cannot be listed. A share
+    that is not mounted leaves one of these. A source of *listed* files whose
+    folder cannot be listed is there while one of those files exists.
+    """
+    try:
+        if not path.exists():
+            return SourceAbsence(path, _missing_state(path))
+        if not path.is_dir():
+            return None
+        with os.scandir(path) as entries:
+            empty = next(entries, None) is None
+    except OSError as error:
+        if any(os.path.exists(path / entry) for entry in listed):
+            return None
+        return SourceAbsence(path, "unlistable", error.strerror or str(error))
+    return SourceAbsence(path, "empty") if empty else None
+
+
+def _missing_state(path: Path) -> AbsenceState:
+    return "dangling" if path.is_symlink() else "missing"
+
+
+def absence_finding(
+    kind: FindingKind,
+    source: str,
+    absence: SourceAbsence,
+    *,
+    series: bool = False,
+    pruned: bool = False,
+) -> ScanFinding:
+    """The finding for a source that is absent.
+
+    *series* marks a label series source. No scan prunes the rows of a series, so
+    its message names the removal of the source instead. *pruned* marks a scan
+    with ``prune_unsourced``, which drops the rows of the source, except those of
+    a series.
+    """
+    match absence.state:
+        case "missing":
+            what, until = "does not exist", "the path returns"
+        case "dangling":
+            what, until = absence.description, "the path returns"
+        case "empty":
+            what, until = absence.description, "the files return"
+        case "unlistable":
+            what, until = absence.description, "the folder can be listed"
+    mounted = ". A share may not be mounted" if absence.state == "empty" else ""
+    if series:
+        remove = f"mosaic sources remove --kind {kind} --id {shlex.quote(source)}"
+        dropped = (
+            f". A label series is never pruned as unsourced: `{remove} --drop-rows` "
+            "undeclares the source and drops them"
+        )
+        rows = f"Its indexed rows are kept until {until}{dropped}"
+    elif pruned:
+        rows = "A scan with --prune-unsourced drops its indexed rows"
+    else:
+        rows = (
+            f"Its indexed rows are kept until {until}. "
+            f"`mosaic scan --kind {kind} --prune-unsourced` "
+            "drops them, with every other row of that kind that no present source "
+            "claims"
+        )
     return ScanFinding(
         kind=kind,
         source=source,
         problem="path_missing",
-        message=(
-            f"{resolved} {what}, so the source scans no files. Its indexed rows "
-            "are kept until the path returns or `mosaic scan --prune-unsourced` "
-            "drops them"
-        ),
-        path=str(resolved),
+        message=f"{absence.path} {what}, so the source scans no files{mounted}. {rows}",
+        path=str(absence.path),
     )
+
+
+def missing_path_finding(
+    kind: FindingKind, source: str, resolved: Path, *, series: bool = False
+) -> ScanFinding | None:
+    """The finding for a source whose path is *resolved*, or ``None`` when it exists.
+
+    A link whose target is gone is missing: ``exists`` follows it. A folder that
+    is empty or cannot be listed exists (see :func:`source_absence`). *series* is
+    as for :func:`absence_finding`.
+    """
+    if resolved.exists():
+        return None
+    absence = SourceAbsence(resolved, _missing_state(resolved))
+    return absence_finding(kind, source, absence, series=series)
 
 
 @dataclass

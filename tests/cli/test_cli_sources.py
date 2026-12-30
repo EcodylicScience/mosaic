@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
@@ -529,6 +530,61 @@ class TestSources:
         )
         assert result.exit_code == 0, result.output
         assert indexed(manifest) == set()
+
+
+def emptied_tracks_source(tmp_path: Path) -> Path:
+    """A dataset whose tracks source ``s`` indexed one file and is now empty."""
+    manifest = make_dataset(tmp_path)
+    folder = tmp_path / "share"
+    folder.mkdir()
+    _ = (folder / "a.npy").write_bytes(b"\x00")
+    added = runner.invoke(
+        app,
+        ["sources", "add", "-m", str(manifest), "--kind", "tracks",
+         "--path", str(folder), "--id", "s",
+         "--patterns", "*.npy", "--src-format", "calms21_npy"],
+    )  # fmt: skip
+    assert added.exit_code == 0, added.output
+    scanned = runner.invoke(app, ["scan", "-m", str(manifest), "--kind", "tracks"])
+    assert scanned.exit_code == 0, scanned.output
+    assert len(tracks_rows_of(manifest)) == 1
+    shutil.rmtree(folder)
+    folder.mkdir()
+    return manifest
+
+
+def tracks_rows_of(manifest: Path) -> list[dict[str, str]]:
+    return Dataset(manifest_path=manifest).load().read_tracks_raw_index()
+
+
+class TestAnEmptiedSource:
+    def test_removing_it_with_its_rows_drops_them(self, tmp_path: Path) -> None:
+        manifest = emptied_tracks_source(tmp_path)
+
+        result = runner.invoke(
+            app,
+            ["sources", "remove", "-m", str(manifest), "--kind", "tracks",
+             "--id", "s", "--drop-rows"],
+        )  # fmt: skip
+
+        assert result.exit_code == 0, result.output
+        assert tracks_rows_of(manifest) == []
+
+    def test_the_prune_that_the_finding_names_drops_the_rows(
+        self, tmp_path: Path
+    ) -> None:
+        manifest = emptied_tracks_source(tmp_path)
+        kept = runner.invoke(app, ["scan", "-m", str(manifest), "--json"])
+        assert kept.exit_code == 0, kept.output
+        (finding,) = json.loads(kept.stdout)["findings"]
+        command = ["scan", "--kind", "tracks", "--prune-unsourced"]
+        assert f"`mosaic {' '.join(command)}`" in finding["message"]
+        assert len(tracks_rows_of(manifest)) == 1
+
+        pruned = runner.invoke(app, [*command, "-m", str(manifest)])
+
+        assert pruned.exit_code == 0, pruned.output
+        assert tracks_rows_of(manifest) == []
 
 
 class TestGroupPathPattern:

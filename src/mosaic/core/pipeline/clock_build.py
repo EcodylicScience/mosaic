@@ -63,6 +63,7 @@ from mosaic.core.pipeline.index_csv import index_records
 from mosaic.core.pipeline.media_index import mtime_iso
 from mosaic.core.pipeline.rows_file import rows_frame
 from mosaic.core.pipeline.writers import write_parquet_digested
+from mosaic.core.scan_findings import SourceAbsence, source_absence
 from mosaic.core.session_clock import (
     EPOCH_START_S,
     CameraClock,
@@ -354,9 +355,16 @@ class _ClockSources:
     """
 
     def __init__(
-        self, ds: Dataset, claims: Mapping[str, ScanClaim] | None = None
+        self,
+        ds: Dataset,
+        claims: Mapping[str, ScanClaim] | None = None,
+        absences: Mapping[str, SourceAbsence | None] | None = None,
     ) -> None:
-        """Take the media sources of *ds*, and the *claims* already built, by source id."""
+        """Take the media sources of *ds*, and what a scan knows of them.
+
+        *claims* are the claims already built, and *absences* what was already
+        found of the sources' paths, each by source id.
+        """
         self._ds = ds
         self.declared: tuple[MediaScanSource, ...] = tuple(
             source
@@ -364,7 +372,7 @@ class _ClockSources:
             if isinstance(source, MediaScanSource)
         )
         self._claims: dict[str, ScanClaim | OSError] = dict(claims or {})
-        self._missing: dict[str, bool] = {}
+        self._absences: dict[str, SourceAbsence | None] = dict(absences or {})
 
     def claims(self, source: MediaScanSource, path: Path) -> bool:
         """Whether *source* claims the file at *path*.
@@ -398,12 +406,12 @@ class _ClockSources:
         """
         return next((s for s in self.declared if self.claims(s, path)), None)
 
-    def missing(self, source: MediaScanSource) -> bool:
-        """Whether the path of *source* is not there, as on an unmounted share."""
-        if source.id not in self._missing:
+    def absence(self, source: MediaScanSource) -> SourceAbsence | None:
+        """What keeps *source* from its files, as on an unmounted share, or ``None``."""
+        if source.id not in self._absences:
             path = self._ds.resolve_source_path(source)
-            self._missing[source.id] = not path.exists()
-        return self._missing[source.id]
+            self._absences[source.id] = source_absence(path, source.files)
+        return self._absences[source.id]
 
 
 def declared_clock(source: MediaScanSource | None) -> dict[str, object] | None:
@@ -1075,12 +1083,13 @@ class _EntryBuild:
         claimed = self._claimed()
         lost = self._lost(claimed)
         if lost:
-            camera, source = next(iter(lost.items()))
-            if only_stale and self._is_current_without(claimed, lost):
+            camera, (source, absence) = next(iter(lost.items()))
+            sources = {name: owner for name, (owner, _) in lost.items()}
+            if only_stale and self._is_current_without(claimed, sources):
                 return None
             reason = (
-                f"the path {self._ds.resolve_source_path(source)} of the media "
-                f"source {source.id!r} is missing, so the clock cannot be built again"
+                f"the path {absence.path} of the media source {source.id!r} "
+                f"{absence.description}, so the clock cannot be built again"
             )
             raise self._kept(_camera_error(camera, source, reason))
         measured = {
@@ -1124,8 +1133,8 @@ class _EntryBuild:
 
     def _lost(
         self, claimed: Mapping[str, MediaScanSource | None]
-    ) -> dict[str, MediaScanSource]:
-        """The cameras whose files a source with a missing path has or may have.
+    ) -> dict[str, tuple[MediaScanSource, SourceAbsence]]:
+        """The cameras whose files an absent source has or may have, with why.
 
         Such a source claims its subtree without the targets of its links. A former
         row that names it is then the one sign that a file outside is its own, unless
@@ -1133,22 +1142,26 @@ class _EntryBuild:
         """
         declared = self._sources.declared
         order = [source.id for source in declared]
-        lost: dict[str, MediaScanSource] = {}
+        lost: dict[str, tuple[MediaScanSource, SourceAbsence]] = {}
         for camera in self._cameras:
             source = claimed[camera.camera]
             row = self._former.get(camera.camera)
             named = None if row is None else recorded_cell(row).get("scan_source")
-            if source is not None and self._sources.missing(source):
+            absence = None if source is None else self._sources.absence(source)
+            if source is not None and absence is not None:
                 clocked = _reads(source.clock, store=is_store_row(camera.rows[0]))
                 if clocked is not None or named == source.id:
-                    lost[camera.camera] = source
+                    lost[camera.camera] = source, absence
                 continue
             if not isinstance(named, str) or named not in order:
                 continue
             place = order.index(named)
             asked_first = source is not None and order.index(source.id) < place
-            if not asked_first and self._sources.missing(declared[place]):
-                lost[camera.camera] = declared[place]
+            if asked_first:
+                continue
+            absence = self._sources.absence(declared[place])
+            if absence is not None:
+                lost[camera.camera] = declared[place], absence
         return lost
 
     def _is_current_without(
@@ -1389,6 +1402,7 @@ def build_entry_clocks(
     only_stale: bool,
     refused: Mapping[Entry, Exception],
     claims: Mapping[str, ScanClaim] | None = None,
+    absences: Mapping[str, SourceAbsence | None] | None = None,
 ) -> ClockBuildReport:
     """Build the clocks of *entries* and write their payloads and rows.
 
@@ -1399,6 +1413,8 @@ def build_entry_clocks(
         only_stale: Whether an entry whose clocks are current is left untouched.
         refused: The entries that fail before a build, with the reason.
         claims: Claims of media sources that are already built, by source id.
+        absences: What was already found of the paths of media sources, by source
+            id. The others are asked when a file of theirs needs it.
 
     Raises:
         ValueError: If the clocks index holds a damaged number cell.
@@ -1412,7 +1428,7 @@ def build_entry_clocks(
         )
         raise DirectIndexWriteRefused(message)
     former = _camera_rows(ds)
-    sources = _ClockSources(ds, claims)
+    sources = _ClockSources(ds, claims, absences)
     used: dict[str, bool] = {}
     unchanged: list[Entry] = []
     replaced: list[Entry] = []

@@ -875,8 +875,25 @@ A scan warns on stderr, and lists under `findings` with `--json`, what it drops:
 source whose path does not exist or is a link to one that does not (`sources add`
 warns of this too, and still declares the source), a listed file that a rule skips,
 such as a resource fork, a group pattern that matches no file, and the files a group
-or sequence pattern misses (below). A scan of a source whose path is missing leaves the
-rows that source indexed, so an unmounted share loses none; scan again once it is back.
+or sequence pattern misses (below).
+
+A source is absent when its path does not exist, is a link to one that does not, is a
+folder that contains nothing at all, or is a folder that cannot be listed. An unmounted
+share leaves one of these. A source of listed files whose folder cannot be listed is
+there while one of those files exists. A scan keeps the rows that an absent source
+indexed, so an unmounted share loses none; scan again once it is back. This holds for an
+absent source nested in the folder of another source. Each source that was there is
+asked again after its files were read, so the rows also stay for a share that goes away
+during the scan, unless its folder is emptied just before the index is written. With
+`--prune-unsourced`, a scan refuses in that case and writes nothing of that kind. An
+empty folder is warned of only where the index has rows of the source, so a new source
+can be an empty folder. A folder that keeps any file or subfolder is not absent, and the
+rows of the files deleted from it leave the index. If you emptied a folder on purpose,
+`mosaic scan --kind <kind> --prune-unsourced` drops its rows, with every other row of
+that kind that no present source claims. No scan prunes a label series: for a series
+source, `mosaic sources remove --kind labels --id <id> --drop-rows` undeclares it and
+drops its rows.
+
 A files source indexes every file it lists that exists, whatever its suffix.
 
 A tracks or labels source can name each entry's group from its path. `--group-pattern`
@@ -2264,8 +2281,8 @@ because it reads every run-log and lists each source's folder. It reports:
   first frame is not reported, since an animal is often absent at the start.
 - **Uneven time steps**: entries that a method read with unevenly spaced `time`, with
   the largest step and the latest run that noted it.
-- **Missing sources**: declared sources whose path is missing or unmounted. The report
-  names them and skips them.
+- **Missing sources**: declared sources whose path is missing. The report names them
+  and skips them.
 
 Every list holds at most ten items beside the count of the whole. An entry with several
 tracks variants appears once for each. The report points to what to look at and changes

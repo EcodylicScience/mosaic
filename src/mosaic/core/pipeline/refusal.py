@@ -204,8 +204,8 @@ Each of the three is one entry's failure, not the run's: its ``group``, ``sequen
 ``camera_absent``, the camera that the entry lacks. ``camera`` is ``""`` for the
 other two. ``clock_missing`` is an entry, or a camera of it, without a current
 clock: none was built, or its media, first frame, declaration or payload changed
-since, or other clock rules built it. It is one entry's failure, and its ``group``, ``sequence`` and ``camera``
-details name the entry and the camera.
+since, or other clock rules built it. It is one entry's failure, and its
+``group``, ``sequence`` and ``camera`` details name the entry and the camera.
 
 ``calibration_mismatch`` is a camera calibration that does not fit what it is used
 with: its image size differs from that of the media, or the cameras of one entry

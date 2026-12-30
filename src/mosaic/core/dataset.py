@@ -246,7 +246,9 @@ from .scan_findings import (
     ScanFinding,
     ScanProblem,
     merged as merged_findings,
-    missing_path_finding,
+    SourceAbsence,
+    absence_finding,
+    source_absence,
 )
 from .pipeline.artifact_kinds import ArtifactKind, LinkedKind
 from .pipeline.index_stamp import IndexStamp, file_stamp
@@ -348,6 +350,7 @@ from .pipeline.label_series_index import (
     ensure_series_root,
     label_series_frame,
     read_label_series,
+    LabelSeriesIndexRow,
     row_for_revision_file,
     series_index_path,
 )
@@ -640,11 +643,69 @@ class _SourcePass:
         log: Where the source's findings go.
         plan: The source's planned rows, or ``None`` for a label series, which
             writes an index of its own and is never planned.
+        absence: What the scan found of the source's path at its start.
+        series: What a label series source will write to the index of its series.
     """
 
     source: RawScanSource
     log: FindingLog
     plan: _RawScanPlan | None
+    absence: SourceAbsence | None
+    series: _SeriesPlan | None = None
+
+    def without_files(self) -> _SourcePass:
+        """This pass with nothing to write and nothing claimed."""
+        plan, series = self.plan, self.series
+        return replace(
+            self,
+            plan=None if plan is None else replace(plan, rows=[], claim=ScanClaim()),
+            series=(
+                None if series is None else replace(series, rows=[], claim=ScanClaim())
+            ),
+        )
+
+
+@dataclass(frozen=True)
+class _SeriesPlan:
+    """The rows that one label series source writes, and what they replace."""
+
+    series: str
+    index_path: Path
+    rows: list[LabelSeriesIndexRow]
+    claim: ScanClaim
+
+
+class _Absences:
+    """What a scan found of each source's path, asked on first use and kept.
+
+    :attr:`found` has the answer for each source id that was asked.
+    """
+
+    def __init__(self, ask: Callable[[ScanSource], SourceAbsence | None]) -> None:
+        self._ask = ask
+        self.found: dict[str, SourceAbsence | None] = {}
+
+    def of(self, source: ScanSource) -> SourceAbsence | None:
+        """The answer for *source*, asked now if it was never asked."""
+        if source.id not in self.found:
+            self.found[source.id] = self._ask(source)
+        return self.found[source.id]
+
+    def again(self, source: ScanSource) -> SourceAbsence | None:
+        """Ask *source* once more, before what was read of it is written.
+
+        A folder that is emptied after this question is not noticed.
+        """
+        self.found[source.id] = self._ask(source)
+        return self.found[source.id]
+
+
+def _union_of_claims(plans: Iterable[_RawScanPlan]) -> ScanClaim:
+    """What all of *plans* claim."""
+    claim = ScanClaim()
+    for plan in plans:
+        claim = claim | plan.claim
+    return claim
 
 
 def _source_description(source: str, sequence_path_pattern: str | None) -> str:
@@ -5906,6 +5967,7 @@ class Dataset:
 
         claim = ScanClaim()
         claims: dict[str, ScanClaim] = {}
+        absences = _Absences(self._source_absence)
         rows: list[dict[str, object]] = []
         names: dict[MediaRowKey, StoreNames] = {}
         sources: dict[str, str] = {}
@@ -5917,39 +5979,77 @@ class Dataset:
         )
         logs: list[FindingLog] = []
         searches: list[tuple[MediaScanSource, FindingLog, list[str | Path]]] = []
+        present: list[MediaScanSource] = []
         for source in selected:
             if not isinstance(source, MediaScanSource):
                 continue
-            owned = self.scan_claim(source)
-            claim = claim | owned
+            absence = absences.of(source)
             log = FindingLog("media", source.id)
             logs.append(log)
-            missing = missing_path_finding(
-                "media", source.id, self.resolve_source_path(source)
-            )
-            if missing is not None:
-                log.add(missing)
+            if absence is not None:
+                self._report_absence(
+                    log, source, absence, lambda: committed, pruned=prune_unsourced
+                )
+                continue
+            present.append(source)
+            try:
+                owned = self._scan_claim(source, absence)
+                search = self._search_paths(source, log)
+            except OSError:
+                if not self._went_away(source, log, absences):
+                    raise
                 continue
             claims[source.id] = owned
-            searches.append((source, log, self._search_paths(source, log)))
+            searches.append((source, log, search))
+        logs_of = {source.id: log for source, log, _ in searches}
         walks, pattern = self._name_media(
             [(source, search) for source, _, search in searches],
             committed,
             reassign=reassign,
+            went_away=lambda source: self._went_away(
+                source, logs_of[source.id], absences
+            ),
         )
         if pattern is not None:
             sources.update(pattern.files.sources())
+        found: list[tuple[MediaScanSource, FindingLog, _ScannedMedia]] = []
         for source, log, search in searches:
-            scanned = self._scan_media_dirs(
-                search,
-                source,
-                committed=committed,
-                include_partial=include_partial,
-                reassign=reassign,
-                log=log,
-                walk=walks.get(source.id),
-                pattern=pattern,
-            )
+            if absences.found[source.id] is not None:
+                continue
+            try:
+                scanned = self._scan_media_dirs(
+                    search,
+                    source,
+                    committed=committed,
+                    include_partial=include_partial,
+                    reassign=reassign,
+                    log=log,
+                    walk=walks.get(source.id),
+                    pattern=pattern,
+                )
+            except OSError:
+                if not self._went_away(source, log, absences):
+                    raise
+                continue
+            found.append((source, log, scanned))
+        # A share can go away while its files are walked and probed, and what was
+        # measured of them can then be wrong. Every source that was present is
+        # asked again, and one that is absent by now gives the write nothing.
+        gone = {
+            source.id
+            for source, log, _ in searches
+            if absences.found[source.id] is not None
+            or self._went_away(source, log, absences)
+        }
+        if prune_unsourced:
+            self._refuse_prune_of_gone_sources("media", present, absences)
+        for source_id in gone:
+            del claims[source_id]
+        if pattern is not None and gone:
+            pattern = pattern.without_sources(gone)
+        for source, _, scanned in found:
+            if source.id in gone:
+                continue
             rows.extend(scanned.rows)
             for key, both in scanned.names.items():
                 names.setdefault(key, both)
@@ -5958,6 +6058,7 @@ class Dataset:
             plans.extend(scanned.divided.plans)
             redivided.extend(scanned.divided.redivided)
             display_names.update(scanned.divided.display_names)
+            claim = claim | claims[source.id]
             claim = claim | ScanClaim.over_files(scanned.divided.paths)
         divided = _DividedRows(
             plans=tuple(plans),
@@ -5990,7 +6091,9 @@ class Dataset:
         clocks = ClockBuildReport()
         if index_filename == "index.csv" and self.has_root(CLOCKS_ROOT):
             after = _read_media_index(path)
-            clocks = self._build_scanned_clocks(committed, after, rows, claims)
+            clocks = self._build_scanned_clocks(
+                committed, after, rows, claims, absences.found
+            )
             if clocks.failed:
                 blocks = self._scoped_media_blocks()
                 _report_clock_failures(clocks, blocks, sources, logs)
@@ -6011,6 +6114,7 @@ class Dataset:
         after: Sequence[Mapping[str, str]],
         scanned: Sequence[Mapping[str, object]],
         claims: Mapping[str, ScanClaim],
+        absences: Mapping[str, SourceAbsence | None],
     ) -> ClockBuildReport:
         """Build and drop the clocks that a media scan calls for.
 
@@ -6028,6 +6132,7 @@ class Dataset:
             after: The media rows that the scan left.
             scanned: The rows of the files that the scan found.
             claims: The claim of each source that the scan searched.
+            absences: What the scan found of the path of each source that it asked.
         """
         former = [row for row in read_clock_rows(self) if not row.stream]
         if not former and not _holds_two_cameras(after):
@@ -6060,7 +6165,9 @@ class Dataset:
             if (row.group, row.sequence) in listed
             and row.camera not in listed[row.group, row.sequence]
         )
-        report = self._build_clocks(wanted, only_stale=True, claims=claims)
+        report = self._build_clocks(
+            wanted, only_stale=True, claims=claims, absences=absences
+        )
         gone = drop_clock_rows(
             self, [row for row in former if (row.group, row.sequence) not in listed]
         )
@@ -6093,7 +6200,8 @@ class Dataset:
         Returns:
             The index written, and what the scan dropped: a source whose path is
             missing, a listed file that a rule skips, and a group pattern that
-            matched no file. A source whose path is missing keeps its rows.
+            matched no file. A source whose path is missing, or whose folder is
+            empty or cannot be listed, keeps its rows.
 
         *checksum_workers* is the threads that read files for their checksums,
         sources and companions together. A throughput setting: it is in no manifest
@@ -6165,7 +6273,10 @@ class Dataset:
                 source it leaves out shares a folder with a source it scans.
                 Nothing is written.
             ValueError: If a source's format has no registered converter, a
-                sequence path pattern is refused, or a capture names nothing.
+                sequence path pattern is refused, or a capture names nothing, and
+                if *prune_unsourced* and a source that was there at the start is
+                gone before the writes. Nothing of *kind* is written.
+            OSError: If a file cannot be read and its source is still there.
                 Nothing is written.
             RawEntryNamedTwice: If two files of one tracks format name one entry.
                 Nothing is written.
@@ -6181,8 +6292,16 @@ class Dataset:
         self._refuse_shared_files(kind, selected)
         if prune_unsourced:
             self._refuse_restricted_prune(kind, selected)
-        written = self.get_root(_RAW_ROOT_FOR_KIND[kind]) / index_filename
+        index_path = self.get_root(_RAW_ROOT_FOR_KIND[kind]) / index_filename
+
+        def rows_of(source: RawScanSource) -> Iterable[Mapping[str, object]]:
+            """The rows of the index that a scan of *source* writes."""
+            if isinstance(source, LabelsScanSource) and source.series is not None:
+                return index_records(read_label_series(self, source.series))
+            return _read_tracks_raw_index(index_path)
+
         logs: list[FindingLog] = []
+        absences = _Absences(self._source_absence)
         claimed: dict[str, ScanClaim] = {}
         passes: list[_SourcePass] = []
         for source in selected:
@@ -6190,67 +6309,148 @@ class Dataset:
                 continue
             log = FindingLog(kind, source.id)
             logs.append(log)
-            missing = missing_path_finding(
-                kind, source.id, self.resolve_source_path(source)
-            )
-            if missing is not None:
-                log.add(missing)
+            absence = absences.of(source)
+            if absence is not None:
+                self._report_absence(
+                    log,
+                    source,
+                    absence,
+                    functools.partial(rows_of, source),
+                    pruned=prune_unsourced,
+                )
             if isinstance(source, LabelsScanSource) and source.series is not None:
                 # A versioned series has its own index and its own rule: one row
                 # per revision, never a per-sequence composition. It is also
                 # never pruned as unsourced, because the rows a dataset wrote
                 # for its own saves sit under no source at all.
-                passes.append(_SourcePass(source, log, None))
+                series = self._plan_label_series(source, log, absences)
+                passes.append(_SourcePass(source, log, None, absence, series=series))
                 continue
             others = Unclaimed(
-                functools.partial(self._other_sources_claim, kind, source, claimed)
+                functools.partial(self._other_sources_claim, kind, source, claimed),
+                functools.partial(
+                    self._absent_source_claims, kind, source, claimed, absences
+                ),
             )
-            plan = self._plan_raw_rows(
-                kind=kind,
-                search_dirs=self._search_paths(source, log),
-                patterns=list(source.patterns),
-                src_format=source.src_format,
-                recursive=source.recursive,
-                multi_sequences_per_file=source.multi_sequences_per_file,
-                group_from=source.group_from,
-                group_pattern=source.group_pattern,
-                group_path_pattern=source.group_path_pattern,
-                group_path_root=self.resolve_source_path(source),
-                sequence_path_pattern=source.sequence_path_pattern,
-                exclude_patterns=list(source.exclude_patterns),
-                claim=self._rescan_claim(source, others),
-                findings=log,
-                other_sources=others.claim,
-            )
-            passes.append(_SourcePass(source, log, plan))
-        plans = [step.plan for step in passes if step.plan is not None]
-        scan_claim = ScanClaim()
-        for plan in plans:
-            scan_claim = scan_claim | plan.claim
-        if kind == "tracks":
+            try:
+                plan = self._plan_raw_rows(
+                    kind=kind,
+                    search_dirs=(
+                        [] if absence is not None else self._search_paths(source, log)
+                    ),
+                    patterns=list(source.patterns),
+                    src_format=source.src_format,
+                    recursive=source.recursive,
+                    multi_sequences_per_file=source.multi_sequences_per_file,
+                    group_from=source.group_from,
+                    group_pattern=source.group_pattern,
+                    group_path_pattern=source.group_path_pattern,
+                    group_path_root=self.resolve_source_path(source),
+                    sequence_path_pattern=source.sequence_path_pattern,
+                    exclude_patterns=list(source.exclude_patterns),
+                    claim=self._rescan_claim(source, others, absence),
+                    findings=log,
+                    other_sources=others.claim,
+                )
+            except OSError:
+                if absence is not None or not self._went_away(source, log, absences):
+                    raise
+                plan = _RawScanPlan(
+                    kind=kind,
+                    rows=[],
+                    claim=ScanClaim(),
+                    source=source.id,
+                    sequence_path_pattern=source.sequence_path_pattern,
+                )
+            passes.append(_SourcePass(source, log, plan, absence))
+
+        def refuse_entries_named_twice() -> None:
+            if kind != "tracks":
+                return
+            plans = [step.plan for step in passes if step.plan is not None]
             self._refuse_planned_entries_named_twice(
-                plans, written, scan_claim, prune_unsourced=prune_unsourced
+                plans,
+                index_path,
+                _union_of_claims(plans),
+                prune_unsourced=prune_unsourced,
+                absences=absences,
             )
+
+        # Refused before a file is read, so that a retry costs no checksum.
+        refuse_entries_named_twice()
+        # Every file is read before the first write, so that the sources are
+        # asked again after it and before anything of theirs is written.
+        for position, step in enumerate(passes):
+            if step.plan is None or absences.found[step.source.id] is not None:
+                continue
+            try:
+                rows = self._with_digests(
+                    step.plan.rows,
+                    index_path,
+                    compute_md5=step.source.md5,
+                    checksum_workers=checksum_workers,
+                )
+            except OSError:
+                if not self._went_away(step.source, step.log, absences):
+                    raise
+            else:
+                passes[position] = replace(step, plan=replace(step.plan, rows=rows))
+        # A share can go away after its files were read, and what was read of
+        # them can then be wrong. A source that was present and is absent by now
+        # gives the writes nothing.
+        for position, step in enumerate(passes):
+            if step.absence is None and (
+                absences.found[step.source.id] is not None
+                or self._went_away(step.source, step.log, absences)
+            ):
+                passes[position] = step.without_files()
+        if prune_unsourced:
+            self._refuse_prune_of_gone_sources(
+                kind,
+                [step.source for step in passes if step.absence is None],
+                absences,
+            )
+        refuse_entries_named_twice()
+        plans = [step.plan for step in passes if step.plan is not None]
+        self._read_claims_before_the_lock(plans, index_path)
+        scan_claim = _union_of_claims(plans)
+        written = index_path
         position = 0
         for step in passes:
             if step.plan is None:
-                if isinstance(step.source, LabelsScanSource):
-                    written = self.index_label_series(step.source, findings=step.log)
+                if step.series is not None:
+                    written = self._commit_label_series(step.series)
                 continue
             position += 1
             written = self._commit_raw_rows(
                 step.plan,
                 index_filename=index_filename,
-                compute_md5=step.source.md5,
                 # Only the first pass may prune: a later one would see the
                 # earlier sources' rows as unclaimed and delete what this same
                 # scan had just written. Counted over the per-sequence sources
                 # alone, so a series source declared first does not use it up.
                 prune_unsourced=prune_unsourced and position == 1,
-                checksum_workers=checksum_workers,
                 scan_claim=scan_claim,
+                absences=absences,
             )
         return RawScanResult(path=written, findings=merged_findings(logs))
+
+    def _read_claims_before_the_lock(
+        self, plans: Sequence[_RawScanPlan], index_path: Path
+    ) -> None:
+        """Build what a merge of *plans* would otherwise build under the index lock.
+
+        The claim of a directory source walks the other sources of its kind the
+        first time a committed row asks for them, so every row is asked about
+        here.
+        """
+        paths = [
+            self.resolved_stored_path(str(row["abs_path"]))
+            for row in _read_tracks_raw_index(index_path)
+        ]
+        for plan in plans:
+            for path in paths:
+                _ = plan.claim.claims(path)
 
     def _refuse_shared_files(
         self, kind: SourceKind, selected: Sequence[AnyScanSource]
@@ -6328,7 +6528,34 @@ class Dataset:
                 claim = claim | claimed[other.id]
         return claim
 
-    def _rescan_claim(self, source: RawScanSource, others: Unclaimed) -> ScanClaim:
+    def _absent_source_claims(
+        self,
+        kind: RawKind,
+        source: ScanSource,
+        claimed: dict[str, ScanClaim],
+        absences: _Absences,
+        path: Path,
+    ) -> bool:
+        """Whether a *kind* source other than *source*, absent now, claims *path*.
+
+        Such a source's files cannot be seen, so a row below its folder is not
+        one of a removed file. *claimed* is as for :meth:`_other_sources_claim`.
+        """
+        for other in self.raw_index_sources(kind):
+            if other.id == source.id or absences.of(other) is None:
+                continue
+            if other.id not in claimed:
+                claimed[other.id] = self.source_claim(other)
+            if claimed[other.id].claims(path):
+                return True
+        return False
+
+    def _rescan_claim(
+        self,
+        source: RawScanSource,
+        others: Unclaimed,
+        absence: SourceAbsence | None,
+    ) -> ScanClaim:
         """What a scan of the tracks or labels *source* replaces before its walk.
 
         A directory source claims its whole subtree less what *others* claims, so a
@@ -6336,11 +6563,11 @@ class Dataset:
         takes, while another source over the same folder keeps its rows. A row whose
         file is gone is claimed without building *others*, so a removed file leaves
         without walking the other sources. The indexer adds the targets of its own
-        walk. A file source claims its listed files, and a source whose path is
-        missing claims nothing (:meth:`scan_claim`).
+        walk. A file source claims its listed files, and an absent source claims
+        nothing (:meth:`_scan_claim`).
         """
-        if source.mode == "files" or not self.resolve_source_path(source).exists():
-            return self.scan_claim(source)
+        if source.mode == "files" or absence is not None:
+            return self._scan_claim(source, absence)
         return ScanClaim.over_filtered(self.resolve_source_path(source), others)
 
     def _name_media(
@@ -6349,12 +6576,16 @@ class Dataset:
         committed: Sequence[Mapping[str, object]],
         *,
         reassign: bool,
+        went_away: Callable[[MediaScanSource], bool],
     ) -> tuple[dict[str, _MediaWalk], PatternRows | None]:
         """Name the plain videos of a scan that has an ``entry_pattern``, unprobed.
 
         Every source is walked and every video named before one is probed. The walk
         of each source that is returned has the videos that the source's own scan
         probes or takes the measurement of.
+
+        A walk that fails with a file error asks *went_away*, and a source that did
+        is left out. The error of any other source is raised.
 
         Returns:
             The walk of each source by its id, and the rule for the rows. A scan
@@ -6368,11 +6599,16 @@ class Dataset:
 
         found: list[tuple[_MediaWalk, SourceFiles]] = []
         for source, search in searches:
-            walk = self._walk_media(
-                [user_path(item) for item in search],
-                _media_extensions(source),
-                source.recursive,
-            )
+            try:
+                walk = self._walk_media(
+                    [user_path(item) for item in search],
+                    _media_extensions(source),
+                    source.recursive,
+                )
+            except OSError:
+                if not went_away(source):
+                    raise
+                continue
             files = SourceFiles(
                 source=source.id,
                 pattern=source.entry_pattern,
@@ -6435,13 +6671,13 @@ class Dataset:
             )
 
     def _search_paths(self, source: ScanSource, log: FindingLog) -> list[str | Path]:
-        """What to walk for *source*: its directory, or each listed file.
+        """What to walk for a *source* that is not absent.
 
-        A file-mode source hands the walker its individual files. The media
-        prober and the raw-track walk both accept a file in place of a
-        directory, which is what lets one scan path serve both modes rather than
-        branching all the way down. A listed file that has gone is reported to
-        *log*.
+        That is its directory, or each listed file. A file-mode source hands the
+        walker its individual files. The media prober and the raw-track walk both
+        accept a file in place of a directory, which is what lets one scan path
+        serve both modes rather than branching all the way down. A listed file
+        that has gone is reported to *log*.
         """
         if source.mode == "files":
             return list(self._source_files(source, log))
@@ -6452,13 +6688,11 @@ class Dataset:
 
         A listed file that has gone is reported to *log* and skipped: its row
         leaves the index because the file did, while the declaration stays,
-        because a share being unmounted is not a decision to un-import. A source
-        whose own path is missing lists nothing present, and the scan reports
-        that path once rather than each file.
+        because a share being unmounted is not a decision to un-import. A caller
+        asks for no listed file of an absent source, so that the scan reports
+        the path once rather than each file.
         """
         base = self.resolve_source_path(source)
-        if not base.exists():
-            return []
         present: list[Path] = []
         for entry in source.files:
             candidate = base / entry
@@ -12106,18 +12340,96 @@ class Dataset:
         return claiming
 
     def scan_claim(self, source: ScanSource) -> ScanClaim:
-        """What a scan of *source* may replace: nothing while its path is missing.
+        """What a scan of *source* may replace now: nothing while it is absent.
 
-        A source whose path does not exist, or is a link to one that does not,
-        may name a share that is not mounted. A scan of it finds no file, and
+        An absent source (:func:`~mosaic.core.scan_findings.source_absence`) may
+        name a share that is not mounted. A scan of it finds no file, and
         replacing what it claims would then delete every row it indexed. A claim
-        over nothing leaves those rows, and the scan reports the path
-        (:func:`~mosaic.core.scan_findings.missing_path_finding`). Removing the
-        source's rows is :meth:`source_claim`'s, which a person asks for.
+        over nothing leaves those rows. Removing the source's rows is
+        :meth:`source_claim`'s, which a person asks for.
         """
-        if not self.resolve_source_path(source).exists():
+        return self._scan_claim(source, self._source_absence(source))
+
+    def _source_absence(self, source: ScanSource) -> SourceAbsence | None:
+        """:func:`~mosaic.core.scan_findings.source_absence` of *source* now."""
+        return source_absence(self.resolve_source_path(source), source.files)
+
+    def _went_away(
+        self, source: ScanSource, log: FindingLog, absences: _Absences
+    ) -> bool:
+        """Ask a *source* that was present again, and report it when it is absent.
+
+        What the scan said of its listed files is taken back, because nothing of
+        the source is written and its rows stay.
+        """
+        absence = absences.again(source)
+        if absence is None:
+            return False
+        log.findings[:] = [
+            one for one in log.findings if one.problem != "listed_file_missing"
+        ]
+        series = _series_of(source) is not None
+        log.add(absence_finding(log.kind, source.id, absence, series=series))
+        return True
+
+    def _refuse_prune_of_gone_sources(
+        self,
+        kind: SourceKind,
+        sources: Iterable[ScanSource],
+        absences: _Absences,
+    ) -> None:
+        """Refuse a pruning scan in which a source went away since its start.
+
+        A prune drops what no source claims, and an absent source claims nothing.
+
+        Raises:
+            ValueError: Naming each such source, its path and its state.
+        """
+        gone = [
+            f"{kind} source {source.id!r}: {absence.path} {absence.description}"
+            for source in sources
+            if (absence := absences.found[source.id]) is not None
+        ]
+        if not gone:
+            return
+        msg = (
+            f"{'; '.join(gone)} now, and was there when the scan began. A share "
+            f"may have gone away. Nothing was written of the {kind} scan, which "
+            "prunes unsourced rows. Scan again once it is back."
+        )
+        raise ValueError(msg)
+
+    def _scan_claim(
+        self, source: ScanSource, absence: SourceAbsence | None
+    ) -> ScanClaim:
+        """:meth:`scan_claim` of a source whose path was already asked."""
+        if absence is not None:
             return ScanClaim()
         return self.source_claim(source)
+
+    def _report_absence(
+        self,
+        log: FindingLog,
+        source: ScanSource,
+        absence: SourceAbsence,
+        rows: Callable[[], Iterable[Mapping[str, object]]],
+        *,
+        pruned: bool,
+    ) -> None:
+        """Report a source that is absent at the start of a scan to *log*.
+
+        A new source can be an empty folder, so an empty one is reported only
+        where one of the index *rows* is claimed by the source
+        (:meth:`source_claim`).
+        """
+        if absence.state == "empty":
+            claim = self.source_claim(source)
+            if not any(self._row_claimed(row, claim) for row in rows()):
+                return
+        series = _series_of(source) is not None
+        log.add(
+            absence_finding(log.kind, source.id, absence, series=series, pruned=pruned)
+        )
 
     def _carry_forward_derivative_links(
         self, rows: list[dict[str, object]], prior: Sequence[Mapping[str, str]]
@@ -13314,7 +13626,9 @@ class Dataset:
             DirectIndexWriteRefused: If a batch attempt runs the build.
         """
         wanted = set(multi_camera_entries(self) if entries is None else entries)
-        return self._build_clocks(wanted, only_stale=only_stale, claims=None)
+        return self._build_clocks(
+            wanted, only_stale=only_stale, claims=None, absences=None
+        )
 
     def _build_clocks(
         self,
@@ -13322,8 +13636,9 @@ class Dataset:
         *,
         only_stale: bool,
         claims: Mapping[str, ScanClaim] | None,
+        absences: Mapping[str, SourceAbsence | None] | None,
     ) -> ClockBuildReport:
-        """:meth:`build_clocks` of *wanted*, with the source *claims* already built."""
+        """:meth:`build_clocks` of *wanted*, with what a scan knows of the sources."""
         if not wanted:
             return ClockBuildReport()
         df = self._load_media_index()
@@ -13354,7 +13669,12 @@ class Dataset:
         for entry in gone - refused.keys():
             cameras[entry] = []
         return build_entry_clocks(
-            self, cameras, only_stale=only_stale, refused=refused, claims=claims
+            self,
+            cameras,
+            only_stale=only_stale,
+            refused=refused,
+            claims=claims,
+            absences=absences,
         )
 
     def _clock_camera(
@@ -13917,13 +14237,18 @@ class Dataset:
                 self.get_root("tracks_raw") / index_filename,
                 plan.claim,
                 prune_unsourced=prune_unsourced,
+                absences=_Absences(self._source_absence),
             )
-        return self._commit_raw_rows(
-            plan,
-            index_filename=index_filename,
+        rows = self._with_digests(
+            plan.rows,
+            self.get_root(_RAW_ROOT_FOR_KIND[kind]) / index_filename,
             compute_md5=compute_md5,
-            prune_unsourced=prune_unsourced,
             checksum_workers=checksum_workers,
+        )
+        return self._commit_raw_rows(
+            replace(plan, rows=rows),
+            index_filename=index_filename,
+            prune_unsourced=prune_unsourced,
         )
 
     def _plan_raw_rows(
@@ -14152,15 +14477,13 @@ class Dataset:
         plan: _RawScanPlan,
         *,
         index_filename: str,
-        compute_md5: bool,
         prune_unsourced: bool,
-        checksum_workers: int,
         scan_claim: ScanClaim | None = None,
+        absences: _Absences | None = None,
     ) -> Path:
-        """Checksum the rows of *plan*, merge them under the lock and write.
+        """Merge the rows of *plan* under the lock and write.
 
-        The rows, their companions and the carried digests are checksummed in one
-        call of :func:`_digests`, before the lock is taken. The merge replaces
+        The rows come with their digests (:meth:`_with_digests`). The merge replaces
         what the plan's claim covers, parses every merged ``companions`` cell and,
         for tracks, refuses two files of one format that name one entry, then
         writes the index and the compositions. The check runs under the lock and
@@ -14178,12 +14501,7 @@ class Dataset:
         """
         target_root = _RAW_ROOT_FOR_KIND[plan.kind]
         out_csv = self.get_root(target_root) / index_filename
-        rows = self._with_digests(
-            plan.rows,
-            out_csv,
-            compute_md5=compute_md5,
-            checksum_workers=checksum_workers,
-        )
+        rows = plan.rows
         claim = plan.claim
         out_csv.parent.mkdir(parents=True, exist_ok=True)
 
@@ -14204,8 +14522,9 @@ class Dataset:
             if plan.kind == "tracks":
                 replaced = claim if scan_claim is None else scan_claim
                 self._refuse_entries_named_twice(
-                    [dataclasses.replace(plan, rows=rows)],
+                    [plan],
                     [row for row in preserved if not self._row_claimed(row, replaced)],
+                    absences or _Absences(self._source_absence),
                 )
             # Preserved rows come back from the reader as plain mappings, while
             # this pass built typed rows; the frame builder takes either.
@@ -14234,6 +14553,7 @@ class Dataset:
         replaced: ScanClaim,
         *,
         prune_unsourced: bool,
+        absences: _Absences,
     ) -> None:
         """Refuse a duplicate entry among planned tracks rows, before any pass writes.
 
@@ -14254,12 +14574,13 @@ class Dataset:
                 if not self._row_claimed(row, replaced)
             ]
         )
-        self._refuse_entries_named_twice(plans, kept)
+        self._refuse_entries_named_twice(plans, kept, absences)
 
     def _refuse_entries_named_twice(
         self,
         plans: Sequence[_RawScanPlan],
         kept: Sequence[Mapping[str, object]],
+        absences: _Absences,
     ) -> None:
         """Refuse two files of one tracks format that name one entry.
 
@@ -14278,7 +14599,7 @@ class Dataset:
             [*(row for plan in plans for row in plan.rows), *kept]
         )
         if found is not None:
-            raise self._entry_named_twice(found, plans)
+            raise self._entry_named_twice(found, plans, absences)
 
     def _first_entry_named_twice(
         self, rows: Iterable[Mapping[str, object]]
@@ -14376,13 +14697,19 @@ class Dataset:
         return self.resolve_path(stored).resolve()
 
     def _entry_named_twice(
-        self, found: EntryNamedTwice, plans: Sequence[_RawScanPlan]
+        self,
+        found: EntryNamedTwice,
+        plans: Sequence[_RawScanPlan],
+        absences: _Absences,
     ) -> RawEntryNamedTwice:
         """The refusal for *found*, naming the source of each of its first two files.
 
         A file a plan scanned names that plan's source. Any other file is a kept
         row, which names the declared tracks sources that claim it. Those are
-        built only when a refusal fires.
+        built only when a refusal fires. A row of an absent source is one that the
+        scan of that source could not replace, and the message says how to drop it.
+        *absences* has what the scan found of the sources it asked, and the
+        others are asked here.
         """
         scanned: dict[Path, _RawScanPlan] = {}
         for plan in plans:
@@ -14390,10 +14717,25 @@ class Dataset:
                 if (row["group"], row["sequence"]) == found.entry:
                     scanned.setdefault(self.resolved_stored_path(row["abs_path"]), plan)
         claiming = self.sources_claiming("tracks")
+        declared = {source.id: source for source in self.raw_index_sources("tracks")}
         patterns = {
-            source.id: source.sequence_path_pattern
-            for source in self.raw_index_sources("tracks")
+            source.id: source.sequence_path_pattern for source in declared.values()
         }
+
+        def kept_remedy(file: Path) -> str:
+            gone = [
+                f"the path of source {one!r} {absence.description}"
+                for one in claiming(file)
+                if (absence := absences.of(declared[one])) is not None
+            ]
+            if not gone:
+                return ""
+            return (
+                f"The row of {file} is kept, because {' and '.join(gone)}. A share "
+                "may not be mounted: scan again once it is back. `mosaic scan "
+                "--kind tracks --prune-unsourced` drops every row of that kind "
+                "that no present source claims, this one included."
+            )
 
         def describe(file: Path) -> str:
             plan = scanned.get(file)
@@ -14408,8 +14750,12 @@ class Dataset:
             )
 
         first, second = found.files[0], found.files[1]
+        remedies = (kept_remedy(first), kept_remedy(second))
         return RawEntryNamedTwice(
-            found.entry, (first, second), (describe(first), describe(second))
+            found.entry,
+            (first, second),
+            (describe(first), describe(second)),
+            remedy=" ".join(remedy for remedy in remedies if remedy),
         )
 
     def _with_digests(
@@ -14738,20 +15084,48 @@ class Dataset:
             ValueError: *source* declares no series.
             LabelSeriesTamperedError: A claimed revision's bytes have changed.
         """
+        log = findings if findings is not None else FindingLog("labels", source.id)
+        absences = _Absences(self._source_absence)
+        plan = self._plan_label_series(source, log, absences)
+        if absences.found[source.id] is None and self._went_away(source, log, absences):
+            plan = replace(plan, rows=[], claim=ScanClaim())
+        return self._commit_label_series(plan)
+
+    def _plan_label_series(
+        self, source: LabelsScanSource, log: FindingLog, absences: _Absences
+    ) -> _SeriesPlan:
+        """The rows that *source* writes to the index of its series.
+
+        A file error of a source that went away gives a plan of nothing.
+        """
+        absence = absences.of(source)
+        try:
+            return self._read_label_series(source, log, absence)
+        except OSError:
+            if absence is not None or not self._went_away(source, log, absences):
+                raise
+            return self._read_label_series(source, log, absences.found[source.id])
+
+    def _read_label_series(
+        self,
+        source: LabelsScanSource,
+        log: FindingLog,
+        absence: SourceAbsence | None,
+    ) -> _SeriesPlan:
+        """:meth:`_plan_label_series` of a source whose path was already asked."""
         if source.series is None:
             msg = f"labels source {source.id!r} declares no series"
             raise ValueError(msg)
         spec = series_spec(source.series)
         index_path = series_index_path(self, spec.name)
-        ensure_series_root(index_path.parent, spec)
 
-        if source.mode == "files":
+        if absence is not None:
+            payloads: list[Path] = []
+        elif source.mode == "files":
             payloads = sorted(
                 self._source_files(
                     source,
-                    findings
-                    if findings is not None
-                    else FindingLog("labels", source.id),
+                    log,
                 )
             )
         else:
@@ -14778,21 +15152,28 @@ class Dataset:
             )
             for path in payloads
         ]
+        return _SeriesPlan(
+            spec.name, index_path, rows, self._scan_claim(source, absence)
+        )
 
-        claim = self.scan_claim(source)
+    def _commit_label_series(self, plan: _SeriesPlan) -> Path:
+        """Merge the rows of *plan* into the index of its series and write it."""
+        ensure_series_root(plan.index_path.parent, series_spec(plan.series))
 
         def merge(base: pd.DataFrame) -> IndexBuild[list[dict[str, object]]]:
             committed = index_records(base)
-            preserved = [row for row in committed if not self._row_claimed(row, claim)]
+            preserved = [
+                row for row in committed if not self._row_claimed(row, plan.claim)
+            ]
             merged: list[dict[str, object]] = [
                 *[dict(row) for row in preserved],
-                *[dataclasses.asdict(row) for row in rows],
+                *[dataclasses.asdict(row) for row in plan.rows],
             ]
             return IndexBuild(label_series_frame(merged), merged)
 
-        merged = write_index_file(index_path, merge, dataset_dir=self.base_dir)
-        print(f"[index_label_series:{spec.name}] {len(merged)} -> {index_path}")
-        return index_path
+        merged = write_index_file(plan.index_path, merge, dataset_dir=self.base_dir)
+        print(f"[index_label_series:{plan.series}] {len(merged)} -> {plan.index_path}")
+        return plan.index_path
 
     def index_labels_raw(
         self,

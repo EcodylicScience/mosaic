@@ -424,7 +424,10 @@ def add_source(
     identifier = source.id
     # Declared anyway: the path may name storage that is mounted later.
     finding = missing_path_finding(
-        kind, identifier, dataset.resolve_source_path(source)
+        kind,
+        identifier,
+        dataset.resolve_source_path(source),
+        series=series is not None,
     )
     findings = [] if finding is None else [finding]
 

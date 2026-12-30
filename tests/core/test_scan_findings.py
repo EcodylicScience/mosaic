@@ -8,12 +8,21 @@ status 0: printed on stderr and returned for ``mosaic scan --json``.
 from __future__ import annotations
 
 import errno
+import os
+import re
+import shlex
 import shutil
-from collections.abc import Callable, Mapping, Sequence
-from dataclasses import replace
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from dataclasses import dataclass, replace
 from pathlib import Path
 
+import pandas as pd
 import pytest
+from typer.testing import CliRunner
+
+from mosaic.cli import app
+from mosaic.core import dataset as dataset_module
+from mosaic.core.annotations.projection import write_keypoint_set_revision
 
 from mosaic.core.dataset import Dataset, MediaScanResult, new_dataset_manifest
 from mosaic.core.entry import Entry
@@ -23,22 +32,40 @@ from mosaic.core.manifest import (
     ScanSource,
     TracksScanSource,
 )
+from mosaic.core.media import imgstore_io
 from mosaic.core.pipeline.clock_build import (
     ClockBuildReport,
     ClockCamera,
     build_entry_clocks,
 )
+from mosaic.core.pipeline.clock_index import read_entry_clocks
 from mosaic.core.pipeline.scan_claim import ScanClaim
-from mosaic.core.pipeline.tracks_raw_index import read_tracks_raw_index
-from mosaic.core.scan_findings import FindingLog, ScanFinding
+from mosaic.core.pipeline.tracks_raw_index import (
+    CompanionRecord,
+    CompanionRule,
+    RawEntryNamedTwice,
+    read_tracks_raw_index,
+)
+from mosaic.core.scan_findings import (
+    FindingLog,
+    ScanFinding,
+    SourceAbsence,
+    source_absence,
+)
 from tests.helpers import (
     clock_dataset,
     clock_files,
     clock_rows,
     declare_source,
     frame_times,
+    frametimes_views,
+    pose_frame,
+    pose_object,
+    pose_set,
+    revision_file,
     sourced_stores,
     stores_dir,
+    views_dir,
     write_clocked_store,
     write_store_chunk,
     write_trex_npz,
@@ -285,6 +312,8 @@ class TestAMissingPathKeepsItsRows:
             )
         _ = dataset.scan_tracks()
         (kept / "a.npy").unlink()
+        # An empty folder keeps its rows, so this one keeps another file.
+        touch(kept / "notes.txt")
         _ = gone.rename(tmp_path / "away")
 
         _ = dataset.scan_tracks()
@@ -1414,9 +1443,15 @@ class TestAFailedClockIsReported:
             only_stale: bool,
             refused: Mapping[Entry, Exception],
             claims: Mapping[str, ScanClaim] | None,
+            absences: Mapping[str, SourceAbsence | None] | None,
         ) -> ClockBuildReport:
             report = build_entry_clocks(
-                ds, entries, only_stale=only_stale, refused=refused, claims=claims
+                ds,
+                entries,
+                only_stale=only_stale,
+                refused=refused,
+                claims=claims,
+                absences=absences,
             )
             return replace(report, undeclared=undeclared)
 
@@ -1457,6 +1492,7 @@ class TestAFailedClockIsReported:
         assert [source for source, _ in _clock_findings(scanned)] == ["b"]
 
         shutil.rmtree(second / "rec.B")
+        touch(second / "notes.txt")
         gone = dataset.scan_media()
 
         assert [source for source, _ in _clock_findings(gone)] == [""]
@@ -1494,6 +1530,7 @@ class TestAFailedClockIsReported:
         _ = dataset.scan_media()
         written = clock_files(dataset)
         shutil.rmtree((tmp_path / "b") / "rec.B")
+        touch(tmp_path / "b" / "notes.txt")
         _unreadable_source(monkeypatch, "a")
 
         scanned = dataset.scan_media(only=["b"])
@@ -1514,3 +1551,1183 @@ class TestAFailedClockIsReported:
         assert problems(scanned.findings) == ["path_missing"]
         assert scanned.clocks.unchanged == (("", "rec"),)
         assert clock_files(dataset) == written
+
+
+# --- A source whose folder is empty, or cannot be listed ---
+
+
+SOURCE_KINDS = ("media", "tracks", "labels", "series")
+
+
+@dataclass(frozen=True)
+class _Sourced:
+    """A dataset of one declared source ``s`` over *folder*."""
+
+    dataset: Dataset
+    folder: Path
+    kind: str
+
+    def scan(self, *, prune_unsourced: bool = False) -> tuple[ScanFinding, ...]:
+        if self.kind == "media":
+            return self.dataset.scan_media(prune_unsourced=prune_unsourced).findings
+        if self.kind == "tracks":
+            return self.dataset.scan_tracks(prune_unsourced=prune_unsourced).findings
+        return self.dataset.scan_labels(prune_unsourced=prune_unsourced).findings
+
+    @property
+    def index(self) -> Path:
+        if self.kind == "series":
+            return self.dataset.get_root("labels_raw") / "keypoints" / "index.csv"
+        root = "media_raw" if self.kind == "media" else f"{self.kind}_raw"
+        return self.dataset.get_root(root) / "index.csv"
+
+    def rows(self) -> int:
+        if not self.index.exists():
+            return 0
+        return len(pd.read_csv(self.index))
+
+
+def _fill(tmp_path: Path, folder: Path, kind: str) -> str:
+    """Put one file of *kind* into *folder*, and return what a files source lists."""
+    if kind == "media":
+        _ = write_clocked_store(folder, "A", frame_times(10))
+        return "rec.A"
+    if kind in ("tracks", "labels"):
+        name = "a.npy" if kind == "tracks" else "a.csv"
+        touch(folder / name)
+        return name
+    project = make_dataset(tmp_path / "project")
+    frame = pose_frame(
+        "media/frames/kmeans/kmeans-d7968c97b0/mouse003/frame_000000.png",
+        pose_object((1.0, 2.0), (5.0, 6.0)),
+        frame_index=0,
+    )
+    _ = write_keypoint_set_revision(
+        project,
+        set_key="17-mice",
+        annotations=pose_set([frame], image_root=project.base_dir),
+        origin={"dolt_commit": "c"},
+    )
+    saved = project.get_root("labels_raw") / "keypoints" / "17-mice"
+    _ = shutil.copytree(saved, folder, dirs_exist_ok=True)
+    return revision_file(1)
+
+
+def _declared_over(
+    dataset: Dataset,
+    folder: Path,
+    kind: str,
+    files: tuple[str, ...] = (),
+    *,
+    source_id: str = "s",
+) -> _Sourced:
+    path = str(folder)
+    # A files source takes no patterns.
+    if kind == "media":
+        source = MediaScanSource(id=source_id, path=path, files=files)
+    elif kind == "series":
+        source = LabelsScanSource(
+            id=source_id, path=path, files=files, series="keypoints"
+        )
+    else:
+        source_type = TracksScanSource if kind == "tracks" else LabelsScanSource
+        pattern = "*.npy" if kind == "tracks" else "*.csv"
+        source = (
+            source_type(id=source_id, path=path, files=files)
+            if files
+            else source_type(id=source_id, path=path, patterns=(pattern,))
+        )
+    dataset.add_scan_source(source)
+    return _Sourced(dataset, folder, kind)
+
+
+def _sourced(tmp_path: Path, kind: str, *, listed: bool) -> _Sourced:
+    """A scanned dataset of one source over a folder of one file."""
+    folder = (tmp_path / "share").resolve()
+    folder.mkdir()
+    name = _fill(tmp_path, folder, kind)
+    sourced = _declared_over(
+        make_dataset(tmp_path), folder, kind, (name,) if listed else ()
+    )
+    assert sourced.scan() == ()
+    assert sourced.rows() == 1
+    return sourced
+
+
+def _empty(folder: Path, away: Path) -> None:
+    away.mkdir()
+    for child in folder.iterdir():
+        _ = child.rename(away / child.name)
+
+
+def _refill(folder: Path, away: Path) -> None:
+    for child in away.iterdir():
+        _ = child.rename(folder / child.name)
+
+
+def _unlistable(monkeypatch: pytest.MonkeyPatch, folder: Path) -> None:
+    """Refuse every listing of *folder*, as a share whose mount has failed does."""
+    scandir = os.scandir
+
+    def refusing(path: str | os.PathLike[str] = ".") -> Iterator[os.DirEntry[str]]:
+        if os.fspath(path) == str(folder):
+            raise PermissionError(errno.EACCES, "Permission denied", str(folder))
+        return scandir(path)
+
+    monkeypatch.setattr(os, "scandir", refusing)
+
+
+@pytest.mark.parametrize("listed", [False, True], ids=["folder", "files"])
+@pytest.mark.parametrize("kind", SOURCE_KINDS)
+class TestAnEmptyFolderKeepsItsRows:
+    """The empty folder that an unmounted share leaves behind drops nothing."""
+
+    def test_an_emptied_folder_keeps_the_index_until_it_is_filled(
+        self, tmp_path: Path, kind: str, listed: bool
+    ) -> None:
+        sourced = _sourced(tmp_path, kind, listed=listed)
+        written = sourced.index.read_bytes()
+        _empty(sourced.folder, tmp_path / "away")
+
+        (finding,) = sourced.scan()
+
+        assert sourced.index.read_bytes() == written
+        assert (finding.source, finding.problem) == ("s", "path_missing")
+        assert finding.path == str(sourced.folder)
+        assert "is an empty folder" in finding.message
+        assert "share may not be mounted" in finding.message
+        drops = (
+            "`mosaic sources remove --kind labels --id s --drop-rows`"
+            if kind == "series"
+            else f"`mosaic scan --kind {kind} --prune-unsourced`"
+        )
+        assert drops in finding.message
+        if kind != "series":
+            assert "every other row of that kind that no present source claims" in (
+                finding.message
+            )
+
+        _refill(sourced.folder, tmp_path / "away")
+
+        assert sourced.scan() == ()
+        assert sourced.index.read_bytes() == written
+
+    def test_a_folder_that_cannot_be_listed_keeps_the_index(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        kind: str,
+        listed: bool,
+    ) -> None:
+        sourced = _sourced(tmp_path, kind, listed=listed)
+        written = sourced.index.read_bytes()
+        # A listed file that is there keeps its source present, so it goes first.
+        if listed:
+            _empty(sourced.folder, tmp_path / "away")
+            touch(sourced.folder / "other")
+        _unlistable(monkeypatch, sourced.folder)
+
+        (finding,) = sourced.scan()
+
+        assert sourced.index.read_bytes() == written
+        assert (finding.source, finding.problem) == ("s", "path_missing")
+        assert "cannot be listed (Permission denied)" in finding.message
+
+    def test_a_new_source_over_an_empty_folder_is_silent(
+        self, tmp_path: Path, kind: str, listed: bool
+    ) -> None:
+        folder = tmp_path / "new"
+        folder.mkdir()
+        files = ("17/rev1/a.csv",) if listed else ()
+        sourced = _declared_over(make_dataset(tmp_path), folder, kind, files)
+
+        assert sourced.scan() == ()
+        assert sourced.rows() == 0
+
+    def test_a_folder_that_keeps_another_file_loses_the_rows_of_the_deleted(
+        self, tmp_path: Path, kind: str, listed: bool
+    ) -> None:
+        sourced = _sourced(tmp_path, kind, listed=listed)
+        _empty(sourced.folder, tmp_path / "away")
+        touch(sourced.folder / "notes.txt")
+
+        findings = sourced.scan()
+
+        assert sourced.rows() == 0
+        assert [f.problem for f in findings if f.problem == "path_missing"] == []
+
+    def test_a_prune_does_what_it_does_for_a_missing_path(
+        self, tmp_path: Path, kind: str, listed: bool
+    ) -> None:
+        sourced = _sourced(tmp_path, kind, listed=listed)
+        _empty(sourced.folder, tmp_path / "away")
+
+        findings = sourced.scan(prune_unsourced=True)
+
+        assert [f.problem for f in findings] == ["path_missing"]
+        # A label series is never pruned as unsourced.
+        assert sourced.rows() == (1 if kind == "series" else 0)
+
+
+class TestAnAbsentFolder:
+    def test_a_new_source_over_an_empty_folder_beside_rows_is_silent(
+        self, tmp_path: Path
+    ) -> None:
+        sourced = _sourced(tmp_path, "tracks", listed=False)
+        new = tmp_path / "new"
+        new.mkdir()
+        _ = _declared_over(sourced.dataset, new, "tracks", source_id="new")
+
+        assert sourced.scan() == ()
+
+    def test_a_folder_that_cannot_be_listed_is_reported_without_rows(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        folder = (tmp_path / "new").resolve()
+        touch(folder / "a.npy")
+        sourced = _declared_over(make_dataset(tmp_path), folder, "tracks")
+        _unlistable(monkeypatch, folder)
+
+        assert problems(sourced.scan()) == ["path_missing"]
+        assert sourced.rows() == 0
+
+    def test_a_folder_of_one_empty_folder_is_not_empty(self, tmp_path: Path) -> None:
+        sourced = _sourced(tmp_path, "tracks", listed=False)
+        _empty(sourced.folder, tmp_path / "away")
+        (sourced.folder / "sub").mkdir()
+
+        assert sourced.scan() == ()
+        assert sourced.rows() == 0
+
+    @pytest.mark.parametrize("kind", SOURCE_KINDS)
+    def test_a_scan_asks_each_source_once(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+    ) -> None:
+        sourced = _sourced(tmp_path, kind, listed=False)
+        asked: list[Path] = []
+
+        def counting(path: Path, listed: Sequence[str] = ()) -> SourceAbsence | None:
+            asked.append(path)
+            return source_absence(path, listed)
+
+        monkeypatch.setattr("mosaic.core.dataset.source_absence", counting)
+
+        _ = sourced.scan()
+
+        assert asked == [sourced.folder, sourced.folder]
+
+    def test_reassign_keeps_the_rows_of_an_empty_folder(self, tmp_path: Path) -> None:
+        sourced = _sourced(tmp_path, "media", listed=False)
+        written = sourced.index.read_bytes()
+        _empty(sourced.folder, tmp_path / "away")
+
+        scanned = sourced.dataset.scan_media(reassign=True)
+
+        assert problems(scanned.findings) == ["path_missing"]
+        assert sourced.index.read_bytes() == written
+
+
+class TestTheClocksOfAnEmptyFolder:
+    @pytest.mark.parametrize("state", ["empty", "unlistable"])
+    def test_a_current_entry_is_left_as_it_is(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, state: str
+    ) -> None:
+        dataset = sourced_stores(tmp_path, a="A", b="B")
+        _ = dataset.scan_media()
+        media = dataset.get_root("media_raw") / "index.csv"
+        written = clock_files(dataset), media.read_bytes()
+        folder = (tmp_path / "a").resolve()
+        if state == "empty":
+            _empty(folder, tmp_path / "away")
+        else:
+            _unlistable(monkeypatch, folder)
+
+        scanned = dataset.scan_media()
+
+        assert problems(scanned.findings) == ["path_missing"]
+        assert scanned.clocks.unchanged == (("", "rec"),)
+        assert (clock_files(dataset), media.read_bytes()) == written
+        clocks = read_entry_clocks(dataset, [("", "rec")])[("", "rec")]
+        assert list(clocks.clocks) == ["A", "B"]
+
+    def test_the_build_of_a_scan_takes_what_the_scan_found(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        dataset = sourced_stores(tmp_path, a="A", b="B")
+        asked: list[Path] = []
+
+        def counting(path: Path, listed: Sequence[str] = ()) -> SourceAbsence | None:
+            asked.append(path)
+            return source_absence(path, listed)
+
+        monkeypatch.setattr("mosaic.core.dataset.source_absence", counting)
+        monkeypatch.setattr("mosaic.core.pipeline.clock_build.source_absence", counting)
+
+        scanned = dataset.scan_media()
+
+        assert scanned.clocks.built == (("", "rec"),)
+        folders = [(tmp_path / "a").resolve(), (tmp_path / "b").resolve()]
+        assert asked == [*folders, *folders]
+
+    def test_a_full_build_names_the_empty_folder_and_keeps_the_clocks(
+        self, tmp_path: Path
+    ) -> None:
+        dataset = sourced_stores(tmp_path, a="A", b="B")
+        _ = dataset.scan_media()
+        written = clock_files(dataset)
+        folder = (tmp_path / "a").resolve()
+        _empty(folder, tmp_path / "away")
+
+        report = dataset.build_clocks()
+
+        message = report.failed[("", "rec")].message
+        assert f"the path {folder} of the media source 'a' is an empty folder" in (
+            message
+        )
+        assert clock_files(dataset) == written
+
+    def test_a_companion_below_an_empty_folder_is_not_compared(
+        self, tmp_path: Path
+    ) -> None:
+        times = frame_times(10)
+        dataset = frametimes_views(tmp_path, {"a": times, "b": times}, "timestamps")
+        assert not dataset.build_clocks().failed
+        written = clock_files(dataset)
+        _empty(views_dir(dataset), tmp_path / "away")
+
+        report = dataset.build_clocks(only_stale=True)
+
+        assert not report.failed, report.failed
+        assert report.unchanged == (("", "rec"),)
+        assert clock_files(dataset) == written
+
+
+class TestThePublicScanClaim:
+    def test_a_present_source_replaces_what_it_claims(self, tmp_path: Path) -> None:
+        sourced = _sourced(tmp_path, "tracks", listed=False)
+        (source,) = sourced.dataset.scan_sources("tracks")
+
+        claim = sourced.dataset.scan_claim(source)
+
+        assert claim.claims(sourced.folder / "a.npy")
+
+    @pytest.mark.parametrize("state", ["missing", "empty", "unlistable"])
+    def test_an_absent_source_replaces_nothing(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, state: str
+    ) -> None:
+        sourced = _sourced(tmp_path, "tracks", listed=False)
+        (source,) = sourced.dataset.scan_sources("tracks")
+        _make_absent(sourced.folder, tmp_path / "away", state, monkeypatch)
+
+        assert not sourced.dataset.scan_claim(source)
+        assert sourced.dataset.source_claim(source)
+
+
+def _make_absent(
+    folder: Path, away: Path, state: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    if state == "missing":
+        _ = folder.rename(away)
+    elif state == "empty":
+        _empty(folder, away)
+    else:
+        _unlistable(monkeypatch, folder)
+
+
+def _named_command(message: str) -> list[str]:
+    (command,) = re.findall(r"`mosaic ([^`]*)`", message)
+    return shlex.split(command)
+
+
+@pytest.mark.parametrize("state", ["missing", "empty", "unlistable"])
+@pytest.mark.parametrize("listed", [False, True], ids=["folder", "files"])
+class TestTheMessageOfAnAbsentSeriesSource:
+    def test_the_command_that_it_names_drops_the_rows(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        listed: bool,
+        state: str,
+    ) -> None:
+        sourced = _sourced(tmp_path, "series", listed=listed)
+        if listed and state == "unlistable":
+            _empty(sourced.folder, tmp_path / "listed")
+            touch(sourced.folder / "other")
+        _make_absent(sourced.folder, tmp_path / "away", state, monkeypatch)
+
+        (finding,) = sourced.scan()
+
+        assert "--prune-unsourced" not in finding.message
+        assert "is never pruned as unsourced" in finding.message
+        command = _named_command(finding.message)
+        assert command == [
+            "sources",
+            "remove",
+            "--kind",
+            "labels",
+            "--id",
+            "s",
+            "--drop-rows",
+        ]
+        manifest = str(sourced.dataset.manifest_path)
+        result = CliRunner().invoke(app, [*command, "-m", manifest])
+        assert result.exit_code == 0, result.output
+        assert sourced.rows() == 0
+
+
+def test_the_warning_of_a_new_series_source_names_the_removal(tmp_path: Path) -> None:
+    dataset = make_dataset(tmp_path)
+
+    result = CliRunner().invoke(
+        app,
+        [
+            "sources",
+            "add",
+            "-m",
+            str(dataset.manifest_path),
+            "--kind",
+            "labels",
+            "--series",
+            "keypoints",
+            "--path",
+            str(tmp_path / "never"),
+            "--id",
+            "s",
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert "`mosaic sources remove --kind labels --id s --drop-rows`" in result.output
+    assert "--prune-unsourced" not in result.output
+
+
+def _two_raw_sources(tmp_path: Path) -> tuple[Dataset, Path, Path]:
+    """A scanned dataset whose tracks sources each indexed one file."""
+    dataset = make_dataset(tmp_path)
+    first, second = (tmp_path / "first").resolve(), (tmp_path / "second").resolve()
+    touch(first / "one.npy", second / "moved.npy")
+    for folder in (first, second):
+        dataset.add_scan_source(
+            TracksScanSource(id=folder.name, path=str(folder), patterns=("*.npy",))
+        )
+    _ = dataset.scan_tracks()
+    return dataset, first, second
+
+
+class TestARowOfAnAbsentSourceNamedTwice:
+    """A file moved out of a folder that it leaves empty is still indexed there."""
+
+    @pytest.mark.parametrize("only", [(), ("first",)], ids=["all", "restricted"])
+    @pytest.mark.parametrize("left", ["empty", "missing"])
+    def test_the_refusal_names_the_prune_that_drops_the_row(
+        self, tmp_path: Path, left: str, only: tuple[str, ...]
+    ) -> None:
+        dataset, first, second = _two_raw_sources(tmp_path)
+        _ = (second / "moved.npy").rename(first / "moved.npy")
+        if left == "missing":
+            second.rmdir()
+
+        with pytest.raises(RawEntryNamedTwice) as refused:
+            _ = dataset.scan_tracks(only=only)
+
+        message = str(refused.value)
+        assert f"The row of {second / 'moved.npy'} is kept" in message
+        assert "source 'second'" in message
+        assert _named_command(message) == [
+            "scan",
+            "--kind",
+            "tracks",
+            "--prune-unsourced",
+        ]
+        assert message.index("A share may not be mounted") < message.index("`mosaic")
+        assert "scan again once it is back" in message
+        assert "drops every row of that kind that no present source claims" in message
+
+        _ = dataset.scan_tracks(prune_unsourced=True)
+
+        assert tracks_names(dataset) == {"one.npy", "moved.npy"}
+        _ = dataset.scan_tracks()
+        assert tracks_names(dataset) == {"one.npy", "moved.npy"}
+
+    def test_two_present_files_name_no_prune(self, tmp_path: Path) -> None:
+        dataset, first, _second = _two_raw_sources(tmp_path)
+        touch(first / "moved.npy")
+
+        with pytest.raises(RawEntryNamedTwice) as refused:
+            _ = dataset.scan_tracks()
+
+        assert "prune-unsourced" not in str(refused.value)
+
+    def test_the_refusal_asks_a_scanned_source_once(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        dataset, first, second = _two_raw_sources(tmp_path)
+        _ = (second / "moved.npy").rename(first / "moved.npy")
+        asked: list[Path] = []
+
+        def counting(path: Path, listed: Sequence[str] = ()) -> SourceAbsence | None:
+            asked.append(path)
+            return source_absence(path, listed)
+
+        monkeypatch.setattr("mosaic.core.dataset.source_absence", counting)
+
+        with pytest.raises(RawEntryNamedTwice):
+            _ = dataset.scan_tracks()
+
+        assert asked == [first, second]
+
+
+def _nested(tmp_path: Path, kind: str) -> tuple[Dataset, Path, Path]:
+    """A scanned dataset of a source ``inner`` whose folder is in that of ``outer``."""
+    dataset = make_dataset(tmp_path)
+    outer = (tmp_path / "data").resolve()
+    inner = outer / "share"
+    first, second = ("npy", "npz") if kind == "tracks" else ("csv", "pkl")
+    touch(outer / f"a.{first}", outer / f"gone.{first}", inner / f"b.{second}")
+    source_type = TracksScanSource if kind == "tracks" else LabelsScanSource
+    dataset.add_scan_source(
+        source_type(id="outer", path=str(outer), patterns=(f"*.{first}",))
+    )
+    dataset.add_scan_source(
+        source_type(id="inner", path=str(inner), patterns=(f"*.{second}",))
+    )
+    _ = _scan_raw(dataset, kind)
+    return dataset, outer, inner
+
+
+def _scan_raw(
+    dataset: Dataset, kind: str, only: tuple[str, ...] = ()
+) -> tuple[ScanFinding, ...]:
+    scan = dataset.scan_tracks if kind == "tracks" else dataset.scan_labels
+    return scan(only=only).findings
+
+
+def _indexed(dataset: Dataset, kind: str) -> set[str]:
+    index = dataset.get_root(f"{kind}_raw") / "index.csv"
+    return {Path(str(row["abs_path"])).stem for row in read_tracks_raw_index(index)}
+
+
+@pytest.mark.parametrize("only", [(), ("outer",)], ids=["all", "restricted"])
+@pytest.mark.parametrize("kind", ["tracks", "labels"])
+class TestAnAbsentSourceNestedInAnother:
+    @pytest.mark.parametrize("state", ["empty", "missing"])
+    def test_a_rescan_of_the_outer_source_keeps_the_inner_rows(
+        self, tmp_path: Path, kind: str, only: tuple[str, ...], state: str
+    ) -> None:
+        dataset, outer, inner = _nested(tmp_path, kind)
+        _empty(inner, tmp_path / "away")
+        if state == "missing":
+            inner.rmdir()
+        next(outer.glob("gone.*")).unlink()
+
+        findings = _scan_raw(dataset, kind, only)
+
+        assert _indexed(dataset, kind) == {"a", "b"}
+        assert [f.source for f in findings] == ([] if only else ["inner"])
+
+    def test_a_present_inner_source_is_not_asked_without_a_gone_file(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        kind: str,
+        only: tuple[str, ...],
+    ) -> None:
+        dataset, outer, inner = _nested(tmp_path, kind)
+        asked = _counted(monkeypatch)
+
+        _ = _scan_raw(dataset, kind, only)
+
+        once = [outer] if only else [outer, inner]
+        assert asked == [*once, *once]
+
+
+def _counted(monkeypatch: pytest.MonkeyPatch) -> list[Path]:
+    """The paths whose absence a scan asks, in order."""
+    asked: list[Path] = []
+
+    def counting(path: Path, listed: Sequence[str] = ()) -> SourceAbsence | None:
+        asked.append(path)
+        return source_absence(path, listed)
+
+    monkeypatch.setattr("mosaic.core.dataset.source_absence", counting)
+    monkeypatch.setattr("mosaic.core.pipeline.clock_build.source_absence", counting)
+    return asked
+
+
+def _emptied_after_the_first_question(
+    monkeypatch: pytest.MonkeyPatch, folder: Path, away: Path
+) -> list[Path]:
+    """Empty *folder* once a scan has asked for it, as a share that goes away."""
+    asked: list[Path] = []
+
+    def asking(path: Path, listed: Sequence[str] = ()) -> SourceAbsence | None:
+        answer = source_absence(path, listed)
+        asked.append(path)
+        if path == folder and asked.count(folder) == 1:
+            _empty(folder, away)
+        return answer
+
+    monkeypatch.setattr("mosaic.core.dataset.source_absence", asking)
+    return asked
+
+
+def _emptied_after_the_walk(
+    monkeypatch: pytest.MonkeyPatch,
+    folder: Path,
+    away: Path,
+    *,
+    during: OSError | None = None,
+    at: int = 2,
+) -> None:
+    """Empty *folder* after the walk that a media scan probes from.
+
+    The first walk of the source builds its claim and the second finds its files.
+    """
+    walk: Callable[[Dataset, Sequence[Path], set[str], bool], object] = vars(Dataset)[
+        "_walk_media"
+    ]
+    walked: list[Path] = []
+
+    def walking(
+        self: Dataset, search: Sequence[Path], exts: set[str], recursive: bool
+    ) -> object:
+        found = walk(self, search, exts, recursive)
+        if list(search) == [folder]:
+            walked.append(folder)
+            if len(walked) == at:
+                _empty(folder, away)
+                if during is not None:
+                    raise during
+        return found
+
+    monkeypatch.setattr(Dataset, "_walk_media", walking)
+
+
+class TestAShareThatGoesAwayDuringTheScan:
+    @pytest.mark.parametrize("kind", SOURCE_KINDS)
+    def test_a_folder_emptied_after_the_first_question_keeps_its_rows(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+    ) -> None:
+        sourced = _sourced(tmp_path, kind, listed=False)
+        written = sourced.index.read_bytes()
+        asked = _emptied_after_the_first_question(
+            monkeypatch, sourced.folder, tmp_path / "away"
+        )
+
+        (finding,) = sourced.scan()
+
+        assert sourced.index.read_bytes() == written
+        assert (finding.source, finding.problem) == ("s", "path_missing")
+        assert "is an empty folder" in finding.message
+        assert asked == [sourced.folder, sourced.folder]
+
+    def test_a_folder_emptied_after_the_walk_of_a_media_scan_keeps_its_rows(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        sourced = _sourced(tmp_path, "media", listed=False)
+        written = sourced.index.read_bytes()
+        _emptied_after_the_walk(monkeypatch, sourced.folder, tmp_path / "away")
+
+        findings = sourced.scan()
+
+        assert problems(findings) == ["path_missing"]
+        assert sourced.index.read_bytes() == written
+
+    def test_the_pattern_of_a_source_that_went_away_is_not_reported(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        folder = (tmp_path / "share").resolve()
+        _ = write_clocked_store(folder, "A", frame_times(10))
+        touch(folder / "unnamed.mp4")
+        dataset = make_dataset(tmp_path)
+        declare_source(dataset, folder, entry_pattern=r"(?P<sequence>x)_y\.mp4")
+        _ = dataset.scan_media()
+        index = dataset.get_root("media_raw") / "index.csv"
+        written = index.read_bytes()
+        _emptied_after_the_walk(monkeypatch, folder, tmp_path / "away")
+
+        scanned = dataset.scan_media()
+
+        assert problems(scanned.findings) == ["path_missing"]
+        assert index.read_bytes() == written
+
+    @pytest.mark.parametrize("kind", ["media", "tracks"])
+    def test_nothing_that_the_source_gave_the_scan_is_written(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+    ) -> None:
+        sourced = _sourced(tmp_path, kind, listed=False)
+        written = sourced.index.read_bytes()
+        if kind == "media":
+            _ = write_clocked_store(sourced.folder, "B", frame_times(10))
+            shutil.rmtree(sourced.folder / "rec.A")
+        else:
+            touch(sourced.folder / "b.npy")
+            (sourced.folder / "a.npy").unlink()
+        asked: list[Path] = []
+
+        def gone_when_asked_again(
+            path: Path, listed: Sequence[str] = ()
+        ) -> SourceAbsence | None:
+            asked.append(path)
+            if len(asked) == 1:
+                return source_absence(path, listed)
+            return SourceAbsence(path, "missing")
+
+        monkeypatch.setattr("mosaic.core.dataset.source_absence", gone_when_asked_again)
+
+        (finding,) = sourced.scan()
+
+        assert finding.problem == "path_missing"
+        assert sourced.index.read_bytes() == written
+
+    def test_a_present_source_is_asked_twice_and_an_absent_one_once(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        sourced = _sourced(tmp_path, "tracks", listed=False)
+        asked = _counted(monkeypatch)
+
+        _ = sourced.scan()
+
+        assert asked == [sourced.folder, sourced.folder]
+        _empty(sourced.folder, tmp_path / "away")
+        asked.clear()
+
+        _ = sourced.scan()
+
+        assert asked == [sourced.folder]
+
+    def test_an_empty_folder_without_rows_that_went_away_is_reported(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        folder = (tmp_path / "share").resolve()
+        touch(folder / "a.npy")
+        sourced = _declared_over(make_dataset(tmp_path), folder, "tracks")
+        _ = _emptied_after_the_first_question(monkeypatch, folder, tmp_path / "away")
+
+        (finding,) = sourced.scan()
+
+        assert "is an empty folder" in finding.message
+        assert sourced.rows() == 0
+
+    def test_a_listed_file_of_a_source_that_went_away_is_not_reported(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        sourced = _sourced(tmp_path, "tracks", listed=True)
+        _ = _emptied_after_the_first_question(
+            monkeypatch, sourced.folder, tmp_path / "away"
+        )
+
+        assert problems(sourced.scan()) == ["path_missing"]
+
+    @pytest.mark.parametrize("kind", ["tracks", "labels"])
+    def test_a_nested_source_emptied_after_its_first_question_keeps_its_rows(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+    ) -> None:
+        dataset, _outer, inner = _nested(tmp_path, kind)
+        _ = _emptied_after_the_first_question(monkeypatch, inner, tmp_path / "away")
+
+        findings = _scan_raw(dataset, kind)
+
+        assert [f.source for f in findings] == ["inner"]
+        assert _indexed(dataset, kind) == {"a", "gone", "b"}
+
+    def test_the_clock_build_takes_the_later_answer(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        dataset = sourced_stores(tmp_path, a="A", b="B")
+        _ = dataset.scan_media()
+        written = clock_files(dataset)
+        shutil.rmtree(tmp_path / "b" / "rec.B")
+        _ = write_clocked_store((tmp_path / "b").resolve(), "B", frame_times(14))
+        folder = (tmp_path / "a").resolve()
+        _emptied_after_the_walk(monkeypatch, folder, tmp_path / "away")
+
+        scanned = dataset.scan_media()
+
+        message = scanned.clocks.failed[("", "rec")].message
+        assert f"the path {folder} of the media source 'a' is an empty folder" in (
+            message
+        )
+        assert clock_files(dataset) == written
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root lists a folder of any mode")
+@pytest.mark.parametrize("kind", ["media", "tracks"])
+class TestAFolderOfListedFilesThatCannotBeListed:
+    """A folder that can be entered and not listed still gives the files it names."""
+
+    def test_a_listed_file_that_is_there_is_indexed(
+        self, tmp_path: Path, kind: str
+    ) -> None:
+        folder = (tmp_path / "share").resolve()
+        folder.mkdir()
+        name = _fill(tmp_path, folder, kind)
+        sourced = _declared_over(make_dataset(tmp_path), folder, kind, (name,))
+        folder.chmod(0o311)
+        try:
+            findings = sourced.scan()
+        finally:
+            folder.chmod(0o755)
+
+        assert findings == ()
+        assert sourced.rows() == 1
+
+    def test_without_a_listed_file_the_source_is_absent(
+        self, tmp_path: Path, kind: str
+    ) -> None:
+        sourced = _sourced(tmp_path, kind, listed=True)
+        written = sourced.index.read_bytes()
+        _empty(sourced.folder, tmp_path / "away")
+        touch(sourced.folder / "other")
+        sourced.folder.chmod(0o311)
+        try:
+            (finding,) = sourced.scan()
+        finally:
+            sourced.folder.chmod(0o755)
+
+        assert "cannot be listed" in finding.message
+        assert sourced.index.read_bytes() == written
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root lists a folder of any mode")
+def test_a_clock_build_reads_listed_stores_that_cannot_be_listed(
+    tmp_path: Path,
+) -> None:
+    dataset = clock_dataset(tmp_path)
+    folders: list[Path] = []
+    for name, serial in (("a", "A"), ("b", "B")):
+        folder = (tmp_path / name).resolve()
+        _ = write_clocked_store(folder, serial, frame_times(10))
+        dataset.add_scan_source(
+            MediaScanSource(id=name, path=str(folder), files=(f"rec.{serial}",))
+        )
+        folders.append(folder)
+    assert not dataset.scan_media().clocks.failed
+    for folder in folders:
+        folder.chmod(0o311)
+    try:
+        report = dataset.build_clocks()
+    finally:
+        for folder in folders:
+            folder.chmod(0o755)
+
+    assert not report.failed, report.failed
+    assert report.built == (("", "rec"),)
+
+
+def _indexes(dataset: Dataset) -> dict[str, bytes]:
+    """Each index of the raw and media roots, by its path below the dataset."""
+    return {
+        str(path): path.read_bytes()
+        for root in ("media_raw", "tracks_raw", "labels_raw")
+        for path in sorted(dataset.get_root(root).rglob("index.csv"))
+    }
+
+
+class TestAShareThatGoesAwayAfterTheLastMeasurement:
+    """A row that is there can be measured wrong once the share is gone."""
+
+    def test_before_the_identity_of_a_store_is_read(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        folder = (tmp_path / "share").resolve()
+        for serial in "AB":
+            _ = write_clocked_store(folder, serial, frame_times(10))
+        dataset = make_dataset(tmp_path)
+        declare_source(dataset, folder)
+        _ = dataset.scan_media()
+        written = _indexes(dataset)
+        probe = imgstore_io.imgstore_probe
+
+        def probing(path: Path) -> object:
+            measured = probe(path)
+            if path.name == "rec.B" and any(folder.iterdir()):
+                _empty(folder, tmp_path / "away")
+            return measured
+
+        monkeypatch.setattr(imgstore_io, "imgstore_probe", probing)
+
+        scanned = dataset.scan_media()
+
+        assert problems(scanned.findings) == ["path_missing"]
+        assert _indexes(dataset) == written
+
+    def test_while_the_companions_are_listed(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        folder = (tmp_path / "share").resolve()
+        touch(folder / "a.npy")
+        dataset = make_dataset(tmp_path)
+        dataset.add_scan_source(
+            TracksScanSource(id="s", path=str(folder), patterns=("*.npy",), md5=False)
+        )
+        gone: list[bool] = []
+
+        def listing(
+            path: Path, rule: CompanionRule, digest: Callable[[Path], str]
+        ) -> tuple[CompanionRecord, ...]:
+            if gone:
+                _empty(folder, tmp_path / "away")
+                return ()
+            return (CompanionRecord(name="a.csv", size_bytes=1, mtime_iso="t", md5=""),)
+
+        monkeypatch.setattr("mosaic.core.dataset.companion_records", listing)
+        _ = dataset.scan_tracks()
+        written = _indexes(dataset)
+        gone.append(True)
+
+        scanned = dataset.scan_tracks()
+
+        assert problems(scanned.findings) == ["path_missing"]
+        assert _indexes(dataset) == written
+
+
+def _gone_as_it_is_read(
+    monkeypatch: pytest.MonkeyPatch, name: str, folder: Path, away: Path
+) -> None:
+    """Empty *folder* as the dataset calls *name*, which then fails on the file."""
+    real: Callable[..., object] = vars(dataset_module)[name]
+
+    def reading(*args: object, **kwargs: object) -> object:
+        if folder.exists() and any(folder.iterdir()):
+            _empty(folder, away)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(dataset_module, name, reading)
+
+
+class TestAFileErrorOfAShareThatWentAway:
+    def test_during_the_checksums_the_later_kinds_are_scanned(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        sourced = _sourced(tmp_path, "tracks", listed=False)
+        notes = (tmp_path / "notes").resolve()
+        touch(notes / "a.csv")
+        sourced.dataset.add_scan_source(
+            LabelsScanSource(id="notes", path=str(notes), patterns=("*.csv",))
+        )
+        written = sourced.index.read_bytes()
+        touch(sourced.folder / "b.npy")
+        _gone_as_it_is_read(
+            monkeypatch, "md5_digest", sourced.folder, tmp_path / "away"
+        )
+        manifest = str(sourced.dataset.manifest_path)
+
+        result = CliRunner().invoke(app, ["scan", "-m", manifest])
+
+        assert result.exit_code == 0, result.output
+        assert "is an empty folder" in result.output
+        assert sourced.index.read_bytes() == written
+        labels = sourced.dataset.get_root("labels_raw") / "index.csv"
+        assert len(read_tracks_raw_index(labels)) == 1
+
+    def test_while_a_revision_of_a_series_is_read(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        sourced = _sourced(tmp_path, "series", listed=False)
+        written = sourced.index.read_bytes()
+        _gone_as_it_is_read(
+            monkeypatch, "row_for_revision_file", sourced.folder, tmp_path / "away"
+        )
+
+        (finding,) = sourced.scan()
+
+        assert finding.problem == "path_missing"
+        assert sourced.index.read_bytes() == written
+
+    @pytest.mark.parametrize("pattern", [None, r"(?P<sequence>x)_y\.mp4"])
+    def test_while_the_media_are_walked(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pattern: str | None
+    ) -> None:
+        folder = (tmp_path / "share").resolve()
+        _ = write_clocked_store(folder, "A", frame_times(10))
+        dataset = make_dataset(tmp_path)
+        declare_source(dataset, folder, entry_pattern=pattern)
+        _ = dataset.scan_media()
+        written = _indexes(dataset)
+        _emptied_after_the_walk(
+            monkeypatch, folder, tmp_path / "away", during=OSError(errno.EIO, "I/O")
+        )
+
+        scanned = dataset.scan_media()
+
+        assert problems(scanned.findings) == ["path_missing"]
+        assert _indexes(dataset) == written
+
+    def test_while_the_companions_are_listed(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        sourced = _sourced(tmp_path, "tracks", listed=False)
+        written = sourced.index.read_bytes()
+
+        def listing(
+            path: Path, rule: CompanionRule, digest: Callable[[Path], str]
+        ) -> tuple[CompanionRecord, ...]:
+            _empty(sourced.folder, tmp_path / "away")
+            raise OSError(errno.EIO, "I/O error", str(path))
+
+        monkeypatch.setattr(dataset_module, "companion_records", listing)
+
+        (finding,) = sourced.scan()
+
+        assert finding.problem == "path_missing"
+        assert sourced.index.read_bytes() == written
+
+    @pytest.mark.parametrize("prune", [False, True])
+    def test_during_the_walk_that_builds_the_claim_of_a_media_source(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, prune: bool
+    ) -> None:
+        sourced = _sourced(tmp_path, "media", listed=False)
+        written = _indexes(sourced.dataset)
+        _emptied_after_the_walk(
+            monkeypatch,
+            sourced.folder,
+            tmp_path / "away",
+            during=OSError(errno.ESTALE, "Stale file handle"),
+            at=1,
+        )
+
+        if prune:
+            with pytest.raises(ValueError, match="Nothing was written"):
+                _ = sourced.scan(prune_unsourced=True)
+        else:
+            assert problems(sourced.scan()) == ["path_missing"]
+
+        assert _indexes(sourced.dataset) == written
+
+    def test_of_the_claim_walk_of_a_media_source_that_is_there_is_raised(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        sourced = _sourced(tmp_path, "media", listed=False)
+        stale = OSError(errno.ESTALE, "Stale file handle")
+
+        def walking(*_: object) -> object:
+            raise stale
+
+        monkeypatch.setattr(Dataset, "_walk_media", walking)
+
+        with pytest.raises(OSError) as raised:
+            _ = sourced.scan()
+
+        assert raised.value is stale
+
+    def test_of_a_source_that_is_there_is_raised(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        sourced = _sourced(tmp_path, "tracks", listed=False)
+        touch(sourced.folder / "b.npy")
+
+        def failing(path: Path) -> str:
+            raise OSError(errno.EIO, "I/O error", str(path))
+
+        monkeypatch.setattr("mosaic.core.dataset.md5_digest", failing)
+
+        with pytest.raises(OSError, match="I/O error"):
+            _ = sourced.scan()
+
+
+@pytest.mark.parametrize("kind", SOURCE_KINDS)
+class TestAPruneOfAShareThatGoesAway:
+    def test_is_refused_and_writes_nothing(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+    ) -> None:
+        sourced = _sourced(tmp_path, kind, listed=False)
+        written = _indexes(sourced.dataset)
+        _ = _emptied_after_the_first_question(
+            monkeypatch, sourced.folder, tmp_path / "away"
+        )
+
+        with pytest.raises(ValueError) as refused:
+            _ = sourced.scan(prune_unsourced=True)
+
+        message = str(refused.value)
+        assert f"source 's': {sourced.folder} is an empty folder" in message
+        assert "A share may have gone away" in message
+        assert "Nothing was written" in message
+        assert "Scan again once it is back" in message
+        assert _indexes(sourced.dataset) == written
+
+
+def test_a_prune_writes_no_source_of_the_kind_when_one_goes_away(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dataset, first, second = _two_raw_sources(tmp_path)
+    touch(first / "new.npy")
+    written = _indexes(dataset)
+    _ = _emptied_after_the_first_question(monkeypatch, second, tmp_path / "away")
+
+    with pytest.raises(ValueError, match="source 'second'"):
+        _ = dataset.scan_tracks(prune_unsourced=True)
+
+    assert _indexes(dataset) == written
+
+
+@pytest.mark.parametrize("kind", SOURCE_KINDS)
+def test_a_prune_of_a_source_that_is_absent_at_the_start_says_what_it_did(
+    tmp_path: Path, kind: str
+) -> None:
+    sourced = _sourced(tmp_path, kind, listed=False)
+    _ = sourced.folder.rename(tmp_path / "away")
+
+    (finding,) = sourced.scan(prune_unsourced=True)
+
+    if kind == "series":
+        assert "are kept" in finding.message
+        assert sourced.rows() == 1
+    else:
+        assert "--prune-unsourced drops its indexed rows" in finding.message
+        assert "kept" not in finding.message
+        assert sourced.rows() == 0
+
+
+def test_two_files_of_one_entry_are_refused_before_a_file_is_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dataset, first, second = _two_raw_sources(tmp_path)
+    touch(first / "twice.npy", second / "twice.npy")
+    read: list[Path] = []
+
+    def reading(path: Path) -> str:
+        read.append(path)
+        return "0"
+
+    monkeypatch.setattr("mosaic.core.dataset.md5_digest", reading)
+
+    with pytest.raises(RawEntryNamedTwice):
+        _ = dataset.scan_tracks()
+
+    assert read == []
+
+
+@pytest.mark.parametrize("state", ["present", "absent"])
+def test_no_claim_of_another_source_is_built_under_the_index_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, state: str
+) -> None:
+    dataset, outer, inner = _nested(tmp_path, "labels")
+    if state == "absent":
+        _empty(inner, tmp_path / "away")
+        next(outer.glob("gone.*")).unlink()
+    write = dataset_module.write_index_file
+    claim = Dataset.source_claim
+    locked: list[bool] = []
+    built: list[str] = []
+
+    def writing(*args: object, **kwargs: object) -> object:
+        locked.append(True)
+        try:
+            real: Callable[..., object] = write
+            return real(*args, **kwargs)
+        finally:
+            _ = locked.pop()
+
+    def claiming(self: Dataset, source: ScanSource) -> ScanClaim:
+        if locked:
+            built.append(source.id)
+        return claim(self, source)
+
+    monkeypatch.setattr(dataset_module, "write_index_file", writing)
+    monkeypatch.setattr(Dataset, "source_claim", claiming)
+
+    _ = dataset.scan_labels(only=("outer",))
+
+    assert built == []

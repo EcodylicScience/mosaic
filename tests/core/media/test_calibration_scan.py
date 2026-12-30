@@ -225,6 +225,8 @@ def test_a_recording_whose_media_all_left_is_reported(
     _ = scan(dataset)
     calibrate(dataset, "rec.A", "")
     shutil.rmtree(store)
+    # An empty source folder reads as an unmounted share, whose rows stay.
+    _ = (stores / "notes.txt").write_text("")
 
     finding = finding_of(scan(dataset), "calibration_unmatched")
 

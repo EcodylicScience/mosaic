@@ -212,13 +212,24 @@ importing `mosaic.tracking` registers none.
   `core/pipeline/scan_claim.py`) and keeps every other row unless
   `prune_unsourced=True`. A claimed media row can stay too, where a pattern misses its
   file or outputs keep it (`test_a_derived_row_that_the_pattern_misses`). A scan claims
-  through `Dataset.scan_claim`, which claims nothing for a source whose path is missing,
-  so an unmounted share keeps its rows (`source_claim` is the claim a removal uses). A
-  tracks source and a labels source without `series` own the paths below their directory
-  that their `SourceFileFilter` accepts, plus the resolved target of each file their
-  walk finds, so a symlink to another name or outside the directory stays theirs
-  (`source_claim`). A media source owns its whole subtree and the resolved path of each
-  file its walk finds (`_walk_media`, the discovery half of a scan's probe, shared by
+  through `Dataset.scan_claim`, which claims nothing for an absent source, so an
+  unmounted share keeps its rows (`source_claim` is the claim a removal uses).
+  `source_absence` (`scan_findings.py`) alone decides what a scan treats as absent: a
+  path that is missing or a dangling link, or a folder that contains nothing or cannot
+  be listed (a source of listed files is there while one of them exists). `mosaic
+  report` lists as missing a source whose path is missing. A scan asks each source at
+  its start, asks every source that was there again right before the writes, and after a
+  file error of one, and hands the last answer to every step, the clock build included.
+  A source that is absent by then writes nothing, and with `prune_unsourced` the scan of
+  that kind refuses before any write. A rescan does not claim a row below an absent
+  source that is nested in it (`Unclaimed`). An empty folder is a finding only where
+  `source_claim` covers an index row. No scan prunes a label series, so the finding of a
+  series source names `sources remove --drop-rows`. A tracks source and a labels source
+  without `series` own the paths below their directory that their `SourceFileFilter`
+  accepts, plus the resolved target of each file their walk finds, so a symlink to
+  another name or outside the directory stays theirs (`source_claim`). A media source
+  owns its whole subtree and the resolved path of each file its walk finds
+  (`_walk_media`, the discovery half of a scan's probe, shared by
   `_media_walked_claim`), so a link to a video outside the subtree stays its own. A
   series source owns its whole subtree. A kind no source feeds (`Dataset.index_sources`)
   has no scan to prune in: `Dataset.prune_unfed_index` empties its per-sequence index,
@@ -227,10 +238,10 @@ importing `mosaic.tracking` registers none.
   claims its whole subtree less what the kind's other declared sources own
   (`_rescan_claim`, `Unclaimed`), plus its walk, so a rescan after narrowing drops what
   the source no longer takes and keeps a sibling's rows. A row whose file is gone is
-  claimed without asking the others. Their claim is built once per scan, and only when a
-  row under the folder whose file exists, or a missed file, asks for it. A removal
-  (`source_removal`) counts and drops what the source owns and no other source of its
-  kind owns.
+  claimed without asking the others, unless an absent one claims it. Their claim is
+  built once per scan, and only when a row under the folder whose file exists, or a
+  missed file, asks for it. A removal (`source_removal`) counts and drops what the
+  source owns and no other source of its kind owns.
 - `overlapping_sources` refuses, at declaration, two sources of one kind that could
   claim one file. Two tracks or labels directory sources without `series` whose paths
   are equal or nested are refused only for a file both walks reach, by resolved path,

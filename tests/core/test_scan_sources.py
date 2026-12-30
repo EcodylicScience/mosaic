@@ -1768,7 +1768,8 @@ class TestTwoFilesNamingOneEntry:
         dataset.add_scan_source(stem_named_source("second", second))
         _ = dataset.scan_tracks()
         (second / "moved.h5").unlink()
-        touch_files(first / "moved.h5")
+        # An empty folder keeps its rows, so this one keeps another file.
+        touch_files(first / "moved.h5", second / "notes.txt")
 
         _ = dataset.scan_tracks()
 

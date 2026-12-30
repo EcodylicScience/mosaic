@@ -75,6 +75,7 @@ def scan_command(
             help=(
                 "Also drop rows no scanned source claims. Off by default: those "
                 "are usually an assignment or a reference to a file elsewhere. "
+                "A label series keeps its rows. "
                 "With --only, refused when a source left out shares a folder "
                 "with one scanned. With --kind naming a kind that no source "
                 "feeds any more, drops every row of that kind, and a scan of "
@@ -129,7 +130,9 @@ def scan_command(
     A source whose path is missing, a listed file that a rule skips and a group
     pattern that matches no file are warned of on stderr, and listed under
     ``findings`` with ``--json``, each naming its source. The rows of a source
-    whose path is missing stay in the index.
+    whose path is missing, whose folder contains nothing at all or cannot be
+    listed stay in the index. An unmounted share leaves such a path. An empty
+    folder is warned of only where the index has rows of the source.
 
     ``--prune-unsourced`` with ``--kind`` naming a kind that no source feeds any
     more (the last source was removed, or none was declared) drops every row of

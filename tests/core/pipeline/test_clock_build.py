@@ -1381,8 +1381,12 @@ def test_a_companion_that_is_not_there_keeps_the_clocks(
 
     report = ds.build_clocks(only_stale=only_stale)
 
-    assert (report.failed[REC].camera, report.failed[REC].source) == ("a", "views")
-    assert "keeps its former clocks" in _failure(report)
+    if lost == "folder" and only_stale:
+        # An empty folder is an absent source, whose current clocks stay.
+        assert report.unchanged == (REC,)
+    else:
+        assert (report.failed[REC].camera, report.failed[REC].source) == ("a", "views")
+        assert "keeps its former clocks" in _failure(report)
     assert _files(ds) == before
 
 

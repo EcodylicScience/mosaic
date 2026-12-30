@@ -62,13 +62,19 @@ class Unclaimed:
     """Accepts a path that another claim does not cover, or whose file is gone.
 
     A path with no file on disk is accepted without asking the other claim: a
-    file that was removed is no other claim's to keep. The other claim is built
-    by *build* on the first call that asks about a file on disk, and kept, so a
+    file that was removed is no other claim's to keep, unless *held* answers that
+    an owner which cannot be read now still has it. The other claim is built by
+    *build* on the first call that asks about a file on disk, and kept, so a
     claim asked only about removed files, or about none, never builds it.
     """
 
-    def __init__(self, build: Callable[[], ScanClaim]) -> None:
+    def __init__(
+        self,
+        build: Callable[[], ScanClaim],
+        held: Callable[[Path], bool] | None = None,
+    ) -> None:
         self._build = build
+        self._held = held
         self._claim: ScanClaim | None = None
 
     def claim(self) -> ScanClaim:
@@ -78,9 +84,9 @@ class Unclaimed:
         return self._claim
 
     def accepts(self, resolved: Path) -> bool:
-        """Whether *resolved* has no file, or the other claim leaves it out."""
+        """Whether the path is gone and not held, or the other claim leaves it out."""
         if not resolved.exists():
-            return True
+            return self._held is None or not self._held(resolved)
         return not self.claim().claims(resolved)
 
 

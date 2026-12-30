@@ -777,6 +777,9 @@ class RawEntryNamedTwice(ValueError):
         entry: The ``(group, sequence)`` both files name.
         files: The two files, by resolved path, in path order.
         sources: How each file's source is described, in the order of *files*.
+
+    A *remedy* is appended to the message, for a way out that applies to these
+    files alone.
     """
 
     def __init__(
@@ -784,6 +787,7 @@ class RawEntryNamedTwice(ValueError):
         entry: tuple[str, str],
         files: tuple[Path, Path],
         sources: tuple[str, str],
+        remedy: str = "",
     ) -> None:
         self.entry = entry
         self.files = files
@@ -795,6 +799,7 @@ class RawEntryNamedTwice(ValueError):
             "of them and lose the other recording. Give them distinct names, "
             "narrow the source's patterns so one is not scanned, or name the "
             "sequence from the path with sequence_path_pattern."
+            + (f" {remedy}" if remedy else "")
         )
 
 

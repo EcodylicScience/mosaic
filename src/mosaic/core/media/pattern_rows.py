@@ -445,6 +445,24 @@ class PatternRows:
             if key in self.files.missed and key in rows
         }
 
+    def without_sources(self, sources: Collection[str]) -> PatternRows:
+        """The rule over the files of every source but *sources*."""
+        files = self.files
+        named = {k: f for k, f in files.named.items() if f.source not in sources}
+        missed = {k: f for k, f in files.missed.items() if f.source not in sources}
+        kept = named.keys() | missed.keys()
+        return replace(
+            self,
+            files=replace(
+                files,
+                named=named,
+                missed=missed,
+                misses=tuple(m for m in files.misses if m.source not in sources),
+            ),
+            probed=self.probed & kept,
+            droppable={k: v for k, v in self.droppable.items() if k in kept},
+        )
+
     def unread(self, scanned: Iterable[Mapping[str, object]]) -> set[str]:
         """The files whose probe failed, by resolved path.
 

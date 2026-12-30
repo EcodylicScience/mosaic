@@ -42,6 +42,7 @@ from mosaic.core.pipeline.ops import run_op
 from mosaic.core.pipeline.preprocess_layout import media_variants_root
 from mosaic.core.pipeline.process_pool import CallerGuardedPool
 from mosaic.core.pipeline.scan_claim import ScanClaim
+from mosaic.core.scan_findings import SourceAbsence
 from mosaic.core.pipeline.transcode import TranscodeParams
 from mosaic.core.scope import Scope
 from tests.helpers import (
@@ -674,6 +675,7 @@ class TestScanClocks:
             only_stale: bool,
             refused: Mapping[Entry, Exception],
             claims: Mapping[str, ScanClaim] | None,
+            absences: Mapping[str, SourceAbsence | None] | None,
         ) -> ClockBuildReport:
             # A write that the thread's own hold of the index would refuse.
             write_index_file(
@@ -683,7 +685,12 @@ class TestScanClocks:
             )
             built.extend(entries)
             return build_entry_clocks(
-                ds, entries, only_stale=only_stale, refused=refused, claims=claims
+                ds,
+                entries,
+                only_stale=only_stale,
+                refused=refused,
+                claims=claims,
+                absences=absences,
             )
 
         monkeypatch.setattr("mosaic.core.dataset.build_entry_clocks", build)
@@ -768,6 +775,8 @@ class TestScanClocks:
         dataset = scanned_pair(tmp_path)
         for serial in "AB":
             shutil.rmtree(stores_dir(tmp_path) / f"rec.{serial}")
+        # An empty folder keeps its rows, so this one keeps another file.
+        (stores_dir(tmp_path) / "notes.txt").touch()
 
         scanned = dataset.scan_media()
 
@@ -841,6 +850,8 @@ class TestScanClocks:
         dataset = _three_cameras(tmp_path)
         if deleted:
             shutil.rmtree(tmp_path / "c" / "rec.C")
+            # An empty folder keeps its rows, so this one keeps another file.
+            (tmp_path / "c" / "notes.txt").touch()
         else:
             _remove_media_rows(dataset, "C")
         shares = [tmp_path / "a", tmp_path / "b"]
