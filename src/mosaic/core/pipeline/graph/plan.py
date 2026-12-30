@@ -168,9 +168,11 @@ from .cameras import (
     entries_to_track_again,
     expand_cameras,
     expansion_targets,
+    leaving_entries_out,
     media_steps,
     named_cameras,
     read_by_entry,
+    recipe_scope_remark,
     recorded_expansion,
     recorded_variants,
     tracks_camera_problems,
@@ -200,6 +202,7 @@ from .model import (
     FeatureStepSpec,
     OpStepSpec,
     Recipe,
+    RecipeScope,
     Request,
     Step,
     StepRef,
@@ -228,12 +231,22 @@ from .resolve import (
 )
 from .columns import ColumnSet, measured_columns
 from .reach import UNDECLARED, feature_reach, reach_findings, recipe_reach
+from .recipe_scopes import (
+    RecipeScopes,
+    ScopeNotes,
+    camera_cautions,
+    drop_served_scopes,
+    replacement_cautions,
+    resolve_recipe_scopes,
+    unnarrowed_pins,
+)
 from .scope import intended_scope, media_universe, video_tracking_steps
 from .source_reads import SourceNotes, source_costs
 from .source_refusals import source_table_problems
 from .step_ids import (
     bare_id_message,
     expanded_step_id,
+    held_ids,
     id_is_named,
     names_in_both,
     scope_of_both,
@@ -258,6 +271,7 @@ from .validate import (
     pair_rules,
     reject_unless_valid,
     resolved_levels,
+    unnarrowable_message,
 )
 from .wire import Problem
 
@@ -734,12 +748,16 @@ class Plan:
             videos. A submission of such a plan records its entries
             (``Request.submitted_entries``). Not part of the wire or the
             fingerprint.
-        step_scopes: The scopes narrowing single steps, keyed by step id. A
-            step's target is ``scope`` narrowed by its own, and that of an id of
-            an expanded step is the entries of its camera, narrowed likewise. Its
-            coverage is measured against that (:func:`step_target`). A key is as the
-            request wrote it, and one of a recipe step narrows each id of its
-            expansion that is not bound (:meth:`step_scope`).
+        step_scopes: The scopes narrowing single steps, keyed by step id, those
+            resolved from the recipe's names among them. A step's target is
+            ``scope`` narrowed by its own, and that of an id of an expanded step
+            is the entries of its camera, narrowed likewise. Its coverage is
+            measured against that (:func:`step_target`). A key is as the request
+            wrote it, and one of a recipe step narrows each id of its
+            expansion that is neither bound nor pinned (:meth:`step_scope`). A key
+            whose ids are all bound or pinned, at least one of them pinned, is left
+            out. A request's key of a recipe step replaces the step's recipe
+            scope, and an empty one then leaves the step no key.
         splits: The role of each group the dataset's manifest names, which the
             held-out guard and the whole-dataset caution read. Empty for a
             dataset with no roles. Not part of the wire or the fingerprint.
@@ -819,9 +837,10 @@ class Plan:
             runs of the recipes it retires, each removable or kept with its
             reason, when the plan was asked for them
             (:func:`~.cleanup.plan_with_cleanup`). ``None`` otherwise.
-        tags_read: The revision of the tag table that the steps reading it were
-            planned from, ``None`` when no step reads it or when the table was
-            passed unwritten. Not part of the wire or the fingerprint.
+        tags_read: The revision of the tag table that the recipe scopes and the
+            steps reading it were planned from, ``None`` when neither reads it or
+            when the table was passed unwritten. Not part of the wire or the
+            fingerprint.
         scorings_read: The revision of each scoring that the steps naming it
             without a ``revision`` were planned from, by the scoring's key. A key
             that was read from a payload not yet written has no revision and is
@@ -919,6 +938,8 @@ class Plan:
         default=frozenset(), compare=False
     )
     source_notes: SourceNotes = field(default_factory=SourceNotes, compare=False)
+    # What the plan says about its step scopes. Internal, and in no wire.
+    scope_notes: ScopeNotes = field(default_factory=ScopeNotes, compare=False)
 
     def row_cameras(self, step_id: str, entry: Entry) -> frozenset[str]:
         """The cameras that *step_id*'s rows of *entry* cover.
@@ -931,7 +952,8 @@ class Plan:
 
     def step_scope(self, step_id: str) -> Scope | None:
         """The scope of :attr:`step_scopes` that narrows *step_id*, ``None`` for none."""
-        return step_scope_of(self.step_scopes, step_id, held=self.bound)
+        held = held_ids(self.bound, self.pinned)
+        return step_scope_of(self.step_scopes, step_id, held=held)
 
     def step(self, step_id: str) -> PlannedStep:
         """The planned step with this id, or ``KeyError``."""
@@ -976,8 +998,9 @@ def step_target(planned: PlannedStep, plan: Plan) -> frozenset[Entry]:
     its camera (:func:`~.cameras.expansion_targets`), narrowed likewise. They can
     include an entry outside the plan's scope, one to track again.
     """
+    held = held_ids(plan.bound, plan.pinned)
     if in_expansion(plan, planned.step_id) or step_scope_keys(
-        plan.step_scopes, planned.step_id
+        plan.step_scopes, planned.step_id, held=held
     ):
         return planned.coverage.target
     return plan.scope
@@ -1193,10 +1216,10 @@ class _Findings:
 
 @dataclass(slots=True)
 class _TagSource:
-    """The one revision of the tag table that a plan's reading steps are planned from.
+    """The one revision of the tag table that a plan reads.
 
-    Resolved when the first step that reads the table is planned, from the
-    reference given, else the request's, else the payload its caller built,
+    Resolved when the first recipe scope or step that reads the table asks, from
+    the reference given, else the request's, else the payload its caller built,
     else the latest revision. Every later step reads the same table, and the
     revision it names is what each step's identity is then built from, so a
     revision written while the plan is made cannot split it.
@@ -1367,6 +1390,14 @@ def plan_pipeline(
     (:mod:`~.cameras`). A *request* that has recorded its steps is planned over the
     steps it recorded, whatever the media index lists now.
 
+    A recipe step's ``scope`` names split roles and sequence tags, which the plan
+    resolves to a step scope (:func:`~.recipe_scopes.resolve_recipe_scopes`),
+    unless the caller gives a scope for the step or every planned id of the step is
+    bound or pinned. A name that does not resolve is a problem at
+    ``step_scopes.<id>``, and the step and those below it have no
+    ``run_id``. A *request* that has recorded its steps has its scopes recorded
+    too, so no name is looked up for it.
+
     Several datasets can each index a revision of the tag table. A
     ``tag_revision``, given or the request's, that names none of them is a
     problem at ``tag_revision`` of each step that reads the table, saying to
@@ -1406,12 +1437,12 @@ def plan_pipeline(
             (:func:`~.step_preflight.refuse_mixed_reads`).
         step_scopes: Narrow single steps, keyed by step id. ``None`` falls
             back to the request's. Of a step planned once per camera, the recipe's
-            id narrows every camera that is not bound and ``<step>@<camera>`` one, and
-            both together narrow it to what both select. A step's target is the
-            graph's narrowed by its scope, and a step reading another's
-            entries through ``inputs``, ``tracks`` or views must be planned over a
-            subset of that step's (over views, for the entries that have the
-            camera).
+            id narrows every camera that is neither bound nor pinned and
+            ``<step>@<camera>`` one, and both together narrow it to what both select.
+            A step's target is the graph's narrowed by its scope, and a step reading
+            another's entries through ``inputs``, ``tracks`` or views must be planned
+            over a subset of that step's (over views, for the entries that have the
+            camera), unless it is bound, pinned or unread.
         bind: The out-of-graph pins, keyed by step id, which resolve a step
             outright. ``None`` falls back to the request's. A bound step is
             the run it names and is never executed, and its descendants read
@@ -1521,25 +1552,27 @@ def plan_pipeline(
             after the walk whatever *refuse* says. Or the request that
             *applies_request_id* names cannot be applied, raised before the
             dataset's tracks are read.
-        ValueError: *pins* and *applies_request_id* are both given, or
+        ValueError: *pins* and *applies_request_id* are both given,
             *series_payloads* holds a key that is neither ``("tags", "dataset")``
-            nor of the ``"behavior"`` series.
-        LabelSeriesTamperedError: A step reads a revision of the tag table or of a
-            scoring whose bytes changed after it was indexed.
+            nor of the ``"behavior"`` series, or a recipe scope names sequence
+            tags and the tag table does not parse.
+        LabelSeriesTamperedError: A step or a recipe scope reads a revision of
+            the tag table, or a step of a scoring, whose bytes changed after it was
+            indexed.
         ScopeRefused: *scope* holds an empty list, which selects nothing. Or an
             op step's scope is one that op's declaration does not accept, raised
             on the first such step rather than collected, because it takes the
             dataset to enumerate the selector against and so cannot be answered
             alongside the recipe problems above.
     """
-    unread = sorted(
+    unknown_payloads = sorted(
         pair
         for pair in series_payloads or {}
         if pair != (TAGS_SERIES, TAG_TABLE_KEY) and pair[0] != BEHAVIOR_SERIES
     )
-    if unread:
+    if unknown_payloads:
         msg = (
-            f"series_payloads holds {unread[0]}, and only "
+            f"series_payloads holds {unknown_payloads[0]}, and only "
             f"{(TAGS_SERIES, TAG_TABLE_KEY)} and the keys of the "
             f"{BEHAVIOR_SERIES!r} series are read by a plan"
         )
@@ -1618,7 +1651,25 @@ def plan_pipeline(
             applied_request = request.applies_request_id
         if step_scopes is None:
             step_scopes = request.step_scopes if request is not None else {}
-        narrowed = dict(step_scopes)
+        # A bound or pinned id takes no step scope. An apply's pins are among them.
+        stand_ins = held_ids(bind, pins)
+        # A submitted request records its scopes, so its plan looks up no name.
+        named = RecipeScopes(step_scopes=dict(step_scopes))
+        # Which steps serve runs is known only after the names are looked up, so
+        # the lookup reads through a source of its own. The plan takes it over below
+        # when a scope that remains reads the tag table.
+        lookup = replace(tags)
+        if not executions:
+            named = resolve_recipe_scopes(
+                ds,
+                recipe,
+                step_scopes,
+                # An apply can pin the recipe's own id of a step that also has an
+                # id per camera, and those take the recipe's scope.
+                held=stand_ins if applied_request is None else frozenset(bind),
+                tag_table=lookup.table,
+            )
+        narrowed = named.step_scopes
         entries = _step_entries(
             ds,
             recipe,
@@ -1628,6 +1679,7 @@ def plan_pipeline(
             tracks_run_id=tracks_run_id,
             bind=bind,
             served=() if applied_request is not None else pins,
+            held=stand_ins,
             step_scopes=narrowed,
             quarantined=frozenset(quarantined),
         )
@@ -1659,10 +1711,67 @@ def plan_pipeline(
         if applied_request is not None:
             # The named request can have fit a camera that no entry here has.
             pins = {name: run for name, run in pins.items() if name in graph.ids}
+        # A step whose every planned id is held serves its runs, so what the recipe
+        # says of its scope is left out.
+        served = frozenset(
+            step.id
+            for step in recipe.steps
+            if (planned_ids := expansions.get(step.id, (step.id,)))
+            and stand_ins.issuperset(planned_ids)
+        )
+        unused, named = drop_served_scopes(named, served)
+        # Deleted from the mapping that the expansion's closure reads too.
+        for key in unused:
+            del narrowed[key]
+        for damaged in named.damaged_tables.values():
+            raise damaged
+        if any(
+            step.scope is not None
+            and step.scope.sequence_tags is not None
+            and (step.id in named.notes.phrases or step.id in named.unresolved)
+            for step in recipe.steps
+        ):
+            tags = lookup
+        dropped, pin_notes = unnarrowed_pins(
+            narrowed,
+            expansions=expansions,
+            bound=bind,
+            pinned=[name for name in pins if name in graph.ids],
+            given=() if executions else step_scopes,
+        )
+        scope_notes = replace(
+            named.notes,
+            cautions=(*named.notes.cautions, *pin_notes.cautions),
+            unresolved=frozenset(named.unresolved),
+        )
+        # The planned ids whose recipe scope did not resolve. A held one serves its
+        # run, whatever its scope.
+        unresolved = {
+            planned_id: message
+            for step_id, message in named.unresolved.items()
+            for planned_id in expansion.planned_ids(step_id)
+            if planned_id not in stand_ins
+        }
+        # A caller's scope for a step replaced its recipe scope. An empty one leaves
+        # the step with no scope. A step held to runs takes no scope to replace.
+        replaced = {
+            step_id: phrase
+            for step_id, phrase in named.replaced.items()
+            if not stand_ins.issuperset(expansions.get(step_id, (step_id,)))
+        }
+        removed = frozenset(
+            step_id for step_id in replaced if step_scopes[step_id].is_unset
+        )
+        # Deleted from the mapping that the expansion's closure reads too.
+        for key in (*dropped, *removed):
+            del narrowed[key]
         # A bound or pinned step, or one that no step reads, is not executed: it
         # reads no tracks and fits nothing.
-        unread = unread_steps(graph, bind)
-        exempt = frozenset(bind) | frozenset(pins) | unread
+        unread: frozenset[str] = unread_steps(graph, bind)
+        exempt: frozenset[str] = frozenset(bind) | frozenset(pins) | unread
+        # A step whose scope did not resolve is measured over the whole request,
+        # which says nothing about it.
+        unmeasured: frozenset[str] = exempt.union(unresolved)
         if refuse:
             refuse_mixed_schemas(
                 ds,
@@ -1692,14 +1801,14 @@ def plan_pipeline(
         resolved: dict[str, ResolvedStep] = {}
         planned: dict[str, PlannedStep] = {}
         steps: list[PlannedStep] = []
-        findings = _Findings(problems=list(expansion.problems))
+        findings = _Findings(problems=[*expansion.problems, *named.problems])
         if intended.cameras_named:
             findings.problems += unread_camera_problems(
                 graph,
                 intended.cameras_named,
                 {
                     step.id: _step_target(
-                        step.id, expanded.intended[step.id], narrowed, bind
+                        step.id, expanded.intended[step.id], narrowed, stand_ins
                     )
                     for step in graph.steps
                     if step.id not in unread
@@ -1711,6 +1820,7 @@ def plan_pipeline(
                     for problem in expansion.problems
                     if problem.where == "params.camera"
                 },
+                recipe_scoped=scope_notes.phrases,
             )
             # A submission was refused for a camera left out, so a step of a
             # submitted request is not asked again.
@@ -1720,15 +1830,16 @@ def plan_pipeline(
                     intended.cameras_named,
                     {
                         step.id: _step_target(
-                            step.id, expanded.intended[step.id], narrowed, bind
+                            step.id, expanded.intended[step.id], narrowed, stand_ins
                         )
                         for step in graph.steps
-                        if step.id not in exempt
+                        if step.id not in exempt and step.id not in unresolved
                     },
                     expanded.indexed,
                     reported={
                         (problem.step, problem.where) for problem in expansion.problems
                     },
+                    recipe_scoped=scope_notes.phrases,
                 )
         scoped_out: dict[str, str] = {}
         # Merged with the steps _link_unreachable_problems refuses after the walk.
@@ -1738,9 +1849,11 @@ def plan_pipeline(
         # The steps that have entries of their own, in place of the plan's.
         own_entries = expanded.ids | expanded.view_fed
         for step in topological_order(graph):
-            step_entries = _step_target(step.id, expanded.left[step.id], narrowed, bind)
+            step_entries = _step_target(
+                step.id, expanded.left[step.id], narrowed, stand_ins
+            )
             intended_entries = _step_target(
-                step.id, expanded.intended[step.id], narrowed, bind
+                step.id, expanded.intended[step.id], narrowed, stand_ins
             )
             takes_entries = not (
                 isinstance(step, OpStepSpec) and plans_without_scope(step.kind)
@@ -1775,6 +1888,15 @@ def plan_pipeline(
                 cause = _scope_that_emptied(step, intended_entries, scoped_out)
                 if cause is not None:
                     scoped_out[step.id] = cause
+            own_scope: Scope | None = step_scope_of(narrowed, step.id, held=stand_ins)
+            # A camera of an expanded step with no entry is emptied instead, unless
+            # no step reads it.
+            scope_selects_none = (
+                deferred_by is None
+                and own_scope is not None
+                and not intended_entries
+                and (not per_camera or step.id in unread)
+            )
             step_plan = _plan_step(
                 ds,
                 graph,
@@ -1793,6 +1915,7 @@ def plan_pipeline(
                 tracks_run_id=expansion.pinned_variants.get(step.id, tracks_run_id),
                 unsettled=expansion.unsettled.get(step.id),
                 refused_views=expansion.refused_views.get(step.id),
+                unresolved_scope=unresolved.get(step.id),
                 unread=step.id in unread,
                 labels_run_ids=labels_run_ids,
                 ambiguous_labels=findings.ambiguous_labels,
@@ -1805,6 +1928,7 @@ def plan_pipeline(
                 asks_currency=currency_of is None or step.id in currency_of,
                 scoped=scoped_conversions.get(step.id),
                 emptied=emptied,
+                scope_selects_none=scope_selects_none,
                 cameras_named=intended.cameras_named,
                 view_fed=expanded.view_fed,
             )
@@ -1818,7 +1942,7 @@ def plan_pipeline(
                     # cover every video, those added since the request among them.
                     or (request is not None and request.submitted_entries is not None)
                     or not intended.selector.is_unset
-                    or step_scope_of(narrowed, step.id) is not None
+                    or own_scope is not None
                 ),
                 emptied=emptied,
                 excluded_entries=(
@@ -1852,32 +1976,38 @@ def plan_pipeline(
                 # A step bound or pinned to a run is not executed and fits nothing.
                 # The guard does not wait on a step scope. A whole-dataset request
                 # with none is the case it exists for.
-                scope_key = next(iter(step_scope_keys(narrowed, step.id)), None)
+                keys = step_scope_keys(narrowed, step.id, held=stand_ins)
+                scope_key = next(iter(keys), None)
+                # A step whose scope did not resolve has that problem alone.
+                guarded = step.id not in unmeasured
                 leak = (
                     None
-                    if step.id in exempt
+                    if not guarded
                     else held_out_fit_problem(
                         step_plan,
                         step_entries,
                         splits,
                         narrowed=scope_key is not None,
                         scope_key=scope_key,
+                        recipe_scoped=scope_notes.phrase_of(step.id) is not None,
                     )
                 )
-                if leak is None and deferred_by is not None and step.id not in exempt:
+                if leak is None and deferred_by is not None and guarded:
                     # No entries to ask yet, but a scope that names the group says
                     # where the step will read.
                     leak = deferred_scope_problem(
                         step_plan,
                         splits,
                         request_scope=narrowing,
-                        step_scope=step_scope_of(narrowed, step.id),
+                        step_scope=own_scope,
                         scope_key=scope_key,
+                        recipe_scoped=scope_notes.phrase_of(step.id) is not None,
                     )
                 if leak is not None:
                     findings.problems.append(leak)
                 if (
                     TRACKS_INPUT in step.inputs
+                    and step.id not in unresolved
                     and step.id not in pins
                     and step.id not in expansion.unsettled
                     and (step.tracks is None or step_plan.spec.tracks_run_id)
@@ -1893,6 +2023,7 @@ def plan_pipeline(
                     )
                 if (
                     step.id not in exempt
+                    and step.id not in unresolved
                     and step.id not in expansion.unsettled
                     and catalog[step.feature].follows_ids
                 ):
@@ -1939,18 +2070,18 @@ def plan_pipeline(
             step_id, ambiguous = next(iter(findings.ambiguous_labels.items()))
             raise labels_variant_refusal(step_id, ambiguous) from ambiguous
         targets = {
-            step_id: _step_target(step_id, expanded.left[step_id], narrowed, bind)
+            step_id: _step_target(step_id, expanded.left[step_id], narrowed, stand_ins)
             for step_id in planned
         }
         if refuse:
-            refuse_mixed_reads(ds, graph, planned, targets=targets, exempt=exempt)
+            refuse_mixed_reads(ds, graph, planned, targets=targets, exempt=unmeasured)
         refused_spaces = track_space_refusals(
             ds,
             graph,
             planned,
             catalog=catalog,
             targets=targets,
-            exempt=exempt.union(expansion.unsettled),
+            exempt=unmeasured.union(expansion.unsettled),
         )
         findings.problems.extend(
             source_table_problems(
@@ -1959,7 +2090,7 @@ def plan_pipeline(
                 planned,
                 index=reads.tracks_index(),
                 targets=targets,
-                exempt=exempt.union(expansion.unsettled),
+                exempt=unmeasured.union(expansion.unsettled),
             )
         )
         costs, source_notes = source_costs(
@@ -1968,10 +2099,11 @@ def plan_pipeline(
             planned,
             reads=reads,
             targets=targets,
-            exempt=exempt.union(expansion.unsettled),
+            exempt=unmeasured.union(expansion.unsettled),
             deferred=deferred_by is not None,
             narrowing=narrowing,
             step_scopes=narrowed,
+            held=stand_ins,
         )
         for step_id, cost in costs.items():
             planned[step_id] = replace(
@@ -2000,10 +2132,11 @@ def plan_pipeline(
             expanded,
             candidates,
             targets=targets,
-            exempt=exempt,
+            exempt=unmeasured,
             whole=target,
             scoped=scoped,
             tracks_run_id=tracks_run_id,
+            recipe_scoped=scope_notes.phrases,
         )
         findings.problems += other_camera
         joined = JoinedCameras(
@@ -2027,14 +2160,14 @@ def plan_pipeline(
             views=_planned_views(graph),
         )
         findings.problems += joined.problems(
-            skip=exempt.union(problem.step for problem in other_camera)
+            skip=unmeasured.union(problem.step for problem in other_camera)
         )
         reached = reach_findings(graph, steps, skip=exempt)
         problems = list(findings.problems)
         problems.extend(_pinned_input_problems(graph, pins))
         problems.extend(reached.problems)
         view_problems, view_cautions = _view_camera_findings(
-            graph, planned, expanded, exempt
+            graph, planned, expanded, unmeasured, recipe_scoped=scope_notes.phrases
         )
         problems.extend(view_problems)
         problems.extend(
@@ -2045,10 +2178,14 @@ def plan_pipeline(
                 narrowed,
                 catalog=catalog,
                 bind=bind,
+                pins=pins,
                 deferred=deferred_by,
                 scoped=scoped_conversions,
                 expanded=expanded,
                 expansions=expansions,
+                recipe_scoped=scope_notes.phrases,
+                removed=removed,
+                unresolved=unresolved,
             )
         )
         problems.extend(
@@ -2133,6 +2270,8 @@ def plan_pipeline(
                 awaited=awaited,
                 narrowing=narrowing,
                 step_scopes=narrowed,
+                held=stand_ins,
+                recipe_scoped=scope_notes.phrases,
             )
         )
         problems.extend(
@@ -2161,9 +2300,36 @@ def plan_pipeline(
                     targets=targets,
                     converted_before=lambda: converted_entries(ds),
                     with_video=lambda: media_universe(ds),
-                    exempt=exempt,
+                    exempt=unmeasured,
+                    recipe_scoped=scope_notes.phrases,
                 )
             )
+        # Built once the walk has told whether a step fits, and the plan which keys
+        # it refuses.
+        scope_notes = replace(
+            scope_notes,
+            cautions=(
+                *scope_notes.cautions,
+                *replacement_cautions(
+                    replaced,
+                    given={
+                        step_id: _scope_summary(step_scopes[step_id], spaced=True)
+                        for step_id in replaced
+                    },
+                    guarded_by_tag=_fits_under_a_tag(
+                        recipe, replaced, planned, expansions
+                    ),
+                ),
+                *camera_cautions(
+                    step_scopes,
+                    step_scopes=narrowed,
+                    phrases=scope_notes.phrases,
+                    intended=expanded.intended,
+                    held=stand_ins,
+                    refused={found.where for found in problems},
+                ),
+            ),
+        )
         plan = Plan(
             recipe_digest=recipe_digest(recipe),
             scope=target,
@@ -2197,6 +2363,7 @@ def plan_pipeline(
             track_space_refusals=refused_spaces,
             ambiguous_labels=findings.ambiguous_labels,
             source_notes=source_notes,
+            scope_notes=scope_notes,
             tags_read=tags.read,
             scorings_read=dict(scorings.read),
             conversion_adds=(
@@ -2468,6 +2635,7 @@ def _step_entries(
     tracks_run_id: str | None,
     bind: Mapping[str, BoundRef],
     served: Collection[str],
+    held: Collection[str],
     step_scopes: Mapping[str, Scope],
     quarantined: frozenset[Entry],
 ) -> _StepEntries:
@@ -2484,6 +2652,8 @@ def _step_entries(
         served: The steps of the document that a caller pinned, which read no tracks.
             The pins of an apply are not among them. They name planned ids, and a step
             has one per camera although its own id is pinned.
+        held: The ids that take no step scope (:func:`~.step_ids.held_ids`), the
+            pins of an apply included.
         step_scopes: The step scopes, keyed as written.
         quarantined: The entries to leave out.
     """
@@ -2528,7 +2698,7 @@ def _step_entries(
     candidates = CameraCandidates(ds, reads)
 
     def scoped(step_id: str, entries: frozenset[Entry]) -> frozenset[Entry]:
-        return _step_target(step_id, entries, step_scopes, bind)
+        return _step_target(step_id, entries, step_scopes, held)
 
     expanded = _expanded_steps(
         ds,
@@ -2594,6 +2764,7 @@ def request_expansion(
         tracks_run_id=request.tracks_run_id,
         bind=request.bind,
         served=() if request.applies_request_id is not None else request.pins,
+        held=request.stand_ins,
         step_scopes=request.step_scopes,
         quarantined=frozenset(quarantined),
     )
@@ -2611,6 +2782,7 @@ def _tracks_camera_problems(
     whole: frozenset[Entry],
     scoped: Covered,
     tracks_run_id: str | None,
+    recipe_scoped: Collection[str],
 ) -> list[Problem]:
     """The problems of the steps naming no variant that have no tracks to read.
 
@@ -2629,6 +2801,7 @@ def _tracks_camera_problems(
         whole: The entries that the plan covers, less the quarantined ones.
         scoped: The entries that the step scopes leave a step.
         tracks_run_id: The variant that the request names.
+        recipe_scoped: The recipe's steps whose scope came from the recipe.
     """
     expansion = expanded.expansion
     named = {
@@ -2685,17 +2858,33 @@ def _tracks_camera_problems(
             if "" in named[entry]
         }
         readings.append(TracksReading(step_id, "tracks", nameless, ""))
-    found = tracks_camera_problems(readings, candidates)
+    found = tracks_camera_problems(readings, candidates, recipe_scoped=recipe_scoped)
     if not any(problem.where == "scope" for problem in expansion.problems):
         reported = {problem.step for problem in found}
         found += [
-            Problem(step_id, "tracks", unsettled.because)
+            Problem(
+                step_id, "tracks", _unsettled_message(step_id, unsettled, recipe_scoped)
+            )
             for step_id, unsettled in expansion.unsettled.items()
             if step_id not in reported
             and step_id not in exempt
             and not planned[step_id].emptied
         ]
     return found
+
+
+def _unsettled_message(
+    step_id: str, unsettled: UnsettledVariant, recipe_scoped: Collection[str]
+) -> str:
+    """Why *step_id* has no one variant, naming the recipe's scope where it has one.
+
+    Where the entries hold several variants, the reason offers a step scope, which
+    would replace a scope of the recipe.
+    """
+    if not unsettled.variants:
+        return unsettled.because
+    remark = recipe_scope_remark([split_step_id(step_id)[0]], recipe_scoped)
+    return f"{unsettled.because}.{remark}" if remark else unsettled.because
 
 
 def _expansion_awaited(
@@ -2730,6 +2919,8 @@ def _unplanned_camera_problems(
     awaited: Mapping[str, frozenset[Entry]],
     narrowing: Scope | None,
     step_scopes: Mapping[str, Scope],
+    held: Collection[str],
+    recipe_scoped: Collection[str],
 ) -> list[Problem]:
     """A problem at each expanded step that never covers an unconverted entry.
 
@@ -2748,6 +2939,8 @@ def _unplanned_camera_problems(
         awaited: The entries of *lost* that each id covers (:func:`_expansion_awaited`).
         narrowing: The scope of the plan.
         step_scopes: The step scopes, keyed as written.
+        held: The ids that take no step scope (:func:`~.step_ids.held_ids`).
+        recipe_scoped: The recipe's steps whose scope came from the recipe.
     """
     if not expanded.entry_cameras or not (lost or unnamed):
         # A submitted request keeps its steps, whatever the dataset gained since, and
@@ -2810,7 +3003,7 @@ def _unplanned_camera_problems(
             if named:
                 lacking.extend(named)
                 (kept_out if several and reads_any else convertible).append(entry)
-        scopes = (narrowing, step_scope_of(step_scopes, step_id))
+        scopes = (narrowing, step_scope_of(step_scopes, step_id, held=held))
         reach = filmed - covered
         for scope in scopes:
             reach = narrow_to_step_scope(reach, scope)
@@ -2840,6 +3033,20 @@ def _unplanned_camera_problems(
             converters=[
                 name for name, held in sorted(lost.items()) if held & set(kept_out)
             ],
+            readers=sorted(
+                {
+                    expansion.origins().get(child.id, (child.id, ""))[0]
+                    for child in expansion.recipe.steps
+                    if not {
+                        *read_by_entry(child),
+                        *(
+                            read.parent
+                            for read in _entry_parents(child, expanded.view_fed)
+                        ),
+                    }.isdisjoint(planned_ids)
+                }
+            ),
+            recipe_scoped=recipe_scoped,
         )
         found.append(
             Problem(
@@ -2865,6 +3072,7 @@ def _two_variant_problems(
     converted_before: Callable[[], frozenset[Entry]],
     with_video: Callable[[], frozenset[Entry]],
     exempt: Collection[str],
+    recipe_scoped: Collection[str],
 ) -> list[Problem]:
     """A problem at each step that will find two tracks variants of an entry.
 
@@ -2891,6 +3099,7 @@ def _two_variant_problems(
         with_video: The entries that have a video to track, read from the media
             index only where a tracker and a conversion share an entry.
         exempt: The steps that do not run.
+        recipe_scoped: The recipe's steps whose scope came from the recipe.
     """
     # Imported here, because step_preflight imports this module.
     from .step_preflight import unpinned_readers
@@ -2948,6 +3157,7 @@ def _two_variant_problems(
             remedy = (
                 f"Give {name!r} a `tracks` reference to {references}, or leave "
                 f"{entries} out of {named} with a step scope on {named}."
+                f"{recipe_scope_remark(trackers, recipe_scoped)}"
             )
         elif several:
             references = " or ".join(repr(key) for key in trackers)
@@ -2958,6 +3168,7 @@ def _two_variant_problems(
                 f"Give {name!r} a `tracks` reference to {references}, or leave "
                 f"{entries} out of {conversions} with a step scope on {conversions}, "
                 "dropping a conversion that then converts nothing."
+                f"{recipe_scope_remark(converters, recipe_scoped)}"
             )
         _ = found.setdefault(
             name,
@@ -2980,6 +3191,8 @@ def _conversion_remedies(
     *,
     has_files: bool,
     converters: Sequence[str],
+    readers: Sequence[str],
+    recipe_scoped: Collection[str],
 ) -> str:
     """What lets a request of *step_id* cover or leave out what it would miss.
 
@@ -2989,6 +3202,8 @@ def _conversion_remedies(
         kept_out: The entries that no step can read once they are converted.
         has_files: Whether files without a sequence name are to be converted too.
         converters: The conversions of *kept_out*.
+        readers: The steps that read *step_id*.
+        recipe_scoped: The recipe's steps whose scope came from the recipe.
     """
     first, out = "the raw files", "entries"
     if kept_out:
@@ -3006,7 +3221,7 @@ def _conversion_remedies(
         remedies.append(
             f"Convert {first} in a request of their own, and then plan this one again. "
             f"To leave out {out}, give a step scope on {step_id!r} and on each step "
-            f"that reads it."
+            f"that reads it.{recipe_scope_remark([step_id, *readers], recipe_scoped)}"
         )
     if kept_out:
         those = listed([entry_token(*entry) for entry in kept_out], MISSING_SAMPLE)
@@ -3014,6 +3229,7 @@ def _conversion_remedies(
         remedies.append(
             f"A converted table names no camera, so leave {those} out of {named} with "
             f"a step scope, or drop that step if it converts nothing else."
+            f"{recipe_scope_remark(converters, recipe_scoped)}"
         )
     return " ".join(remedies)
 
@@ -3074,8 +3290,8 @@ def _emptied_parent_problems(
             scope = None if cause is None else plan.step_scope(cause)
             if cause is None or scope is None:
                 continue
-            keys = and_listed(
-                [repr(k) for k in step_scope_keys(plan.step_scopes, cause)]
+            narrowing = step_scope_keys(
+                plan.step_scopes, cause, held=held_ids(plan.bound, plan.pinned)
             )
             sites = [
                 f"params.{field_name}"
@@ -3087,14 +3303,50 @@ def _emptied_parent_problems(
             ]
             if parent in planned.stacked_parents:
                 sites.append("inputs")
-            message = (
-                f"{emptied_parent_message(planned.step_id, parent)} The step scope of "
-                f"{keys}, {_scope_summary(scope)}, selects none of the entries of "
-                f"{parent!r}. Narrow {planned.step_id!r} to the same scope, or widen "
-                f"the scope of {keys}"
-            )
+            keys = and_listed([repr(k) for k in narrowing])
+            recipe_step = split_step_id(cause)[0]
+            phrase = plan.scope_notes.phrases.get(recipe_step)
+            # The keys that a caller gave, which alone a caller can widen.
+            given = [k for k in narrowing if phrase is None or k != recipe_step]
+            if given:
+                widened = and_listed([repr(k) for k in given])
+                way_out = (
+                    f"The step scope of {keys}, {_scope_summary(scope)}, selects none "
+                    f"of the entries of {parent!r}. Narrow {planned.step_id!r} to the "
+                    f"same scope, or widen the scope of {widened}"
+                )
+            else:
+                reader = split_step_id(planned.step_id)[0]
+                way_out = (
+                    f"The recipe scopes {recipe_step!r} to {phrase}, which leaves "
+                    f'{parent!r} no entry. Change the "scope" of {recipe_step!r} or '
+                    f"of {reader!r} in the recipe"
+                )
+            message = f"{emptied_parent_message(planned.step_id, parent)} {way_out}"
             found.extend(Problem(planned.step_id, where, message) for where in sites)
     return found
+
+
+def _fits_under_a_tag(
+    recipe: Recipe,
+    step_ids: Iterable[str],
+    planned: Mapping[str, PlannedStep],
+    expansions: Mapping[str, tuple[str, ...]],
+) -> frozenset[str]:
+    """The steps of *step_ids* whose recipe scope names a tag and that fit.
+
+    A step bound or pinned on every planned id is not among *step_ids*.
+    """
+    found: set[str] = set()
+    for step_id in step_ids:
+        scope = recipe.step(step_id).scope
+        if (
+            scope is not None
+            and scope.sequence_tags is not None
+            and any(planned[name].fits for name in expansions.get(step_id, (step_id,)))
+        ):
+            found.add(step_id)
+    return frozenset(found)
 
 
 def _locked_steps(
@@ -3135,8 +3387,10 @@ def _plan_step(
     scoped: _ScopedConversion | None = None,
     emptied: bool = False,
     unread: bool = False,
+    scope_selects_none: bool = False,
     unsettled: UnsettledVariant | None = None,
     refused_views: str | None = None,
+    unresolved_scope: str | None = None,
     pinned_ids: Collection[str] = (),
     cameras_named: Mapping[Entry, frozenset[str]],
     view_fed: Collection[str],
@@ -3174,9 +3428,12 @@ def _plan_step(
     conversion no scope narrows.
     *emptied* says that every entry of the step is left out. Its identity is left
     unresolved, since resolving it over no entry would read the whole dataset. So is
-    that of a step with an *unsettled* tracks variant, and that of one with
-    *refused_views*, the reason it cannot read its cameras. *unread* says that no executed
-    step reads it.
+    that of a step with an *unsettled* tracks variant, that of one with
+    *refused_views*, the reason it cannot read its cameras, and that of a step with
+    an *unresolved_scope*, which says why its recipe scope did not resolve. *unread*
+    says that no executed step reads it. *scope_selects_none* says that its step
+    scope selects no entry, which leaves a ``scope_dependent`` step with no
+    *recorded* run no run id: an id over no entry names no run.
     *cameras_named* are the cameras that the scope names of each entry
     (:func:`_op_scope`).
     *pinned_ids* are the steps the request pins, this one or another. *view_fed*
@@ -3218,6 +3475,8 @@ def _plan_step(
         inherited = IdentityUnresolved(step=step.id, because=unsettled.because)
     elif refused_views is not None and inherited is None:
         inherited = IdentityUnresolved(step=step.id, because=refused_views)
+    elif unresolved_scope is not None and inherited is None:
+        inherited = IdentityUnresolved(step=step.id, because=unresolved_scope)
     if inherited is not None:
         # Short-circuited rather than resolved and then overwritten, and the
         # difference is not tidiness. A step whose input identity is unknown has
@@ -3308,6 +3567,17 @@ def _plan_step(
             )
         base = _as_recorded(base, recorded.get(step.id, ""))
 
+    # A step that already ran keeps the run it recorded, which later steps read.
+    if (
+        scope_selects_none
+        and not recorded.get(step.id)
+        and _covers_its_entries(step, base)
+    ):
+        reason = IdentityUnresolved(
+            step=step.id, because="its step scope selects no entry"
+        )
+        base = replace(base, run_id=None, artifact=None, reason=reason)
+
     view = coverage_against(inv, base.artifact, target)
     if isinstance(step, OpStepSpec) and step.kind == ConvertTracksOp.kind:
         view, remainder = conversion_view(ds, step.params, base, inv, view)
@@ -3365,6 +3635,14 @@ def _plan_step(
         ),
         pairs=pair_read,
     )
+
+
+def _covers_its_entries(step: Step, planned: PlannedStep) -> bool:
+    """Whether the identity of *step* covers the set of entries it is planned over."""
+    if isinstance(step, FeatureStepSpec):
+        return planned.scope_dependent
+    op_cls = op_class_for_kind(step.kind)
+    return op_cls is not None and op_cls.scope_dependent
 
 
 def _bound_step(
@@ -3891,10 +4169,14 @@ def _step_scope_problems(
     *,
     catalog: DeclarationCatalog,
     bind: Mapping[str, BoundRef],
+    pins: Collection[str],
     deferred: str | None,
     scoped: Mapping[str, _ScopedConversion],
     expanded: _ExpandedSteps,
     expansions: Mapping[str, tuple[str, ...]],
+    recipe_scoped: Mapping[str, str],
+    removed: Collection[str],
+    unresolved: Collection[str],
 ) -> list[Problem]:
     """The problems of a plan's scopes, at ``step_scopes.<id>`` or ``scope``.
 
@@ -3905,11 +4187,13 @@ def _step_scope_problems(
     step that takes none (an op of ``scope_takes = "none"``, a step a ``bind``
     resolves, or an expanded step whose every camera is bound), a scope naming
     cameras, which a request refuses, and a scope that selects no entry are
-    refused. A step scope whose entries are all left out is not one of them, and
-    its step is settled. The scope of a step of *expansions* is one only when it
-    leaves no camera that it narrows an entry. A scope that selects no entry is
-    not refused while a conversion of this graph defers the entries, and the
-    step refuses it when it runs. A
+    refused. A key of pinned ids alone is dropped before this
+    (:func:`~.recipe_scopes.unnarrowed_pins`). An unread step is not refused for
+    selecting no entry, since it runs nothing. A step scope whose entries are all
+    left out is not one of them, and its step is settled. The scope of a step of
+    *expansions* is one only when it leaves no camera that it narrows an
+    entry. A scope that selects no entry is not refused while a conversion of
+    this graph defers the entries, and the step refuses it when it runs. A
     ``convert-tracks`` step takes a scope, which selects among the raw rows of
     its format and not among the plan's entries. The request scope and the step
     scope narrow it together (:func:`_scoped_conversion`), and it is refused,
@@ -3922,13 +4206,25 @@ def _step_scope_problems(
     that step's target, at the place it reads it, and so must a step that reads
     views, and an op below one (:func:`_entry_parents`). Any other params reference
     and ``after`` carry no entry rule: a test-scoped step may read a model fitted
-    on the training entries.
+    on the training entries. *recipe_scoped* is the phrase of each step whose scope
+    came from the recipe, *removed* are the recipe steps whose scope an empty scope
+    of the request removed, and *unresolved* are the planned ids whose recipe scope
+    did not resolve, which have that problem alone. A camera's scope that shares no
+    entry with the recipe's is refused at the camera's key alone.
     """
     found: list[Problem] = []
-    # A bind of an expanded step's own id is refused as a bind.
-    held = frozenset(name for name in bind if name not in expansions)
+    # A bind of an expanded step's own id is refused as a bind. An apply pins that
+    # id where it is a planned one.
+    held = held_ids(
+        (name for name in bind if name not in expansions),
+        (name for name in pins if name in planned),
+    )
     for step_id in sorted(scoped):
-        refusal = _unreadable_conversion(step_id, scoped[step_id])
+        if planned[step_id].unread and scoped[step_id].unreadable_by != "request":
+            continue
+        refusal = _unreadable_conversion(
+            step_id, scoped[step_id], recipe_scoped.get(step_id)
+        )
         if refusal is not None:
             found.append(refusal)
     for step_id in sorted(step_scopes):
@@ -3947,8 +4243,7 @@ def _step_scope_problems(
             isinstance(step, OpStepSpec)
             and catalog.entries[step.kind].scope_takes == "none"
         ):
-            message = f"{step.kind} takes no entry scope, so it cannot be narrowed"
-            found.append(Problem(step_id, where, message))
+            found.append(Problem(step_id, where, unnarrowable_message(step.kind)))
             continue
         narrowed_ids = [name for name in planned_ids if name not in held]
         if planned_ids and not narrowed_ids:
@@ -3981,7 +4276,8 @@ def _step_scope_problems(
             selects_none = (
                 not planned[step_id].coverage.target and not planned[step_id].emptied
             )
-        if selects_none and deferred is None:
+        runs_nothing = all(planned[name].unread for name in narrowed_ids)
+        if selects_none and deferred is None and not runs_nothing:
             covered = (
                 f"camera {camera!r} in what the submission covers"
                 if camera
@@ -3993,10 +4289,23 @@ def _step_scope_problems(
                 for key in step_scope_keys(step_scopes, name)
                 if key != step_id
             }
-            if others and any(
+            recipe_step = split_step_id(step_id)[0]
+            own_entries = any(
                 narrow_to_step_scope(expanded.intended[name], step_scopes[step_id])
                 for name in narrowed_ids
-            ):
+            )
+            if recipe_step in recipe_scoped and others and own_entries:
+                if step_id == recipe_step:
+                    # The cameras' keys leave nothing of the recipe's scope, and
+                    # each has this problem.
+                    continue
+                message = (
+                    f"the recipe scopes {recipe_step!r} to "
+                    f"{recipe_scoped[recipe_step]}, which shares no entry with your "
+                    f"scope for {step_id!r}. Give {recipe_step!r} a scope as well to "
+                    "replace the recipe's"
+                )
+            elif others and own_entries:
                 keys = and_listed([repr(key) for key in (step_id, *others)])
                 message = (
                     f"the step scopes of {keys} have no entry in common of {covered}. "
@@ -4013,8 +4322,16 @@ def _step_scope_problems(
                 message = (
                     f"the entries it selects are those of "
                     f"{and_listed([repr(name) for name in taken])}, which the "
-                    f"submission binds to a run and which take no scope. Name an entry "
-                    f"of {step_id!r} that no bind serves, or leave the scope out"
+                    "submission binds or pins to a run and which take no scope. Name "
+                    f"an entry of {step_id!r} that no bind or pin serves, or leave "
+                    "the scope out"
+                )
+            elif step_id in recipe_scoped:
+                fits = any(planned[name].fits for name in narrowed_ids)
+                message = (
+                    f"the recipe scopes this step to {recipe_scoped[step_id]}, which "
+                    f"selects no entry of {covered}. "
+                    f"{_covering_advice(step_id, fits=fits)}"
                 )
             else:
                 message = (
@@ -4026,17 +4343,29 @@ def _step_scope_problems(
             found.append(Problem(step_id, where, message))
     if step_scopes or expanded.ids or expanded.view_fed:
         found.extend(
-            _input_coverage_problems(recipe, planned, step_scopes, held, expanded)
+            _input_coverage_problems(
+                recipe,
+                planned,
+                step_scopes,
+                held,
+                expanded,
+                recipe_scoped=recipe_scoped,
+                removed=removed,
+                unresolved=unresolved,
+            )
         )
     return found
 
 
-def _unreadable_conversion(step_id: str, scoped: _ScopedConversion) -> Problem | None:
+def _unreadable_conversion(
+    step_id: str, scoped: _ScopedConversion, recipe_phrase: str | None
+) -> Problem | None:
     """The problem of a conversion step whose scope selects nothing it can read.
 
     Reported at the request scope when that scope alone selects nothing, and at
     the step's scope otherwise. The message names the scope that selects nothing,
-    or both when only their intersection does.
+    or both when only their intersection does. *recipe_phrase* is what the recipe
+    names, when the step's scope came from it.
     """
     if scoped.unreadable_by is None:
         return None
@@ -4051,12 +4380,42 @@ def _unreadable_conversion(step_id: str, scoped: _ScopedConversion) -> Problem |
         if scoped.unnamed_rows
         else "every raw row of the format names one"
     )
-    message = (
-        f"{verb} no raw row of the format that names a sequence, and {reason}. "
-        "Name an entry, group or sequence that tracks_raw/index.csv holds"
-    )
+    found = f"no raw row of the format that names a sequence, and {reason}"
     where = "scope" if scoped.unreadable_by == "request" else f"step_scopes.{step_id}"
-    return Problem(step_id, where, f"{subject} {message}".strip())
+    if recipe_phrase is None or scoped.unreadable_by == "request":
+        message = (
+            f"{subject} {verb} {found}. Name an entry, group or sequence that "
+            "tracks_raw/index.csv holds"
+        ).strip()
+    else:
+        selects = (
+            "which selects"
+            if scoped.unreadable_by == "step"
+            else "and together with the request scope it selects"
+        )
+        message = (
+            f"the recipe scopes this step to {recipe_phrase}, {selects} {found}. "
+            # A conversion fits nothing.
+            f"{_covering_advice(step_id, fits=False)}"
+        )
+    return Problem(step_id, where, message)
+
+
+def _covering_advice(step_id: str, *, fits: bool) -> str:
+    """What to do when the recipe's scope of *step_id* selects nothing.
+
+    For a step that *fits*, an empty scope widens what it is fitted on, so the
+    message says that, and names the recipe's scope first.
+    """
+    token = shlex.quote(f"{step_id}={{}}")
+    empty = json.dumps({step_id: None})
+    given = f"--step-scope {token} (step_entries: {empty})"
+    if not fits:
+        return f"Cover what the recipe names, or cover the whole request scope with {given}"
+    return (
+        f'Change the step\'s "scope" in the recipe, or give {given} to cover the '
+        "whole request scope. The step then fits on every entry of it."
+    )
 
 
 def _input_coverage_problems(
@@ -4065,6 +4424,10 @@ def _input_coverage_problems(
     step_scopes: Mapping[str, Scope],
     held: Collection[str],
     expanded: _ExpandedSteps,
+    *,
+    recipe_scoped: Collection[str],
+    removed: Collection[str],
+    unresolved: Collection[str],
 ) -> list[Problem]:
     """A problem at each data input of a step planned over fewer entries than it.
 
@@ -4083,32 +4446,38 @@ def _input_coverage_problems(
     A problem at a reader of a parent that has a step scope names every step
     that reads entries outside that scope, so one refusal says all that
     narrowing the parent asks of the recipe (:class:`_Narrowing`). *held* are the
-    bound steps, which take no scope.
+    bound and pinned steps, which take no scope. The rule does not apply to one of
+    them, nor to an unread step, since neither runs, nor to a step of *unresolved*.
+    *recipe_scoped* are the recipe steps whose scope came from the recipe, whose
+    readers are told to copy it. *removed* are those whose scope the request emptied.
     """
     findings: list[Problem | _Refusal] = []
     for step in recipe.steps:
+        if step.id in held or step.id in unresolved or planned[step.id].unread:
+            continue
         findings.extend(_coverage_findings(step, planned, expanded))
     refusals = [found for found in findings if isinstance(found, _Refusal)]
     narrowings: dict[str, _Narrowing] = {}
     for parent in sorted({refusal.parent for refusal in refusals}):
         narrowing = _narrowing_for(
-            recipe, parent, refusals, planned, step_scopes, held, expanded
+            recipe,
+            parent,
+            refusals,
+            planned,
+            step_scopes,
+            held,
+            expanded,
+            recipe_scoped=recipe_scoped,
+            removed=removed,
+            unresolved=unresolved,
         )
         if narrowing is not None:
             narrowings[parent] = narrowing
-    values = _scope_values(narrowings, step_scopes)
+    values = _scope_values(narrowings, step_scopes, recipe_scoped, removed)
     problems: list[Problem] = []
     for found in findings:
         if isinstance(found, _Refusal):
-            message = (
-                _bound_refusal_message(
-                    found,
-                    keys=step_scope_keys(step_scopes, found.parent, held=held),
-                    others=_other_cameras(found.parent, planned, held),
-                )
-                if found.step in held
-                else _refusal_message(found, narrowings.get(found.parent), values)
-            )
+            message = _refusal_message(found, narrowings.get(found.parent), values)
             found = Problem(found.step, found.where, message)
         problems.append(found)
     return problems
@@ -4119,6 +4488,8 @@ def _view_camera_findings(
     planned: Mapping[str, PlannedStep],
     expanded: _ExpandedSteps,
     exempt: Collection[str],
+    *,
+    recipe_scoped: Collection[str],
 ) -> tuple[list[Problem], list[Problem]]:
     """The problems and the cautions of the entries that lack a camera of a view.
 
@@ -4138,7 +4509,9 @@ def _view_camera_findings(
         recipe: The planned steps.
         planned: What the plan made of each.
         expanded: The expansion, with the entries of each step before step scopes.
-        exempt: The steps that are not executed.
+        exempt: The steps that are not executed, or whose recipe scope did not
+            resolve.
+        recipe_scoped: The steps whose step scope came from the recipe.
 
     Returns:
         The problems, then the cautions.
@@ -4171,10 +4544,8 @@ def _view_camera_findings(
                     lacking = untracked if filmed else unfilmed
                     lacking.setdefault(entry, []).append(camera)
             where = f"params.{field_name}"
-            remedies = (
-                f"Give step {step.id!r} a step scope without these entries, or pass "
-                f"allow_partial"
-            )
+            advice = leaving_entries_out(step.id, f"step {step.id!r}", recipe_scoped)
+            remedies = f"{advice[0].upper()}{advice[1:]}, or pass allow_partial"
             if unfilmed:
                 shown = listed(
                     [
@@ -4201,8 +4572,7 @@ def _view_camera_findings(
             if found.kind == "feature" and found.scope_dependent:
                 message = (
                     f"{unread} The step depends on its scope, and would cover fewer "
-                    f"entries than its run id names. Track the camera, or give step "
-                    f"{step.id!r} a step scope without these entries"
+                    f"entries than its run id names. Track the camera, or {advice}"
                 )
                 problems.append(Problem(step.id, where, message))
             else:
@@ -4211,18 +4581,6 @@ def _view_camera_findings(
                 )
                 cautions.append(Problem(step.id, where, message))
     return problems, cautions
-
-
-def _other_cameras(
-    step_id: str, planned: Mapping[str, PlannedStep], held: Collection[str]
-) -> list[str]:
-    """The planned ids of *step_id*'s step for other cameras, without those of *held*."""
-    step, _ = split_step_id(step_id)
-    return [
-        name
-        for name in planned
-        if split_step_id(name)[0] == step and name not in {step, step_id, *held}
-    ]
 
 
 @dataclass(frozen=True)
@@ -4250,14 +4608,30 @@ class _Narrowing:
         scope: The parent's step scope.
         readers: The steps to narrow to it, in topological order.
         carrier: The reader whose message holds the values to paste, the first
-            refused one in topological order that a bind does not hold.
+            refused one in topological order.
         dependent: The ``readers`` whose identity covers their entries.
+        recipe_keys: The keys of the step scopes that narrow the parent, when the
+            recipe's scope is one of them: that key alone, or it and a camera's.
+            Empty when the recipe does not narrow the parent.
+        recipe_advice: What to change so that the readers read within the parent,
+            when the recipe's scope alone narrows it. ``None`` otherwise.
+        copies_scope: Whether ``recipe_advice`` is to copy the parent's scope to
+            each reader.
+        own_scopes: Whether a reader has a step scope of its own, from the recipe
+            or the request.
+        apart: The readers with a step scope of their own that share no entry
+            with the parent.
     """
 
     scope: Scope
     readers: tuple[str, ...]
     carrier: str
     dependent: tuple[str, ...]
+    recipe_keys: tuple[str, ...]
+    recipe_advice: str | None
+    copies_scope: bool
+    own_scopes: bool
+    apart: tuple[str, ...]
 
 
 def _coverage_findings(
@@ -4332,6 +4706,10 @@ def _narrowing_for(
     step_scopes: Mapping[str, Scope],
     held: Collection[str],
     expanded: _ExpandedSteps,
+    *,
+    recipe_scoped: Collection[str],
+    removed: Collection[str],
+    unresolved: Collection[str],
 ) -> _Narrowing | None:
     """What to narrow so that no reader of *parent* is asked for more than it.
 
@@ -4342,13 +4720,12 @@ def _narrowing_for(
     goes on only below a listed step, because a step within the parent's target
     keeps what reads it within the parent's too. A step that reads a listed step as
     a view is measured over the entries that have the camera. A step of *held* takes
-    no scope
-    and a step that stacks its inputs holds the union of them, so the walk does
-    not enter either.
+    no scope, an unread step or one of *unresolved* is not refused and a step that
+    stacks its inputs holds the union of them, so the walk does not enter any of
+    them.
 
     Returns:
-        The narrowing, or ``None`` when *parent* has no step scope or no step can be
-        narrowed.
+        The narrowing, or ``None`` when *parent* has no step scope.
     """
     scope = step_scope_of(step_scopes, parent, held=held)
     if scope is None:
@@ -4372,7 +4749,9 @@ def _narrowing_for(
     ]
     while pending:
         step_id, over = pending.pop()
-        if step_id in listed or step_id in held:
+        if step_id in listed or step_id in held or step_id in unresolved:
+            continue
+        if planned[step_id].unread:
             continue
         asked = planned[step_id].coverage.target
         if over is not None:
@@ -4384,13 +4763,26 @@ def _narrowing_for(
             (child, expanded.left[step_id] if as_view else None)
             for child, as_view in children.get(step_id, ())
         )
-    if not listed:
-        return None
     order = {step.id: index for index, step in enumerate(topological_order(recipe))}
     readers = tuple(sorted(listed, key=order.__getitem__))
-    carrier = min(
-        (refusal.step for refusal in refused if refusal.step in listed),
-        key=order.__getitem__,
+    carrier = min((refusal.step for refusal in refused), key=order.__getitem__)
+    keys = step_scope_keys(step_scopes, parent, held=held)
+    recipe_step = split_step_id(parent)[0]
+    recipe_keys = keys if recipe_step in recipe_scoped else ()
+    written = recipe.step(parent).scope if recipe_keys == (recipe_step,) else None
+    advice, copies = (
+        (None, False)
+        if written is None
+        else _recipe_advice(
+            recipe,
+            parent,
+            written,
+            readers,
+            step_scopes,
+            held,
+            recipe_scoped=recipe_scoped,
+            removed=removed,
+        )
     )
     return _Narrowing(
         scope=scope,
@@ -4399,7 +4791,101 @@ def _narrowing_for(
         dependent=tuple(
             step_id for step_id in readers if planned[step_id].scope_dependent
         ),
+        recipe_keys=recipe_keys,
+        recipe_advice=advice,
+        copies_scope=copies,
+        own_scopes=any(
+            step_scope_keys(step_scopes, reader, held=held) for reader in readers
+        ),
+        apart=tuple(
+            reader
+            for reader in readers
+            if within
+            and step_scope_keys(step_scopes, reader, held=held)
+            and within.isdisjoint(planned[reader].coverage.target)
+        ),
     )
+
+
+def _recipe_advice(
+    recipe: Recipe,
+    parent: str,
+    parent_scope: RecipeScope,
+    readers: Sequence[str],
+    step_scopes: Mapping[str, Scope],
+    held: Collection[str],
+    *,
+    recipe_scoped: Collection[str],
+    removed: Collection[str],
+) -> tuple[str, bool]:
+    """What brings *readers* within *parent*, which *parent_scope* alone narrows.
+
+    A reader with no scope of its own takes a copy of *parent_scope* in the recipe.
+    A copy would replace a reader's own recipe scope, and would not apply to a
+    reader that the request gives a step scope, an empty one of *removed* included,
+    so each of those is told otherwise.
+
+    Returns:
+        The sentences, and whether every reader takes the copy.
+    """
+    copy = _recipe_scope_json(parent_scope)
+    plain: dict[str, None] = {}
+    own: dict[str, RecipeScope] = {}
+    requested: list[str] = []
+    for reader in readers:
+        step_id = split_step_id(reader)[0]
+        keys = step_scope_keys(step_scopes, reader, held=held)
+        if step_id in removed or any(key not in recipe_scoped for key in keys):
+            requested.append(reader)
+            continue
+        written = recipe.step(reader).scope if keys else None
+        if written is None:
+            plain[step_id] = None
+        else:
+            own[step_id] = written
+    if not own and not requested:
+        sentence = (
+            f'To narrow them all, add "scope": {copy} to each of those steps in '
+            "the recipe."
+        )
+        return sentence, True
+    sentences: list[str] = []
+    if plain:
+        named = and_listed([repr(name) for name in plain])
+        sentences.append(f'Add "scope": {copy} to {named} in the recipe.')
+    for step_id, written in own.items():
+        both = _as_one_scope(parent_scope, written)
+        sentences.append(
+            f'Narrow the "scope" of {step_id!r} in the recipe, so that it selects '
+            f"within both its own and {copy}."
+            if both is None
+            else f'Set "scope": {_recipe_scope_json(both)} on {step_id!r} in the '
+            "recipe."
+        )
+    sentences.extend(
+        f"Narrow the step scope that the request gives {reader!r} to entries that "
+        f"{parent!r} is asked for."
+        for reader in requested
+    )
+    return " ".join(sentences), False
+
+
+def _recipe_scope_json(scope: RecipeScope) -> str:
+    """*scope* as a recipe writes it."""
+    return json.dumps(scope.model_dump(mode="json"), sort_keys=True)
+
+
+def _as_one_scope(first: RecipeScope, second: RecipeScope) -> RecipeScope | None:
+    """The one scope that selects what both select, when a recipe can write it.
+
+    The two keys of a scope join as AND, so a scope of roles alone and one of tags
+    alone are one scope of both. Any other pair is ``None``.
+    """
+    by_role = [found for found in (first, second) if found.sequence_tags is None]
+    by_tags = [found for found in (first, second) if found.roles is None]
+    if len(by_role) != 1 or len(by_tags) != 1:
+        return None
+    return RecipeScope(roles=by_role[0].roles, sequence_tags=by_tags[0].sequence_tags)
 
 
 def _selector_json(scope: Scope) -> str:
@@ -4431,7 +4917,10 @@ def _intersection(current: Scope | None, narrowing: Scope) -> Scope | None:
 
 
 def _scope_values(
-    narrowings: Mapping[str, _Narrowing], step_scopes: Mapping[str, Scope]
+    narrowings: Mapping[str, _Narrowing],
+    step_scopes: Mapping[str, Scope],
+    recipe_scoped: Collection[str],
+    removed: Collection[str],
 ) -> tuple[str, str] | None:
     """The ``step_entries`` value and the ``--step-scope`` tokens that narrow every reader.
 
@@ -4441,15 +4930,31 @@ def _scope_values(
     readers then fit over fewer entries and read within every parent. They are
     left out when a scope involved names entries or an intersection selects
     nothing, and when the two take more than :data:`MAX_SCOPE_SUGGESTION_CHARS`.
+
+    A parent that the recipe narrows asks nothing here, because its readers are told
+    of the recipe's scope. A scope that the recipe gave a step of *recipe_scoped* is
+    left out unless a narrowing changes it, since a value sent for the step would
+    replace it. A step of *removed* keeps its empty scope, without which the recipe's
+    would return.
     """
     merged: dict[str, Scope] = dict(step_scopes)
+    merged.update((step_id, Scope()) for step_id in removed)
+    changed: set[str] = set()
     for parent in sorted(narrowings):
         narrowing = narrowings[parent]
+        if narrowing.recipe_keys:
+            continue
         for reader in narrowing.readers:
+            changed.add(reader)
             narrowed = _intersection(step_scope_of(merged, reader), narrowing.scope)
             if narrowed is None:
                 return None
             merged[reader] = narrowed
+    merged = {
+        key: scope
+        for key, scope in merged.items()
+        if key in changed or key not in recipe_scoped
+    }
     value = json.dumps(
         {
             step_id: narrowed.model_dump(mode="json", exclude_none=True)
@@ -4467,11 +4972,18 @@ def _scope_values(
     return value, tokens
 
 
-def _scope_summary(scope: Scope) -> str:
-    """A step scope as its selector, or its size when the selector is long."""
+def _scope_summary(scope: Scope, *, spaced: bool = False) -> str:
+    """A step scope as its selector, or its size when the selector is long.
+
+    The selector is compact, as a command takes it, unless *spaced*.
+    """
     if scope.entries is not None:
         return f"{len(scope.entries)} named entries"
-    text = _selector_json(scope)
+    text = (
+        json.dumps(scope.model_dump(mode="json", exclude_none=True))
+        if spaced
+        else _selector_json(scope)
+    )
     if len(text) <= MAX_SCOPE_SUGGESTION_CHARS // 10:
         return text
     return (
@@ -4486,35 +4998,6 @@ def _refusal_head(refusal: _Refusal) -> tuple[str, str]:
         f"{refusal.parent!r} is asked for"
     )
     return head, ", ".join(str(entry) for entry in refusal.outside[:MISSING_SAMPLE])
-
-
-def _bound_refusal_message(
-    refusal: _Refusal, *, keys: Sequence[str], others: Sequence[str]
-) -> str:
-    """Why *refusal*'s bound reader is asked for more than its parent, and the way out.
-
-    A bound reader takes no scope, so the parent's has to change. *keys* are those of
-    the step scopes that narrow the parent. When the recipe's step gives the only one,
-    the parent can also go without it, and its *others* take scopes of their own.
-    """
-    step, parent = refusal.step, refusal.parent
-    head, sample = _refusal_head(refusal)
-    if set(keys) <= {parent}:
-        widened = repr(parent)
-    else:
-        noun = "scope" if len(keys) == 1 else "scopes"
-        widened = f"the {noun} of {and_listed([repr(key) for key in keys])}"
-    message = (
-        f"{head}: {sample}. The bind of {step!r} takes no scope, so widen "
-        f"{widened} or drop the bind"
-    )
-    if not others or not keys or parent in keys:
-        return message
-    ids = "its own id" if len(others) == 1 else "their own ids"
-    return (
-        f"{message}. Scoping {and_listed([repr(name) for name in others])} by {ids} "
-        f"in place of {keys[0]!r} also works"
-    )
 
 
 def _refusal_message(
@@ -4534,10 +5017,12 @@ def _refusal_message(
             f"{head}: {sample}. Narrow {step!r} to entries of {parent!r}, or widen "
             f"{parent!r}"
         )
+    # A recipe scope says what the parent may learn from, so no advice widens it.
+    widen = "" if narrowing.recipe_keys else f", or widen {parent!r}"
     parts = [
         f"{head} (its step scope is {_scope_summary(narrowing.scope)}): {sample}.",
         f"Narrow each step that reads entries outside {parent!r}: "
-        f"{and_listed([repr(name) for name in narrowing.readers])}, or widen {parent!r}.",
+        f"{and_listed([repr(name) for name in narrowing.readers])}{widen}.",
     ]
     if narrowing.dependent:
         subject = (
@@ -4550,9 +5035,31 @@ def _refusal_message(
             "and gives it a new run id."
         )
     if step != narrowing.carrier:
-        parts.append(f"For the values to send, see {narrowing.carrier!r}.")
-    elif values is None:
-        parts.append(f"Narrow each to the same scope as {parent!r}.")
+        what = "values to send"
+        if narrowing.apart:
+            what = "changes to make"
+        elif narrowing.recipe_advice is not None:
+            what = "scope to copy" if narrowing.copies_scope else "changes to make"
+        parts.append(f"For the {what}, see {narrowing.carrier!r}.")
+    elif narrowing.apart:
+        named = and_listed([repr(name) for name in narrowing.apart])
+        scopes, share = (
+            ("scope", "shares") if len(narrowing.apart) == 1 else ("scopes", "share")
+        )
+        parts.append(
+            f"The {scopes} of {named} {share} no entry with that of {parent!r}, so "
+            f"narrowing leaves nothing. Change the {scopes} of {named} or of "
+            f"{parent!r}."
+        )
+    elif narrowing.recipe_advice is not None:
+        parts.append(narrowing.recipe_advice)
+    elif narrowing.recipe_keys or values is None:
+        # The parent's scope in place of a reader's own would widen the reader.
+        parts.append(
+            f"Narrow each to entries within both its own scope and that of {parent!r}."
+            if narrowing.own_scopes
+            else f"Narrow each to the same scope as {parent!r}."
+        )
     else:
         value, tokens = values
         parts.append(

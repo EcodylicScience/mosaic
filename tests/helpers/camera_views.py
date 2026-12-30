@@ -396,6 +396,27 @@ def views_recipe(
     )
 
 
+def lined_step(
+    step: str = "speed",
+    cameras: str | list[str] = "all",
+    *,
+    op: bool = False,
+    feature: str = VIEWS_FEATURE,
+) -> Mapping[str, JsonValue]:
+    """The step ``lined``, which reads the *cameras* of *step*, as an op under *op*."""
+    listed: JsonValue = cameras if isinstance(cameras, str) else list(cameras)
+    params: dict[str, JsonValue] = {"views": {"step": step, "cameras": listed}}
+    if op:
+        return {"id": "lined", "type": "op", "kind": VIEWS_OP, "params": params}
+    return {
+        "id": "lined",
+        "type": "feature",
+        "feature": feature,
+        "inputs": [],
+        "params": params,
+    }
+
+
 def assert_run_refused(
     ds: Dataset,
     feature: ViewsReader,

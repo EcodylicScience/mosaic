@@ -1205,17 +1205,17 @@ The rules are in https://ecodylicscience.github.io/mosaic/concepts/tracks/.
   with the same recipe and a new scope (`--applies-request <request id>` on `mosaic
   pipeline plan`, `submit` and `run`; `applies_request_id` on `plan_recipe` and
   `submit_pipeline`). The plan lists the locked steps in `locked_steps`. Give the plan's
-  flags again to the submission. mosaic pins each fitted step to that request's
-  run and reads its tracks variant. It is refused with `apply_request_missing` (no such
-  request in this dataset; check the id), `apply_request_unfinished` (wait for it to
-  finish, or name one that has), `apply_step_changed` (a step that fits or feeds a fit
-  differs from the named recipe in its feature, inputs, `tracks`, params or `run`; params
-  compare as written, so a key restated at its default counts as a change; restore the
+  flags again to the submission. mosaic pins each fitted step to that request's run and
+  reads its tracks variant. It is refused with `apply_request_missing` (no such request
+  in this dataset; check the id), `apply_request_unfinished` (wait for it to finish, or
+  name one that has), `apply_step_changed` (a step that fits or feeds a fit differs from
+  the named recipe in its feature, inputs, `tracks`, params, `run` or `scope`; params
+  compare as written, and a key restated at its default counts as a change; restore the
   step, or submit without the field to fit again. A locked step that reads
-  `"cameras": "all"` is also refused so when the entries have other cameras than those the
-  named request recorded: plan over entries of the same cameras, or fit again)
-  or `apply_tracks_changed` (leave `tracks_run_id` unset to read the fit's tracks). Do
-  not pass `pins` beside it: the CLI exits 2 and the MCP tools refuse the arguments.
+  `"cameras": "all"` is also refused so when the entries have other cameras than those
+  the named request recorded: plan over entries of the same cameras, or fit again) or
+  `apply_tracks_changed` (leave `tracks_run_id` unset to read the fit's tracks). Do not
+  pass `pins` beside it: the CLI exits 2 and the MCP tools refuse the arguments.
 - A step whose tool the machine running it lacks ends as `tool_unavailable`, with the
   tool and a `cause` in its error (`mosaic run --graph-request` exits 65). Planning and
   submitting already report such a step type as a problem, so this reaches a worker
@@ -1868,7 +1868,8 @@ https://ecodylicscience.github.io/mosaic/guides/tracking/train-a-pose-model/.
   entries by the `identity` column. A negative `id` marks an unassigned tracklet.
   It is numbered within its entry and means nothing across entries.
 - `mosaic pipeline verify --manifest <manifest> --recipe <recipe>` (with the
-  `--step-scope` you ran) fits each fitting step of a finished recipe again in a scratch
+  `--step-scope` you ran, if any: a recipe `scope` applies without one, from today's
+  roles and tags) fits each fitting step of a finished recipe again in a scratch
   directory and compares it with the stored run. It exits 1 on a difference and when it
   compared nothing, and it writes nothing to the dataset. Features that train a network
   match exactly on CPU at one thread count and otherwise within `--atol`. `--step <id>`
@@ -1913,13 +1914,24 @@ https://ecodylicscience.github.io/mosaic/guides/tracking/train-a-pose-model/.
   `params_by_format` gives each format its own converter settings, including a format
   whose files do not merge; a format it does not name takes only the top-level
   settings, and a named format's entry overrides them.
-- A train/test split is one request: step scopes narrow single steps
-  (`--step-scope 'fit={"groups": ["train"]}'`). A step reading another through
-  `inputs` or `tracks` must be narrowed to entries the other covers; a params
-  reference such as `templates`, `label_map` or `model` need not be. To project every
-  group onto a `pair-posedistance-pca` basis fitted on the training groups, add a second
-  step of that feature with `"model": {"step": "<fit step>", "pattern":
-  "model.joblib"}` and the fit's other params.
+- A train/test split is one request: step scopes narrow single steps. A recipe writes it
+  on the steps, `"scope": {"roles": ["train"]}` or `"scope": {"sequence_tags":
+  {"quality": ["good"]}}`. The roles are `train`, `test` and `sealed`, a `label` tag
+  takes `[]`, and `roles` with `sequence_tags` combine with AND. `--step-scope
+  'fit={"groups": ["train"]}'` writes it for one request, replacing the step's `scope`.
+  The plan resolves the names, a submitted request keeps the resolved groups or entries,
+  and mosaic 0.35.0 is the first version that reads `scope`. Scope the step that fits
+  (`templates` for a classifier), not those above it. `STEP={}` covers the whole request
+  scope, `<step>@<camera>` only narrows within a recipe scope, and a step bound or
+  pinned to a run takes no scope. A step reading another through `inputs` or `tracks`
+  must be narrowed to entries the other covers; a params reference such as `templates`,
+  `label_map` or `model` need not be. The held-out guard knows roles and no tags: a test
+  set that only a tag marks is unprotected, and a recipe that scopes the scoring by a
+  tag and forgets the fit trains on it without a sign. Only `pipeline plan` and
+  `plan_recipe` show the cautions on step scopes. Plan first. To project every group
+  onto a `pair-posedistance-pca` basis fitted on the training groups, add a second step
+  of that feature with `"model": {"step": "<fit step>", "pattern": "model.joblib"}` and
+  the fit's other params.
 - When the dataset gives groups roles (`splits`), the plan refuses a step that fits on
   the entries it covers, such as `extract-templates`, `extract-labeled-templates`,
   `fit-label-map`, `arhmm`, `kpms`, `vame` or the identity models (`fits` in
@@ -1934,14 +1946,17 @@ https://ecodylicscience.github.io/mosaic/guides/tracking/train-a-pose-model/.
   on a copy of the dataset, lists the models it could not score under `unscored` in its
   `--json` report, and exits 1 with `RUN IDS CHANGED` when adding the data would
   fit a step of your recipe again. Propose it, and run it only when the user asks. Give
-  `--step-scope` as you ran the recipe, the raw format's source options (`--src-format`,
+  `--step-scope` for each scope that the run replaced or narrowed (a recipe `scope`
+  applies without one), the raw format's source options (`--src-format`,
   `--multi-sequences-per-file`, `--group-from`, `--patterns`, `--labels-path`) and the
   evaluation protocol (`--perspective`, `--average-over`); see `mosaic pipeline score
   --help`. To find out beforehand, call `plan_recipe` with
-  `assume_added: [group]`: its cautions name the steps that would refit and the steps
-  that would only re-score. A `test` group that is already in the dataset is scored
-  with an `evaluate-labels` step narrowed to it, once. An `evaluate-labels` step that
-  reads a sealed group asks the user to confirm (`score_sealed`).
+  `assume_added: [group]`: its cautions name the steps that would refit, the steps
+  that would only re-score, and the recipe-scoped steps that the group would not join,
+  for none of its recordings matches their roles and tags. A `test` group that is already
+  in the dataset is scored with an `evaluate-labels` step narrowed to it, once. An
+  `evaluate-labels` step that reads a sealed group asks the user to confirm
+  (`score_sealed`).
 - A recipe whose tracker or `infer-*` step leaves `camera` unset plans that step once
   per camera, `<step>@<camera>`, over the entries that list several cameras, and as
   `<step>` over the entries of one. The steps that read it are copied the same way, and
@@ -2261,13 +2276,18 @@ project directory, or `mosaic agent install --desktop` for Claude Desktop
   `problems`, `cautions` and the other plan-level blocks are on the first page only.
 - `entries` takes `[group, sequence]` pairs, `{"entries": [...]}`, `{"groups": [...],
   "sequences": [...]}` or `{"selection": "<name>"}` (a saved selection, alone in its
-  object), and `step_entries` narrows single steps by step id in the same forms.
-  `get_inventory` takes the same `entries`, and `preview_output` in `summary` mode takes
-  `selection` in place of `groups`. Save a selection with `manage_dataset`
-  `save_selection` before a dataset grows, and name it in every later plan, submission
-  and read. The tool never deletes one. A step scope is intersected with `entries`, so
-  leave `entries` unset when steps are scoped to different groups. Pass the same ones to
-  `plan_recipe` and `submit_pipeline`, or the fingerprint will not match.
+  object), and `step_entries` narrows single steps by step id in the same forms. An item
+  replaces the recipe `scope` of its step, and `<step>@<camera>` narrows within it.
+  `null` under a step's own id removes the recipe scope and records nothing for a step
+  without one. `null` under `<step>@<camera>` is an empty scope for that camera: the
+  recipe scope still applies to it, with a caution where that takes entries out. An
+  unknown step or camera is refused. `get_inventory` takes the same `entries`, and
+  `preview_output` in `summary` mode takes `selection` in place of `groups`. Save a
+  selection with `manage_dataset` `save_selection` before a dataset grows, and name it
+  in every later plan, submission and read. The tool never deletes one. A step scope is
+  intersected with `entries`. Leave `entries` unset when steps are scoped to different
+  groups. Pass the same ones to `plan_recipe` and `submit_pipeline`, or the
+  fingerprint will not match.
 - Write a step repeated over seeds, behaviors or folds once with `repeat`:
   `{"id": "xgb_s{seed}", "repeat": {"seed": [1, 2, 3]}, ..., "params": {"random_state":
   "{seed}"}}` is three steps, and `{"step": "xgb_s{seed}", "repeat": {"seed": [1, 2, 3]}}`

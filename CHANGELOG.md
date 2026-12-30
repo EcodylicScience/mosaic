@@ -8,6 +8,58 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
+## Unreleased: recipe step scopes, and none for a pinned step
+
+No recipe digest, run id, feature version, op version or file format of an existing recipe
+changes. One plan changes its fingerprint: a plan with a step scope on a pinned step.
+
+- Breaking: a step scope given for a pinned step no longer narrows it. The plan says
+  so in a caution. A plan with such a scope has a new fingerprint and must be reviewed
+  again before it is submitted. The steps that an apply pins, those it locks that fit
+  over their scope, count as pinned.
+- A submission leaves a step scope out of the request when every step that its key
+  names is bound or pinned, at least one of them pinned.
+- A bound or pinned step is no longer refused for reading a step that a scope narrows
+  to fewer entries.
+- A step that only bound steps read is no longer refused for a scope that selects none
+  of its entries or for the entries of its inputs. It has no run id when its identity
+  covers its entries and its scope selects none of them.
+
+New:
+
+- A recipe step may hold `scope`, naming split roles (`train`, `test`, `sealed`),
+  sequence tags (`[]` for a `label` tag) or both, which combine with AND:
+  `{"roles": ["train"], "sequence_tags": {"quality": ["good"]}}`. A plan resolves the
+  names on its dataset, a submitted request keeps the resolved groups or entries, and
+  `pipeline plan` and `plan_recipe` show the cautions. `pipeline submit`, `run`, `score`
+  and `verify` print none.
+- A caller's step scope replaces the recipe's, with a caution. `STEP={}` removes it,
+  and `<step>@<camera>` narrows within it.
+- A step that reads several cameras, and each camera's step that it reads, take a recipe
+  scope by the rules of a step scope. A refusal or a caution that such a scope causes
+  says what to change in the recipe.
+- Open requests are compared by the resolved scopes. Two requests over disjoint recipe
+  scopes are not duplicates.
+- mosaic 0.35.0 is the first version that reads `scope`. An older one refuses such a
+  recipe with `Extra inputs are not permitted`.
+- A recipe that moves its split from `--step-scope` flags into `scope` gets a new digest
+  and keeps its run ids.
+
+Changed:
+
+- Before a conversion, a fit whose step scope names no held-out group is no longer
+  refused because the request's scope also names a held-out group.
+- `step_entries` of `plan_recipe` and `submit_pipeline` takes `null`. Under a step's own
+  id it removes the recipe scope, and records nothing for a step without one. Under
+  `<step>@<camera>` it is an empty scope for that camera. The recipe scope still applies
+  to it. An unknown step or camera is refused.
+- The refusal of an unknown recipe key adds that a newer mosaic may have written the
+  recipe.
+- `assume_added` no longer names a step that is bound or pinned to a run as one that
+  would fit again or re-score.
+- `--step-scope STEP=@name` with no such file names the form of a saved selection,
+  `STEP={"selection":"name"}`.
+
 ## Unreleased: camera clocks
 
 No run id, recipe hash, op version, feature version, entry name or golden line moves.

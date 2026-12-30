@@ -74,6 +74,20 @@ TEMPLATES_OF_SPEED_STEP: Final[Mapping[str, JsonValue]] = {
 }
 
 
+SPEED_STEP_OF_TREX: Final[Mapping[str, JsonValue]] = {
+    "id": "speed",
+    "type": "feature",
+    "feature": "speed-angvel",
+    "inputs": ["tracks"],
+    "tracks": {"step": "trex"},
+}
+"""``speed-angvel`` as ``speed``, over the tracks of the step ``trex``."""
+SPEED_STEP: Final[Mapping[str, JsonValue]] = {
+    name: value for name, value in SPEED_STEP_OF_TREX.items() if name != "tracks"
+}
+"""``speed-angvel`` as ``speed``, over the tracks on disk."""
+
+
 def recipe_of(*steps: Mapping[str, JsonValue]) -> Recipe:
     """The recipe of *steps*."""
     return Recipe.model_validate({"steps": [dict(step) for step in steps]})
@@ -103,6 +117,30 @@ def trex_step_variant(ds: Dataset, *entries: Entry, camera: str = "") -> str:
         ),
         version=TREX_TRACK_VERSION,
     )
+
+
+def tracked_camera_dataset(base: Path, cameras: Mapping[Entry, str]) -> Dataset:
+    """A dataset of *cameras*, one letter each, with the tracks of every camera.
+
+    The entries of one camera are tracked without a camera, as a plan tracks them.
+    """
+    ds = dataset_of_cameras(
+        base, {entry: list(names) for entry, names in cameras.items()}
+    )
+    track_cameras(ds, cameras)
+    return ds
+
+
+def track_cameras(ds: Dataset, cameras: Mapping[Entry, str]) -> None:
+    """Write the tracks of each camera of *cameras*."""
+    for camera in sorted(
+        {name for names in cameras.values() if len(names) > 1 for name in names}
+    ):
+        held = [entry for entry, names in cameras.items() if camera in names]
+        _ = trex_step_variant(ds, *held, camera=camera)
+    alone = [entry for entry, names in cameras.items() if len(names) == 1]
+    if alone:
+        _ = trex_step_variant(ds, *alone)
 
 
 def problem_places(plan: Plan) -> list[tuple[str, str]]:

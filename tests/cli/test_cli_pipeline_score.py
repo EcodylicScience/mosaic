@@ -62,6 +62,7 @@ from tests.helpers import (
     tag_table,
     tree_snapshot,
     updating_golden,
+    with_step_scope,
     write_calms21_npy,
     write_golden,
     write_media_index,
@@ -1361,3 +1362,109 @@ def test_a_step_scope_that_names_an_unknown_tag_is_refused(
     assert result.exit_code == 1
     assert json.loads(result.stdout)["kind"] == "invalid"
     assert "'arm'" in json.loads(result.stdout)["message"]
+
+
+# --- a recipe scope ------------------------------------------------------------------
+
+
+def _train_scoped() -> Recipe:
+    """The classifier recipe whose fit is scoped to the role ``train``."""
+    return with_step_scope(
+        classifier_recipe("clf_a", "clf_b"), "labeled", {"roles": ["train"]}
+    )
+
+
+def _score_scoped(study: Dataset, heldout: Path, out: Path, *flags: str) -> Any:
+    """Score :func:`_train_scoped` on *heldout*, with *flags* and no other scope."""
+    study.set_splits("train", ["train"])
+    return _score(
+        study,
+        out.parent,
+        "--heldout",
+        str(heldout),
+        *HELD,
+        "--out",
+        str(out),
+        *flags,
+        recipe=_train_scoped(),
+        scopes=False,
+    )
+
+
+def test_a_recipe_scope_scores_without_flags(
+    study: Dataset, heldout: Path, tmp_path: Path
+) -> None:
+    named = _score_scoped(study, heldout, tmp_path / "named")
+    flagged = _score(
+        study,
+        tmp_path,
+        "--heldout",
+        str(heldout),
+        *HELD,
+        "--out",
+        str(tmp_path / "flagged"),
+    )
+
+    assert named.exit_code == 0, named.stderr
+    assert flagged.exit_code == 0, flagged.stderr
+    report, with_flags = json.loads(named.stdout), json.loads(flagged.stdout)
+    assert report["moved"] == with_flags["moved"] == []
+    assert report["models"] == with_flags["models"]
+    # The copy reuses the runs that the study holds.
+    assert not any("not complete before" in each for each in report["warnings"])
+
+
+def test_added_files_do_not_join_a_recipe_scope_without_a_role(
+    study: Dataset, heldout: Path, tmp_path: Path
+) -> None:
+    out = tmp_path / "scored"
+
+    result = _score_scoped(study, heldout, out)
+
+    assert result.exit_code == 0, result.stderr
+    report = json.loads(result.stdout)
+    assert report["moved"] == []
+    assert report["heldout_scope"] == {"groups": ["test"]}
+    copy = open_dataset(out / study.manifest_path.name, ensure_roots=False)
+    plan = plan_pipeline(copy, _train_scoped(), refuse=False)
+    assert plan.step("labeled").coverage.target == {
+        ("train", "s1"),
+        ("train", "s2"),
+        ("train", "s3"),
+    }
+    assert ("test", "t1") in plan.scope
+
+
+def test_a_callers_scope_replaces_a_recipe_scope_of_a_score(
+    study: Dataset, heldout: Path, tmp_path: Path
+) -> None:
+    """The study holds no fit over two of its three training sequences."""
+    _ = save_selection(study, "pair", [("train", "s1"), ("train", "s2")])
+
+    result = _score_scoped(
+        study,
+        heldout,
+        tmp_path / "scored",
+        "--step-scope",
+        'labeled={"selection": "pair"}',
+    )
+
+    assert result.exit_code == 0, result.stderr
+    report = json.loads(result.stdout)
+    assert report["moved"] == []
+    assert report["steps_before"]["labeled"]["status"] != "complete"
+    assert report["models"]
+
+
+def test_a_removed_recipe_scope_moves_the_fit_of_a_score(
+    study: Dataset, heldout: Path, tmp_path: Path
+) -> None:
+    result = _score_scoped(
+        study, heldout, tmp_path / "scored", "--step-scope", "labeled={}"
+    )
+
+    assert result.exit_code == 1
+    assert "RUN IDS CHANGED: labeled" in result.stderr
+    report = json.loads(result.stdout)
+    assert "labeled" in {moved["step"] for moved in report["moved"]}
+    assert report["models"] == []

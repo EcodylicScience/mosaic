@@ -232,13 +232,11 @@ def test_a_reader_of_a_narrowed_camera_is_told_what_to_narrow(tmp_path: Path) ->
     assert '"extract-templates@a":{"groups":["g"]}' in message
 
 
-@pytest.mark.parametrize(
-    ("held", "target"), [("bind", {S1, S3}), ("pins", {S1})], ids=["bind", "pins"]
-)
+@pytest.mark.parametrize("held", ["bind", "pins"])
 def test_a_scope_on_a_recipe_step_narrows_the_cameras_that_are_not_bound(
-    two: Dataset, held: str, target: set[Entry]
+    two: Dataset, held: str
 ) -> None:
-    """A bound step takes no scope, and a pinned one does."""
+    """A bound step takes no scope, and neither does a pinned one."""
     run = _run_of(two, "extract-templates")
     camera = "extract-templates@a"
     scope = Scope(entries=[S1, S2])
@@ -253,12 +251,12 @@ def test_a_scope_on_a_recipe_step_narrows_the_cameras_that_are_not_bound(
     )
 
     targets = step_targets(plan)
-    assert targets[camera] == target
+    assert targets[camera] == {S1, S3}
     assert targets["extract-templates@b"] == {S1}
     assert targets["extract-templates"] == {S2}
     assert plan.step(camera).run_id == run.run_id
     wire = {step.step: step.step_scope for step in plan_wire(plan).steps}
-    assert wire[camera] == (None if held == "bind" else scope)
+    assert wire[camera] is None
     assert wire["extract-templates@b"] == scope
 
 
@@ -291,71 +289,58 @@ def test_a_scope_that_names_only_bound_cameras_is_a_problem_of_its_key(
     assert problems("extract-templates@b", *cameras[:1]) == []
 
 
-def test_a_pinned_camera_under_a_narrowed_parent_is_narrowed_to_match(
+def test_a_pinned_camera_under_a_narrowed_parent_is_not_refused(
     two: Dataset,
 ) -> None:
     pin = _run_of(two, "extract-templates").run_id
 
-    def plan(**scopes: Scope) -> Plan:
-        return plan_pipeline(
-            two,
-            CHAIN,
-            scope=EVERYWHERE,
-            pins={"extract-templates@a": pin},
-            step_scopes={f"{key.replace('_', '-')}@a": scopes[key] for key in scopes},
-            refuse=False,
-        )
+    plan = plan_pipeline(
+        two,
+        CHAIN,
+        scope=EVERYWHERE,
+        pins={"extract-templates@a": pin},
+        step_scopes={"speed-angvel@a": ON_S1},
+        refuse=False,
+    )
 
-    assert problem_places(plan(speed_angvel=ON_S1)) == [
-        ("extract-templates@a", "inputs[0]")
-    ]
-    matched = plan(speed_angvel=ON_S1, extract_templates=ON_S1)
-    assert matched.problems == ()
-    assert matched.step("extract-templates@a").is_complete
+    assert plan.problems == ()
+    assert plan.step("extract-templates@a").is_complete
 
 
 @pytest.mark.parametrize(
-    ("scopes", "advice"),
+    ("scopes", "speed_bound"),
     [
-        (
-            {"speed-angvel": ON_S1, "extract-templates": ON_S1},
-            "so widen the scope of 'speed-angvel' or drop the bind. Scoping "
-            "'speed-angvel@b' by its own id in place of 'speed-angvel' also works",
-        ),
-        (
-            {"speed-angvel@a": ON_S1, "extract-templates": ON_S1},
-            "so widen 'speed-angvel@a' or drop the bind",
-        ),
+        ({"speed-angvel": ON_S1, "extract-templates": ON_S1}, False),
+        ({"speed-angvel@a": ON_S1, "extract-templates": ON_S1}, False),
         (
             {
                 "speed-angvel": ON_S1,
                 "speed-angvel@a": ON_S1,
                 "extract-templates": ON_S1,
             },
-            "so widen the scopes of 'speed-angvel@a' and 'speed-angvel' or drop the "
-            "bind",
+            False,
         ),
+        ({"speed-angvel": Scope(entries=[S1, S2])}, True),
     ],
-    ids=["recipe-step", "camera", "both"],
+    ids=["recipe-step", "camera", "both", "other-cameras-bound"],
 )
-def test_a_bound_reader_of_a_narrowed_camera_names_the_scope_as_it_was_written(
-    two: Dataset, scopes: dict[str, Scope], advice: str
+def test_a_bound_reader_of_a_narrowed_camera_is_not_refused(
+    two: Dataset, scopes: dict[str, Scope], speed_bound: bool
 ) -> None:
-    run = _run_of(two, "extract-templates")
+    bind = {"extract-templates@a": _run_of(two, "extract-templates")}
+    if speed_bound:
+        bind["speed-angvel@b"] = _run_of(two, "speed-angvel", "b")
 
     plan = plan_pipeline(
         two,
         CHAIN,
         scope=EVERYWHERE,
-        bind={"extract-templates@a": run},
+        bind=bind,
         step_scopes=scopes,
         refuse=False,
     )
 
-    (message,) = [
-        found.message for found in plan.problems if found.step == "extract-templates@a"
-    ]
-    assert message.endswith(advice)
+    assert plan.problems == ()
 
 
 def test_the_other_cameras_of_a_bound_reader_are_scoped_by_their_own_ids(
@@ -371,29 +356,6 @@ def test_the_other_cameras_of_a_bound_reader_are_scoped_by_their_own_ids(
     )
 
     assert plan.problems == ()
-
-
-def test_a_bound_reader_is_offered_no_other_camera_when_the_others_are_bound(
-    two: Dataset,
-) -> None:
-    speed = _run_of(two, "speed-angvel")
-
-    plan = plan_pipeline(
-        two,
-        CHAIN,
-        scope=EVERYWHERE,
-        bind={
-            "speed-angvel@b": speed,
-            "extract-templates@a": _run_of(two, "extract-templates"),
-        },
-        step_scopes={"speed-angvel": Scope(entries=[S1, S2])},
-        refuse=False,
-    )
-
-    (message,) = [
-        found.message for found in plan.problems if found.step == "extract-templates@a"
-    ]
-    assert message.endswith("so widen the scope of 'speed-angvel' or drop the bind")
 
 
 def test_a_scope_of_entries_that_only_bound_cameras_hold_names_those_cameras(
@@ -421,6 +383,33 @@ def test_a_scope_of_entries_that_only_bound_cameras_hold_names_those_cameras(
     assert "'extract-templates@a' and 'extract-templates@b'" in held
     assert "what the submission covers" not in held
     assert "selects no entry of what the submission covers" in message(NOWHERE)
+
+
+def test_a_scope_of_entries_that_only_pinned_cameras_hold_names_those_cameras(
+    mixed: Dataset,
+) -> None:
+    """The bare step is left, so the key stays and selects no entry of it."""
+    pins = {
+        f"extract-templates@{camera}": _run_of(
+            mixed, "extract-templates", camera
+        ).run_id
+        for camera in "ab"
+    }
+
+    plan = plan_pipeline(
+        mixed,
+        CHAIN,
+        scope=Scope(entries=[S1, S2]),
+        pins=pins,
+        step_scopes={"extract-templates": ON_S1},
+        refuse=False,
+    )
+
+    (problem,) = plan.problems
+    assert problem.where == "step_scopes.extract-templates"
+    assert "'extract-templates@a' and 'extract-templates@b'" in problem.message
+    assert "binds or pins to a run" in problem.message
+    assert "extract-templates" in plan.step_scopes
 
 
 def test_scopes_of_a_step_and_a_camera_with_nothing_in_common_are_both_named(

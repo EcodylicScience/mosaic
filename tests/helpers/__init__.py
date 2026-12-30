@@ -396,6 +396,10 @@ from tests.helpers.camera_plans import (
     run_chain_of_camera,
     step_targets,
     trex_step_variant,
+    SPEED_STEP,
+    SPEED_STEP_OF_TREX,
+    track_cameras,
+    tracked_camera_dataset,
 )
 from tests.helpers.camera_views import (
     VIEWS_FEATURE,
@@ -421,6 +425,7 @@ from tests.helpers.camera_views import (
     lose_feature_row,
     record_no_rows,
     features_tree,
+    lined_step,
     registered_views_steps,
     run_log_names,
     speed_reference,
@@ -1002,6 +1007,7 @@ from tests.helpers.recipes import (
     speed_recipe_stepping,
     without_column_cautions,
     verify_saves_without,
+    with_step_scope,
 )
 from tests.helpers.model_state import (
     FITTED_AGAIN,
@@ -1724,6 +1730,11 @@ from tests.helpers.unsourced_variants import (
 )
 
 __all__ = [
+    "SPEED_STEP",
+    "SPEED_STEP_OF_TREX",
+    "lined_step",
+    "track_cameras",
+    "tracked_camera_dataset",
     "BROKEN_LINKS",
     "broken_link",
     "assert_no_run_names_a_gone_directory",
@@ -2767,6 +2778,7 @@ __all__ = [
     "ultralytics_probe_response",
     "unpickling_member",
     "verify_saves_without",
+    "with_step_scope",
     "write_data_yaml",
     "write_mat_with_oversized_dimensions",
     "write_mat_elements",

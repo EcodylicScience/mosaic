@@ -66,11 +66,14 @@ from tests.helpers import (
     invoke_json,
     make_dataset,
     named_recipe,
+    run_id_of,
     run_speed,
     speed_recipe,
     speed_recipe_stepping,
+    tag_table,
     trex_groups_dataset,
     write_driver_lease,
+    write_tags,
 )
 
 SPEED_STORAGE = "speed-angvel__from__tracks"
@@ -551,6 +554,103 @@ def test_one_fit_named_by_a_step_scope_and_by_a_request_scope_is_reported(
     assert second.duplicates == (
         OpenDuplicate(first.request.request_id, steps=("templates",)),
     )
+
+
+def _speed_over(value: str, by: str) -> tuple[Recipe, dict[str, Scope] | None]:
+    """The speed recipe over the entry tagged *value*, ``seq_a`` good, ``seq_b`` bad.
+
+    *by* says who gives the step's scope: the ``recipe``, by the tag, or the
+    ``caller``, by the entry.
+    """
+    if by == "caller":
+        entry = SEQ_A if value == "good" else SEQ_B
+        return speed_recipe(), {"speed": entry}
+    document = json.loads(json.dumps(SPEED_RECIPE))
+    document["steps"][0]["scope"] = {"sequence_tags": {"quality": [value]}}
+    return Recipe.model_validate(document), None
+
+
+def _tag_quality(dataset: Dataset) -> None:
+    values = {("", "seq_a"): {"quality": "good"}, ("", "seq_b"): {"quality": "bad"}}
+    _ = write_tags(dataset, tag_table(values, {"quality": "categorical"}))
+
+
+def _listed_and_reported(
+    dataset: Dataset,
+    recipe: Recipe,
+    step_scopes: dict[str, Scope] | None,
+    *,
+    pins: dict[str, str] | None = None,
+) -> tuple[list[str], list[str]]:
+    """The requests that a plan lists, and those that its submission then reports."""
+    plan = plan_pipeline(dataset, recipe, step_scopes=step_scopes, pins=pins)
+    listed = plan_open_requests(dataset.base_dir, plan, Scope())
+    submitted = submit_request(dataset, recipe, step_scopes=step_scopes, pins=pins)
+    return (
+        [item.request_id for item in listed],
+        list(_ids(submitted.duplicates)),
+    )
+
+
+@pytest.mark.parametrize("by", ["recipe", "caller"])
+def test_requests_over_the_same_recipe_scope_are_duplicates(
+    tracked: Dataset, by: str
+) -> None:
+    _tag_quality(tracked)
+    recipe, step_scopes = _speed_over("good", by)
+    first = submit_request(tracked, recipe, step_scopes=step_scopes)
+
+    listed, reported = _listed_and_reported(tracked, recipe, step_scopes)
+
+    assert listed == reported == [first.request.request_id]
+
+
+@pytest.mark.parametrize("by", ["recipe", "caller"])
+def test_requests_over_disjoint_recipe_scopes_are_not_duplicates(
+    tracked: Dataset, by: str
+) -> None:
+    _tag_quality(tracked)
+    recipe, step_scopes = _speed_over("good", by)
+    first = submit_request(tracked, recipe, step_scopes=step_scopes)
+    other, other_scopes = _speed_over("bad", by)
+
+    listed, reported = _listed_and_reported(tracked, other, other_scopes)
+
+    # One run of one storage, so only the entries keep the two apart.
+    other_plan = plan_pipeline(tracked, other, step_scopes=other_scopes)
+    assert other_plan.run_ids == first.plan.run_ids
+    assert listed == reported == []
+
+
+@pytest.mark.parametrize(
+    ("second", "met"), [(SEQ_A, True), (SEQ_B, False)], ids=["same", "disjoint"]
+)
+def test_a_plan_and_its_submission_agree_beside_a_scope_on_a_pinned_step(
+    tracked: Dataset, second: Scope, met: bool
+) -> None:
+    done = run_pipeline(tracked, _chain())
+    pins = {"templates": run_id_of(done, "templates")}
+    heading = {
+        "id": "heading",
+        "type": "feature",
+        "feature": "heading",
+        "inputs": ["tracks"],
+    }
+    recipe = Recipe.model_validate(
+        {**CHAIN_RECIPE, "steps": [*_chain().model_dump(mode="json")["steps"], heading]}
+    )
+    first = submit_request(
+        tracked,
+        recipe,
+        step_scopes={"templates": SEQ_A, "heading": SEQ_A},
+        pins=pins,
+    )
+
+    listed, reported = _listed_and_reported(
+        tracked, recipe, {"templates": SEQ_A, "heading": second}, pins=pins
+    )
+
+    assert listed == reported == ([first.request.request_id] if met else [])
 
 
 def test_a_request_saved_without_its_runs_is_matched_by_recipe_and_scope(

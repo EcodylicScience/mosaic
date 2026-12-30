@@ -668,3 +668,42 @@ def test_the_step_of_one_camera_is_sized_over_its_own_table(tmp_path: Path) -> N
     assert report.model_dump(exclude={"step", "request_id"}) == (
         named_by_hand.model_dump(exclude={"step", "request_id"})
     )
+
+
+@pytest.mark.parametrize(
+    ("given", "entries"),
+    [(None, 2), (Scope(groups=["day2"]), 1), (Scope(), 3)],
+    ids=["recipe", "replaced", "removed"],
+)
+def test_a_step_is_sized_over_the_scope_its_request_records(
+    tmp_path: Path, given: Scope | None, entries: int
+) -> None:
+    ds = calms21_dataset(
+        tmp_path / "ds",
+        {"day1": {"a": {"s1": 40, "s2": 30}}, "day2": {"a": {"s3": 30}}},
+        seed=5,
+    )
+    _ = ds.convert_all_tracks()
+    ds.set_splits("train", ["day1"])
+    recipe = Recipe.model_validate(
+        {
+            "name": "scoped",
+            "steps": [
+                {
+                    "id": "speed",
+                    "type": "feature",
+                    "feature": "speed-angvel",
+                    "scope": {"roles": ["train"]},
+                }
+            ],
+        }
+    )
+    step_scopes = None if given is None else {"speed": given}
+    request = submit_request(ds, recipe, step_scopes=step_scopes).request
+    # A submitted request records its scopes, so later roles change nothing.
+    ds.set_splits("test", ["day1"])
+    ds.set_splits("train", ["day2"])
+
+    sized = step_input_size(ds, request, "speed")
+
+    assert (sized.entries, sized.entries_to_compute) == (entries, entries)

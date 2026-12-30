@@ -121,11 +121,11 @@ def test_the_keys_of_an_expanded_id_name_its_own_first() -> None:
     assert step_scope_keys({"fit@a": scope}, "fit") == ()
 
 
-def test_an_id_that_a_run_stands_in_for_reads_its_own_scope_alone() -> None:
+def test_an_id_that_a_run_stands_in_for_takes_no_scope() -> None:
     scopes = {"fit": Scope(entries=[A1]), "fit@a": Scope(groups=["b"])}
 
-    assert step_scope_of(scopes, "fit@a", held=["fit@a"]) == scopes["fit@a"]
-    assert step_scope_of({"fit": Scope(entries=[A1])}, "fit@a", held=["fit@a"]) is None
+    assert step_scope_of(scopes, "fit@a", held=["fit@a"]) is None
+    assert step_scope_keys(scopes, "fit@a", held=["fit@a"]) == ()
     assert step_scope_keys(scopes, "fit@b", held=["fit@a"]) == ("fit",)
 
 

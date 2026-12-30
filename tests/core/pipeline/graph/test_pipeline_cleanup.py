@@ -67,9 +67,11 @@ from tests.helpers import (
     add_converted_variant,
     add_tracks_variant,
     assert_tree_unchanged,
+    calms21_dataset,
     backdate_requests,
     camera_variants,
     copy_of,
+    dataset_of_cameras,
     make_dataset,
     managed_dataset,
     named_recipe,
@@ -85,6 +87,7 @@ from tests.helpers import (
     speed_recipe_stepping,
     speed_references,
     tree_snapshot,
+    trex_step_variant,
     write_driver_lease,
     write_reader_params,
     write_run_params,
@@ -1748,3 +1751,201 @@ def test_a_run_that_a_retained_views_run_names_is_kept(tmp_path: Path) -> None:
     [run] = [run for run in cleanup.runs if run.run_id == runs["b"]["run_id"]]
     assert run.reason == "read_by"
     assert str(views.run_id) in run.detail
+
+
+# --- a step with a recipe scope -------------------------------------------------------
+
+
+@pytest.fixture
+def roles(tmp_path: Path) -> Dataset:
+    """Converted tracks of a training group of two sequences and a test group of one."""
+    ds = calms21_dataset(
+        tmp_path / "roles",
+        {"day1": {"a": {"s1": 40, "s2": 30}}, "day2": {"a": {"s3": 30}}},
+        seed=5,
+    )
+    _ = ds.convert_all_tracks()
+    ds.set_splits("train", ["day1"])
+    ds.set_splits("test", ["day2"])
+    return ds
+
+
+def _templates_and_clusters(
+    templates: str, *, n_templates: int, role: str | None, k: int = 2
+) -> list[dict[str, object]]:
+    """``extract-templates`` of the step ``speed``, and clusters that read it."""
+    fit: dict[str, object] = {
+        "id": templates,
+        "type": "feature",
+        "feature": "extract-templates",
+        "inputs": [{"step": "speed"}],
+        "params": {"n_templates": n_templates},
+    }
+    if role is not None:
+        fit["scope"] = {"roles": [role]}
+    clusters: dict[str, object] = {
+        "id": f"{templates}-clusters",
+        "type": "feature",
+        "feature": "global-kmeans",
+        "inputs": [{"step": "speed"}],
+        "params": {"templates": {"step": templates}, "k": k},
+    }
+    return [fit, clusters]
+
+
+def _scoped_recipe(*steps: list[dict[str, object]]) -> Recipe:
+    """A speed and *steps*, under one name, so that each is a version of the others."""
+    speed: dict[str, object] = {
+        "id": "speed",
+        "type": "feature",
+        "feature": "speed-angvel",
+        "inputs": ["tracks"],
+    }
+    return Recipe.model_validate(
+        {
+            "schema_version": 1,
+            "name": "scoped",
+            "steps": [speed, *(step for group in steps for step in group)],
+        }
+    )
+
+
+def _ran(ds: Dataset, recipe: Recipe) -> dict[str, str]:
+    done = run_pipeline(ds, recipe)
+    return {outcome.step_id: outcome.run_id or "" for outcome in done.outcomes}
+
+
+def _bound(ds: Dataset, recipe: Recipe, step_id: str, run_id: str) -> BoundRef:
+    storage = plan_pipeline(ds, recipe).step(step_id).storage_name
+    return BoundRef(feature=storage, run_id=run_id)
+
+
+def test_a_cleanup_keeps_the_run_of_an_unread_scoped_fit(roles: Dataset) -> None:
+    recipe = _scoped_recipe(
+        _templates_and_clusters("templates", n_templates=4, role="train")
+    )
+    runs = _ran(roles, recipe)
+    clusters = "templates-clusters"
+    bind = {clusters: _bound(roles, recipe, clusters, runs[clusters])}
+
+    cleanup = _cleanup(roles, recipe, bind=bind, now=LATER)
+
+    assert runs["templates"] not in reasons_by_run(cleanup)
+    assert reasons_by_run(cleanup) == {}
+
+
+def test_a_keeper_whose_scope_does_not_resolve_keeps_every_run_of_its_storage(
+    roles: Dataset,
+) -> None:
+    recipe = _scoped_recipe(
+        _templates_and_clusters("templates", n_templates=4, role="train")
+    )
+    other = _scoped_recipe(
+        _templates_and_clusters("templates", n_templates=3, role="train")
+    )
+    first, second = _ran(roles, recipe), _ran(roles, other)
+    _ = roles.remove_splits(["day1"])
+
+    cleanup = _cleanup(roles, recipe, refuse=False, now=LATER)
+
+    reasons = reasons_by_run(cleanup)
+    for runs in (first, second):
+        assert reasons[runs["templates"]] == "keeper_unresolved"
+        assert reasons[runs["templates-clusters"]] == "keeper_unresolved"
+
+
+def test_a_cleanup_keeps_the_training_fit_when_an_unread_scope_selects_nothing(
+    roles: Dataset,
+) -> None:
+    scoped = _templates_and_clusters("templates", n_templates=4, role="train")
+    pinned = _templates_and_clusters("pinned", n_templates=3, role="train")
+    training = _ran(roles, _scoped_recipe(scoped))["templates"]
+    served = _ran(roles, _scoped_recipe(pinned))
+    # A second fit over every entry would be refused by the held-out guard, so
+    # the second step is pinned, and the clusters of the first are bound to a run
+    # that reads the pinned fit.
+    recipe = _scoped_recipe(
+        scoped,
+        _templates_and_clusters("pinned", n_templates=3, role=None),
+    )
+    clusters = "templates-clusters"
+    bound = _bound(
+        roles, _scoped_recipe(pinned), "pinned-clusters", served["pinned-clusters"]
+    )
+
+    cleanup = _cleanup(
+        roles,
+        recipe,
+        scope=Scope(groups=["day2"]),
+        bind={clusters: bound},
+        pins={"pinned": served["pinned"]},
+        refuse=False,
+        now=LATER,
+    )
+
+    assert reasons_by_run(cleanup)[training] == "keeper_unresolved"
+
+
+def test_a_cleanup_of_an_apply_keeps_the_fits_of_an_unread_scoped_camera(
+    tmp_path: Path,
+) -> None:
+    # The fit of the apply covers the recording of one camera alone, so the apply
+    # pins the recipe's own id of each step, which has an id per camera beside it.
+    entries = (("g", "s1"), ("g", "s2"), ("h", "s3"), ("h", "s4"))
+    s1, s2, s3, s4 = entries
+    ds = dataset_of_cameras(
+        tmp_path / "ds", {s1: ["a", "b"], s2: ["x"], s3: ["a", "b"], s4: ["x"]}
+    )
+    for camera in ("a", "b"):
+        _ = trex_step_variant(ds, s1, s3, camera=camera)
+    _ = trex_step_variant(ds, s2, s4)
+    ds.set_splits("train", ["g"])
+    first = _templates_and_clusters("one", n_templates=4, role="train", k=1)
+    second = _templates_and_clusters("two", n_templates=3, role="train", k=1)
+    served = _ran(ds, _scoped_recipe(second))
+    training = _ran(ds, _scoped_recipe(first))
+    recipe = _scoped_recipe(first, second[:1])
+    fit = run_pipeline(ds, recipe, scope=Scope(entries=[s2]))
+    bind: dict[str, BoundRef] = {}
+    for camera in ("a", "b"):
+        bind[f"two@{camera}"] = _bound(
+            ds, _scoped_recipe(second), f"two@{camera}", served[f"two@{camera}"]
+        )
+        clusters = f"two-clusters@{camera}"
+        bind[f"one-clusters@{camera}"] = _bound(
+            ds, _scoped_recipe(second), clusters, served[clusters]
+        )
+
+    cleanup = _cleanup(
+        ds, recipe, bind=bind, applies_request_id=fit.request_id, now=LATER
+    )
+
+    listed = reasons_by_run(cleanup)
+    assert {
+        step_id: listed.get(training[step_id]) for step_id in ("one@a", "one@b")
+    } == {"one@a": None, "one@b": None}
+
+
+@pytest.mark.parametrize(
+    ("given", "reason"),
+    [
+        (None, None),
+        (Scope(entries=[("day1", "s1")]), "other_fit_scope"),
+        # An unscoped step is planned over every entry, those of the training
+        # fit among them.
+        (Scope(), "superseded"),
+    ],
+    ids=["recipe", "replaced", "removed"],
+)
+def test_a_cleanup_judges_the_training_fit_by_the_scope_of_the_plan(
+    roles: Dataset, given: Scope | None, reason: str | None
+) -> None:
+    recipe = _scoped_recipe(
+        _templates_and_clusters("templates", n_templates=4, role="train")
+    )
+    training = _ran(roles, recipe)["templates"]
+    step_scopes = None if given is None else {"templates": given}
+
+    cleanup = _cleanup(roles, recipe, step_scopes=step_scopes, refuse=False, now=LATER)
+
+    assert reasons_by_run(cleanup).get(training) == reason

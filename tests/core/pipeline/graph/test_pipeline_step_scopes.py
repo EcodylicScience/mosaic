@@ -412,15 +412,24 @@ def test_a_reader_under_two_narrowed_parents_is_given_both_intersected(
 
 
 @pytest.mark.parametrize(
-    "own",
+    ("own", "way_out", "elsewhere"),
     [
-        Scope(entries=[("train", "s1"), ("test", "s3")]),
-        Scope(groups=["test"]),
+        (
+            Scope(entries=[("train", "s1"), ("test", "s3")]),
+            "Narrow each to entries within both its own scope and that of 'speed'.",
+            "For the values to send, see 'templates'.",
+        ),
+        (
+            Scope(groups=["test"]),
+            "The scope of 'templates' shares no entry with that of 'speed', so "
+            "narrowing leaves nothing. Change the scope of 'templates' or of 'speed'.",
+            "For the changes to make, see 'templates'.",
+        ),
     ],
     ids=["names-entries", "empty-intersection"],
 )
 def test_a_reader_scope_that_cannot_be_intersected_leaves_the_values_out(
-    split: Dataset, own: Scope
+    split: Dataset, own: Scope, way_out: str, elsewhere: str
 ) -> None:
     refused = plan_pipeline(
         split,
@@ -433,7 +442,8 @@ def test_a_reader_scope_that_cannot_be_intersected_leaves_the_values_out(
     for problem in refused.problems:
         assert "step_entries=" not in problem.message
         assert "--step-scope" not in problem.message
-    assert "Narrow each to the same scope as 'speed'." in refused.problems[0].message
+    assert way_out in refused.problems[0].message
+    assert elsewhere in refused.problems[1].message
 
 
 def test_the_values_are_carried_by_a_reader_that_can_be_narrowed_not_a_bound_one(
@@ -456,15 +466,13 @@ def test_the_values_are_carried_by_a_reader_that_can_be_narrowed_not_a_bound_one
     )
 
     refused = {p.step: p.message for p in plan.problems if p.where == "inputs[0]"}
-    assert list(refused) == ["other", "templates"]
+    assert list(refused) == ["templates"]
     assert "step_entries=" in refused["templates"]
     assert "see " not in refused["templates"]
     assert (
         "Narrow each step that reads entries outside 'speed': 'templates', or"
         in (refused["templates"])
     )
-    assert "The bind of 'other' takes no scope, so widen 'speed'" in refused["other"]
-    assert "step_entries=" not in refused["other"]
 
 
 def test_a_parent_narrowed_by_many_entries_gives_a_message_without_values(

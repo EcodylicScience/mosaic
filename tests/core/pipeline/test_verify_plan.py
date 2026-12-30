@@ -87,6 +87,7 @@ from tests.helpers import (
     templates_recipe,
     tree_snapshot,
     verify_saves_without,
+    with_step_scope,
 )
 
 VARIANT = "convert-trex.0.2-1111111111"
@@ -1383,3 +1384,51 @@ def test_a_fit_that_read_a_scoring_revision_is_verified_against_that_revision(
     verdict = _verdict(report, "read")
     assert (verdict.role, verdict.status) == ("fit", "ok"), verdict.reason
     assert [diff.status for diff in verdict.state] == ["ok"]
+
+
+# --- a recipe scope ------------------------------------------------------------------
+
+_TWO_GROUPS = {"train": {"a": {"s1": 90, "s2": 90}}, "other": {"a": {"s3": 90}}}
+
+
+def _verified_with_a_recipe_scope(
+    path: Path, step_scopes: dict[str, Scope] | None
+) -> tuple[VerifyReport, frozenset[tuple[str, str]]]:
+    """A recipe whose fit is scoped to ``train``, run and verified with *step_scopes*.
+
+    Returns:
+        The report, and the entries the fit was planned over.
+    """
+    ds = calms21_dataset(path, _TWO_GROUPS, seed=11, n_classes=2)
+    ds.set_splits("train", ["train"])
+    recipe = with_step_scope(
+        scored_classifier_recipe(), "labeled", {"roles": ["train"]}
+    )
+    _ = run_pipeline(ds, recipe, step_scopes=step_scopes)
+    opened = open_dataset(ds.manifest_path, ensure_roots=False)
+    plan = plan_pipeline(opened, recipe, step_scopes=step_scopes)
+    return verify_plan(opened, plan), plan.step("labeled").coverage.target
+
+
+def test_a_recipe_scope_is_verified_without_flags(tmp_path: Path) -> None:
+    report, fitted = _verified_with_a_recipe_scope(tmp_path / "ds", None)
+
+    assert (report.ok, report.verified) == (True, 3)
+    assert fitted == {("train", "s1"), ("train", "s2")}
+
+
+@pytest.mark.parametrize(
+    ("given", "entries"),
+    [
+        (Scope(groups=["other"]), {("other", "s3")}),
+        (Scope(), {("train", "s1"), ("train", "s2"), ("other", "s3")}),
+    ],
+    ids=["replaced", "removed"],
+)
+def test_a_replaced_recipe_scope_is_verified_over_the_callers_entries(
+    tmp_path: Path, given: Scope, entries: set[tuple[str, str]]
+) -> None:
+    report, fitted = _verified_with_a_recipe_scope(tmp_path / "ds", {"labeled": given})
+
+    assert (report.ok, report.verified) == (True, 3)
+    assert fitted == entries

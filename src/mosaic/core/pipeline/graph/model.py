@@ -6,7 +6,9 @@ The **recipe** is the pipeline and nothing else: which steps, with which params,
 wired to which other steps. It is portable across datasets, so it never holds a
 resolved ``run_id`` -- those are dataset state -- and it never holds a
 submission's choices, so two people running the same analysis over different
-subsets are running the same recipe.
+subsets are running the same recipe. A step may name split roles or sequence tags
+(:class:`RecipeScope`). Which entries those names select is each dataset's
+answer, which a plan gives.
 
 The **request** is one submission of one recipe against one dataset. It holds
 what the recipe must not: which entries, whether a shortfall may proceed, who
@@ -30,6 +32,7 @@ beside the loaders.
 
 from __future__ import annotations
 
+import json
 import math
 from collections import Counter
 from collections.abc import Mapping
@@ -41,6 +44,7 @@ from pydantic import (
     ConfigDict,
     Field,
     SerializerFunctionWrapHandler,
+    field_validator,
     model_serializer,
     model_validator,
 )
@@ -48,15 +52,17 @@ from pydantic import (
 from mosaic.core.entry import Entry
 from mosaic.core.filter_bounds import check_one_filter_per_boundary
 from mosaic.core.json_value import JsonValue
+from mosaic.core.manifest import SPLIT_ROLES, SplitRole
 from mosaic.core.pipeline.input_join import InputJoin
 from mosaic.core.pipeline.label_controls import LabelBehavior, LabelMask, LabelRemap
 from mosaic.core.pipeline.label_series import LabelRevisionRef, refuse_other_tag_key
+from mosaic.core.pipeline.summary_arguments import KeyValue
 from mosaic.core.scope import Scope
 from mosaic.core.strict_model import is_none
 from mosaic.core.wording import and_listed
 
 from .expand import expand_repeats
-from .step_ids import expanded_step_id, split_step_id, step_scope_of
+from .step_ids import expanded_step_id, held_ids, split_step_id, step_scope_of
 
 __all__ = [
     "UnknownCameraWire",
@@ -293,6 +299,73 @@ class StepRun(GraphModel):
         return self
 
 
+def _written_tag_value(value: KeyValue) -> KeyValue:
+    """*value* as a recipe writes it, a whole number as an integer."""
+    if isinstance(value, float) and not math.isfinite(value):
+        raise ValueError(f"the tag value {value} is not a finite number")
+    canonical = canonical_number(value)
+    assert isinstance(canonical, (str, int, float))
+    return canonical
+
+
+class RecipeScope(GraphModel):
+    """The entries a recipe step covers, by names that several datasets can share.
+
+    Roles and the values of one tag join as OR. Several tags, and the two keys,
+    join as AND. Each key is left out of a dump while unset, and a set one is
+    written in one form, so two spellings of a scope name one recipe.
+
+    Attributes:
+        roles: Split roles, whose groups the dataset's manifest names.
+        sequence_tags: The wanted values by sequence tag name, as
+            ``tagged_scope`` takes them. An empty list names a ``label`` tag,
+            which takes no value.
+    """
+
+    roles: list[SplitRole] | None = Field(
+        default=None, min_length=1, exclude_if=is_none
+    )
+    sequence_tags: dict[str, list[KeyValue]] | None = Field(
+        default=None, min_length=1, exclude_if=is_none
+    )
+
+    @field_validator("roles")
+    @classmethod
+    def _roles_in_their_order(
+        cls, roles: list[SplitRole] | None
+    ) -> list[SplitRole] | None:
+        if roles is None:
+            return None
+        return [role for role in SPLIT_ROLES if role in roles]
+
+    @field_validator("sequence_tags")
+    @classmethod
+    def _values_in_their_order(
+        cls, tags: dict[str, list[KeyValue]] | None
+    ) -> dict[str, list[KeyValue]] | None:
+        """Each tag's values once, sorted by their JSON text.
+
+        The text keeps ``1`` and ``true`` apart, which compare equal.
+        """
+        if tags is None:
+            return None
+        written: dict[str, list[KeyValue]] = {}
+        for name, values in tags.items():
+            if not name.strip():
+                raise ValueError("a sequence tag must have a non-empty name")
+            by_text = {
+                json.dumps(found): found for found in map(_written_tag_value, values)
+            }
+            written[name] = [by_text[text] for text in sorted(by_text)]
+        return written
+
+    @model_validator(mode="after")
+    def _names_something(self) -> Self:
+        if self.roles is None and self.sequence_tags is None:
+            raise ValueError("a scope names roles, sequence_tags, or both")
+        return self
+
+
 class _StepBase(GraphModel):
     """What every step carries, whatever it runs."""
 
@@ -304,6 +377,12 @@ class _StepBase(GraphModel):
     the media it read, so nothing in the payload records the dependency. No rule
     restricts where one may go. An edge enters no identity, so a step whose
     identity should cover what it reads takes a reference instead.
+    """
+
+    scope: RecipeScope | None = Field(default=None, exclude_if=is_none)
+    """The split roles or sequence tags whose entries this step covers.
+
+    Left out of a dump while unset, so a recipe without it keeps its digest.
     """
 
     @model_validator(mode="after")
@@ -336,9 +415,10 @@ class FeatureStepSpec(_StepBase):
 class OpStepSpec(_StepBase):
     """One op run: a kind and its settings.
 
-    A step names no scope. Which entries it covers is the plan's answer, not the
-    recipe's, and it is given to the op as an argument. One recipe therefore
-    runs over several datasets.
+    A step names no entries. It may name split roles or sequence tags
+    (``scope``). Which entries it covers is the plan's answer, not the recipe's,
+    and it is given to the op as an argument. One recipe therefore runs over
+    several datasets.
     """
 
     type: Literal["op"] = "op"
@@ -1019,10 +1099,10 @@ class Request(GraphModel):
     def step_scope(self, step_id: str) -> Scope | None:
         """The scope narrowing *step_id*, or ``None`` when only ``scope`` does.
 
-        A per-camera step is narrowed by the scope of its recipe step too, unless it
-        is bound.
+        A per-camera step is narrowed by the scope of its recipe step too. A bound
+        or pinned step takes no scope.
         """
-        return step_scope_of(self.step_scopes, step_id, held=self.bind)
+        return step_scope_of(self.step_scopes, step_id, held=self.stand_ins)
 
     @property
     def stand_ins(self) -> frozenset[str]:
@@ -1031,7 +1111,7 @@ class Request(GraphModel):
         Neither is executed, so a step below one reads that run and nothing above
         it. A walk over the graph's failures stops at them (``cut``).
         """
-        return frozenset(self.bind) | frozenset(self.pins)
+        return held_ids(self.bind, self.pins)
 
     def execution_of(self, step_id: str) -> str:
         """Which attempt *step_id* is, or ``KeyError``.

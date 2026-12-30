@@ -945,6 +945,7 @@ Remove the runs an approved retirement of recipes found removable.
     | --- | --- | --- | --- | --- |
     | `id` | `string` | _required_ |  |  |
     | `after` | list of `string` | _constructed_ |  |  |
+    | `scope` | `RecipeScope` \| `None` | `null` |  |  |
     | `type` | `"feature"` | `"feature"` |  |  |
     | `feature` | `string` | _required_ |  |  |
     | `inputs` | list of (`"tracks"` \| `StepRef`) | _constructed_ |  |  |
@@ -973,6 +974,7 @@ Remove the runs an approved retirement of recipes found removable.
     | --- | --- | --- | --- | --- |
     | `id` | `string` | _required_ |  |  |
     | `after` | list of `string` | _constructed_ |  |  |
+    | `scope` | `RecipeScope` \| `None` | `null` |  |  |
     | `type` | `"op"` | `"op"` |  |  |
     | `kind` | `string` | _required_ |  |  |
     | `params` | `object` | _constructed_ |  |  |
@@ -984,6 +986,13 @@ Remove the runs an approved retirement of recipes found removable.
     | `schema_version` | `integer` | `1` |  |  |
     | `name` | `string` | `""` |  |  |
     | `steps` | list of (`FeatureStepSpec` \| `OpStepSpec`) | _constructed_ |  |  |
+
+??? note "`RecipeScope`"
+
+    | Parameter | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- |
+    | `roles` | list of (`"train"` \| `"test"` \| `"sealed"`) \| `None` | `null` |  |  |
+    | `sequence_tags` | `object` \| `None` | `null` |  |  |
 
 ??? note "`RetirementKeeper`"
 

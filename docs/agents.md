@@ -303,7 +303,15 @@ object stands alone in its selector and reads the latest revision of the tags. A
 submission records its entries and that revision. The tag values are not recorded.
 `plan_recipe` and `submit_pipeline` also take `step_entries`, which narrows single steps
 by step id: a classifier fitted on the training groups and scored on the test groups is
-one request. See
+one request. A recipe can write that split itself, as `scope` on a step, naming split
+roles (`train`, `test`, `sealed`), sequence tags (`[]` for a `label` tag) or both, which
+combine with AND. A `step_entries` item replaces the recipe's scope of its step, and
+`<step>@<camera>` only narrows within it. `null` under a step's own id removes the
+recipe's scope (`{"score": null}`) and records nothing for a step without one. `null`
+under `<step>@<camera>` is an empty scope for that camera. The recipe's scope still
+applies to it, with a caution where that takes entries out. An unknown step or camera is
+refused. A step bound or pinned to a run takes no scope. `plan_recipe` returns the cautions on
+step scopes, and `submit_pipeline` does not. Plan first. See
 [Step scopes](guides/pipelines/chain-steps.md#narrow-one-step-step-scopes). A step scope
 is intersected with `entries`, so leave `entries` unset when steps are scoped to
 different groups.
@@ -571,7 +579,10 @@ one away, so you set them with `mosaic splits`. With roles set:
   a test group is not refused.
 - `plan_recipe` takes `assume_added`, a list of groups, and notes in its cautions which
   steps would fit again and which would only re-score if those groups joined the
-  dataset. It reads the recipe and changes nothing.
+  dataset. A step with a recipe `scope` takes a group only if one of its recordings
+  matches the roles and tags. It reads the recipe and changes nothing.
+- The guard reads roles and no sequence tags. A test set that only a tag marks is not
+  protected.
 - `submit_pipeline` asks you to confirm a step that scores a sealed group
   (`score_sealed`).
 
@@ -579,7 +590,8 @@ To score data the agent has never seen, keep it outside the dataset and run
 `mosaic pipeline score` yourself, on a copy of the dataset
 ([the protocol](guides/pipelines/chain-steps.md#score-on-held-out-data)). A recipe with
 per-camera steps gives one score per camera, not averaged, and each is meaningful only
-where the labels hold for that camera.
+where the labels hold for that camera. A recipe `scope` applies to `pipeline score` and
+`pipeline verify` without a flag, from today's roles and tags.
 
 ### Unattended runs: approving conditions with a hook
 

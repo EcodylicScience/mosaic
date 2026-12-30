@@ -109,9 +109,10 @@ ds.run_feature(
 A pipeline's scope names `(group, sequence)` entries. In Python, `plan_pipeline`,
 `submit_request` and `run_pipeline` also take `(group, sequence, camera)`, which narrows
 the steps that the plan copies per camera to the named cameras. The command line and the
-MCP tools cannot name a camera in a recipe's scope, and a step scope cannot either. A
-recipe step that reads media with no `camera` set is planned once per camera, as
-`<step>@<camera>` ([cameras in a recipe](../../concepts/tracks.md#cameras-in-a-recipe)).
+MCP tools cannot name a camera in a request's scope, and neither a step scope nor the
+`scope` of a recipe step holds one. A recipe step that reads media with no `camera` set
+is planned once per camera, as `<step>@<camera>` ([cameras in a
+recipe](../../concepts/tracks.md#cameras-in-a-recipe)).
 
 ### Keep the entries when the dataset grows
 
@@ -497,10 +498,11 @@ says what was **attempted**. A run that failed leaves a log entry and no index r
 
 The record says that a run happened, not that its answer repeats. To check that, run
 `mosaic pipeline verify -m dataset.yaml --recipe @recipe.json`, with the `--step-scope`
-options the recipe ran with. It fits each fitting step again in a scratch directory,
-compares the result with the stored run and writes nothing to the dataset. It exits 1 on a
-difference, and when it compared nothing. `--step <id>`, repeatable, verifies only the
-steps named, and `--n-threads` bounds the threads of every BLAS and OpenMP library while a
-step is fitted (1 by default).
+options the recipe ran with. A recipe `scope` applies without one, from today's roles
+and tags. It fits each fitting step again in a scratch directory, compares the result
+with the stored run and writes nothing to the dataset. It exits 1 on a difference, and
+when it compared nothing. `--step <id>`, repeatable, verifies only the steps named, and
+`--n-threads` bounds the threads of every BLAS and OpenMP library while a step is fitted
+(1 by default).
 [Reproducibility](../../concepts/reproducibility.md#checking-that-a-result-reproduces)
 says what counts as a match.

@@ -686,3 +686,119 @@ def test_the_planner_and_run_feature_derive_one_name(inputs: list[str]) -> None:
     assert storage_name_of("temporal-stack", inputs) == derive_storage_name(
         "temporal-stack", "+".join(inputs)
     )
+
+
+# --- step scope --------------------------------------------------------------
+
+
+def _scoped_step(kind: str, scope: object) -> Document:
+    step: Document = (
+        {"id": "a", "type": "feature", "feature": "speed-angvel"}
+        if kind == "feature"
+        else {"id": "a", "type": "op", "kind": "trex"}
+    )
+    return {"steps": [{**step, "scope": scope}]}
+
+
+def _written_scope(document: Document) -> object:
+    steps = _steps(Recipe.model_validate(document).model_dump(mode="json"))
+    return steps[0]["scope"]
+
+
+@pytest.mark.parametrize("kind", ["feature", "op"])
+@pytest.mark.parametrize(
+    "scope",
+    [
+        {"roles": ["train"]},
+        {"sequence_tags": {"quality": ["good"]}},
+        {"sequence_tags": {"annotated": []}},
+        {"roles": ["test", "sealed"], "sequence_tags": {"quality": ["good"]}},
+    ],
+)
+def test_a_step_scope_of_roles_and_tags_round_trips(kind: str, scope: Document) -> None:
+    parsed = Recipe.model_validate(_scoped_step(kind, scope))
+
+    assert _written_scope(_scoped_step(kind, scope)) == scope
+    assert Recipe.model_validate(parsed.model_dump(mode="json")) == parsed
+
+
+@pytest.mark.parametrize("kind", ["feature", "op"])
+@pytest.mark.parametrize(
+    "scope",
+    [
+        {"entries": [["g", "s"]]},
+        {"groups": ["g"]},
+        {"sequences": ["s"]},
+        {"selection": "kept"},
+        {},
+        {"roles": None},
+        {"roles": []},
+        {"sequence_tags": {}},
+        {"roles": ["validation"]},
+        {"sequence_tags": {"": ["a"]}},
+        {"sequence_tags": {"  ": ["a"]}},
+        {"sequence_tags": {"q": [float("nan")]}},
+        {"sequence_tags": {"q": [float("inf")]}},
+    ],
+)
+def test_a_malformed_step_scope_is_refused(kind: str, scope: Document) -> None:
+    with pytest.raises(ValidationError) as refused:
+        _ = Recipe.model_validate(_scoped_step(kind, scope))
+
+    for error in refused.value.errors():
+        assert "scope" in error["loc"]
+        # The step takes a ``scope``, so the fault is in what it holds.
+        assert not (error["type"] == "extra_forbidden" and error["loc"][-1] == "scope")
+
+
+def test_two_spellings_of_a_scope_are_one_recipe() -> None:
+    first = _scoped_step(
+        "feature",
+        {
+            "roles": ["sealed", "train", "test", "train"],
+            "sequence_tags": {"n": [2.0, "b", 1, "b", 2]},
+        },
+    )
+    second = _scoped_step(
+        "feature",
+        {
+            "roles": ["train", "test", "sealed"],
+            "sequence_tags": {"n": ["b", 1, 2]},
+        },
+    )
+
+    assert _written_scope(first) == _written_scope(second)
+    assert _written_scope(second) == _steps(second)[0]["scope"]
+    assert recipe_digest(Recipe.model_validate(first)) == recipe_digest(
+        Recipe.model_validate(second)
+    )
+
+
+def test_one_and_true_stay_two_tag_values() -> None:
+    def digest(values: list[JsonValue]) -> str:
+        document = _scoped_step("feature", {"sequence_tags": {"n": values}})
+        return recipe_digest(Recipe.model_validate(document))
+
+    written = _written_scope(
+        _scoped_step("feature", {"sequence_tags": {"n": [True, 1]}})
+    )
+
+    assert json.dumps(written) == '{"sequence_tags": {"n": [1, true]}}'
+    assert len({digest([1]), digest([True]), digest([1, True])}) == 3
+
+
+def test_a_recipe_without_a_scope_writes_no_scope_key(worked: Recipe) -> None:
+    written = _steps(worked.model_dump(mode="json"))
+
+    assert all("scope" not in step for step in written)
+    assert '"scope"' not in canonical_json(worked)
+
+
+def test_the_digest_of_a_scoped_recipe_is_pinned() -> None:
+    """Never regenerate this: a recipe's name must not move by accident."""
+    document = _scoped_step(
+        "feature",
+        {"roles": ["train"], "sequence_tags": {"quality": ["good", "fair"]}},
+    )
+
+    assert recipe_digest(Recipe.model_validate(document)) == "bb524d12422bbba0"

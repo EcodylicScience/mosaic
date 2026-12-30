@@ -241,32 +241,131 @@ A request covers a set of entries, and a step scope narrows one step to part of 
 A train/test split is step scopes on one request: the fitting steps narrowed to the
 training groups, the scoring step to the test groups.
 
-```bash
-mosaic pipeline run -m dataset.yaml --recipe @recipe.json \
-    --step-scope 'templates={"groups": ["train"]}' \
-    --step-scope 'evaluate={"groups": ["test"]}'
+A recipe writes the split as `scope` on a step, and commands then need no flag for it.
+The field names split roles, [sequence tags](../../dataset.md#sequence-tags), or both, and each
+dataset says which recordings those are:
+
+```json
+{
+  "schema_version": 1,
+  "name": "split",
+  "steps": [
+    {"id": "tracks", "type": "op", "kind": "convert-tracks",
+     "params": {"source_format": "calms21_npy"}},
+    {"id": "labels", "type": "op", "kind": "convert-labels",
+     "params": {"source_format": "calms21_npy"}},
+    {"id": "egocentric", "type": "feature", "feature": "pair-egocentric",
+     "inputs": ["tracks"], "tracks": {"step": "tracks"}},
+    {"id": "templates", "type": "feature", "feature": "extract-labeled-templates",
+     "inputs": [{"step": "egocentric"}],
+     "params": {"labels": {"step": "labels"}, "n_per_class": 500},
+     "scope": {"roles": ["train"]}},
+    {"id": "classifier", "type": "feature", "feature": "xgboost",
+     "inputs": [{"step": "egocentric"}],
+     "params": {"templates": {"step": "templates"}, "default_class": 3}},
+    {"id": "score", "type": "feature", "feature": "evaluate-labels",
+     "inputs": [{"step": "classifier"}],
+     "params": {"labels": {"step": "labels"}, "perspective": 0},
+     "scope": {"roles": ["test"]}}
+  ]
+}
 ```
+
+```bash
+mosaic splits set -m dataset.yaml train day1
+mosaic splits set -m dataset.yaml test day2
+mosaic pipeline plan -m dataset.yaml --recipe @split.json
+mosaic pipeline run -m dataset.yaml --recipe @split.json
+```
+
+`calms21_npy` files load only with `MOSAIC_TRUST_PICKLED_FILES=1`, because unpickling
+can run code. Set it only for files that you trust.
+
+- The roles are `train`, `test` and `sealed`. `sequence_tags` maps a tag name to the
+  wanted values, as in `{"sequence_tags": {"quality": ["good"]}}`. A `label` tag takes
+  `[]`, and every other type at least one value. Several roles, or several values of one
+  tag, select what any of them selects. Several tags, and `roles` with `sequence_tags`,
+  combine with AND.
+- A role means the groups that have it ([splits](../../dataset.md#hold-groups-out-of-training)). A
+  dataset without groups has no roles and uses tags. A tag is read from the latest
+  revision of the tags, or from the revision that the caller names.
+- `mosaic pipeline validate` checks the form and reads no dataset. It refuses any other
+  key, an empty `scope` or list of roles, an unknown role and a `scope` on an op that
+  takes none, such as `convert-labels`.
+- The plan resolves the names. A role that no group has, an unknown tag or a tag
+  selection of no entry is a problem at `step_scopes.<step>`, and the step and those
+  below it get no run id. A tag value that no recording has, beside one that
+  recordings have, is a caution.
+- A submitted request records the resolved scopes: a role alone as groups, and a tag,
+  alone or with roles, as entries. A later change of roles or tags does not move it. A
+  recording that joins a recorded group is covered by a step that has not run yet,
+  unless the request scope names entries or the request records the entries it was
+  submitted with ([which entries a recipe
+  covers](../../concepts/pipelines.md#which-entries-a-recipe-covers)). The held-out
+  guard still reads today's roles: when a recorded training group becomes `test` or
+  `sealed`, the open request is refused at its fit.
+- Only `pipeline plan` and the MCP `plan_recipe` show the cautions on step scopes.
+  `pipeline submit`, `run`, `score` and `verify` print none. Plan first.
+- mosaic 0.35.0 is the first version that reads `scope`. An older one refuses the recipe
+  with `Extra inputs are not permitted`. It lists a request of such a recipe without
+  running it, and its cleanup keeps every run until that request ends. A recipe that
+  moves its split from flags into `scope` gets a new digest and keeps its run ids.
+
+The flag replaces the recipe's scope of a step for one plan or run. It also writes a
+split for a recipe that has no `scope`:
+
+```bash
+mosaic pipeline run -m dataset.yaml --recipe @split.json \
+    --step-scope 'templates={"groups": ["day3"]}' \
+    --step-scope 'score={"groups": ["day2"]}'
+```
+
+`day3` has no role here. The fit is refused over a `test` or `sealed` group.
+`--step-scope 'score={}'` removes the scope of `score`, which then covers the whole
+request. That score includes the training recordings. Use it only to check that the
+recipe runs.
 
 SCOPE is a JSON selector, `{"groups": [...]}`, `{"sequences": [...]}` (both together
 cover their cross product), `{"entries": [[group, sequence], ...]}` or
 `{"sequence_tags": {"genotype": ["wt"]}}`, which stands alone and selects the entries
 that have those [sequence tags](run-and-see-what-ran.md#scoping), or `@file.json`. A
 bare `--step-scope @scopes.json` holding
-`{"templates": {"groups": ["train"]}, "evaluate": {"groups": ["test"]}}` scopes several
+`{"templates": {"groups": ["train"]}, "score": {"groups": ["test"]}}` scopes several
 steps at once, and a step it names may not be named again by another `--step-scope`.
-`plan`, `verify`, `submit` and `run` take it, and so does an MCP client as
+`plan`, `verify`, `submit`, `run` and `score` take it, and so does an MCP client as
 `step_entries`. `--group` narrows the whole request to groups, as `--entry` narrows it
 to entries.
 
 - A step scope is intersected with the request's entries, and a step whose identity
   covers its entries, such as `extract-templates`, is named by the narrowed set.
+- A step scope for a step with a recipe `scope` replaces that scope, with a caution. The
+  recipe's names are then not looked up, and the dataset may lack them. `STEP={}`, or
+  `{"step_entries": {"STEP": null}}` in an MCP client, covers the whole request scope.
+  That `null` records nothing for a step without a recipe scope.
+- A scope for one camera, `<step>@<camera>`, only narrows within the recipe scope.
+  Replace the recipe scope by scoping `<step>` as well. `null` under `<step>@<camera>`
+  is the empty scope `<step>@<camera>={}`: the recipe scope still applies to that camera,
+  with a caution where it takes entries out. An unknown step or camera is refused.
+- A step bound or pinned to a run takes no step scope. A recipe `scope` on it is left
+  out without a message. A step scope that you give a pinned step is ignored, with a
+  caution. One that you give a bound step is refused.
 - A step reading another through `inputs` or `tracks` must be narrowed to entries the
-  other is asked for. The plan refuses one that is not, at the field that reads it.
+  other is asked for. The plan refuses one that is not, at the field that reads it. A
+  step that runs nothing, because it is bound, pinned or read only by bound steps, is
+  exempt.
 - A params reference with `cameras` is checked for each camera, over the entries that
   have it. Any other params reference and `after` carry no such rule: a classifier
   trained on templates drawn from the training groups is applied to the test groups.
 - The plan refuses a step scope naming no step, on an op that takes no scope or a
-  step `bind` pins, or selecting no entry.
+  step `bind` pins, or selecting no entry. A request over training recordings only leaves
+  `score` above without an entry, and the plan refuses it. Before the recipe's
+  conversion has run, the plan cannot tell, and `score` is refused when it runs. Name
+  recordings of each part, or pass `'score={}'` to check that the recipe runs.
+  A step whose run id covers its entries has no run id under a scope that selects no
+  entry, unless the request records its run.
+- Scope the step that fits, `templates` for a classifier, and not the steps above it. A
+  scoped step that feeds a pinned fit still runs, and over new recordings a `train`
+  scope leaves it no entry. `--step-scope '<step>={}'` removes its scope.
 - A `convert-tracks` step takes a step scope, and the request's own scope narrows it
   too. It converts the raw entries that both select, or that the one that is set
   selects, read against the raw files of its format and not the plan's entries. The plan
@@ -276,8 +375,7 @@ to entries.
   Two requests that scope one conversion to disjoint entries are not duplicates of each
   other.
 
-A request without step scopes is written as before, and older mosaic reads it. A
-request with them is read by this version and later.
+A request without step scopes is written as before, and older mosaic reads it.
 
 ### Fit a t-SNE map and map the rows later
 
@@ -319,10 +417,10 @@ mosaic pipeline run -m dataset.yaml --recipe @recipe.json --group day3 \
 The fitted steps are served from the runs of that request and do not run, and the steps
 below them read those runs. The plan lists the locked steps: the fitting steps and every
 step they read. A locked step must be as the named request ran it, in its feature,
-inputs, `tracks` reference, params and run arguments. Params compare as written, so a
-key restated at its default counts as a change, and the command refuses until the step
-is restored. The tracks variant is the named request's, so leave `--tracks-run-id`
-unset. `plan`, `submit` and `run` take `--applies-request`, and an MCP client passes
+inputs, `tracks` reference, params, run arguments and recipe `scope`. Params compare as
+written. A key restated at its default counts as a change, and the command refuses until
+the step is restored. Leave `--tracks-run-id` unset: the tracks variant is the named
+request's. `plan`, `submit` and `run` take `--applies-request`, and an MCP client passes
 `applies_request_id`.
 
 To serve one step from a finished run instead, `--pin STEP=RUN_ID` (repeatable;
@@ -332,23 +430,30 @@ To serve one step from a finished run instead, `--pin STEP=RUN_ID` (repeatable;
 ### Score on held-out data
 
 A held-out score needs the test data to have taken no part in any fit. Mark the groups
-once, then run the recipe as a train/test split:
+once, then plan a recipe that [scopes its steps](#narrow-one-step-step-scopes) to the
+roles, such as `split.json` above:
 
 ```bash
 mosaic splits set -m dataset.yaml train day1 day2
 mosaic splits set -m dataset.yaml test day3
-mosaic pipeline plan -m dataset.yaml --recipe @recipe.json \
-    --step-scope 'templates={"groups": ["train"]}' \
-    --step-scope 'evaluate={"groups": ["test"]}'
+mosaic pipeline plan -m dataset.yaml --recipe @split.json
 ```
 
 - A step that fits on the entries it covers is refused over a `test` or `sealed` group,
   at the step scope or, with none, at the request's scope. The problem names the groups
   and the step to scope. A step that applies what another fitted is not refused.
   `describe_step_types`, or `mosaic pipeline catalog`, shows which steps fit.
+- Roles are the outer limit of a split. A sequence tag only narrows within them, and a
+  fit whose tag selects a recording of a `test` or `sealed` group is refused. The guard
+  does not know a test set that only a tag marks. A step scope that replaces the
+  recipe's can train on it, with the caution as the one sign. A recipe that scopes the
+  scoring step by a tag and leaves the fitting step unscoped fits on the tagged test
+  recordings with no sign at all.
 - `--assume-added GROUP` (`assume_added` for an MCP client) asks a plan what would
   happen if a group joined the dataset. Its cautions list the steps that would fit
-  again and those that would only re-score. It reads the recipe and changes nothing.
+  again and those that would only re-score. It reads the recipe and changes nothing. A
+  step with a recipe `scope` takes the group only if one of its recordings matches the
+  roles and tags, and the caution names each step that would not.
 - A plan over the whole dataset names the groups it covers with their roles. It does not
   refuse them: only the fitting steps do.
 
@@ -356,13 +461,12 @@ To score data kept outside the dataset, such as a test file you hold back until 
 let `mosaic pipeline score` add it to a copy:
 
 ```bash
-mosaic pipeline score -m dataset.yaml --recipe @recipe.json \
-    --heldout /data/test.npz --answers answers.json --out scoring/ \
-    --step-scope 'templates={"groups": ["train"]}' \
-    --perspective 0 --dry-run
+mosaic pipeline score -m dataset.yaml --recipe @split.json \
+    --heldout /data/test.npy --multi-sequences-per-file --group-from filename \
+    --answers answers.json --out scoring/ --perspective 0 --dry-run
 ```
 
-`answers.json` names the steps to score, `{"models": {"xgboost": ["classify"]}}`; a name
+`answers.json` names the steps to score, `{"models": {"xgboost": ["classifier"]}}`; a name
 with several steps, such as seeds, is reported as their mean and spread. The command
 copies the dataset to `--out`, adds the file as a tracks and a labels source of the
 copy, converts it with the recipe's own convert steps, and plans the recipe again. It
@@ -400,8 +504,13 @@ report, so a class that the whole group lacks scores 0 in it.
   0. It fails when no evaluation finished, or when the request itself is refused. A fit
   that was not planned before, such as for a camera that only the held-out entries have,
   stops the scoring as a moved run id does.
-- Give `--step-scope` as the recipe ran. A fit left unscoped covers the new group, so its
-  run id moves and the command stops.
+- A recipe `scope` applies without a flag. Give `--step-scope` only for a scope that
+  the run replaced or narrowed, or for a recipe without `scope`. A fit left unscoped
+  covers the new group. Its run id then moves and the command stops.
+- The command uses today's roles and tags, and so does `pipeline verify`. After they
+  change, `score` fits again and `verify` looks for another run, unless `--step-scope`
+  gives the old scope. The files that `score` adds join a recipe `scope` only through a
+  role.
 - `--dry-run` stops after the comparison and prints the plan fingerprint. Pass it back as
   `--expect-plan` to run only if nothing changed meanwhile. `--expect-md5` checks the
   test file's checksum first, which refuses a partial copy.

@@ -664,3 +664,67 @@ def test_a_missing_selection_is_refused_naming_the_selections_present(
     assert payload["reason"] == "selection_not_found"
     assert "day1" in payload["message"]
     assert "one" in payload["message"]
+
+
+def test_the_plan_note_names_the_recipe_scope(split: Dataset, tmp_path: Path) -> None:
+    split.set_splits("train", ["train"])
+    document = json.loads(json.dumps(RECIPE))
+    document["steps"][1]["scope"] = {"roles": ["train"]}
+    path = tmp_path / "scoped.json"
+    _ = path.write_text(json.dumps(document), encoding="utf-8")
+
+    result = runner.invoke(
+        app,
+        [
+            "pipeline",
+            "plan",
+            "--recipe",
+            f"@{path}",
+            "--manifest",
+            str(split.manifest_path),
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert (
+        'note: step \'templates\' is narrowed to {"groups": ["train"]} by the '
+        "recipe scope role train, 2 of 3 entries" in result.stderr
+    )
+
+
+def test_an_empty_step_scope_covers_the_whole_request(
+    split: Dataset, tmp_path: Path
+) -> None:
+    split.set_splits("train", ["train"])
+    document = json.loads(json.dumps(RECIPE))
+    document["steps"][1]["scope"] = {"roles": ["train"]}
+    path = tmp_path / "scoped.json"
+    _ = path.write_text(json.dumps(document), encoding="utf-8")
+
+    plan = _plan(split, f"@{path}", "--step-scope", "templates={}")
+
+    assert plan["problems"] == []
+    assert _targets(plan) == {"speed": 3, "templates": 3}
+    assert "this request replaces that with {}" in json.dumps(plan["cautions"])
+
+
+def test_a_selection_given_as_a_file_is_told_the_selection_form(
+    selected: Dataset, tmp_path: Path
+) -> None:
+    result = runner.invoke(
+        app,
+        [
+            "pipeline",
+            "plan",
+            "--recipe",
+            _recipe_file(tmp_path),
+            "--manifest",
+            str(selected.manifest_path),
+            "--step-scope",
+            "templates=@day1",
+        ],
+    )
+
+    assert result.exit_code == 1
+    assert 'templates={"selection":"day1"}' in result.stderr
+    assert "JSON file not found" in result.stderr

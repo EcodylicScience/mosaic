@@ -560,7 +560,10 @@ def plan_command(
     a finished request; the steps it locks are listed with the plan.
     ``--refit`` fits a step again over its whole target, named below the table.
     ``--step-scope`` narrows one step, as a train/test split narrows the fit
-    to the training groups and the scoring to the test groups. ``--tag
+    to the training groups and the scoring to the test groups. A recipe step's
+    ``scope`` does the same without a flag. ``pipeline submit``, ``run``,
+    ``verify`` and ``score`` print none of the cautions on step scopes. Plan
+    first. ``--tag
     NAME=VALUE`` selects the entries holding a sequence tag, from the latest
     revision of the dataset's tag table, and plans the same runs as naming
     those entries with ``--entry``.
@@ -719,8 +722,9 @@ def verify_command(
     predictions of the new fit where its input was just verified, and its
     metrics.json is compared with the stored one. Exits 0 when everything is
     within tolerance and 1 otherwise, with --json giving every difference. It
-    also exits 1 when no step was compared (a recipe never run, or a
-    --step-scope the run did not use).
+    also exits 1 when no step was compared (a recipe never run, a --step-scope the
+    run did not use, or a recipe scope whose roles or tags changed since the
+    run).
 
     The tolerance is a decision, not a default to loosen. Most features are
     deterministic and must match exactly. A feature that trains a network
@@ -2284,8 +2288,10 @@ def _emit_plan(
         narrowed = plan.step_scope(planned.step_id)
         if narrowed is not None:
             selector = json.dumps(narrowed.model_dump(mode="json", exclude_none=True))
+            phrase = plan.scope_notes.phrase_of(planned.step_id)
+            origin = "" if phrase is None else f" by the recipe scope {phrase}"
             log(
-                f"note: step {planned.step_id!r} is narrowed to {selector}, "
+                f"note: step {planned.step_id!r} is narrowed to {selector}{origin}, "
                 f"{len(planned.coverage.target)} of {len(plan.scope)} entries"
             )
         if planned.refit is not None:

@@ -13,7 +13,9 @@ digest. Four edits:
   mappings on the way, or removes it when no ``value`` is given.
 - ``replace_step`` replaces a step with another under the same id.
 
-A step's scope belongs to a request, not to a recipe, so no edit sets one.
+A step may name split roles or sequence tags in its ``scope``, which
+``replace_step`` sets. Which entries those select stays the plan's answer, and a
+request's step scopes are not part of the recipe, so no edit sets one.
 
 Imports no registry, and the edit models load nothing beyond pydantic, so a
 tool contract can declare them. The patched recipe is checked against the step

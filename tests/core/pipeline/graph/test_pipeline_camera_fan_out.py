@@ -628,7 +628,7 @@ def test_a_pinned_step_with_no_entry_left_serves_its_run(mixed: Dataset) -> None
         recipe_of(TREX_STEP, SPEED_OF_TREX_STEP, TEMPLATES_OF_SPEED_STEP, TSNE),
         scope=Scope(entries=[S1, S2]),
         pins={"extract-templates@a": run_id, "extract-templates@b": run_id},
-        step_scopes={"extract-templates": ON_S2},
+        quarantined=[S1],
     )
 
     pinned = plan.step("extract-templates@a")

@@ -29,7 +29,7 @@ import json
 import logging
 import threading
 from collections import Counter
-from collections.abc import Callable, Generator, Iterable, Sequence
+from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -1032,7 +1032,7 @@ class LocalBackend:
         dataset = open_dataset(held.manifest, ensure_roots=False)
         tags = _tag_table(dataset, args.entries, args.step_entries)
         scope = _scope(dataset, args.entries, tags)
-        step_scopes = _step_scopes(dataset, args.step_entries, tags)
+        step_scopes = _step_scopes(dataset, recipe, args.step_entries, tags)
         _refuse_unknown_scopes(dataset, recipe, args, scope, step_scopes)
         with held.cache_lock:
             # A read, so it needs no --allow-cleanup. Planned with the binds, as
@@ -1114,7 +1114,7 @@ class LocalBackend:
         tags = _tag_table(dataset, args.entries, args.step_entries)
         tag_revision = None if tags is None else tags.ref
         narrowing = _scope(dataset, args.entries, tags) or Scope()
-        step_scopes = _step_scopes(dataset, args.step_entries, tags)
+        step_scopes = _step_scopes(dataset, recipe, args.step_entries, tags)
         _refuse_unknown_scopes(dataset, recipe, args, narrowing, step_scopes)
         with held.cache_lock:
             cache = self._inventory(held)
@@ -2077,10 +2077,14 @@ def _recipe_file(document: object) -> str | None:
     return path if isinstance(path, str) else None
 
 
+type _StepEntries = Mapping[str, list[tuple[str, str]] | ScopeSelector | None]
+"""The ``step_entries`` of a plan or a submission, by step id."""
+
+
 def _tag_table(
     dataset: Dataset,
     entries: list[tuple[str, str]] | ScopeSelector | None,
-    step_entries: dict[str, list[tuple[str, str]] | ScopeSelector] | None = None,
+    step_entries: _StepEntries | None = None,
 ) -> ResolvedTagTable | None:
     """Read the latest tag table once when any selector names sequence tags.
 
@@ -2170,15 +2174,27 @@ def _entry_scope(
 
 def _step_scopes(
     dataset: Dataset,
-    step_entries: dict[str, list[tuple[str, str]] | ScopeSelector] | None,
+    recipe: Recipe,
+    step_entries: _StepEntries | None,
     tags: ResolvedTagTable | None,
 ) -> dict[str, Scope]:
-    """Return the scope narrowing each step that *step_entries* names."""
+    """Return the scope narrowing each step that *step_entries* names.
+
+    A null is an empty scope. Under a step's id it removes the scope that the recipe
+    gives the step, and it is left out for a step without one. Under any other key
+    the planner reads it: one camera of a step keeps the recipe's scope, with a
+    caution where that takes entries out, and an unknown step or camera is refused.
+    """
+    from mosaic.core.scope import Scope
+
+    recipe_scoped = {step.id: step.scope is not None for step in recipe.steps}
     found: dict[str, Scope] = {}
-    for step_id, chosen in (step_entries or {}).items():
+    for key, chosen in (step_entries or {}).items():
         narrowed = _scope(dataset, chosen, tags)
         if narrowed is not None:
-            found[step_id] = narrowed
+            found[key] = narrowed
+        elif recipe_scoped.get(key, True):
+            found[key] = Scope()
     return found
 
 
@@ -2215,7 +2231,7 @@ def _refuse_unknown_scopes(
 
 def _selection_names(
     entries: list[tuple[str, str]] | ScopeSelector | None,
-    step_entries: dict[str, list[tuple[str, str]] | ScopeSelector] | None,
+    step_entries: _StepEntries | None,
 ) -> dict[str, str]:
     """Return the saved selection each scope came from, keyed as a request keys it.
 

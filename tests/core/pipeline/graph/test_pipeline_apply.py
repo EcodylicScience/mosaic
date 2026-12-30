@@ -154,6 +154,30 @@ def test_an_apply_reuses_the_fit_over_new_sequences(split: Dataset) -> None:
     assert wire.locked_steps == ("speed", "templates", "kmeans")
 
 
+def test_a_step_scope_on_a_locked_step_is_ignored(split: Dataset) -> None:
+    fit = _fit(split, FIT)
+    pin = _attempt_run_id(split, fit, "templates")
+
+    submitted = submit_request(
+        split,
+        FIT,
+        scope=TEST,
+        applies_request_id=fit.request_id,
+        step_scopes={"templates": TRAIN},
+    )
+    run = run_pipeline(split, FIT, request=submitted.request)
+
+    assert submitted.request.step_scopes == {}
+    assert "step_scopes.templates" in [
+        caution.where for caution in plan_wire(submitted.plan).cautions
+    ]
+    outcomes = {outcome.step_id: outcome for outcome in run.outcomes}
+    assert (outcomes["templates"].state, outcomes["templates"].run_id) == (
+        "cached",
+        pin,
+    )
+
+
 def test_an_apply_takes_the_fit_tracks_when_it_names_none(split: Dataset) -> None:
     variant = _variant(split)
     fit = _fit(split, FIT, tracks_run_id=variant)
@@ -185,6 +209,30 @@ def test_a_change_below_the_locked_steps_is_still_an_apply(split: Dataset) -> No
 
 
 # --- what an apply refuses -----------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "scope", [{"roles": ["train", "test"]}, None], ids=["changed", "removed"]
+)
+def test_an_apply_with_a_changed_recipe_scope_is_refused(
+    split: Dataset, scope: JsonValue
+) -> None:
+    split.set_splits("train", ["train"])
+    split.set_splits("test", ["test"])
+    named: dict[str, JsonValue] = {**TEMPLATES, "scope": {"roles": ["train"]}}
+    fit = _fit(split, _recipe(SPEED, named, KMEANS))
+    unchanged = submit_request(
+        split,
+        _recipe(SPEED, named, KMEANS),
+        scope=TEST,
+        applies_request_id=fit.request_id,
+    )
+    assert "templates" in unchanged.request.pins
+
+    changed = TEMPLATES if scope is None else {**TEMPLATES, "scope": scope}
+    refused = _refused(split, _recipe(SPEED, changed, KMEANS), fit.request_id)
+
+    assert (refused.reason, refused.step_id) == ("apply_step_changed", "templates")
 
 
 def test_an_apply_of_a_missing_request_is_refused(split: Dataset) -> None:

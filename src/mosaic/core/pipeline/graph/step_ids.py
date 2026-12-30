@@ -16,6 +16,7 @@ __all__ = [
     "EXPANSION_SEPARATOR",
     "bare_id_message",
     "expanded_step_id",
+    "held_ids",
     "id_is_named",
     "names_in_both",
     "scope_of_both",
@@ -58,6 +59,16 @@ def id_is_named(names: Collection[str], step_id: str) -> bool:
     return step_id in names or split_step_id(step_id)[0] in names
 
 
+def held_ids(bind: Iterable[str], pins: Iterable[str]) -> frozenset[str]:
+    """The planned ids that a run stands in for, which take no step scope.
+
+    Args:
+        bind: The ids that are bound to a run.
+        pins: The ids that are pinned to a run.
+    """
+    return frozenset(bind) | frozenset(pins)
+
+
 def step_scope_keys(
     step_scopes: Mapping[str, Scope], step_id: str, *, held: Collection[str] = ()
 ) -> tuple[str, ...]:
@@ -65,7 +76,9 @@ def step_scope_keys(
 
     *held* is as for :func:`step_scope_of`.
     """
-    named = (step_id,) if step_id in held else (step_id, split_step_id(step_id)[0])
+    if step_id in held:
+        return ()
+    named = (step_id, split_step_id(step_id)[0])
     return tuple(key for key in dict.fromkeys(named) if key in step_scopes)
 
 
@@ -81,8 +94,8 @@ def step_scope_of(
     Args:
         step_scopes: The scopes as a caller wrote them, by step id.
         step_id: The id of a planned step.
-        held: The ids that a bind holds to a run. Such an id takes no scope, so that
-            of the recipe's step does not narrow it.
+        held: The ids that a bind or a pin holds to a run (:func:`held_ids`). Such
+            an id takes no scope, neither its own nor that of the recipe's step.
 
     Returns:
         The scope, or ``None`` when no key names the step.

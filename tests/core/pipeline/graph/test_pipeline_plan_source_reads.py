@@ -491,6 +491,12 @@ def _with_a_new_unnamed_file(root: Path) -> Dataset:
     lists its sequences only when it reads it.
     """
     ds = converted_read_dataset(root, ("s1", "s2"), src_format=LISTED)
+    _add_an_unnamed_file(ds)
+    return ds
+
+
+def _add_an_unnamed_file(ds: Dataset) -> None:
+    """Add the raw file ``s9`` to *ds*, and blank the sequence of every raw row."""
     _ = write_read_file(read_raw_file(ds, "s9"), value=9.0, frames=ROWS, start=24)
     _ = ds.index_tracks_raw(
         [ds.base_dir / "raw"],
@@ -502,7 +508,6 @@ def _with_a_new_unnamed_file(root: Path) -> Dataset:
     raw = pd.read_csv(path, dtype=str, keep_default_na=False)
     raw["sequence"] = ""
     raw.to_csv(path, index=False)
-    return ds
 
 
 def _listed_recipe(*steps: dict[str, JsonValue]) -> Recipe:
@@ -548,6 +553,39 @@ def test_a_new_unnamed_file_does_not_count_for_a_narrowed_step(
             plan = plan_pipeline(ds, recipe, refuse=False, step_scopes={scoped: one})
 
     assert _figures(plan.step(narrowed)) == (0, 0, 0)
+
+
+def test_the_scope_of_a_pinned_step_does_not_count_as_narrowing_its_reader(
+    tmp_path: Path,
+) -> None:
+    ds = converted_read_dataset(tmp_path / "ds", ("s1", "s2"), src_format=LISTED)
+    fit = _step("fit", TracksFit.name, after=["convert"])
+    down = _step("down", TwoInputs.name, after=["convert"])
+    down["inputs"] = [{"step": "fit"}, "tracks"]
+
+    with registered_features(TwoInputs):
+        done = run_pipeline(ds, _listed_recipe(fit))
+        pin = next(
+            outcome.run_id for outcome in done.outcomes if outcome.step_id == "fit"
+        )
+        assert pin
+        _add_an_unnamed_file(ds)
+        read_raw_file(ds, "s9").unlink()
+        recipe = _listed_recipe(fit, down)
+
+        def figures(step_scopes: dict[str, Scope]) -> tuple[int, int, int]:
+            plan = plan_pipeline(
+                ds,
+                recipe,
+                refuse=False,
+                pins={"fit": pin},
+                step_scopes=step_scopes,
+            )
+            return _figures(plan.step("down"))
+
+        unscoped = figures({})
+        assert unscoped[0] == 1
+        assert figures({"fit": Scope(entries=[("g", "s1")])}) == unscoped
 
 
 # --- a fit that the run holds ---

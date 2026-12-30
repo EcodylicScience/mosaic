@@ -14,7 +14,9 @@ from pathlib import Path
 
 import pytest
 
+from mosaic.core.arenas import ArenaLayout
 from mosaic.core.dataset import Dataset
+from mosaic.core.json_value import JsonValue
 from mosaic.core.pipeline.graph import (
     BoundRef,
     Recipe,
@@ -31,10 +33,15 @@ from mosaic.core.pipeline.graph import (
 )
 from mosaic.core.pipeline.graph.settle import settle_step
 from mosaic.core.pipeline.graph.subset import ProbeSubset
+from mosaic.core.pipeline.graph.plan import IdentityUnresolved, Plan
 from mosaic.core.pipeline.graph.topo import unread_steps
+from mosaic.core.pipeline.tracks_index import read_tracks_index
+from mosaic.core.scope import Scope
 from mosaic.runlog import read_run, run_log_dir
 from tests.helpers import (
+    CONVERT_TRACKS_STEP,
     add_tracks_variant,
+    calms21_dataset,
     invoke_json,
     make_dataset,
     run_speed,
@@ -309,3 +316,156 @@ def test_an_unbound_request_runs_every_step(tracked: Dataset) -> None:
 
     assert {outcome.state for outcome in done.outcomes} == {"ran"}
     assert len(done.outcomes) == 7
+
+
+# --- an unread step under a step scope ----------------------------------------------
+
+_CHAINED: list[dict[str, JsonValue]] = [
+    {
+        "id": "speed",
+        "type": "feature",
+        "feature": "speed-angvel",
+        "inputs": ["tracks"],
+    },
+    {
+        "id": "templates",
+        "type": "feature",
+        "feature": "extract-templates",
+        "inputs": [{"step": "speed"}],
+        "params": {"n_templates": 4},
+    },
+    {
+        "id": "kmeans",
+        "type": "feature",
+        "feature": "global-kmeans",
+        "inputs": [{"step": "speed"}],
+        "params": {"templates": {"step": "templates"}, "k": 2},
+    },
+]
+_NOWHERE = Scope(entries=[("zz", "s1")])
+
+
+def _chained(*first: dict[str, JsonValue]) -> Recipe:
+    """Speed, templates and clusters, after the steps of *first*."""
+    speed, *rest = _CHAINED
+    if first:
+        speed = {**speed, "tracks": {"step": first[-1]["id"]}}
+    return Recipe.model_validate(
+        {"schema_version": 1, "name": "chained", "steps": [*first, speed, *rest]}
+    )
+
+
+def _bound_clusters(ds: Dataset, recipe: Recipe) -> dict[str, BoundRef]:
+    """A bind of the clusters, which leaves every step above them unread."""
+    done = run_pipeline(ds, recipe)
+    run_id = next(
+        outcome.run_id for outcome in done.outcomes if outcome.step_id == "kmeans"
+    )
+    assert run_id
+    storage = plan_pipeline(ds, recipe).step("kmeans").storage_name
+    return {"kmeans": BoundRef(feature=storage, run_id=run_id)}
+
+
+@pytest.fixture
+def split(tmp_path: Path) -> Dataset:
+    ds = calms21_dataset(
+        tmp_path / "split", {"train": {"a": {"s1": 40, "s2": 30}}}, seed=5
+    )
+    _ = ds.convert_all_tracks()
+    return ds
+
+
+def _unresolved_because(plan: Plan, step_id: str) -> str:
+    reason = plan.step(step_id).reason
+    assert isinstance(reason, IdentityUnresolved)
+    return reason.because
+
+
+def test_an_unread_fit_is_not_refused_for_the_entries_of_its_inputs(
+    split: Dataset,
+) -> None:
+    recipe = _chained()
+    bind = _bound_clusters(split, recipe)
+
+    plan = plan_pipeline(
+        split,
+        recipe,
+        bind=bind,
+        step_scopes={"speed": Scope(entries=[("train", "s1")])},
+        refuse=False,
+    )
+
+    assert plan.step("templates").unread
+    assert plan.problems == ()
+
+
+def test_an_unread_fit_whose_scope_selects_nothing_has_no_run_id(
+    split: Dataset,
+) -> None:
+    recipe = _chained()
+    bind = _bound_clusters(split, recipe)
+
+    plan = plan_pipeline(
+        split,
+        recipe,
+        bind=bind,
+        step_scopes={"speed": _NOWHERE, "templates": _NOWHERE},
+        refuse=False,
+    )
+
+    assert plan.problems == ()
+    assert set(plan.step_scopes) == {"speed", "templates"}
+    assert plan.step("templates").run_id is None
+    assert "selects no entry" in _unresolved_because(plan, "templates")
+    # A step whose run id covers no entry set keeps it.
+    assert plan.step("speed").run_id
+
+
+def test_an_unread_arena_assignment_whose_scope_selects_nothing_has_no_run_id(
+    split: Dataset,
+) -> None:
+    """Its run id covers the arena layouts of its entries, as a fit covers its own."""
+    for sequence in ("s1", "s2"):
+        _ = split.set_arena_layout(
+            ArenaLayout.grid(xs=(0, 600), ys=(0, 600), capacity=None),
+            group="train",
+            sequence=sequence,
+        )
+    (variant,) = set(read_tracks_index(split)["run_id"])
+    arenas: dict[str, JsonValue] = {
+        "id": "arenas",
+        "type": "op",
+        "kind": "assign-arenas",
+        "params": {"source_tracks_run_id": str(variant)},
+    }
+    recipe = _chained(arenas)
+    bind = _bound_clusters(split, recipe)
+
+    plan = plan_pipeline(
+        split, recipe, bind=bind, step_scopes={"arenas": _NOWHERE}, refuse=False
+    )
+
+    assert plan.problems == ()
+    assert plan.step("arenas").unread and plan.step("speed").unread
+    assert plan.step("arenas").run_id is None
+    assert "selects no entry" in _unresolved_because(plan, "arenas")
+    assert plan.step("speed").run_id is None
+
+
+def test_an_unread_conversion_is_not_refused_for_a_scope_that_selects_nothing(
+    split: Dataset,
+) -> None:
+    recipe = _chained(CONVERT_TRACKS_STEP)
+    bind = _bound_clusters(split, recipe)
+    converting = str(CONVERT_TRACKS_STEP["id"])
+
+    plan = plan_pipeline(
+        split,
+        recipe,
+        bind=bind,
+        step_scopes={converting: _NOWHERE},
+        refuse=False,
+    )
+
+    assert plan.step(converting).unread
+    assert plan.problems == ()

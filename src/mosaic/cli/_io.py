@@ -141,7 +141,9 @@ StepScopeOption = Annotated[
             'selection or {"sequence_tags": {"NAME": ["VALUE"]}} for the '
             "entries holding those sequence tags, or @file.json (repeatable). A "
             "bare @file.json holds a JSON object of STEP: SCOPE for several "
-            "steps. A selection or a tag selector takes no other key."
+            "steps. A selection or a tag selector takes no other key. It replaces "
+            "the scope that the recipe gives the step, and STEP={} removes that. "
+            "STEP@CAMERA narrows within it."
         ),
     ),
 ]
@@ -1095,7 +1097,8 @@ def parse_step_scopes(values: list[str] | None) -> dict[str, ScopeChoice]:
     step as ``@file.json [STEP]``. A SCOPE of ``{"selection": "name"}`` alone in
     its object is a :class:`SelectionName`, and one of ``{"sequence_tags": {NAME:
     [VALUE, ...]}}`` alone is a :class:`TagChoice`. The caller resolves each with
-    :func:`resolve_choices` once the dataset is open.
+    :func:`resolve_choices` once the dataset is open. ``STEP=@name`` with no such
+    file fails naming the form of a saved selection.
     """
     from mosaic.core.narrowing import is_str_mapping
 
@@ -1113,6 +1116,7 @@ def parse_step_scopes(values: list[str] | None) -> dict[str, ScopeChoice]:
             step_id, separator, value = token.partition("=")
             if not separator or not step_id.strip() or not value:
                 fail(f"--step-scope {token!r} is not STEP=SCOPE.")
+            _refuse_selection_as_file(step_id.strip(), value, token)
             pairs = [(step_id, load_json_arg(value), token)]
         for step_id, selector, named in pairs:
             step_id = step_id.strip()
@@ -1122,6 +1126,22 @@ def parse_step_scopes(values: list[str] | None) -> dict[str, ScopeChoice]:
                 fail(f"--step-scope names step {step_id!r} twice.")
             found[step_id] = _step_scope(selector, named)
     return found
+
+
+def _refuse_selection_as_file(step_id: str, value: str, token: str) -> None:
+    """Fail when *value* reads as the ``@name`` of a selection and no file has it.
+
+    ``--step-scope`` reads ``@name`` as a file, where ``--entry`` reads a saved
+    selection, so the message names the form that a step scope takes.
+    """
+    name = value.removeprefix("@")
+    if name == value or name == "-" or user_path(name).exists():
+        return
+    selector = json.dumps({"selection": name}, separators=(",", ":"))
+    fail(
+        f"--step-scope {token!r}: JSON file not found: {name}. To scope to the "
+        f"saved selection {name!r}, pass {step_id}={selector}."
+    )
 
 
 def _parse_key_values(

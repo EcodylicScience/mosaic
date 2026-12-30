@@ -205,6 +205,7 @@ def source_costs(
     deferred: bool,
     narrowing: Scope | None,
     step_scopes: Mapping[str, Scope],
+    held: Collection[str],
 ) -> tuple[dict[str, SourceCost], SourceNotes]:
     """The costs of the steps of *recipe* that read tracks which are not stored.
 
@@ -219,6 +220,7 @@ def source_costs(
             (``Plan.deferred_by``), so that no step has a target yet.
         narrowing: The entries the plan was asked for.
         step_scopes: The scopes that narrow single steps.
+        held: The ids that take no step scope (:func:`~.step_ids.held_ids`).
 
     Returns:
         The cost of each step that has one, keyed by step id, and the notes.
@@ -258,7 +260,7 @@ def source_costs(
         above = ancestors_of(recipe, step.id)
         # A file that names no sequence yields entries that no index names, so a
         # step whose entries are narrowed is not known to read any of them.
-        whole = _reads_every_entry(step.id, planned, narrowing, step_scopes)
+        whole = _reads_every_entry(step.id, planned, narrowing, step_scopes, held)
         selected: list[_Selected] = []
         for named in read_tracks.variants:
             variant = named or None
@@ -304,7 +306,8 @@ def source_costs(
             # No entry is converted yet, so the step reads what the conversion
             # writes, as far as the scopes select it.
             target = frozenset(entry for each in selected for entry in each.tables)
-            for scope in (narrowing, step_scope_of(step_scopes, step.id)):
+            own = step_scope_of(step_scopes, step.id, held=held)
+            for scope in (narrowing, own):
                 if _narrows(scope):
                     selects = scope.selecting()
                     target = frozenset(entry for entry in target if selects(entry))
@@ -340,7 +343,7 @@ def source_costs(
         of_entry = [*held_of.values(), *([table] for table in unnamed)]
         if not of_entry:
             continue
-        held = [table for tables_of in of_entry for table in tables_of]
+        read_tables = [table for tables_of in of_entry for table in tables_of]
         for other, stale in _refused_reads(
             reads,
             unstored_read,
@@ -354,7 +357,7 @@ def source_costs(
             if stale is not None:
                 out_of_date.append(stale)
         cost = [*cost_of.values(), *(2 if fits else 1 for _ in unnamed)]
-        reached = reads.reachable([table.cell for table in held])
+        reached = reads.reachable([table.cell for table in read_tables])
         most = max(cost, default=0)
         costs[step.id] = SourceCost(
             unreachable=sum(
@@ -368,7 +371,7 @@ def source_costs(
             neighbors=from_neighbors
             and most > (2 if fits else 1) * len(read_tracks.variants),
         )
-        for table in held:
+        for table in read_tables:
             if not reads.converter_installed(table.variant, table.source_format):
                 missing.add((table.source_format, table.variant))
             names = [
@@ -499,6 +502,7 @@ def _reads_every_entry(
     planned: Mapping[str, PlannedStep],
     narrowing: Scope | None,
     step_scopes: Mapping[str, Scope],
+    held: Collection[str],
 ) -> bool:
     """Whether no scope narrows the entries of *step_id* or of a step it reads."""
     if _narrows(narrowing):
@@ -506,7 +510,7 @@ def _reads_every_entry(
     reads = [step_id]
     for read in reads:
         if planned[read].kind == "feature" and _narrows(
-            step_scope_of(step_scopes, read)
+            step_scope_of(step_scopes, read, held=held)
         ):
             return False
         reads.extend(p for p in planned[read].data_parents if p not in reads)

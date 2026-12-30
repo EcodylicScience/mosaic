@@ -17,11 +17,18 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import pytest
+from typer.testing import CliRunner
 
 from mosaic import runlog
 from mosaic.agent.mcp.local import POLL_AFTER_MIN_SECONDS, LocalBackend
-from mosaic.agent.mcp.outputs import PlanPage, StepSuggestions, StepTypes
+from mosaic.agent.mcp.outputs import (
+    PatchedRecipe,
+    PlanPage,
+    StepSuggestions,
+    StepTypes,
+)
 from mosaic.agent.mcp.summaries import summarize
+from mosaic.cli import app
 from mosaic.agent.mcp.spec import (
     LISTING_MISSING_SAMPLE,
     MAX_PAGE_SIZE,
@@ -39,22 +46,28 @@ from mosaic.agent.mcp.spec import (
 )
 from mosaic.core.dataset import Dataset
 from mosaic.core.dataset_summary import DatasetSummary, DividedRecordingSummary
+from mosaic.core.json_value import JsonValue
 from mosaic.core.media.store_division import DivisionRule
 from mosaic.core.pipeline.error_envelope import ErrorEnvelope
 from mosaic.core.pipeline.graph import (
     POLL_AFTER_MIN_SECONDS as GRAPH_POLL_AFTER_MIN_SECONDS,
 )
+from mosaic.core.pipeline.graph.model import RecipeScope
 from mosaic.core.pipeline.graph import (
     QUARANTINE_AFTER,
     CoverageShortfall,
     FileFailureStore,
     ParamRow,
     RequestStatusWire,
+    PlanWire,
     Recipe,
+    Request,
     StepTypeDetail,
     ValidationReport,
     catalog_index,
+    load_recipe,
     load_request,
+    recipe_path,
     request_path,
     requests_root,
     run_pipeline,
@@ -82,7 +95,10 @@ from tests.helpers import (
     LABELS_VARIANT,
     RESULT_READING_FEATURES,
     SPEED_OF_CONVERTED_STEP,
+    SPEED_OF_TREX_STEP,
     SPEED_RECIPE,
+    TEMPLATES_OF_SPEED_STEP,
+    TREX_STEP,
     MediaClip,
     RecordingStarter,
     add_tracks_table,
@@ -93,6 +109,7 @@ from tests.helpers import (
     camera_clips,
     chain_recipe,
     convert_tracks_from_raw,
+    dataset_of_cameras,
     invoke_ok,
     labeled_run,
     exited_pid,
@@ -106,6 +123,7 @@ from tests.helpers import (
     track_table,
     video_store_maker,
     wait_for,
+    with_step_scope,
     write_division_rows,
     write_media_index,
     write_tags,
@@ -3319,3 +3337,351 @@ def test_a_submission_lists_each_entry_left_out(tmp_path: Path, left_out: bool) 
     ]
     assert listed == ([("g", "multi", (blank,))] if left_out else [])
     assert ("before per-camera tracking" in summarize(submitted)) is left_out
+
+
+# --- a recipe that scopes a step --------------------------------------------------
+
+TRAIN_ONLY: dict[str, JsonValue] = {"roles": ["train"]}
+
+
+def _scoped_split(scope: JsonValue = TRAIN_ONLY) -> dict[str, JsonValue]:
+    """SPLIT_RECIPE with *scope* as the scope of its ``templates`` step."""
+    recipe = with_step_scope(
+        Recipe.model_validate(SPLIT_RECIPE), "templates", scope
+    ).model_dump(mode="json")
+    return recipe
+
+
+@pytest.fixture
+def roles(split: Dataset) -> Dataset:
+    """The ``split`` dataset whose train group has the role ``train``."""
+    split.set_splits("train", ["train"])
+    return split
+
+
+def _planned(backend: LocalBackend, ds: Dataset, **arguments: object) -> PlanPage:
+    return _call(backend, "plan_recipe", PlanPage, dataset=_uuid(ds), **arguments)
+
+
+def _recorded(backend: LocalBackend, ds: Dataset, **arguments: object) -> Request:
+    """The request that submitting with *arguments* records."""
+    submitted = _call(
+        backend, "submit_pipeline", SubmittedPipeline, dataset=_uuid(ds), **arguments
+    )
+    return load_request(ds.base_dir, submitted.request_id)
+
+
+def _messages(plan: PlanPage | PlanWire) -> list[tuple[str, str]]:
+    """The cautions on step scopes and on assumed groups."""
+    return [
+        (caution.where, caution.message)
+        for caution in plan.cautions
+        if caution.where.startswith("step_scopes.") or caution.where == "assume_added"
+    ]
+
+
+def _serving(ds: Dataset) -> LocalBackend:
+    return LocalBackend([ds.manifest_path], warm=False, start_driver=RecordingStarter())
+
+
+def test_plan_recipe_resolves_a_recipe_scope_and_submit_records_it(
+    roles: Dataset,
+) -> None:
+    backend = _serving(roles)
+    recipe = _scoped_split()
+
+    plan = _planned(backend, roles, recipe=recipe)
+    request = _recorded(
+        backend, roles, recipe=recipe, plan_fingerprint=plan.fingerprint
+    )
+
+    assert plan.problems == ()
+    assert [step.coverage.target for step in plan.steps] == [3, 2]
+    assert "Narrowed by the recipe or step_entries: templates to 2" in summarize(plan)
+    assert request.step_scopes == {"templates": Scope(groups=["train"])}
+
+
+def test_a_null_step_entry_removes_the_recipe_scope(roles: Dataset) -> None:
+    backend = _serving(roles)
+    arguments: dict[str, object] = {
+        "recipe": _scoped_split(),
+        "step_entries": {"templates": None},
+    }
+
+    plan = _planned(backend, roles, **arguments)
+    request = _recorded(backend, roles, **arguments, plan_fingerprint=plan.fingerprint)
+
+    assert plan.problems == ()
+    assert [step.coverage.target for step in plan.steps] == [3, 3]
+    assert [step.step_scope for step in plan.steps] == [None, None]
+    assert _messages(plan) == [
+        (
+            "step_scopes.templates",
+            "the recipe scopes this step to role train; this request replaces that "
+            "with {}",
+        )
+    ]
+    assert request.step_scopes == {}
+
+
+def test_a_null_step_entry_records_nothing_on_an_unscoped_step(
+    roles: Dataset,
+) -> None:
+    backend = _serving(roles)
+    arguments: dict[str, object] = {
+        "recipe": SPLIT_RECIPE,
+        "step_entries": {"speed": None, "templates": None},
+    }
+
+    plain = _planned(backend, roles, recipe=SPLIT_RECIPE)
+    plan = _planned(backend, roles, **arguments)
+    request = _recorded(backend, roles, **arguments)
+
+    assert plan.fingerprint == plain.fingerprint
+    assert _messages(plan) == _messages(plain)
+    assert request.step_scopes == {}
+
+
+@pytest.mark.parametrize("key", ["score", "score@a", "templates@a"])
+def test_a_null_step_entry_naming_no_step_is_a_problem(
+    roles: Dataset, key: str
+) -> None:
+    plan = _planned(
+        _serving(roles), roles, recipe=_scoped_split(), step_entries={key: None}
+    )
+
+    assert [(found.step, found.where) for found in plan.problems] == [
+        ("", f"step_scopes.{key}")
+    ]
+    assert repr(key) in plan.problems[0].message
+
+
+def _cli_plan(ds: Dataset, recipe: object, *flags: str) -> PlanWire:
+    """The plan that ``mosaic pipeline plan`` prints, refused or not."""
+    ran = CliRunner().invoke(
+        app,
+        [
+            "pipeline",
+            "plan",
+            "--recipe",
+            json.dumps(recipe),
+            "--manifest",
+            str(ds.manifest_path),
+            *flags,
+            "--json",
+        ],
+    )
+    assert ran.exit_code in (0, 1), ran.stderr
+    return PlanWire.model_validate_json(ran.stdout)
+
+
+def _assert_the_cli_plans_the_same(
+    plan: PlanPage, ds: Dataset, recipe: object, *flags: str
+) -> None:
+    command = _cli_plan(ds, recipe, *flags)
+
+    assert _run_ids(plan) == {step.step: step.run_id for step in command.steps}
+    assert plan.cautions == command.cautions
+    assert plan.problems == command.problems
+    assert plan.fingerprint == command.fingerprint
+
+
+@pytest.mark.parametrize(
+    ("step_entries", "flags"),
+    [
+        ({"templates": None}, ["templates={}"]),
+        (
+            {"templates": {"groups": ["train"], "sequences": ["s1"]}},
+            ['templates={"groups": ["train"], "sequences": ["s1"]}'],
+        ),
+        (
+            {"templates": [["train", "s2"]]},
+            ['templates={"entries": [["train", "s2"]]}'],
+        ),
+        ({"score": None}, ["score={}"]),
+    ],
+    ids=["removed", "replaced", "replaced-by-entries", "unknown-step"],
+)
+def test_step_entries_plan_as_the_step_scope_flags_do(
+    roles: Dataset, step_entries: dict[str, object], flags: list[str]
+) -> None:
+    recipe = _scoped_split()
+
+    plan = _planned(_serving(roles), roles, recipe=recipe, step_entries=step_entries)
+
+    tokens = [token for flag in flags for token in ("--step-scope", flag)]
+    _assert_the_cli_plans_the_same(plan, roles, recipe, *tokens)
+
+
+def test_a_pinned_step_takes_no_step_entry_as_it_takes_no_step_scope(
+    roles: Dataset,
+) -> None:
+    _, fit = _fit_over_train(roles)
+    recipe = _scoped_split()
+
+    plan = _planned(
+        _serving(roles),
+        roles,
+        recipe=recipe,
+        pins={"templates": fit},
+        step_entries={"templates": None},
+    )
+
+    assert [where for where, _ in _messages(plan)] == ["step_scopes.templates"]
+    assert _run_ids(plan)["templates"] == fit
+    _assert_the_cli_plans_the_same(
+        plan, roles, recipe, "--pin", f"templates={fit}", "--step-scope", "templates={}"
+    )
+
+
+def _cameras(base: Path) -> tuple[Dataset, dict[str, object]]:
+    """Two cameras of two training recordings and one other, and a fit on training."""
+    ds = dataset_of_cameras(
+        base,
+        {entry: ["a", "b"] for entry in (("g", "s1"), ("g", "s2"), ("h", "s3"))},
+    )
+    ds.set_splits("train", ["g"])
+    steps = [
+        TREX_STEP,
+        SPEED_OF_TREX_STEP,
+        {**TEMPLATES_OF_SPEED_STEP, "scope": TRAIN_ONLY},
+    ]
+    return ds, {"schema_version": 1, "name": "cameras", "steps": steps}
+
+
+@pytest.mark.parametrize(
+    ("entries", "cautions"),
+    [
+        ([["g", "s1"], ["h", "s3"]], 1),
+        ([["h", "s3"]], 0),
+    ],
+    ids=["within", "nothing-left"],
+)
+def test_a_camera_step_entry_narrows_within_the_recipe_scope_as_the_flag_does(
+    tmp_path: Path, entries: list[list[str]], cautions: int
+) -> None:
+    ds, recipe = _cameras(tmp_path / "cameras")
+    key = "extract-templates@a"
+
+    plan = _planned(_serving(ds), ds, recipe=recipe, step_entries={key: entries})
+
+    assert len(_messages(plan)) == cautions
+    assert bool(plan.problems) == (not cautions)
+    selector = json.dumps({"entries": entries})
+    _assert_the_cli_plans_the_same(
+        plan, ds, recipe, "--step-scope", f"{key}={selector}"
+    )
+
+
+@pytest.mark.parametrize(
+    ("key", "refused"),
+    [
+        ("extract-templates@a", False),
+        ("extract-templates@zz", True),
+        ("speed-angvel@zz", True),
+    ],
+    ids=["camera", "unknown-camera", "unknown-camera-of-an-unscoped-step"],
+)
+def test_a_null_camera_step_entry_plans_as_an_empty_step_scope_flag_does(
+    tmp_path: Path, key: str, refused: bool
+) -> None:
+    ds, recipe = _cameras(tmp_path / "cameras")
+
+    plan = _planned(_serving(ds), ds, recipe=recipe, step_entries={key: None})
+
+    assert [found.where for found in plan.problems] == (
+        [f"step_scopes.{key}"] if refused else []
+    )
+    if not refused:
+        assert _messages(plan) == [
+            (
+                f"step_scopes.{key}",
+                "the recipe scopes 'extract-templates' to role train, which takes "
+                f"1 entry out of your scope for {key!r}: ('h', 's3')",
+            )
+        ]
+    _assert_the_cli_plans_the_same(plan, ds, recipe, "--step-scope", f"{key}={{}}")
+
+
+def test_plan_recipe_returns_the_cautions_on_recipe_scopes(tagged: Dataset) -> None:
+    tagged.set_splits("train", ["train"])
+    backend = _serving(tagged)
+    by_tag = _scoped_split({"sequence_tags": {"site": ["a", "z"]}})
+
+    unmatched = _planned(backend, tagged, recipe=by_tag, limit=1)
+    joined = _planned(
+        backend, tagged, recipe=_scoped_split(), assume_added=["vault"], limit=1
+    )
+    unresolved = _planned(
+        backend,
+        tagged,
+        recipe=_scoped_split({"roles": ["sealed"]}),
+        assume_added=["vault"],
+    )
+
+    ((where, message),) = _messages(unmatched)
+    assert where == "step_scopes.templates"
+    assert "no recording has 'z'" in message
+    assert message in summarize(unmatched)
+    ((where, message),) = _messages(joined)
+    assert where == "assume_added"
+    assert (
+        "group 'vault' would not join templates, because no recording of it matches "
+        "the roles and tags of the recipe scope"
+    ) in message
+    assert message in summarize(joined)
+    (clause,) = (text for at, text in _messages(unresolved) if at == "assume_added")
+    assert "templates has no run id, because its recipe scope does not resolve" in (
+        clause
+    )
+    assert [found.where for found in unresolved.problems] == ["step_scopes.templates"]
+
+
+def test_patch_recipe_keeps_a_step_scope(roles: Dataset) -> None:
+    backend = _serving(roles)
+
+    patched = _call(
+        backend,
+        "patch_recipe",
+        PatchedRecipe,
+        dataset=_uuid(roles),
+        base=_scoped_split(),
+        ops=[
+            {"op": "set_param", "step": "templates", "path": "n_templates", "value": 3}
+        ],
+    )
+
+    assert patched.digest is not None
+    saved = load_recipe(recipe_path(roles.base_dir, patched.digest))
+    assert [step.scope for step in saved.steps] == [
+        None,
+        RecipeScope(roles=["train"]),
+    ]
+
+
+@pytest.mark.parametrize("tool", ["validate_recipe", "patch_recipe"])
+def test_an_invalid_step_scope_is_refused_naming_the_step(
+    roles: Dataset, tool: str
+) -> None:
+    backend = _serving(roles)
+    broken = _scoped_split()
+    steps = broken["steps"]
+    assert isinstance(steps, list)
+    scoped = steps[1]
+    assert isinstance(scoped, dict)
+    scoped["scope"] = {"groups": ["train"]}
+
+    if tool == "validate_recipe":
+        report = _call(backend, tool, ValidationReport, recipe=broken)
+        ((step, message),) = [(p.step, p.message) for p in report.problems]
+        assert (step, "Extra inputs" in message) == ("templates", True)
+    else:
+        refused = _refusal(
+            backend,
+            tool,
+            dataset=_uuid(roles),
+            base=_scoped_split(),
+            ops=[{"op": "replace_step", "step": "templates", "document": scoped}],
+        )
+        assert "templates" in refused.message
+        assert "Extra inputs" in refused.message

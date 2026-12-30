@@ -36,16 +36,21 @@ from mosaic.tracking import register_ops
 from tests.helpers import (
     CONVERT_LABELS_STEP,
     CONVERT_TRACKS_STEP,
+    SPEED_OF_TRACKS_STEP,
     SPEED_OF_TREX_STEP,
     TEMPLATES_OF_SPEED_STEP,
     TREX_STEP,
+    TREX_STEP_PARAMS,
     add_tracks_variant,
     calms21_dataset,
     dataset_of_cameras,
     make_dataset,
     recipe_of,
+    tag_table,
+    trex_step_variant,
     without_column_cautions,
     write_cameras,
+    write_tags,
 )
 
 register_ops()
@@ -947,6 +952,32 @@ def test_a_joining_group_refits_the_cameras_that_are_not_bound(
     )
 
 
+def test_a_joining_group_refits_the_step_of_a_camera_that_is_not_pinned(
+    tmp_path: Path,
+) -> None:
+    ds = dataset_of_cameras(tmp_path / "ds", {("g", "s1"): ["a", "b"]})
+    for camera in ("a", "b"):
+        _ = trex_step_variant(ds, ("g", "s1"), camera=camera)
+    kmeans: dict[str, JsonValue] = {
+        "id": "kmeans",
+        "type": "feature",
+        "feature": "global-kmeans",
+        "inputs": [{"step": "speed-angvel"}],
+        "params": {"templates": {"step": "extract-templates"}, "k": 1},
+    }
+    recipe = recipe_of(SPEED_OF_TRACKS_STEP, TEMPLATES_OF_SPEED_STEP, kmeans)
+    ran = run_pipeline(ds, recipe)
+    (fit,) = (o.run_id for o in ran.outcomes if o.step_id == "extract-templates@a")
+    assert fit is not None
+    plan = plan_pipeline(ds, recipe, pins={"extract-templates@a": fit})
+
+    (caution,) = assume_added_cautions(recipe, plan, ["new"])
+
+    assert caution.message == (
+        "if group 'new' joined, these steps would refit: extract-templates, kmeans"
+    )
+
+
 def test_the_guard_points_at_the_step_or_at_the_key_that_narrows_it(
     roled: Dataset,
 ) -> None:
@@ -1089,3 +1120,254 @@ def test_the_cautions_follow_the_plans_own_in_the_wire(roled: Dataset) -> None:
     assert wire.cautions[-1] == extra[0]
     assert wire.cautions[0].where == "scope"
     assert plan_wire(plan).fingerprint == wire.fingerprint
+
+
+_OUTSIDE = (
+    "group 'new' would not join templates, because no recording of it matches the "
+    "roles and tags of the recipe scope"
+)
+
+
+def _assumed(ds: Dataset, recipe: Recipe, **scopes: Scope) -> str:
+    """The one caution of assuming the group ``new`` added to a plan of *recipe*."""
+    plan = plan_pipeline(ds, recipe, step_scopes=scopes, refuse=False)
+    (caution,) = assume_added_cautions(recipe, plan, ["new"])
+    return caution.message
+
+
+def test_an_assumed_group_joins_a_recipe_scope_only_with_its_role(
+    roled: Dataset,
+) -> None:
+    named: dict[str, JsonValue] = {**TEMPLATES, "scope": {"roles": ["train"]}}
+    recipe = _recipe(SPEED, named, KMEANS)
+
+    without_role = _assumed(roled, recipe)
+    replaced = _assumed(roled, recipe, templates=TRAIN)
+    removed = _assumed(roled, recipe, templates=Scope())
+    roled.set_splits("sealed", ["new"])
+    other_role = _assumed(roled, recipe)
+    roled.set_splits("train", ["new"])
+    with_role = _assumed(roled, recipe)
+
+    assert (
+        without_role == f"if group 'new' joined, no step's run would change; {_OUTSIDE}"
+    )
+    # A replaced recipe scope is no reason for a group to stay out.
+    assert replaced == "if group 'new' joined, no step's run would change"
+    assert (
+        removed == "if group 'new' joined, these steps would refit: templates, kmeans"
+    )
+    assert other_role == (
+        "if group 'new' joined ('new' is sealed), no step's run would change; "
+        + _OUTSIDE
+    )
+    assert with_role == (
+        "if group 'new' joined ('new' is train), these steps would refit: "
+        "templates, kmeans"
+    )
+
+
+def test_an_assumed_group_outside_a_recipe_scope_is_named_beside_the_moved_steps(
+    split: Dataset,
+) -> None:
+    """A tag scope takes no group that the tag table does not name."""
+    table = tag_table(
+        {("train", "s1"): {"quality": "good"}}, {"quality": "categorical"}
+    )
+    _ = write_tags(split, table)
+    speed: dict[str, JsonValue] = {
+        **SPEED,
+        "scope": {"sequence_tags": {"quality": ["good"]}},
+    }
+    recipe = _recipe(speed, PCA_FIT)
+
+    message = _assumed(split, recipe)
+
+    assert message == (
+        "if group 'new' joined, these steps would refit: fit; group 'new' would not "
+        "join speed, because no recording of it matches the roles and tags of the "
+        "recipe scope"
+    )
+
+
+@pytest.mark.parametrize(
+    ("scope", "group"),
+    [
+        ({"roles": ["train"], "sequence_tags": {"quality": ["good"]}}, "new"),
+        ({"sequence_tags": {"quality": ["good"], "arm": [1]}}, "test"),
+    ],
+    ids=["role_without_the_tag", "one_tag_of_two"],
+)
+def test_an_assumed_group_stays_out_of_a_recipe_scope_it_matches_in_part(
+    split: Dataset, scope: dict[str, JsonValue], group: str
+) -> None:
+    """``new`` has the role alone, and ``test`` one tag of the two."""
+    table = tag_table(
+        {
+            ("train", "s1"): {"quality": "good", "arm": 1},
+            ("test", "s3"): {"quality": "good", "arm": 2},
+        },
+        {"quality": "categorical", "arm": "int"},
+    )
+    _ = write_tags(split, table)
+    split.set_splits("train", ["train", "new"])
+    recipe = _recipe(SPEED, {**TEMPLATES, "scope": scope})
+    plan = plan_pipeline(split, recipe, scope=TRAIN, refuse=False)
+
+    (caution,) = assume_added_cautions(recipe, plan, [group], scope=TRAIN)
+
+    assert caution.message.endswith(
+        f"; group {group!r} would not join templates, because no recording of it "
+        "matches the roles and tags of the recipe scope"
+    )
+
+
+_SEALED_ONLY: dict[str, JsonValue] = {"roles": ["sealed"]}
+_SEALED_SPEED: dict[str, JsonValue] = {**SPEED, "scope": _SEALED_ONLY}
+_SEALED_TEMPLATES: dict[str, JsonValue] = {**TEMPLATES, "scope": _SEALED_ONLY}
+_TAGGED_TEMPLATES: dict[str, JsonValue] = {
+    **TEMPLATES,
+    "scope": {"sequence_tags": {"quality": []}},
+}
+
+
+@pytest.mark.parametrize(
+    ("steps", "without_id"),
+    [
+        (
+            [SPEED, _SEALED_TEMPLATES],
+            "templates has no run id, because its recipe scope does not resolve",
+        ),
+        (
+            [SPEED, _TAGGED_TEMPLATES],
+            "templates has no run id, because its recipe scope does not resolve",
+        ),
+        (
+            [SPEED, _SEALED_TEMPLATES, KMEANS],
+            "templates, kmeans have no run id, because the recipe scope of "
+            "templates does not resolve",
+        ),
+        (
+            [_SEALED_SPEED, TEMPLATES],
+            "speed, templates have no run id, because the recipe scope of speed "
+            "does not resolve",
+        ),
+        (
+            [SPEED, _SEALED_TEMPLATES, {**_SEALED_TEMPLATES, "id": "again"}],
+            "templates, again have no run id, because the recipe scopes of "
+            "templates, again do not resolve",
+        ),
+    ],
+    ids=[
+        "missing_role",
+        "missing_tag_table",
+        "step_below",
+        "fit_below",
+        "two_unresolved",
+    ],
+)
+def test_a_step_without_a_run_id_is_not_said_to_refit(
+    split: Dataset, steps: list[dict[str, JsonValue]], without_id: str
+) -> None:
+    """No group has the role, and no tag table is saved."""
+    message = _assumed(split, _recipe(*steps))
+
+    assert message == (
+        f"if group 'new' joined, no step's run would change; {without_id}"
+    )
+
+
+def test_an_assumed_group_that_holds_the_missing_role_would_be_fitted_on(
+    split: Dataset,
+) -> None:
+    """A role given to a group before it joins is one that the recipe scope finds."""
+    recipe = _recipe(SPEED, {**TEMPLATES, "scope": {"roles": ["train"]}})
+
+    without = _assumed(split, recipe)
+    split.set_splits("train", ["new"])
+    given = _assumed(split, recipe)
+
+    assert without == (
+        "if group 'new' joined, no step's run would change; templates has no run "
+        "id, because its recipe scope does not resolve"
+    )
+    assert given == (
+        "if group 'new' joined ('new' is train), these steps would refit: templates"
+    )
+
+
+def test_a_step_planned_for_no_camera_below_an_unresolved_one_has_no_run_id(
+    tmp_path: Path,
+) -> None:
+    """``second`` names a camera that the step it reads does not run for."""
+    ds = dataset_of_cameras(tmp_path / "ds", {("train", "s1"): ["a", "b"]})
+    params: dict[str, JsonValue] = {
+        **TREX_STEP_PARAMS,
+        "visual_identification_model_path": {"step": "trex"},
+        "camera": "z",
+    }
+    recipe = recipe_of(
+        {**TREX_STEP, "scope": _SEALED_ONLY},
+        {**TREX_STEP, "id": "second", "params": params},
+    )
+
+    message = _assumed(ds, recipe)
+
+    assert message == (
+        "if group 'new' joined, no step's run would change; trex, second have no "
+        "run id, because the recipe scope of trex does not resolve"
+    )
+
+
+FIT_AGAIN: dict[str, JsonValue] = {
+    "id": "again",
+    "type": "feature",
+    "feature": "extract-templates",
+    "inputs": [{"step": "fit"}],
+    "params": {"n_templates": 2},
+}
+
+
+@pytest.mark.parametrize(
+    "scope", [{"roles": ["train"]}, None], ids=["recipe_scope", "unscoped"]
+)
+def test_a_pinned_step_is_not_said_to_refit(
+    split: Dataset, scope: dict[str, JsonValue] | None
+) -> None:
+    """The step serves its run. A step below it that fits is still listed."""
+    if scope is not None:
+        split.set_splits("train", ["train", "test", "new"])
+    fitted: dict[str, JsonValue] = {**PCA_FIT, "scope": scope} if scope else PCA_FIT
+    ran = run_pipeline(split, _recipe(fitted))
+    (fit,) = (step.run_id for step in ran.outcomes if step.step_id == "fit")
+
+    for below, expected in (
+        (PCA_APPLY, "no step's run would change"),
+        (FIT_AGAIN, "these steps would refit: again"),
+    ):
+        recipe = _recipe(fitted, below)
+        plan = plan_pipeline(split, recipe, pins={"fit": fit}, refuse=False)
+        (caution,) = assume_added_cautions(recipe, plan, ["new"])
+        assert caution.message.endswith(f", {expected}")
+
+
+def test_a_bound_step_is_not_said_to_move_with_the_step_it_reads(
+    split: Dataset,
+) -> None:
+    """It serves its run, though the fit above it would refit."""
+    recipe = _recipe(SPEED, TEMPLATES, KMEANS)
+    _ = run_pipeline(split, recipe)
+    kmeans = plan_pipeline(split, recipe).step("kmeans")
+    assert kmeans.run_id is not None
+    request = Request(
+        request_id="r",
+        recipe_digest="d",
+        bind={"kmeans": BoundRef(feature=kmeans.storage_name, run_id=kmeans.run_id)},
+    )
+    plan = plan_pipeline(split, recipe, request=request, refuse=False)
+
+    (caution,) = assume_added_cautions(recipe, plan, ["new"])
+
+    assert caution.message == (
+        "if group 'new' joined, these steps would refit: templates"
+    )

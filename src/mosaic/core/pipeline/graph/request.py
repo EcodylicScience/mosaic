@@ -380,7 +380,10 @@ def submit_request(
             open.
         step_scopes: Narrow single steps, keyed by step id, each intersected
             with *scope*. Recorded on the request, which every step re-plans
-            from.
+            from, less each key that names only bound and pinned steps with one
+            of them pinned. The request records them with the scopes that the
+            plan resolved from the recipe's names, and no later plan of it looks
+            a name up.
         selections: The saved selection each of *scope* (key ``""``) and
             *step_scopes* (a step id) was resolved from, recorded on the request
             for display. *scope* and *step_scopes* hold the resolved entries, and
@@ -619,7 +622,13 @@ def submit_request(
                     for step_id, run_id in planning.pins.items()
                     if step_id in plan.pinned
                 },
-                "selections": dict(selections or {}),
+                # The plan leaves out the scope of pinned steps, which take none.
+                "step_scopes": dict(plan.step_scopes),
+                "selections": {
+                    key: name
+                    for key, name in (selections or {}).items()
+                    if not key or key in plan.step_scopes
+                },
                 "definitions": definitions,
                 "cleanup": removal,
                 "tag_revision": pinned_tags or plan.tags_read,
@@ -639,7 +648,8 @@ def submit_request(
                 digest,
                 narrowing,
                 computes,
-                step_scopes=planning.step_scopes,
+                # The plan's, which hold the scopes resolved from the recipe.
+                step_scopes=plan.step_scopes,
             )
             if duplicates and refuse_duplicates:
                 raise DuplicateRequest(recipe_digest=digest, duplicates=duplicates)

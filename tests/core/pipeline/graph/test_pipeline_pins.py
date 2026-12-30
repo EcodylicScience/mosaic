@@ -26,6 +26,7 @@ from mosaic.core.pipeline.graph import (
     load_request,
     plan_fingerprint,
     plan_pipeline,
+    plan_wire,
     record_step_ended,
     request_rollup,
     requests_root,
@@ -37,7 +38,17 @@ from mosaic.core.pipeline.index import feature_index_path
 from mosaic.core.pipeline.inventory.cache import InventoryCache
 from mosaic.core.scope import Scope
 from mosaic.runlog import read_run, run_log_dir
-from tests.helpers import calms21_dataset, write_driver_lease
+from tests.helpers import (
+    SPEED_OF_TREX_STEP,
+    TEMPLATES_OF_SPEED_STEP,
+    TREX_STEP,
+    calms21_dataset,
+    dataset_of_cameras,
+    recipe_of,
+    run_chain_of_camera,
+    step_targets,
+    write_driver_lease,
+)
 
 TRAIN = Scope(groups=["train"])
 TEST = Scope(groups=["test"])
@@ -192,6 +203,101 @@ def test_a_request_records_its_pins(split: Dataset) -> None:
     assert written["pins"] == {"templates": pin}
     loaded = load_request(split.base_dir, submitted.request.request_id)
     assert loaded.pins == {"templates": pin}
+
+
+# --- a pin takes no step scope ---------------------------------------------------
+
+
+def test_a_step_scope_on_a_pinned_step_is_ignored_with_a_caution(
+    split: Dataset,
+) -> None:
+    pin = _fit_templates(split)
+    recipe = _recipe(SPEED, TEMPLATES)
+    pins = {"templates": pin}
+
+    plan = plan_pipeline(
+        split, recipe, scope=TEST, pins=pins, step_scopes={"templates": TRAIN}
+    )
+    submitted = submit_request(
+        split,
+        recipe,
+        scope=TEST,
+        pins=pins,
+        step_scopes={"templates": TRAIN},
+        selections={"": "held-out", "templates": "fitting"},
+    )
+    again = plan_pipeline(split, recipe, request=submitted.request)
+
+    assert plan.problems == ()
+    assert plan.step_scope("templates") is None
+    assert dict(plan.step_scopes) == {}
+    (caution,) = [
+        found
+        for found in plan_wire(plan).cautions
+        if found.where == "step_scopes.templates"
+    ]
+    assert "does not narrow 'templates', which is pinned to a run" in caution.message
+    unscoped = plan_pipeline(split, recipe, scope=TEST, pins=pins)
+    assert plan_fingerprint(plan) == plan_fingerprint(unscoped)
+    assert submitted.request.step_scopes == {}
+    assert submitted.request.selections == {"": "held-out"}
+    assert [found.where for found in plan_wire(again).cautions] == [
+        found.where for found in plan_wire(unscoped).cautions
+    ]
+
+
+def test_a_scope_on_a_step_with_some_cameras_pinned_narrows_the_others(
+    tmp_path: Path,
+) -> None:
+    first, second, third = ("g", "s1"), ("g", "s2"), ("g", "s3")
+    ds = dataset_of_cameras(
+        tmp_path / "ds", {first: ["a", "b"], second: ["c"], third: ["a", "b"]}
+    )
+    chain = recipe_of(TREX_STEP, SPEED_OF_TREX_STEP, TEMPLATES_OF_SPEED_STEP)
+    ran = run_chain_of_camera(ds, first, camera="a").step("extract-templates")
+    assert ran.run_id
+    scope = Scope(entries=[first, second])
+
+    plan = plan_pipeline(
+        ds,
+        chain,
+        scope=Scope(entries=[first, second, third]),
+        pins={"extract-templates@a": ran.run_id},
+        step_scopes={"extract-templates": scope},
+    )
+
+    targets = step_targets(plan)
+    assert targets["extract-templates@a"] == {first, third}
+    assert targets["extract-templates@b"] == {first}
+    assert targets["extract-templates"] == {second}
+    assert dict(plan.step_scopes) == {"extract-templates": scope}
+    (caution,) = [
+        found
+        for found in plan_wire(plan).cautions
+        if found.where == "step_scopes.extract-templates"
+    ]
+    assert "does not narrow 'extract-templates@a', which" in caution.message
+
+
+def test_an_open_request_with_a_pin_and_a_scope_on_one_step_runs(
+    split: Dataset,
+) -> None:
+    """A request that records both was submitted when a pin took a scope."""
+    pin = _fit_templates(split)
+    recipe = _recipe(SPEED, TEMPLATES)
+    submitted = submit_request(split, recipe, scope=TEST, pins={"templates": pin})
+    request = submitted.request.model_copy(update={"step_scopes": {"templates": TRAIN}})
+
+    plan = plan_pipeline(split, recipe, request=request)
+    run = run_pipeline(split, recipe, request=request)
+
+    assert plan.problems == ()
+    assert plan.step("templates").run_id == pin
+    outcomes = {outcome.step_id: outcome for outcome in run.outcomes}
+    assert (outcomes["templates"].state, outcomes["templates"].run_id) == (
+        "cached",
+        pin,
+    )
 
 
 # --- what a pin refuses ----------------------------------------------------------

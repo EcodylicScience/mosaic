@@ -297,10 +297,12 @@ def _plan(plan: PlanPage) -> str:
     narrowed = [
         f"{step.step} to {step.coverage.target}"
         for step in plan.steps
-        if step.step_scope is not None
+        if step.step_scope is not None and not step.step_scope.is_unset
     ]
     narrowing = (
-        f" Narrowed by step_entries: {_names(narrowed)} entries." if narrowed else ""
+        f" Narrowed by the recipe or step_entries: {_names(narrowed)} entries."
+        if narrowed
+        else ""
     )
     waiting = [
         f"{step.step} on {step.reason.step}"

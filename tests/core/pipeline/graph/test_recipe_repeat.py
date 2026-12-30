@@ -514,3 +514,23 @@ def test_the_chain_guide_repeat_example_has_the_steps_it_names() -> None:
     )
     assert recipe.step("templates_s2").params["random_state"] == 2
     assert validation_report(json.loads(block)).valid
+
+
+def test_a_scope_inside_a_repeat_takes_the_value() -> None:
+    recipe = read_recipe(
+        {
+            "steps": [
+                _speed(
+                    id="speed_{part}",
+                    repeat={"part": ["train", "test"]},
+                    scope={"roles": ["{part}"]},
+                )
+            ]
+        }
+    )
+
+    steps = recipe.model_dump(mode="json")["steps"]
+    assert [step["scope"] for step in steps] == [
+        {"roles": ["train"]},
+        {"roles": ["test"]},
+    ]

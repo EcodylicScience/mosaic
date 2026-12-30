@@ -261,8 +261,11 @@ def score_command(
     figure is given over cameras. A camera whose steps fail gets a warning in
     place of a score.
 
-    Give --step-scope as the recipe was run, so each fit stays on the training
-    groups. The study is opened read-only and is never written.
+    A step's scope in the recipe applies from today's roles and tags. Give
+    --step-scope for a scope that the run replaced or narrowed, and for a recipe
+    without scopes, to keep each fit on the training groups. This command prints no
+    caution on step scopes: read them with 'pipeline plan'. The study is opened
+    read-only and not written.
     """
     from mosaic.core.pipeline.graph import (
         HeldOutFiles,

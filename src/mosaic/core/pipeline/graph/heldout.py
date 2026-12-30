@@ -31,6 +31,7 @@ from typing import TYPE_CHECKING, Final, Literal
 
 from mosaic.core.splits import groups_with_role, held_out_groups, role_of
 
+from .step_ids import held_ids, split_step_id
 from .topo import edges, topological_order
 from .wire import Problem
 
@@ -75,6 +76,7 @@ def held_out_fit_problem(
     *,
     narrowed: bool,
     scope_key: str | None = None,
+    recipe_scoped: bool = False,
 ) -> Problem | None:
     """The problem of a fitting step whose *target* holds a held-out group.
 
@@ -86,6 +88,8 @@ def held_out_fit_problem(
         narrowed: Whether the step has a step scope of its own, which decides
             where the problem points.
         scope_key: The key of that step scope, ``None`` for the step's id.
+        recipe_scoped: Whether that step scope is the recipe's, which the message
+            then says to change there.
 
     Returns:
         ``None`` unless the step is ``scope_dependent`` and ``fits`` and its
@@ -100,7 +104,7 @@ def held_out_fit_problem(
         return None
     step = planned.step_id
     where = f"step_scopes.{scope_key or step}" if narrowed else "scope"
-    return Problem(step, where, _leak_message(planned, inside, splits))
+    return Problem(step, where, _leak_message(planned, inside, splits, recipe_scoped))
 
 
 def deferred_scope_problem(
@@ -110,6 +114,7 @@ def deferred_scope_problem(
     request_scope: Scope | None,
     step_scope: Scope | None,
     scope_key: str | None,
+    recipe_scoped: bool = False,
 ) -> Problem | None:
     """The problem of a fitting step whose scope names a held-out group outright.
 
@@ -125,11 +130,13 @@ def deferred_scope_problem(
         request_scope: The selector the plan was asked for, ``None`` for none.
         step_scope: The step's own scope, ``None`` when it has none.
         scope_key: The key of the step scope, ``None`` when the step has none.
+        recipe_scoped: Whether that step scope is the recipe's.
 
     Returns:
         ``None`` unless the step is ``scope_dependent`` and ``fits`` and a scope
         names a group of role ``test`` or ``sealed``. The step scope is read first,
-        and the problem points at it.
+        and the problem points at it. The request's scope is read only if the step
+        scope names no group.
     """
     if not (planned.scope_dependent and planned.fits) or not splits:
         return None
@@ -140,7 +147,14 @@ def deferred_scope_problem(
     ):
         inside = sorted(_named_held_out(selector, splits))
         if inside:
-            return Problem(step, where, _leak_message(planned, inside, splits))
+            return Problem(
+                step, where, _leak_message(planned, inside, splits, recipe_scoped)
+            )
+        if selector is not None and (
+            selector.groups is not None or selector.entry_pairs is not None
+        ):
+            # The request's scope only narrows the groups that a step scope names.
+            return None
     return None
 
 
@@ -154,16 +168,32 @@ def _named_held_out(scope: Scope | None, splits: Mapping[str, SplitRole]) -> set
 
 
 def _leak_message(
-    planned: PlannedStep, inside: Sequence[str], splits: Mapping[str, SplitRole]
+    planned: PlannedStep,
+    inside: Sequence[str],
+    splits: Mapping[str, SplitRole],
+    recipe_scoped: bool,
 ) -> str:
-    """The sentence of a fit that covers the held-out groups *inside*."""
+    """The sentence of a fit that covers the held-out groups *inside*.
+
+    A scope that the recipe gives the step is changed there, because a step scope
+    would replace it and with it the tags that it names.
+    """
     named = listed([f"{group!r} ({role_of(splits, group)})" for group in inside])
     step = planned.step_id
     reference = json.dumps({"step": step})
+    remedy = (
+        f"Scope {step!r} to the training groups ({_train_groups(splits)}) with a "
+        "step scope"
+    )
+    if recipe_scoped:
+        remedy = (
+            f'Change the "scope" of step {split_step_id(step)[0]!r} in the recipe so '
+            'that it selects no held-out group, for example with "roles": ["train"] '
+            "and any tags that it names"
+        )
     return (
         f"{planned.runs} fits on the entries it covers, and those include the "
-        f"held-out group(s) {named}. Scope {step!r} to the training groups "
-        f"({_train_groups(splits)}) with a step scope, and use what it fits on the "
+        f"held-out group(s) {named}. {remedy}, and use what it fits on the "
         f"other groups in a step that reads it as {reference} in its model, "
         "templates or label_map param"
     )
@@ -234,12 +264,17 @@ class StepFacts:
             asked for.
         fits: Whether it learns from them.
         scope: The step scope narrowing it, ``None`` when it has none.
+        held: Whether it is bound or pinned to a run, which it serves whatever
+            stands above it.
+        unresolved: Whether its recipe scope did not resolve, so it has no run id.
     """
 
     step_id: str
     scope_dependent: bool = False
     fits: bool = False
     scope: Scope | None = None
+    held: bool = False
+    unresolved: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -291,6 +326,37 @@ def _both(first: Joins, second: Joins) -> Joins:
     return "maybe" if "maybe" in (first, second) else "yes"
 
 
+def _identity_parents(recipe: Recipe) -> dict[str, list[str]]:
+    """The steps that each step reads into its identity, by step id.
+
+    That is every edge but ``after``.
+    """
+    parents: dict[str, list[str]] = {}
+    for edge in edges(recipe):
+        if edge.site != "after" and edge.producer not in parents.setdefault(
+            edge.consumer, []
+        ):
+            parents[edge.consumer].append(edge.producer)
+    return parents
+
+
+def _without_run_id(recipe: Recipe, facts: Mapping[str, StepFacts]) -> tuple[str, ...]:
+    """The steps that an unresolved recipe scope leaves with no run id, in order.
+
+    A step whose recipe scope did not resolve has none, and neither has a step that
+    reads one through an edge that enters its identity, unless it is held to a run.
+    """
+    parents = _identity_parents(recipe)
+    without: dict[str, None] = {}
+    for step in topological_order(recipe):
+        fact = facts.get(step.id, StepFacts(step.id))
+        if fact.held:
+            continue
+        if fact.unresolved or any(p in without for p in parents.get(step.id, ())):
+            without[step.id] = None
+    return tuple(without)
+
+
 def refit_set(
     recipe: Recipe,
     facts: Mapping[str, StepFacts],
@@ -302,7 +368,9 @@ def refit_set(
 
     A ``scope_dependent`` step moves when both the request's *scope* and its own
     step scope would take a group. A step moves when a step it reads through an
-    edge that enters its identity moved, which is every edge but ``after``.
+    edge that enters its identity moved, which is every edge but ``after``. A
+    ``held`` step does not move, and neither does a step that has no run id because
+    a recipe scope above it, or its own, did not resolve.
 
     Args:
         recipe: The recipe, read for its edges and its order.
@@ -318,15 +386,13 @@ def refit_set(
         the same answer.
     """
     assumed = tuple(dict.fromkeys(groups))
-    parents: dict[str, list[str]] = {}
-    for edge in edges(recipe):
-        if edge.site != "after" and edge.producer not in parents.setdefault(
-            edge.consumer, []
-        ):
-            parents[edge.consumer].append(edge.producer)
+    parents = _identity_parents(recipe)
+    without = _without_run_id(recipe, facts)
     moved: dict[str, MovedStep] = {}
     for step in topological_order(recipe):
         fact = facts.get(step.id, StepFacts(step.id))
+        if fact.held or step.id in without:
+            continue
         taken: list[tuple[str, Joins]] = []
         if fact.scope_dependent:
             for group in assumed:
@@ -354,7 +420,10 @@ def step_facts(plan: Plan) -> dict[str, StepFacts]:
     those of the recipe's step, which :func:`refit_set` reads off the document. The
     recipe's step fits when any of its ids does, since a bound one fits nothing. Its
     facts leave out a scope on one camera alone, so such a scope makes the answer
-    name a step too many and never one too few.
+    name a step too many and never one too few. An id that is bound or pinned to a
+    run adds nothing to them, and the recipe's step is held when all its ids are.
+    A step with a free id whose recipe scope did not resolve counts as unresolved as
+    a whole, so the answer can say that it has no run id though a held camera has one.
     """
     steps = {planned.step_id: planned for planned in plan.steps}
     planned_as = {step_id: (step_id,) for step_id in steps} | {
@@ -362,15 +431,20 @@ def step_facts(plan: Plan) -> dict[str, StepFacts]:
         for step_id, planned_ids in plan.expansions.items()
         if planned_ids
     }
-    return {
-        step_id: StepFacts(
+    held = held_ids(plan.bound, plan.pinned)
+    facts: dict[str, StepFacts] = {}
+    for step_id, planned_ids in planned_as.items():
+        free = [name for name in planned_ids if name not in held]
+        facts[step_id] = StepFacts(
             step_id=step_id,
-            scope_dependent=any(steps[name].scope_dependent for name in planned_ids),
-            fits=any(steps[name].fits for name in planned_ids),
+            scope_dependent=any(steps[name].scope_dependent for name in free),
+            fits=any(steps[name].fits for name in free),
             scope=plan.step_scope(step_id),
+            held=not free,
+            unresolved=bool(free)
+            and split_step_id(step_id)[0] in plan.scope_notes.unresolved,
         )
-        for step_id, planned_ids in planned_as.items()
-    }
+    return facts
 
 
 def listed(items: Sequence[str], limit: int = _LISTED_GROUPS) -> str:
@@ -382,6 +456,54 @@ def listed(items: Sequence[str], limit: int = _LISTED_GROUPS) -> str:
 
 def _listed(names: Sequence[str]) -> str:
     return listed([repr(name) for name in names])
+
+
+def _outside_recipe_scopes(
+    recipe: Recipe, plan: Plan, groups: Sequence[str]
+) -> list[str]:
+    """Which of *groups* the recipe scopes of *plan* would not take, a clause each.
+
+    Steps that leave the same groups out share one clause, in the recipe's order.
+    """
+    left_out: dict[tuple[str, ...], list[str]] = {}
+    for step in topological_order(recipe):
+        if step.id not in plan.scope_notes.phrases:
+            continue
+        scope = plan.step_scope(step.id)
+        outside = tuple(group for group in groups if _joins(scope, group) == "no")
+        if outside:
+            left_out.setdefault(outside, []).append(step.id)
+    clauses: list[str] = []
+    for outside, steps in left_out.items():
+        one = len(outside) == 1
+        subject = f"group {outside[0]!r}" if one else f"groups {_listed(outside)}"
+        clause = (
+            f"{subject} would not join {listed(steps)}, because no recording of "
+            f"{'it' if one else 'them'} matches the roles and tags of the recipe "
+            "scope"
+        )
+        clauses.append(clause)
+    return clauses
+
+
+def _no_run_id_clauses(recipe: Recipe, facts: Mapping[str, StepFacts]) -> list[str]:
+    """Which steps have no run id for an unresolved recipe scope, in one clause."""
+    without = _without_run_id(recipe, facts)
+    if not without:
+        return []
+    unresolved = [
+        step_id
+        for step_id in without
+        if facts.get(step_id, StepFacts(step_id)).unresolved
+    ]
+    if len(without) == 1:
+        cause = "its recipe scope does not resolve"
+    elif len(unresolved) == 1:
+        cause = f"the recipe scope of {unresolved[0]} does not resolve"
+    else:
+        cause = f"the recipe scopes of {listed(unresolved)} do not resolve"
+    verb = "has" if len(without) == 1 else "have"
+    return [f"{listed(without)} {verb} no run id, because {cause}"]
 
 
 def assume_added_cautions(
@@ -399,6 +521,14 @@ def assume_added_cautions(
     that would take a group whose role is ``test`` or ``sealed`` is marked, since
     the planner refuses that fit. A step marked with ``?`` moves only if a
     ``sequences`` selector matches a sequence the new group holds.
+
+    A step whose scope the plan took from the recipe takes a new group only if one
+    of the group's recordings can match the roles and tags of the recipe scope. The
+    caution names each such step beside the groups it would not take.
+
+    A step that has no run id because a recipe scope did not resolve is named as
+    such, not as one that would refit. A step that is bound or pinned to a run
+    serves it, and is not named.
 
     Args:
         recipe: The recipe that was planned.
@@ -428,19 +558,26 @@ def assume_added_cautions(
     new = tuple(group for group in named if group not in present)
     if not new:
         return tuple(found)
-    moved = refit_set(recipe, step_facts(plan), new, scope=scope)
+    facts = step_facts(plan)
+    moved = refit_set(recipe, facts, new, scope=scope)
     held = set(held_out_groups(plan.splits))
     subject = f"group {new[0]!r}" if len(new) == 1 else f"groups {_listed(new)}"
     roles = ", ".join(
         f"{group!r} is {role}" for group in new if (role := role_of(plan.splits, group))
     )
     note = f" ({roles})" if roles else ""
+    left = [
+        *_outside_recipe_scopes(recipe, plan, new),
+        *_no_run_id_clauses(recipe, facts),
+    ]
     if not moved:
         found.append(
             Problem(
                 "",
                 "assume_added",
-                f"if {subject} joined{note}, no step's run would change",
+                "; ".join(
+                    [f"if {subject} joined{note}, no step's run would change", *left]
+                ),
             )
         )
         return tuple(found)
@@ -464,6 +601,7 @@ def assume_added_cautions(
             "? marks a step that moves only if its sequences or entries selector "
             "matches something the new group holds"
         )
+    parts += left
     found.append(
         Problem("", "assume_added", f"if {subject} joined{note}, " + "; ".join(parts))
     )

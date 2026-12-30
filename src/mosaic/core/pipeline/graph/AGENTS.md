@@ -225,20 +225,48 @@ that it has not finished.
   at the apply step. A `{"step": ...}` to a step neither bound nor pinned is
   not checked by the plan (`_models_to_fit`): the run it names is that step's to write,
   and a refusal would stop the fit that repairs a run root left without a model.
+- A step's `scope` (`RecipeScope`, `model.py`) names split roles and sequence tags.
+  `recipe_scopes.py` is the one place that resolves them, to groups or entries, and
+  `plan_pipeline` calls it only for a plan with no `step_executions`. It skips a step
+  that the caller scopes or that is held (`held_ids`). Everything after reads the merged
+  step scopes. `submit_request` records `Plan.step_scopes` and the tag revision. A
+  later plan of the request looks no name up, and `open_duplicates` compares the
+  recorded scopes. The held-out guard reads today's roles on every plan. A step whose
+  names do not resolve has no `run_id`, and neither have those below it. A caller's
+  `<step>` scope replaces the recipe's and an empty one leaves the step no key, while
+  `<step>@<camera>` narrows within it. `ScopeNotes` holds the cautions, outside the
+  wire's fields and plan equality (`test_pipeline_recipe_scopes.py`).
+- A new recipe key is left out of a dump while unset (`exclude_if`), as `scope` is, so
+  `SCHEMA_VERSION` and every digest stay. The docs and `CHANGELOG.md` name the first
+  version that reads it.
 - `Request.step_scopes` narrows single steps, and `save_request` leaves the key out
   when it is empty, so such a request file reads in an older mosaic. A step's target
   is the plan's entries narrowed by its scope (`step_target`), and its identity,
   coverage, asked entries, stall and shortfall are measured over it. The fingerprint
   includes the step scopes only when there are any (`test_pipeline_step_scopes.py`).
 - A request names a step that the plan expands per camera by the recipe's id or by
-  `<step>@<camera>`. In `step_scopes` the recipe's id names every planned id of the step
-  that is not bound, and in `refit` every one that is neither bound nor pinned.
-  `<step>@<camera>` names one. With a scope under both, an id takes the entries that both
-  select. A pinned camera takes a scope as any pinned step does. A key that names no
-  camera left to narrow or to fit is a `Problem`. In `bind` and `pins` a key names one
-  run, so the recipe's id is a `Problem` at `bind.<id>` and a `pin_unknown_step` refusal.
-  The request and `Plan.step_scopes` keep the keys as written, so read the scope of a
-  step through `Plan.step_scope`, `Request.step_scope` or `step_scope_of`, and a refit
+  `<step>@<camera>`. In `step_scopes` and in `refit` the recipe's id names every planned
+  id of the step that is neither bound nor pinned. `<step>@<camera>` names one. With a
+  scope under both, an id takes the entries that both select. In `bind` and `pins` a key
+  names one run, so the recipe's id is a `Problem` at `bind.<id>` and a
+  `pin_unknown_step` refusal.
+- A bound or pinned step takes no step scope (`step_ids.held_ids`, the pins of an apply
+  included), and the rule that a step stays within its inputs' entries does not apply to
+  it. A key whose ids are all bound, or a `refit` key that names no step left to fit, is
+  a `Problem`. A scope key whose ids are all bound or pinned, at least one of them
+  pinned, is dropped from the plan and the request. A key that the caller wrote and that
+  names a pinned id has a caution at `step_scopes.<key>`, except in a plan of a submitted
+  request (`recipe_scopes.py`). A recipe `scope` alone has none, and a step whose every
+  planned id is held loses its scope, its lookup problem and its cautions
+  (`drop_served_scopes`, `test_pipeline_recipe_scopes.py`). Such a step leaves no tag
+  revision behind, and a damaged tag table does not refuse the plan for it. In an apply
+  only a bind spares a step the lookup, because an apply can pin a step's own id beside
+  its ids per camera. An unread step is not
+  refused for a scope that selects no entry or for the entries of its inputs, and has no
+  run id when its identity covers its entries and its scope selects none
+  (`test_pipeline_unread.py`). The request and
+  `Plan.step_scopes` otherwise keep the keys as written, so read the scope of a step
+  through `Plan.step_scope`, `Request.step_scope` or `step_scope_of`, and a refit
   through `id_is_named` (`step_ids.py`), never by its id. A scope that selects nothing is
   a `Problem` when it leaves every id it names without an entry, counted before a
   quarantine (`test_pipeline_camera_addressing.py`).
@@ -506,7 +534,11 @@ that it has not finished.
   `test_pipeline_plan_source_reads.py`).
 - A scope that names cameras and leaves out one that the views of a step name, of an
   entry of that step, is one problem at the field (`unread_view_problems`). A submitted
-  request is not asked again. A step scope that leaves the entry out clears it.
+  request is not asked again. A step scope that leaves the entry out clears it. For a
+  step that the recipe scopes, the remedies of these problems and cautions change the
+  recipe's `scope` (`leaving_entries_out`), which a step scope would replace. So do the
+  other camera and tracks-variant refusals that offer a step scope
+  (`recipe_scope_remark`, `test_pipeline_recipe_scope_advice.py`).
 - Cleanup reads the runs that a camera mapping in the params of any step names, op steps
   included (`_literal_reads`).
 - `submit_request` keys `step_executions` and `step_versions` by the planned ids, and
@@ -799,31 +831,41 @@ that it has not finished.
   definition. Quarantined and excluded entries are never reported
   (`test_pipeline_step_output_check.py`).
 - `_step_scope_problems` refuses a step scope naming no step, on an op that takes no
-  scope or a bound step, or selecting nothing, and a reader planned over entries a
-  parent that it reads entry by entry is not: through `inputs`, `tracks`, the cameras of
-  a views reference, or, for an op below a views step, the params field that names the
-  tracks variant it reads (`_entry_parents`, `test_views_coverage.py`). Any other params
-  reference and `after` carry no entry rule, so `refuse_shortfall` asks such a parent
-  (`PlannedStep.status_parents`) only to be complete. A step that stacks its inputs (`ConsumerDecl.stacks_inputs`) is asked
+  scope, on a step whose ids are all bound, naming cameras, or selecting no entry, and a
+  reader planned over entries a parent that it reads entry by entry is not: through
+  `inputs`, `tracks`, the cameras of a views reference, or, for an op below a views step,
+  the params field that names the tracks variant it reads (`_entry_parents`,
+  `test_views_coverage.py`). An unread step is refused neither for selecting no entry,
+  unless the request's scope alone leaves a conversion nothing to read, nor for its
+  reads. A bound or pinned reader is not refused for its reads, and a key of pinned ids
+  is dropped before the refusals. No step other than a conversion is refused for
+  selecting no entry while a conversion defers the entries. Any other params reference
+  and `after` carry no entry rule, so `refuse_shortfall` asks such a parent
+  (`PlannedStep.status_parents`) only to be complete. A step that stacks its inputs
+  (`ConsumerDecl.stacks_inputs`) is asked
   for the union of its `inputs` parents (`PlannedStep.stacked_parents`), because each
   entry comes from one of them (`test_a_stack_is_planned_over_the_union_of_its_inputs_and_no_more`).
   A problem for each refused reader stays at that reader. When its parent has a step
   scope, the message of every one of them names every step that reads entries outside
-  it, found by a walk down the same reads that skips bound steps and stacking
-  readers. The first one that a bind does not hold, in topological order, carries the
-  `step_entries` value and the `--step-scope` tokens: one mapping for the whole
+  it, found by a walk down the same reads that skips bound, pinned and unread steps and
+  does not go on to a stacking reader. The first refused one in topological order carries
+  the `step_entries` value and the `--step-scope` tokens: one mapping for the whole
   recipe, where each reader keeps its own scope intersected with the scope of every
   narrowed parent above it. They are left out when a scope names `entries`, an
   intersection is empty or they pass `MAX_SCOPE_SUGGESTION_CHARS`
   (`test_pipeline_step_scopes.py`). `core` builds both forms and the tests check they
-  parse.
+  parse. A parent that the recipe's `scope` narrows adds nothing to them: its readers are
+  told what to change in the recipe (`_recipe_advice`). So is a reader of a step that
+  a recipe scope left without an entry (`_emptied_parent_problems`).
 - `plan_pipeline` refuses a step that is `scope_dependent` and `fits`, both read off the
   built feature, when its target holds a group the manifest's `splits` gives the role
   `test` or `sealed` (`held_out_fit_problem`, `heldout.py`). It does so with no step scope
   too, and leaves `Plan.splits` for the whole-dataset caution to name. A scope-free fitter
   is not flagged, because its `templates` step is. A graph that converts first has no
   entries to check (`Plan.deferred_by`), so `deferred_fit_cautions` cautions each unscoped
-  fitting step instead, and the step is refused when it runs. `refit_set` answers which
+  fitting step instead, and the step is refused when it runs. A scope that names a
+  held-out group is refused by the plan already (`deferred_scope_problem`), the
+  request's only when the step scope names no group. `refit_set` answers which
   steps a joining group would refit or only re-score, and `assume_added` reports it
   through cautions alone, since `PlanWire` has no room for a field. `refit_set` walks the
   document, so `step_facts` answers for the recipe step of an expansion too

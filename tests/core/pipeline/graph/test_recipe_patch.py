@@ -101,6 +101,29 @@ def test_replace_step_keeps_the_id() -> None:
     assert _templates(patched).inputs == [StepRef(step="speed")]
 
 
+def test_replace_step_sets_a_scope() -> None:
+    patched = _patched(
+        chain_recipe(),
+        {
+            "op": "replace_step",
+            "step": "templates",
+            "document": {
+                "type": "feature",
+                "feature": "extract-templates",
+                "inputs": [{"step": "speed"}],
+                "scope": {"roles": ["train"]},
+            },
+        },
+    )
+
+    (templates,) = (
+        step
+        for step in patched.model_dump(mode="json")["steps"]
+        if step["id"] == "templates"
+    )
+    assert templates["scope"] == {"roles": ["train"]}
+
+
 def test_a_step_still_read_cannot_be_removed() -> None:
     with pytest.raises(RecipeInvalid, match="references unknown step 'speed'"):
         _ = _patched(chain_recipe(), {"op": "remove_step", "step": "speed"})

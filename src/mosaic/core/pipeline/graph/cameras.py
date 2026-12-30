@@ -87,9 +87,11 @@ __all__ = [
     "expand_cameras",
     "expansion_targets",
     "left_out_cameras",
+    "leaving_entries_out",
     "media_steps",
     "named_cameras",
     "read_by_entry",
+    "recipe_scope_remark",
     "recorded_expansion",
     "recorded_variants",
     "request_recipe",
@@ -1242,6 +1244,37 @@ def read_by_entry(step: Step) -> list[str]:
     return read
 
 
+def leaving_entries_out(
+    step_id: str, subject: str, recipe_scoped: Collection[str]
+) -> str:
+    """How to leave some entries out of the views step *step_id*.
+
+    *subject* names the step in the advice. A step of *recipe_scoped* has its scope
+    from the recipe, which is changed there, since a step scope would replace it.
+    """
+    if step_id in recipe_scoped:
+        return (
+            f'change the "scope" of step {step_id!r} in the recipe so that it '
+            f"selects none of these entries"
+        )
+    return f"give {subject} a step scope without these entries"
+
+
+def recipe_scope_remark(step_ids: Iterable[str], recipe_scoped: Collection[str]) -> str:
+    """Where to narrow the steps of *step_ids* that the recipe scopes, or ``""``.
+
+    It follows advice that names several steps, some with a scope of the recipe,
+    which a step scope would replace.
+    """
+    named = [repr(step_id) for step_id in step_ids if step_id in recipe_scoped]
+    if not named:
+        return ""
+    return (
+        f' The recipe scopes {and_listed(named)}. Narrow that "scope" in the recipe, '
+        f"because a step scope replaces it."
+    )
+
+
 def unread_view_problems(
     recipe: Recipe,
     cameras_named: Mapping[Entry, frozenset[str]],
@@ -1249,6 +1282,7 @@ def unread_view_problems(
     entry_cameras: Mapping[Entry, tuple[str, ...]],
     *,
     reported: Collection[tuple[str, str]],
+    recipe_scoped: Collection[str],
 ) -> list[Problem]:
     """Return one problem per views field whose camera the scope leaves out.
 
@@ -1259,6 +1293,7 @@ def unread_view_problems(
         entry_cameras: The cameras of each entry
             (:func:`~mosaic.core.pipeline.entry_cameras.indexed_cameras`).
         reported: The steps and places that already have a problem.
+        recipe_scoped: The steps whose step scope came from the recipe.
     """
     problems: list[Problem] = []
     for step in recipe.steps:
@@ -1293,8 +1328,8 @@ def unread_view_problems(
                 f"step {step.id!r} reads each camera that its views name, and the "
                 f"scope leaves out {and_listed(shown)}. Name "
                 f"{cameras_as_text(dropped)} in the scope, drop "
-                f"{'it' if len(dropped) == 1 else 'them'} from cameras, or give the "
-                f"step a step scope without these entries"
+                f"{'it' if len(dropped) == 1 else 'them'} from cameras, or "
+                f"{leaving_entries_out(step.id, 'the step', recipe_scoped)}"
             )
             problems.append(Problem(step.id, where, message))
     return problems
@@ -1381,6 +1416,7 @@ def unread_camera_problems(
     *,
     catalog: DeclarationCatalog,
     reported: Collection[str],
+    recipe_scoped: Collection[str],
 ) -> list[Problem]:
     """Return one problem per step whose camera the scope leaves out of its entries.
 
@@ -1396,6 +1432,7 @@ def unread_camera_problems(
         catalog: The declarations of the step types.
         reported: The steps of the document that already have a problem of their
             camera, which gain no second one.
+        recipe_scoped: The recipe's steps whose scope came from the recipe.
     """
     problems: list[Problem] = []
     for planned_id, camera in named_cameras(recipe, catalog).items():
@@ -1415,16 +1452,16 @@ def unread_camera_problems(
             )
         if more := len(left_out) - len(shown):
             shown.append(f"other cameras of {more} more")
-        remedy = "Change the camera param of the step, or give"
+        remedy = "Change the camera param of the step, or"
         if all(camera in entry_cameras.get(entry, ()) for entry in left_out):
             remedy = (
                 f"Name camera {camera!r} in the scope, change the camera param of the "
-                f"step, or give"
+                f"step, or"
             )
         message = (
             f"step {planned_id!r} reads camera {camera!r}, as its camera param "
-            f"names, and the scope names {and_listed(shown)}. {remedy} the step a "
-            f"step scope without these entries"
+            f"names, and the scope names {and_listed(shown)}. {remedy} "
+            f"{leaving_entries_out(split_step_id(planned_id)[0], 'the step', recipe_scoped)}"
         )
         problems.append(Problem(planned_id, "params.camera", message))
     return problems
@@ -1452,13 +1489,17 @@ class TracksReading:
 
 
 def tracks_camera_problems(
-    readings: Iterable[TracksReading], candidates: CameraCandidates
+    readings: Iterable[TracksReading],
+    candidates: CameraCandidates,
+    *,
+    recipe_scoped: Collection[str],
 ) -> list[Problem]:
     """Return one problem per step that would read the tracks of another camera.
 
     So would a step whose entry has tracks, and none of a camera to read. An entry
     that holds tracks of no known camera is read whatever camera is asked for, and one
-    without tracks is not reported here.
+    without tracks is not reported here. *recipe_scoped* are the recipe's steps whose
+    scope came from the recipe.
     """
     problems: list[Problem] = []
     for reading in readings:
@@ -1475,7 +1516,10 @@ def tracks_camera_problems(
         subject = "the scope names"
         remedy = (
             "Name a camera in the scope that has tracks, track the camera that it "
-            "names, or give the step a step scope without these entries"
+            "names, or "
+            + leaving_entries_out(
+                split_step_id(reading.step_id)[0], "the step", recipe_scoped
+            )
         )
         if not reading.by_scope:
             subject = "the steps that this step reads are of"

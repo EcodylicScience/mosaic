@@ -169,6 +169,39 @@ def tagged_recordings(
     return tuple(keys)
 
 
+def unmatched_tag_values(
+    table: TagTable, where: Mapping[str, Sequence[TypedAttributeValue]]
+) -> dict[str, list[TypedAttributeValue]]:
+    """The wanted values that no entry of *table* has, by tag name.
+
+    Values are compared as :func:`tagged_scope` reads them. A tag whose wanted
+    values are all found is left out, and so is a ``label``, which takes none.
+
+    Args:
+        table: The tag table, searched over all of its entries.
+        where: A selection that :func:`tagged_scope` accepts.
+
+    Raises:
+        ValueError: A text value is not a value of its tag's type.
+    """
+    unmatched: dict[str, list[TypedAttributeValue]] = {}
+    for name, values in _typed(table, where).items():
+        present = {
+            _comparison_key(item.tags[name])
+            for item in table.sequences
+            if name in item.tags
+        }
+        missing = [value for value in values if _comparison_key(value) not in present]
+        if missing:
+            unmatched[name] = missing
+    return unmatched
+
+
+def _comparison_key(value: TypedAttributeValue) -> tuple[bool, TypedAttributeValue]:
+    """The key that compares *value*. It keeps ``True`` unequal to the number 1."""
+    return isinstance(value, bool), value
+
+
 def _selected(
     resolved: ResolvedTagTable,
     where: Mapping[str, Sequence[TypedAttributeValue]],

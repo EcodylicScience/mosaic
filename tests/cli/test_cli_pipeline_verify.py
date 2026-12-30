@@ -45,6 +45,7 @@ from tests.helpers import (
     registered_features,
     run_chain_of_camera,
     tree_snapshot,
+    with_step_scope,
 )
 
 runner = CliRunner()
@@ -444,3 +445,33 @@ def test_a_run_whose_first_step_joined_on_the_arena_is_verified(
     report = json.loads(result.stdout)
     by_step = {step["step"]: step["status"] for step in report["steps"]}
     assert by_step["centered"] == "ok"
+
+
+def test_verify_after_a_role_change_needs_the_old_scope(
+    study: Dataset, tmp_path: Path
+) -> None:
+    """The fixture ran over ``train``, which is what the recipe scope names at first."""
+    study.set_splits("train", ["train"])
+    path = tmp_path / "scoped.json"
+    recipe = with_step_scope(_recipe(), "labeled", {"roles": ["train"]})
+    _ = path.write_text(recipe.model_dump_json())
+    command = ["pipeline", "verify", "--manifest", str(study.manifest_path)]
+    command += ["--recipe", f"@{path}", "--json"]
+    before = runner.invoke(app, command)
+
+    study.set_splits("train", ["other"])
+    after = runner.invoke(app, command)
+    old = runner.invoke(
+        app, [*command, "--step-scope", 'labeled={"groups": ["train"]}']
+    )
+    removed = runner.invoke(app, [*command, "--step-scope", "labeled={}"])
+
+    assert before.exit_code == 0, before.stderr
+    assert after.exit_code == 1, after.stderr
+    moved = json.loads(after.stdout)
+    assert (moved["verified"], moved["unfinished"] > 0) == (0, True)
+    assert old.exit_code == 0, old.stderr
+    assert json.loads(old.stdout)["verified"] == 3
+    # No run exists of the fit over every entry, which an unscoped step asks for.
+    assert removed.exit_code == 1, removed.stderr
+    assert json.loads(removed.stdout)["verified"] == 0

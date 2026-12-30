@@ -1529,8 +1529,10 @@ def score_heldout(
             are written. It must not exist (or be empty) unless *reuse* is set.
         protocol: How the evaluations score. Unset takes ``evaluate-labels``'s
             defaults.
-        step_scopes: The scopes the recipe was run with, which narrow the fitting
-            steps to the training groups.
+        step_scopes: The step scopes the recipe was run with, such as those that
+            narrow the fitting steps to the training groups. The ``scope`` of a
+            recipe step applies without one, so only a scope that replaces or
+            narrows it is repeated here.
         reuse: Continue with the copy in *out*, after a failure or a dry run. The
             train-only plan recorded in it is the one compared.
         dry_run: Stop after the run id comparison. Nothing is run or scored. A

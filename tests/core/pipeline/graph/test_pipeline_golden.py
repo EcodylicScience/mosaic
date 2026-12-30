@@ -30,11 +30,13 @@ from mosaic.core.scope import Scope
 from tests.helpers import (
     UPDATE_GOLDEN_ENV,
     WORKED_RECIPE,
+    add_tracks_table,
     add_tracks_variant,
     golden_path,
     make_dataset,
     read_string_golden,
     regenerate_command,
+    track_table,
     updating_golden,
     write_cameras,
     write_golden,
@@ -77,6 +79,51 @@ def _worked(base: Path) -> Dataset:
     training = dataset.base_dir / "training"
     training.mkdir(parents=True, exist_ok=True)
     _ = (training / "data.yaml").write_text(TRAINING_DATA_YAML)
+    return dataset
+
+
+SCOPED_RECIPE: Final[dict[str, object]] = {
+    "steps": [
+        {
+            "id": "speed",
+            "type": "feature",
+            "feature": "speed-angvel",
+            "inputs": ["tracks"],
+        },
+        {
+            "id": "templates",
+            "type": "feature",
+            "feature": "extract-templates",
+            "inputs": [{"step": "speed"}],
+            "params": {"n_templates": 4},
+            "scope": {"roles": ["train"]},
+        },
+        {
+            "id": "kmeans",
+            "type": "feature",
+            "feature": "global-kmeans",
+            "inputs": [{"step": "speed"}],
+            "params": {"templates": {"step": "templates"}, "k": 2},
+        },
+    ],
+}
+"""A recipe whose fit is scoped to the groups of the role ``train``."""
+
+
+@pytest.fixture
+def roled_dataset(tmp_path: Path) -> Dataset:
+    """The worked sequences in two groups with a role, which the empty group of
+    the worked dataset cannot hold."""
+    dataset = make_dataset(tmp_path / "roled")
+    for group, sequence in (("day1", "seq_a"), ("day2", "seq_b")):
+        add_tracks_table(
+            dataset,
+            VARIANT,
+            track_table(group, sequence, n_rows=40, n_ids=2),
+            std_format="mosaic_v1",
+        )
+    dataset.set_splits("train", ["day1"])
+    dataset.set_splits("test", ["day2"])
     return dataset
 
 
@@ -130,6 +177,19 @@ def _resolved(dataset: Dataset) -> dict[str, str]:
     return _case_values(plan_pipeline(dataset, recipe), recipe)
 
 
+def _scoped_values(dataset: Dataset) -> dict[str, str]:
+    """The digest of :data:`SCOPED_RECIPE` and the run of each of its steps."""
+    recipe = Recipe.model_validate(SCOPED_RECIPE)
+    plan = plan_pipeline(dataset, recipe)
+    return {
+        "scoped/recipe/digest": recipe_digest(recipe),
+        **{
+            f"scoped/{planned.step_id}/run_id": planned.run_id or ""
+            for planned in plan.steps
+        },
+    }
+
+
 def _camera_run_ids(dataset: Dataset) -> dict[str, str]:
     """The run of each planned step of :data:`CAMERA_RECIPE`, over ``seq_a``."""
     plan = plan_pipeline(
@@ -150,7 +210,7 @@ def _load_golden() -> dict[str, str]:
 
 
 def test_the_worked_plan_matches_golden(
-    worked_dataset: Dataset, two_camera_dataset: Dataset
+    worked_dataset: Dataset, two_camera_dataset: Dataset, roled_dataset: Dataset
 ) -> None:
     """Every field of every step, byte for byte."""
     if updating_golden():
@@ -159,16 +219,21 @@ def test_the_worked_plan_matches_golden(
     golden = _load_golden()
     cameras = _camera_run_ids(two_camera_dataset)
     assert cameras == {step_id: golden[step_id] for step_id in CAMERA_STEPS}
-    assert {**_resolved(worked_dataset), **cameras} == golden
+    scoped = _scoped_values(roled_dataset)
+    assert {**_resolved(worked_dataset), **cameras, **scoped} == golden
 
 
 def test_regenerate_golden(
-    worked_dataset: Dataset, two_camera_dataset: Dataset
+    worked_dataset: Dataset, two_camera_dataset: Dataset, roled_dataset: Dataset
 ) -> None:
     """Rewrite the golden file. Runs only under the update environment variable."""
     if not updating_golden():
         pytest.skip(f"set {UPDATE_GOLDEN_ENV}=1 to regenerate")
-    fresh = {**_resolved(worked_dataset), **_camera_run_ids(two_camera_dataset)}
+    fresh = {
+        **_resolved(worked_dataset),
+        **_camera_run_ids(two_camera_dataset),
+        **_scoped_values(roled_dataset),
+    }
     write_golden(GOLDEN, fresh)
     assert fresh
 

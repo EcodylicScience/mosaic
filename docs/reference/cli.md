@@ -1463,7 +1463,10 @@ fitted step from a finished run, and ``--applies-request`` reuses the fit of
 a finished request; the steps it locks are listed with the plan.
 ``--refit`` fits a step again over its whole target, named below the table.
 ``--step-scope`` narrows one step, as a train/test split narrows the fit
-to the training groups and the scoring to the test groups. ``--tag
+to the training groups and the scoring to the test groups. A recipe step's
+``scope`` does the same without a flag. ``pipeline submit``, ``run``,
+``verify`` and ``score`` print none of the cautions on step scopes. Plan
+first. ``--tag
 NAME=VALUE`` selects the entries holding a sequence tag, from the latest
 revision of the dataset's tag table, and plans the same runs as naming
 those entries with ``--entry``.
@@ -1487,7 +1490,7 @@ $ mosaic pipeline plan [OPTIONS]
 * `--entry <str>`: Narrow to a group:sequence entry (repeatable), or to a saved selection as @name, alone. Default: the whole dataset.
 * `--group <str>`: Narrow to every entry of a group (repeatable). Not with --entry.
 * `--tag <str>`: Narrow to the entries holding a sequence tag, as NAME=VALUE (repeatable). A value is read by its tag's type. The values of one name are alternatives and different names must all match. NAME alone names a label tag and matches the entries it is assigned to. With --group, keeps the selected entries of those groups. Not with --entry.
-* `--step-scope <str>`: Narrow one step to part of the request's scope, as STEP=SCOPE where SCOPE is a JSON selector such as {"groups": ["train"]}, {"entries": [["g", "s"]]}, {"selection": "name"} for a saved selection or {"sequence_tags": {"NAME": ["VALUE"]}} for the entries holding those sequence tags, or @file.json (repeatable). A bare @file.json holds a JSON object of STEP: SCOPE for several steps. A selection or a tag selector takes no other key.
+* `--step-scope <str>`: Narrow one step to part of the request's scope, as STEP=SCOPE where SCOPE is a JSON selector such as {"groups": ["train"]}, {"entries": [["g", "s"]]}, {"selection": "name"} for a saved selection or {"sequence_tags": {"NAME": ["VALUE"]}} for the entries holding those sequence tags, or @file.json (repeatable). A bare @file.json holds a JSON object of STEP: SCOPE for several steps. A selection or a tag selector takes no other key. It replaces the scope that the recipe gives the step, and STEP={} removes that. STEP@CAMERA narrows within it.
 * `--cleanup <none|superseded>`: 'superseded' reports the other runs of the recipe's feature storages, each removable or kept with its reason; on submit and run they are removed after every step finished. Needs --expect-plan there.  [default: none]
 * `--keep-newest <int range>`: With --cleanup, keep this many superseded runs per storage, newest first.  [default: 1; x>=0]
 * `--min-age-hours <float range>`: With --cleanup, keep every run younger than this many hours.  [default: 24.0; x>=0]
@@ -1515,8 +1518,9 @@ fit saves. Each evaluation step (evaluate-labels) is scored again, on the
 predictions of the new fit where its input was just verified, and its
 metrics.json is compared with the stored one. Exits 0 when everything is
 within tolerance and 1 otherwise, with --json giving every difference. It
-also exits 1 when no step was compared (a recipe never run, or a
---step-scope the run did not use).
+also exits 1 when no step was compared (a recipe never run, a --step-scope the
+run did not use, or a recipe scope whose roles or tags changed since the
+run).
 
 The tolerance is a decision, not a default to loosen. Most features are
 deterministic and must match exactly. A feature that trains a network
@@ -1545,7 +1549,7 @@ $ mosaic pipeline verify [OPTIONS]
 * `--entry <str>`: Narrow to a group:sequence entry (repeatable), or to a saved selection as @name, alone. Default: the whole dataset.
 * `--group <str>`: Narrow to every entry of a group (repeatable). Not with --entry.
 * `--tag <str>`: Narrow to the entries holding a sequence tag, as NAME=VALUE (repeatable). A value is read by its tag's type. The values of one name are alternatives and different names must all match. NAME alone names a label tag and matches the entries it is assigned to. With --group, keeps the selected entries of those groups. Not with --entry.
-* `--step-scope <str>`: Narrow one step to part of the request's scope, as STEP=SCOPE where SCOPE is a JSON selector such as {"groups": ["train"]}, {"entries": [["g", "s"]]}, {"selection": "name"} for a saved selection or {"sequence_tags": {"NAME": ["VALUE"]}} for the entries holding those sequence tags, or @file.json (repeatable). A bare @file.json holds a JSON object of STEP: SCOPE for several steps. A selection or a tag selector takes no other key.
+* `--step-scope <str>`: Narrow one step to part of the request's scope, as STEP=SCOPE where SCOPE is a JSON selector such as {"groups": ["train"]}, {"entries": [["g", "s"]]}, {"selection": "name"} for a saved selection or {"sequence_tags": {"NAME": ["VALUE"]}} for the entries holding those sequence tags, or @file.json (repeatable). A bare @file.json holds a JSON object of STEP: SCOPE for several steps. A selection or a tag selector takes no other key. It replaces the scope that the recipe gives the step, and STEP={} removes that. STEP@CAMERA narrows within it.
 * `--atol <float range>`: How far a tolerant feature's new fit may sit from the stored one, per value. Only a feature that trains a network is tolerant (it has an n_threads param, or a device other than cpu). Every other feature must match exactly.  [default: 1e-05; x>=0]
 * `--scratch <path>`: Where the new fits go, outside the dataset. It must be absent or empty, and is kept afterwards. Without it a temporary directory is used and removed.
 * `--n-threads <int range>`: The thread count a feature with an n_threads param is fitted with, and the most threads any BLAS or OpenMP library uses while a step is fitted. It is outside the run id.  [default: 1; x>=1]
@@ -1617,7 +1621,7 @@ $ mosaic pipeline submit [OPTIONS]
 * `--entry <str>`: Narrow to a group:sequence entry (repeatable), or to a saved selection as @name, alone. Default: the whole dataset.
 * `--group <str>`: Narrow to every entry of a group (repeatable). Not with --entry.
 * `--tag <str>`: Narrow to the entries holding a sequence tag, as NAME=VALUE (repeatable). A value is read by its tag's type. The values of one name are alternatives and different names must all match. NAME alone names a label tag and matches the entries it is assigned to. With --group, keeps the selected entries of those groups. Not with --entry.
-* `--step-scope <str>`: Narrow one step to part of the request's scope, as STEP=SCOPE where SCOPE is a JSON selector such as {"groups": ["train"]}, {"entries": [["g", "s"]]}, {"selection": "name"} for a saved selection or {"sequence_tags": {"NAME": ["VALUE"]}} for the entries holding those sequence tags, or @file.json (repeatable). A bare @file.json holds a JSON object of STEP: SCOPE for several steps. A selection or a tag selector takes no other key.
+* `--step-scope <str>`: Narrow one step to part of the request's scope, as STEP=SCOPE where SCOPE is a JSON selector such as {"groups": ["train"]}, {"entries": [["g", "s"]]}, {"selection": "name"} for a saved selection or {"sequence_tags": {"NAME": ["VALUE"]}} for the entries holding those sequence tags, or @file.json (repeatable). A bare @file.json holds a JSON object of STEP: SCOPE for several steps. A selection or a tag selector takes no other key. It replaces the scope that the recipe gives the step, and STEP={} removes that. STEP@CAMERA narrows within it.
 * `--allow-partial`: Let a step proceed when it would run over less than planned.
 * `--max-concurrent-steps <int>`: How many of this request's steps may run at once. Advisory here.
 * `--owner <str>`: Recorded on the request and its attempts.
@@ -1686,7 +1690,7 @@ $ mosaic pipeline run [OPTIONS]
 * `--entry <str>`: Narrow to a group:sequence entry (repeatable), or to a saved selection as @name, alone. Default: the whole dataset.
 * `--group <str>`: Narrow to every entry of a group (repeatable). Not with --entry.
 * `--tag <str>`: Narrow to the entries holding a sequence tag, as NAME=VALUE (repeatable). A value is read by its tag's type. The values of one name are alternatives and different names must all match. NAME alone names a label tag and matches the entries it is assigned to. With --group, keeps the selected entries of those groups. Not with --entry.
-* `--step-scope <str>`: Narrow one step to part of the request's scope, as STEP=SCOPE where SCOPE is a JSON selector such as {"groups": ["train"]}, {"entries": [["g", "s"]]}, {"selection": "name"} for a saved selection or {"sequence_tags": {"NAME": ["VALUE"]}} for the entries holding those sequence tags, or @file.json (repeatable). A bare @file.json holds a JSON object of STEP: SCOPE for several steps. A selection or a tag selector takes no other key.
+* `--step-scope <str>`: Narrow one step to part of the request's scope, as STEP=SCOPE where SCOPE is a JSON selector such as {"groups": ["train"]}, {"entries": [["g", "s"]]}, {"selection": "name"} for a saved selection or {"sequence_tags": {"NAME": ["VALUE"]}} for the entries holding those sequence tags, or @file.json (repeatable). A bare @file.json holds a JSON object of STEP: SCOPE for several steps. A selection or a tag selector takes no other key. It replaces the scope that the recipe gives the step, and STEP={} removes that. STEP@CAMERA narrows within it.
 * `--allow-partial`: Proceed when a step would run over less than it was planned for, or when it produces nothing new.
 * `--owner <str>`: Recorded on each attempt.
 * `--cleanup <none|superseded>`: 'superseded' reports the other runs of the recipe's feature storages, each removable or kept with its reason; on submit and run they are removed after every step finished. Needs --expect-plan there.  [default: none]
@@ -1899,8 +1903,11 @@ has one item for each camera, against the labels of the entry, and no
 figure is given over cameras. A camera whose steps fail gets a warning in
 place of a score.
 
-Give --step-scope as the recipe was run, so each fit stays on the training
-groups. The study is opened read-only and is never written.
+A step's scope in the recipe applies from today's roles and tags. Give
+--step-scope for a scope that the run replaced or narrowed, and for a recipe
+without scopes, to keep each fit on the training groups. This command prints no
+caution on step scopes: read them with 'pipeline plan'. The study is opened
+read-only and not written.
 
 **Usage**:
 
@@ -1928,7 +1935,7 @@ $ mosaic pipeline score [OPTIONS]
 * `--bootstrap <int>`: The number of resamples of the entries behind an interval of each score. Unset: the evaluation's own default, none.
 * `--bootstrap-seed <int>`: The seed of the resamples.
 * `--bootstrap-confidence <float>`: The width of the intervals, between 0 and 1 (exclusive).
-* `--step-scope <str>`: Narrow one step to part of the request's scope, as STEP=SCOPE where SCOPE is a JSON selector such as {"groups": ["train"]}, {"entries": [["g", "s"]]}, {"selection": "name"} for a saved selection or {"sequence_tags": {"NAME": ["VALUE"]}} for the entries holding those sequence tags, or @file.json (repeatable). A bare @file.json holds a JSON object of STEP: SCOPE for several steps. A selection or a tag selector takes no other key.
+* `--step-scope <str>`: Narrow one step to part of the request's scope, as STEP=SCOPE where SCOPE is a JSON selector such as {"groups": ["train"]}, {"entries": [["g", "s"]]}, {"selection": "name"} for a saved selection or {"sequence_tags": {"NAME": ["VALUE"]}} for the entries holding those sequence tags, or @file.json (repeatable). A bare @file.json holds a JSON object of STEP: SCOPE for several steps. A selection or a tag selector takes no other key. It replaces the scope that the recipe gives the step, and STEP={} removes that. STEP@CAMERA narrows within it.
 * `--expect-plan <str>`: The plan_fingerprint that a --dry-run printed. Refuses the run, writing nothing more, when the scoring plan has changed since.
 * `--expect-md5 <str>`: The MD5 of the held-out file. Refuses an incomplete copy before anything is done. A file only.
 * `--reuse`: Continue with the copy in --out after a failure or a dry run. The plan recorded before the held-out data was added is the one compared.

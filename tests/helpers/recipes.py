@@ -542,3 +542,13 @@ def converting_recipe(
             "steps": [dict(step) for step in (*head, *steps)],
         }
     )
+
+
+def with_step_scope(recipe: Recipe, step_id: str, scope: JsonValue) -> Recipe:
+    """*recipe* with *scope* as the ``scope`` of its step *step_id*."""
+    document = recipe.model_dump(mode="json")
+    steps = [
+        {**step, "scope": scope} if step["id"] == step_id else step
+        for step in document["steps"]
+    ]
+    return Recipe.model_validate({**document, "steps": steps})

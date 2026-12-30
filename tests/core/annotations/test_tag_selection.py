@@ -20,6 +20,7 @@ from mosaic.core.annotations.tag_selection import (
     selection_tag_table,
     tagged_recordings,
     tagged_scope,
+    unmatched_tag_values,
 )
 from mosaic.core.annotations.tag_table import TagTable
 from mosaic.core.dataset import Dataset
@@ -391,6 +392,34 @@ class TestAnEmptySelection:
             "revision": 1,
             "tags": {"site": ["zzz"], "flag": []},
         }
+
+
+class TestTheUnmatchedValues:
+    def test_a_value_that_no_entry_holds_is_reported_by_tag(self) -> None:
+        unmatched = unmatched_tag_values(
+            _table(), {"site": ["a", "zzz", "yyy"], "n": [3, 7], "code": ["3"]}
+        )
+
+        assert unmatched == {"site": ["zzz", "yyy"], "n": [7]}
+
+    def test_a_value_held_outside_the_selected_groups_is_matched(
+        self, ds: Dataset, resolved: ResolvedTagTable
+    ) -> None:
+        where = {"n": [3, 5]}
+        assert tagged_scope(ds, resolved, where, groups=["g2"]).entries == [
+            ("g2", "s4")
+        ]
+
+        assert unmatched_tag_values(resolved.table, where) == {}
+
+    def test_a_value_given_as_text_is_compared_as_its_type(self) -> None:
+        table = tag_table({("g1", "s1"): {"n": 1}}, {"n": "int"})
+
+        assert unmatched_tag_values(table, {"n": ["01", 1, "2"]}) == {"n": [2]}
+        assert unmatched_tag_values(table, {"n": [True]}) == {"n": [True]}
+
+    def test_a_label_has_no_unmatched_value(self) -> None:
+        assert unmatched_tag_values(_table(), {"flag": []}) == {}
 
 
 class TestTheRecordings:

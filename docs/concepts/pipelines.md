@@ -125,6 +125,22 @@ one artifact, fitted on whatever that step covered, and no such rule applies. A 
 that narrows no step is written without the field, and planned and fingerprinted as
 before.
 
+A recipe can name the split itself, as `scope` on a step:
+
+```json
+{"id": "templates", "type": "feature", "feature": "extract-templates",
+ "inputs": [{"step": "speed"}], "params": {"n_templates": 2000},
+ "scope": {"roles": ["train"]}}
+```
+
+It names split roles (`train`, `test`, `sealed`), sequence tags or both, which combine
+with AND. The recipe names no entry and no group, which keeps it portable. The plan
+resolves the names on its dataset to an ordinary step scope. A submitted request records
+the resolved scope, and no later plan of it looks a name up. A caller's step scope for
+the step replaces the recipe's, and one for `<step>@<camera>` narrows within it. A step
+bound or pinned to a run takes neither. See [step
+scopes](../guides/pipelines/chain-steps.md#narrow-one-step-step-scopes).
+
 ## A fit is asked for all of its scope
 
 A step whose result depends on which entries were in scope is asked for its *whole*

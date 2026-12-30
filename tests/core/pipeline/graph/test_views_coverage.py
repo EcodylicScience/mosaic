@@ -54,7 +54,6 @@ from tests.helpers import (
     CONVERT_TREX_STEP,
     TREX_STEP,
     VIEWS_FEATURE,
-    VIEWS_OP,
     ScopeViewsBelow,
     ScopeViewsFeature,
     TracksFit,
@@ -81,10 +80,14 @@ from tests.helpers import (
     registered_track_schema,
     registered_views_steps,
     result_outputs,
+    lined_step,
+    tracked_camera_dataset,
     step_targets,
     track_table,
     trex_step_variant,
     two_source_cameras,
+    SPEED_STEP,
+    SPEED_STEP_OF_TREX,
     views_recipe,
     world_track_table,
     write_cameras,
@@ -101,16 +104,6 @@ ON_X: Final = Scope(entries=[X])
 Upstream = Literal["tracker", "tracks-on-disk"]
 UPSTREAMS: Final[tuple[Upstream, ...]] = ("tracker", "tracks-on-disk")
 
-SPEED_OF_TREX: Final[Mapping[str, JsonValue]] = {
-    "id": "speed",
-    "type": "feature",
-    "feature": "speed-angvel",
-    "inputs": ["tracks"],
-    "tracks": {"step": "trex"},
-}
-SPEED: Final[Mapping[str, JsonValue]] = {
-    name: value for name, value in SPEED_OF_TREX.items() if name != "tracks"
-}
 TEMPLATES: Final[Mapping[str, JsonValue]] = {
     "id": "templates",
     "type": "feature",
@@ -136,60 +129,16 @@ def views_steps() -> Generator[None]:
         yield
 
 
-def _lined(
-    step: str = "speed",
-    cameras: str | list[str] = "all",
-    *,
-    op: bool = False,
-    feature: str = VIEWS_FEATURE,
-) -> Mapping[str, JsonValue]:
-    listed: JsonValue = cameras if isinstance(cameras, str) else list(cameras)
-    params: dict[str, JsonValue] = {"views": {"step": step, "cameras": listed}}
-    if op:
-        return {"id": "lined", "type": "op", "kind": VIEWS_OP, "params": params}
-    return {
-        "id": "lined",
-        "type": "feature",
-        "feature": feature,
-        "inputs": [],
-        "params": params,
-    }
-
-
 def _scoped_lined(cameras: str | list[str] = "all") -> Mapping[str, JsonValue]:
     """A views step whose run identity depends on its scope."""
-    return _lined(cameras=cameras, feature=ScopeViewsFeature.name)
+    return lined_step(cameras=cameras, feature=ScopeViewsFeature.name)
 
 
 def _recipe(
     upstream: Upstream, lined: Mapping[str, JsonValue], *below: Mapping[str, JsonValue]
 ) -> Recipe:
-    speeds = (TREX_STEP, SPEED_OF_TREX) if upstream == "tracker" else (SPEED,)
+    speeds = (TREX_STEP, SPEED_STEP_OF_TREX) if upstream == "tracker" else (SPEED_STEP,)
     return recipe_of(*speeds, lined, *below)
-
-
-def _dataset(base: Path, cameras: Mapping[Entry, str]) -> Dataset:
-    """A dataset of *cameras*, one letter each, with the tracks of every camera.
-
-    The entries of one camera are tracked without a camera, as a plan tracks them.
-    """
-    ds = dataset_of_cameras(
-        base, {entry: list(names) for entry, names in cameras.items()}
-    )
-    _track(ds, cameras)
-    return ds
-
-
-def _track(ds: Dataset, cameras: Mapping[Entry, str]) -> None:
-    """Write the tracks of each camera of *cameras*."""
-    for camera in sorted(
-        {name for names in cameras.values() if len(names) > 1 for name in names}
-    ):
-        held = [entry for entry, names in cameras.items() if camera in names]
-        _ = trex_step_variant(ds, *held, camera=camera)
-    alone = [entry for entry, names in cameras.items() if len(names) == 1]
-    if alone:
-        _ = trex_step_variant(ds, *alone)
 
 
 def _problems_of(plan: Plan, step_id: str) -> list[Problem]:
@@ -219,8 +168,8 @@ def _assert_effect_and_remedies(caution: Problem) -> None:
 def test_a_dataset_with_an_entry_of_one_camera_runs_the_views_step(
     tmp_path: Path, upstream: Upstream
 ) -> None:
-    ds = _dataset(tmp_path, {X: "ab", Y: "ab", Z: "c"})
-    recipe = _recipe(upstream, _lined(), TEMPLATES)
+    ds = tracked_camera_dataset(tmp_path, {X: "ab", Y: "ab", Z: "c"})
+    recipe = _recipe(upstream, lined_step(), TEMPLATES)
 
     plan = plan_pipeline(ds, recipe)
 
@@ -242,8 +191,8 @@ def test_a_dataset_with_an_entry_of_one_camera_runs_the_views_step(
 def test_a_scope_on_one_camera_step_is_refused_at_the_views_step(
     tmp_path: Path,
 ) -> None:
-    ds = _dataset(tmp_path, {X: "ab", Y: "ab"})
-    recipe = _recipe("tracker", _lined())
+    ds = tracked_camera_dataset(tmp_path, {X: "ab", Y: "ab"})
+    recipe = _recipe("tracker", lined_step())
     on_x = Scope(sequences=["x"])
 
     plan = plan_pipeline(ds, recipe, step_scopes={"speed@b": on_x}, refuse=False)
@@ -263,9 +212,9 @@ def test_a_scope_on_one_camera_step_is_refused_at_the_views_step(
 def test_a_scope_that_empties_one_camera_step_is_one_problem_of_the_views_step(
     tmp_path: Path, op: bool
 ) -> None:
-    ds = _dataset(tmp_path, {X: "ab", Y: "ab"})
+    ds = tracked_camera_dataset(tmp_path, {X: "ab", Y: "ab"})
     read = "trex" if op else "speed"
-    recipe = _recipe("tracker", _lined(read, op=op))
+    recipe = _recipe("tracker", lined_step(read, op=op))
 
     plan = plan_pipeline(ds, recipe, step_scopes={f"{read}@b": NOWHERE}, refuse=False)
 
@@ -277,8 +226,8 @@ def test_a_scope_that_empties_one_camera_step_is_one_problem_of_the_views_step(
 def test_a_scope_on_one_camera_of_a_tracker_is_refused_at_the_views_op(
     tmp_path: Path,
 ) -> None:
-    ds = _dataset(tmp_path, {X: "ab", Y: "ab"})
-    recipe = recipe_of(TREX_STEP, _lined("trex", op=True))
+    ds = tracked_camera_dataset(tmp_path, {X: "ab", Y: "ab"})
+    recipe = recipe_of(TREX_STEP, lined_step("trex", op=True))
 
     plan = plan_pipeline(ds, recipe, step_scopes={"trex@b": ON_X}, refuse=False)
 
@@ -297,8 +246,8 @@ _RESAMPLED: Final[Mapping[str, JsonValue]] = {
 def test_a_chained_op_is_checked_against_the_views_op_that_it_reads(
     tmp_path: Path,
 ) -> None:
-    ds = _dataset(tmp_path, {X: "ab", Y: "ab"})
-    recipe = recipe_of(TREX_STEP, _lined("trex", op=True), _RESAMPLED)
+    ds = tracked_camera_dataset(tmp_path, {X: "ab", Y: "ab"})
+    recipe = recipe_of(TREX_STEP, lined_step("trex", op=True), _RESAMPLED)
 
     narrowed = plan_pipeline(ds, recipe, step_scopes={"lined": ON_X}, refuse=False)
     emptied = plan_pipeline(ds, recipe, step_scopes={"lined": NOWHERE}, refuse=False)
@@ -314,8 +263,8 @@ def test_a_narrowing_leaves_out_a_views_step_that_needs_none(tmp_path: Path) -> 
     It is within the scope on that camera's tracker for every entry that has the
     camera, so only the step between them is to be narrowed.
     """
-    ds = _dataset(tmp_path, {X: "ab", Y: "ab", Z: "ac"})
-    recipe = _recipe("tracker", _lined(cameras=["a", "b"]))
+    ds = tracked_camera_dataset(tmp_path, {X: "ab", Y: "ab", Z: "ac"})
+    recipe = _recipe("tracker", lined_step(cameras=["a", "b"]))
 
     plan = plan_pipeline(
         ds,
@@ -334,8 +283,8 @@ def test_a_narrowing_leaves_out_a_views_step_that_needs_none(tmp_path: Path) -> 
 def test_a_views_step_with_refused_cameras_gets_no_other_finding(
     tmp_path: Path,
 ) -> None:
-    ds = _dataset(tmp_path, {X: "ab", Z: "ac"})
-    recipe = _recipe("tracker", _lined(cameras=["a", "b", "q"]))
+    ds = tracked_camera_dataset(tmp_path, {X: "ab", Z: "ac"})
+    recipe = _recipe("tracker", lined_step(cameras=["a", "b", "q"]))
 
     plan = plan_pipeline(
         ds,
@@ -356,9 +305,9 @@ def test_a_views_step_with_refused_cameras_gets_no_other_finding(
 def test_an_entry_without_a_listed_camera_is_a_caution(
     tmp_path: Path, op: bool
 ) -> None:
-    ds = _dataset(tmp_path, {X: "ab", Z: "ac"})
+    ds = tracked_camera_dataset(tmp_path, {X: "ab", Z: "ac"})
     read = "trex" if op else "speed"
-    recipe = _recipe("tracker", _lined(read, ["a", "b"], op=op))
+    recipe = _recipe("tracker", lined_step(read, ["a", "b"], op=op))
 
     plan = plan_pipeline(ds, recipe)
 
@@ -375,8 +324,8 @@ def test_an_entry_without_a_listed_camera_is_a_caution(
 def test_a_scope_that_names_cameras_keeps_the_caution_of_a_camera_never_filmed(
     tmp_path: Path, upstream: Upstream, scoped: bool
 ) -> None:
-    ds = _dataset(tmp_path, {X: "ab", Z: "ac"})
-    lined = _scoped_lined(["a", "b"]) if scoped else _lined(cameras=["a", "b"])
+    ds = tracked_camera_dataset(tmp_path, {X: "ab", Z: "ac"})
+    lined = _scoped_lined(["a", "b"]) if scoped else lined_step(cameras=["a", "b"])
     scope = Scope(entries=[("g", "x", "a"), ("g", "x", "b"), ("g", "z", "a")])
 
     plan = plan_pipeline(ds, _recipe(upstream, lined), scope=scope)
@@ -388,8 +337,8 @@ def test_a_scope_that_names_cameras_keeps_the_caution_of_a_camera_never_filmed(
 
 
 def test_an_entry_without_a_listed_camera_fails_in_the_run(tmp_path: Path) -> None:
-    ds = _dataset(tmp_path, {X: "ab", Z: "ac"})
-    recipe = _recipe("tracker", _lined(cameras=["a", "b"]))
+    ds = tracked_camera_dataset(tmp_path, {X: "ab", Z: "ac"})
+    recipe = _recipe("tracker", lined_step(cameras=["a", "b"]))
 
     done = run_pipeline(ds, recipe, allow_partial=True)
 
@@ -401,8 +350,8 @@ def test_an_entry_without_a_listed_camera_fails_in_the_run(tmp_path: Path) -> No
 def test_a_camera_indexed_after_the_submission_is_not_reported_as_a_scope(
     tmp_path: Path,
 ) -> None:
-    ds = _dataset(tmp_path, {X: "ab", Z: "ac"})
-    recipe = _recipe("tracker", _lined(cameras=["a", "b"]))
+    ds = tracked_camera_dataset(tmp_path, {X: "ab", Z: "ac"})
+    recipe = _recipe("tracker", lined_step(cameras=["a", "b"]))
     request = submit_request(ds, recipe).request
     write_cameras(ds, {X: ["a", "b"], Z: ["a", "b", "c"]})
 
@@ -427,7 +376,7 @@ def test_an_untracked_camera_is_a_caution_of_a_views_step_computed_per_entry(
     tmp_path: Path,
 ) -> None:
     ds = _untracked_b_of_y(tmp_path)
-    recipe = _recipe("tracks-on-disk", _lined())
+    recipe = _recipe("tracks-on-disk", lined_step())
 
     plan = plan_pipeline(ds, recipe)
 
@@ -461,8 +410,8 @@ def test_an_untracked_camera_is_a_problem_of_a_scope_dependent_views_step(
 def test_a_camera_that_the_scope_leaves_out_has_one_problem_and_no_caution(
     tmp_path: Path, upstream: Upstream, scoped: bool
 ) -> None:
-    ds = _dataset(tmp_path, {X: "ab", Y: "ab"})
-    recipe = _recipe(upstream, _scoped_lined() if scoped else _lined())
+    ds = tracked_camera_dataset(tmp_path, {X: "ab", Y: "ab"})
+    recipe = _recipe(upstream, _scoped_lined() if scoped else lined_step())
     scope = Scope(entries=[("g", "x", "a"), ("g", "y", "a"), ("g", "y", "b")])
 
     plan = plan_pipeline(ds, recipe, scope=scope, refuse=False)
@@ -508,7 +457,7 @@ def test_a_pinned_camera_step_is_refused_as_a_view(tmp_path: Path) -> None:
     assert run_id
 
     plan = plan_pipeline(
-        ds, recipe_of(fit, _lined("fit")), pins={"fit@b": run_id}, refuse=False
+        ds, recipe_of(fit, lined_step("fit")), pins={"fit@b": run_id}, refuse=False
     )
 
     assert _places(_problems_of(plan, "lined")) == [("lined", "params.views")]
@@ -516,8 +465,8 @@ def test_a_pinned_camera_step_is_refused_as_a_view(tmp_path: Path) -> None:
 
 
 def test_a_scope_on_the_views_step_narrows_it_alone(tmp_path: Path) -> None:
-    ds = _dataset(tmp_path, {X: "ab", Y: "ab"})
-    recipe = _recipe("tracker", _lined())
+    ds = tracked_camera_dataset(tmp_path, {X: "ab", Y: "ab"})
+    recipe = _recipe("tracker", lined_step())
 
     plan = plan_pipeline(ds, recipe, step_scopes={"lined": ON_X})
 
@@ -530,14 +479,16 @@ def test_a_scope_on_the_views_step_narrows_it_alone(tmp_path: Path) -> None:
 
 
 def test_the_parents_that_a_plan_reads_by_status(tmp_path: Path) -> None:
-    ds = _dataset(tmp_path, {X: "ab"})
+    ds = tracked_camera_dataset(tmp_path, {X: "ab"})
     plain: Mapping[str, JsonValue] = {
         **_RESAMPLED,
         "params": {"target_fps": 10, "source_tracks_run_id": {"step": "trex"}},
     }
 
     without = plan_pipeline(ds, recipe_of(TREX_STEP, plain))
-    below = plan_pipeline(ds, recipe_of(TREX_STEP, _lined("trex", op=True), _RESAMPLED))
+    below = plan_pipeline(
+        ds, recipe_of(TREX_STEP, lined_step("trex", op=True), _RESAMPLED)
+    )
 
     assert without.step("resampled@a").status_parents == ("trex@a",)
     assert below.step("lined").status_parents == ()
@@ -545,8 +496,8 @@ def test_the_parents_that_a_plan_reads_by_status(tmp_path: Path) -> None:
 
 
 def test_a_plan_with_cautions_differs_in_its_cautions_alone(tmp_path: Path) -> None:
-    ds = _dataset(tmp_path, {X: "ab", Z: "ac"})
-    plan = plan_pipeline(ds, _recipe("tracker", _lined(cameras=["a", "b"])))
+    ds = tracked_camera_dataset(tmp_path, {X: "ab", Z: "ac"})
+    plan = plan_pipeline(ds, _recipe("tracker", lined_step(cameras=["a", "b"])))
     assert plan.view_cautions
 
     bare = replace(plan, view_cautions=())
@@ -570,7 +521,9 @@ def test_a_views_step_awaits_the_unconverted_entries_of_its_cameras(
         "feature": "temporal-stack",
         "inputs": [{"step": "lined"}],
     }
-    recipe = recipe_of(CONVERT_TREX_STEP, TREX_STEP, SPEED_OF_TREX, _lined(), below)
+    recipe = recipe_of(
+        CONVERT_TREX_STEP, TREX_STEP, SPEED_STEP_OF_TREX, lined_step(), below
+    )
 
     plan = plan_pipeline(ds, recipe, refuse=False)
 
@@ -633,7 +586,7 @@ def _missing_of(message: str, parent: str) -> str:
 def test_an_entry_without_a_camera_does_not_hold_back_a_scope_dependent_views_step(
     tmp_path: Path,
 ) -> None:
-    ds = _dataset(tmp_path, {X: "ab", Z: "ac"})
+    ds = tracked_camera_dataset(tmp_path, {X: "ab", Z: "ac"})
     plan = plan_pipeline(ds, _recipe("tracker", _scoped_lined()))
 
     assert _start_refusal(_completed(plan)) == ""
@@ -660,8 +613,8 @@ def test_a_camera_step_that_lacks_an_entry_is_named_at_the_start(
 def test_an_entry_that_one_camera_step_drops_holds_back_the_views_step(
     tmp_path: Path, scoped: bool
 ) -> None:
-    ds = _dataset(tmp_path, {X: "ab", Y: "ab"})
-    lined = _scoped_lined() if scoped else _lined()
+    ds = tracked_camera_dataset(tmp_path, {X: "ab", Y: "ab"})
+    lined = _scoped_lined() if scoped else lined_step()
     recipe = _recipe("tracker", lined)
     dropped = {"speed@b": frozenset({Y})}
 
@@ -686,7 +639,7 @@ def _views_of_a_conversion(
 ) -> Recipe:
     """A fit below a views step over a step reading tracked and converted tracks."""
     converted: Mapping[str, JsonValue] = {
-        **SPEED_OF_TREX,
+        **SPEED_STEP_OF_TREX,
         "id": "converted",
         "tracks": {"step": "convert"},
     }
@@ -698,7 +651,7 @@ def _views_of_a_conversion(
             "params": {"source_format": source_format},
         },
         TREX_STEP,
-        SPEED_OF_TREX,
+        SPEED_STEP_OF_TREX,
         converted,
         {
             "id": "both",
@@ -706,7 +659,7 @@ def _views_of_a_conversion(
             "feature": ViewsBelow.name,
             "inputs": [{"step": "speed"}, {"step": "converted"}],
         },
-        _lined("both", ["a", "b"], feature=ScopeViewsFeature.name),
+        lined_step("both", ["a", "b"], feature=ScopeViewsFeature.name),
         {
             "id": "fitted",
             "type": "feature",
@@ -816,7 +769,7 @@ def test_a_conversion_that_no_view_reads_adds_no_awaited_entry(
 
 
 WINDOWED_SPEED: Final[Mapping[str, JsonValue]] = {
-    **SPEED_OF_TREX,
+    **SPEED_STEP_OF_TREX,
     "run": {"filter_start_frame": 400},
 }
 IN_WINDOW: Final = 500
@@ -845,7 +798,7 @@ def test_a_queued_views_step_below_an_emptied_camera_step_reads_nothing(
 ) -> None:
     starts = {"a": IN_WINDOW, "b": BEFORE_WINDOW}
     ds = _windowed(tmp_path, {X: starts, Y: starts})
-    recipe = recipe_of(TREX_STEP, WINDOWED_SPEED, _lined())
+    recipe = recipe_of(TREX_STEP, WINDOWED_SPEED, lined_step())
     request = submit_request(ds, recipe).request
     for step in plan_pipeline(ds, recipe).steps:
         if step.step_id != "lined":
@@ -864,7 +817,7 @@ def test_a_views_step_fails_each_entry_below_a_camera_step_emptied_in_its_run(
 ) -> None:
     starts = {"a": IN_WINDOW, "b": BEFORE_WINDOW}
     ds = _windowed(tmp_path, {X: starts, Y: starts})
-    recipe = recipe_of(TREX_STEP, WINDOWED_SPEED, _lined())
+    recipe = recipe_of(TREX_STEP, WINDOWED_SPEED, lined_step())
 
     with pytest.raises(AllEntriesFailed):
         _ = run_pipeline(ds, recipe, allow_partial=True)
@@ -885,7 +838,7 @@ def test_an_entry_emptied_for_every_camera_is_left_out_of_the_views_step(
         "feature": ViewsBelow.name,
         "inputs": [{"step": "lined"}],
     }
-    recipe = recipe_of(TREX_STEP, WINDOWED_SPEED, _lined(), below)
+    recipe = recipe_of(TREX_STEP, WINDOWED_SPEED, lined_step(), below)
 
     done = run_pipeline(
         ds, recipe, step_scopes={"below": Scope(entries=[X])}, allow_partial=True
@@ -908,8 +861,8 @@ def test_an_entry_emptied_for_every_camera_is_left_out_of_the_views_step(
 def test_a_camera_tracker_that_wrote_another_variant_holds_back_the_views_step(
     tmp_path: Path, camera: str
 ) -> None:
-    ds = _dataset(tmp_path, {X: "ab"})
-    plan = plan_pipeline(ds, recipe_of(TREX_STEP, _lined("trex")))
+    ds = tracked_camera_dataset(tmp_path, {X: "ab"})
+    plan = plan_pipeline(ds, recipe_of(TREX_STEP, lined_step("trex")))
     preflight(ds, plan, "lined", allow_partial=False)
     producer = plan.step(f"trex@{camera}").run_id
     assert producer

@@ -21,6 +21,7 @@ from mosaic.core.entry import Entry
 from mosaic.core.json_value import JsonValue
 from mosaic.core.pipeline._utils import ResolvedScope
 from mosaic.core.pipeline.graph import (
+    assume_added_cautions,
     CoverageShortfall,
     PipelineRun,
     Recipe,
@@ -32,6 +33,7 @@ from mosaic.core.pipeline.graph import (
     load_recipe_for_request,
     load_request,
     plan_pipeline,
+    plan_wire,
     request_path,
     request_rollup,
     request_status_wire,
@@ -869,6 +871,36 @@ def test_an_apply_serves_the_fit_of_each_camera(grown: tuple[Dataset, Request]) 
     assert _run_roots(ds, TEMPLATES_STORAGE) == fits
 
 
+@pytest.mark.parametrize(
+    "selected", [[S3], [("g", "zz")]], ids=["some-cameras", "none"]
+)
+def test_a_step_scope_on_a_locked_fit_of_several_cameras_is_ignored(
+    grown: tuple[Dataset, Request], selected: list[Entry]
+) -> None:
+    ds, fit = grown
+
+    submitted = submit_request(
+        ds,
+        APPLYING,
+        scope=Scope(entries=[S3, S4]),
+        applies_request_id=fit.request_id,
+        step_scopes={"extract-templates": Scope(entries=selected)},
+    )
+    done = run_pipeline(ds, APPLYING, request=submitted.request)
+
+    assert submitted.plan.problems == ()
+    assert set(submitted.request.pins) == set(FITS)
+    assert submitted.request.step_scopes == {}
+    (caution,) = [
+        found
+        for found in plan_wire(submitted.plan).cautions
+        if found.where == "step_scopes.extract-templates"
+    ]
+    assert all(repr(step) in caution.message for step in FITS)
+    assert {_states(done)[step] for step in FITS} == {"cached"}
+    assert request_rollup(ds.base_dir, submitted.request).status == "finished"
+
+
 def test_the_pins_of_an_apply_given_by_hand_are_refused_at_the_recipe_step(
     grown: tuple[Dataset, Request],
 ) -> None:
@@ -902,6 +934,20 @@ def test_an_apply_leaves_out_the_fit_of_a_step_it_does_not_plan(
     assert set(submitted.plan.locked) == set(submitted.request.step_executions)
     _ = run_pipeline(ds, APPLYING, request=submitted.request)
     assert request_rollup(ds.base_dir, submitted.request).status == "finished"
+
+
+def test_an_apply_does_not_say_that_its_pinned_fits_would_refit(
+    grown: tuple[Dataset, Request],
+) -> None:
+    ds, fit = grown
+    submitted = submit_request(
+        ds, APPLYING, scope=Scope(entries=[S3, S4]), applies_request_id=fit.request_id
+    )
+
+    (caution,) = assume_added_cautions(APPLYING, submitted.plan, ["new"])
+
+    assert set(submitted.request.pins) == set(FITS)
+    assert caution.message == "if group 'new' joined, no step's run would change"
 
 
 def test_an_apply_over_a_camera_without_a_fit_is_refused(tmp_path: Path) -> None:

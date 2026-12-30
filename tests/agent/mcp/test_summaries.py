@@ -4,6 +4,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from mosaic.agent.mcp.local import LocalBackend
+from mosaic.agent.mcp.outputs import PlanPage
+from mosaic.agent.mcp.spec import call_tool
 from mosaic.agent.mcp.summaries import summarize
 from mosaic.core.pipeline.graph import Request, request_status_wire
 from mosaic.core.pipeline.run_summary import (
@@ -16,6 +19,14 @@ from mosaic.core.pipeline.run_summary import (
 )
 
 from mosaic.runlog import JsonlRunLog, run_log_path
+from tests.helpers import (
+    SPEED_OF_TREX_STEP,
+    TREX_STEP,
+    calms21_dataset,
+    chain_recipe,
+    dataset_of_cameras,
+    with_step_scope,
+)
 
 RUN_ID = "0.2-1a2b3c4d5e"
 
@@ -222,3 +233,47 @@ def test_a_finished_step_names_no_phase(tmp_path: Path) -> None:
 
     assert "xgboost finished" in paragraph, paragraph
     assert "phase" not in paragraph
+
+
+def test_a_step_narrowed_by_the_recipe_is_named(tmp_path: Path) -> None:
+    ds = calms21_dataset(
+        tmp_path / "ds",
+        {"train": {"a": {"s1": 20, "s2": 20}}, "test": {"a": {"s3": 20}}},
+        seed=4,
+    )
+    _ = ds.convert_all_tracks()
+    ds.set_splits("train", ["train"])
+    recipe = with_step_scope(chain_recipe(), "templates", {"roles": ["train"]})
+    backend = LocalBackend([ds.manifest_path], warm=False)
+
+    plan = call_tool(
+        backend,
+        "plan_recipe",
+        {"dataset": ds.manifest.uuid, "recipe": recipe.model_dump(mode="json")},
+    )
+
+    assert isinstance(plan, PlanPage), plan
+    paragraph = summarize(plan)
+    narrowing = "Narrowed by the recipe or step_entries: templates to 2 entries."
+    assert narrowing in paragraph, paragraph
+
+
+def test_a_step_with_an_empty_scope_is_not_named_as_narrowed(tmp_path: Path) -> None:
+    ds = dataset_of_cameras(tmp_path / "ds", {("g", "s1"): ["a", "b"]})
+    recipe = {"schema_version": 1, "steps": [TREX_STEP, SPEED_OF_TREX_STEP]}
+    backend = LocalBackend([ds.manifest_path], warm=False)
+
+    plan = call_tool(
+        backend,
+        "plan_recipe",
+        {
+            "dataset": ds.manifest.uuid,
+            "recipe": recipe,
+            "step_entries": {"speed-angvel@a": None},
+        },
+    )
+
+    assert isinstance(plan, PlanPage), plan
+    assert plan.problems == ()
+    paragraph = summarize(plan)
+    assert "Narrowed by" not in paragraph, paragraph

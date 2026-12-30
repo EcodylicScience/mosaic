@@ -1101,6 +1101,7 @@ UNLABELED_DEF_MODELS: dict[str, str] = dict.fromkeys(
         "InputJoin",
         "OpStepSpec",
         "Recipe",
+        "RecipeScope",
         "RetirementKeeper",
         "RetirementSpec",
         "Scope",

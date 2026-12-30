@@ -1,5 +1,9 @@
 {
   "recipe/digest": "0f1610f2b5087ef1",
+  "scoped/kmeans/run_id": "0.5-f4d4dc96a0",
+  "scoped/recipe/digest": "617893a1c60f9ed6",
+  "scoped/speed/run_id": "0.3-4ee2c7a485",
+  "scoped/templates/run_id": "0.5-1fd5828d47",
   "speed-angvel@a": "0.3-e2e8ec11fc",
   "speed-angvel@b": "0.3-e69d8c6328",
   "speed/entries": ":seq_a;:seq_b",

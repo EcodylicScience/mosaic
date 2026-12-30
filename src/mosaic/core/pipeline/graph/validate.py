@@ -232,6 +232,7 @@ __all__ = [
     "resolved_columns",
     "resolved_levels",
     "subgroup_cautions",
+    "unnarrowable_message",
     "validation_report",
 ]
 
@@ -705,6 +706,11 @@ def _walked(recipe: Recipe, catalog: DeclarationCatalog | None) -> _Walk:
     return examined.walk
 
 
+def unnarrowable_message(kind: str) -> str:
+    """The message for a scope on a step of *kind*, an op taking no entry scope."""
+    return f"{kind} takes no entry scope, so it cannot be narrowed"
+
+
 def _check_step(step: Step, recipe: Recipe, walk: _Walk) -> list[Problem]:
     """Check one step, and record what it offers the steps below it."""
     name, where = _runs(step)
@@ -753,6 +759,8 @@ def _check_step(step: Step, recipe: Recipe, walk: _Walk) -> list[Problem]:
         # The rest of the step is still checked, because its params and its
         # wiring are the author's to fix on any installation.
         problems.append(Problem(step.id, where, declared.unavailable))
+    if step.scope is not None and declared.scope_takes == "none":
+        problems.append(Problem(step.id, "scope", unnarrowable_message(name)))
     overwrites = OVERWRITE_PARAM in step.params
     if overwrites:
         problems.append(
@@ -2249,6 +2257,8 @@ def _structural_problem(
     document: object, location: tuple[int | str, ...], kind: str, message: str
 ) -> Problem:
     """Place one pydantic error at the step it sits in, when that has an id."""
+    if kind == "extra_forbidden":
+        message = f"{message}; a newer mosaic may have written the recipe"
     if len(location) < 2 or location[0] != "steps" or not isinstance(location[1], int):
         return Problem("", render_location(location) or "recipe", message)
     index = location[1]

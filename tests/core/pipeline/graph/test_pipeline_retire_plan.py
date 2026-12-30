@@ -21,6 +21,7 @@ from mosaic.core.pipeline.definitions.define import define_feature
 from mosaic.core.pipeline.graph import (
     CleanupPolicy,
     CleanupTarget,
+    PipelineRun,
     Recipe,
     RetirementKeeper,
     RetirementPlan,
@@ -50,6 +51,7 @@ from tests.helpers import (
     SPEED_STORAGE,
     add_tracks_variant,
     assert_tree_unchanged,
+    calms21_dataset,
     chain_recipe,
     forget_imported_definitions,
     imported_definitions,
@@ -799,3 +801,104 @@ def test_planning_a_retirement_imports_no_definition(
     assert plan.retired == (ran.recipe_digest,)
     assert not imported_definitions()
     assert not canary.exists()
+
+
+def test_a_keeper_whose_recipe_scope_selects_no_entry_keeps_its_storage(
+    tmp_path: Path,
+) -> None:
+    """A step with no entry has no run id, so no run of its storage is superseded."""
+    ds = calms21_dataset(
+        tmp_path / "ds",
+        {"day1": {"a": {"s1": 40, "s2": 30}}, "day2": {"a": {"s3": 30}}},
+        seed=5,
+    )
+    _ = ds.convert_all_tracks()
+    ds.set_splits("train", ["day1"])
+    old = _fitted_on_train(4)
+    other = _fitted_on_train(6).model_copy(update={"name": "other"})
+    done = run_pipeline(ds, old)
+    _ = run_pipeline(ds, other)
+    keepers = [
+        _keeper(old.model_copy(update={"name": "keeper"}), Scope(groups=["day2"])),
+        _keeper(other),
+    ]
+
+    planned = _plan(ds, [done.recipe_digest], keepers)
+
+    assert planned.plans[0].run_ids["templates"] is None
+    ran = {outcome.step_id: outcome.run_id for outcome in done.outcomes}
+    removable = {run.run_id for run in planned.cleanup.runs if run.removable}
+    assert not removable & {ran["templates"], ran["kmeans"]}
+
+
+def _fitted_on_train(n_templates: int) -> Recipe:
+    """Templates of *n_templates* over the training groups, and a k-means of them."""
+    return Recipe.model_validate(
+        {
+            "name": "fitted",
+            "steps": [
+                {"id": "speed", "type": "feature", "feature": "speed-angvel"},
+                {
+                    "id": "templates",
+                    "type": "feature",
+                    "feature": "extract-templates",
+                    "inputs": [{"step": "speed"}],
+                    "params": {"n_templates": n_templates},
+                    "scope": {"roles": ["train"]},
+                },
+                {
+                    "id": "kmeans",
+                    "type": "feature",
+                    "feature": "global-kmeans",
+                    "inputs": [{"step": "speed"}],
+                    "params": {"templates": {"step": "templates"}, "k": 2},
+                },
+            ],
+        }
+    )
+
+
+def _two_fits(path: Path) -> tuple[Dataset, PipelineRun, RetirementKeeper]:
+    """Two recipes run over the role ``train``, and a keeper of the first one's steps.
+
+    Returns:
+        The dataset, the run of the first recipe, which a test retires, and the
+        keeper, which has the same steps under another name.
+    """
+    ds = calms21_dataset(
+        path,
+        {"day1": {"a": {"s1": 40, "s2": 30}}, "day2": {"a": {"s3": 30}}},
+        seed=5,
+    )
+    _ = ds.convert_all_tracks()
+    ds.set_splits("train", ["day1"])
+    old = _fitted_on_train(4)
+    done = run_pipeline(ds, old)
+    _ = run_pipeline(ds, _fitted_on_train(6).model_copy(update={"name": "other"}))
+    return ds, done, _keeper(old.model_copy(update={"name": "keeper"}))
+
+
+def test_the_fingerprint_moves_when_a_keepers_role_changes(tmp_path: Path) -> None:
+    ds, done, keeper = _two_fits(tmp_path / "ds")
+    before = _plan(ds, [done.recipe_digest], [keeper])
+
+    ds.set_splits("train", ["day2"])
+    after = _plan(ds, [done.recipe_digest], [keeper])
+
+    assert before.plans[0].run_ids["templates"] != after.plans[0].run_ids["templates"]
+    assert before.fingerprint != after.fingerprint
+
+
+def test_a_keeper_with_an_unknown_role_removes_no_run_of_its_storage(
+    tmp_path: Path,
+) -> None:
+    ds, done, keeper = _two_fits(tmp_path / "ds")
+    _ = ds.remove_splits(["day1"])
+
+    planned = _plan(ds, [done.recipe_digest], [keeper])
+
+    assert planned.plans[0].run_ids["templates"] is None
+    ran = {outcome.step_id: outcome.run_id or "" for outcome in done.outcomes}
+    reasons = reasons_by_run(planned.cleanup)
+    assert reasons[ran["templates"]] == "keeper_unresolved"
+    assert reasons[ran["kmeans"]] == "keeper_unresolved"

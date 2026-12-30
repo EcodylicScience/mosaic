@@ -118,10 +118,11 @@ otherwise. The tolerance is a decision and not a default to loosen: the same net
 a CPU at the same thread count repeats exactly, but across thread counts on Linux its
 probabilities moved by about 7e-3 on average while about 99% of rows kept their most
 probable class, and across a GPU and a CPU they move more. The verb fits at one thread
-count (`--n-threads`). To check a run that was fitted at another thread count or on a GPU,
-raise `--atol` on purpose and read the argmax agreement beside the largest difference. The
-verb exits 1 on a difference, and also when it compared nothing, such as a recipe that has
-not run or a `--step-scope` the run did not use.
+count (`--n-threads`). To check a run that was fitted at another thread count or on a
+GPU, raise `--atol` on purpose and read the argmax agreement beside the largest
+difference. The verb exits 1 on a difference, and also when it compared nothing, such as
+a recipe that has not run, a `--step-scope` the run did not use, or a recipe `scope`
+whose roles or tags changed since the run.
 
 ## What this does not promise
 

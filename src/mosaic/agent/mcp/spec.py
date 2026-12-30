@@ -517,7 +517,10 @@ RecipeDocument = Annotated[
             "The recipe as a JSON object: schema_version, name and steps. A step "
             "is {id, type: 'feature', feature, inputs, params} or {id, type: 'op', "
             "kind, params}. A feature step may add run: {filter_end_time: 300} "
-            "for rows with time under 300 s. An input is 'tracks' or "
+            "for rows with time under 300 s. A step may add scope: {roles: "
+            "['train'], sequence_tags: {name: [value]}} to cover only the entries "
+            "that match every key given. Roles are train, test and sealed; [] "
+            "names a label tag. An input is 'tracks' or "
             "{step: <id>}. A step or an input with repeat, as "
             "{id: 'xgb_s{seed}', repeat: {seed: [1, 2]}}, "
             "stands for one copy per value with {seed} replaced; '{seed}' alone "
@@ -592,13 +595,16 @@ Entries = Annotated[
 """The entries a plan or a submission covers."""
 
 StepEntries = Annotated[
-    dict[str, list[tuple[str, str]] | ScopeSelector] | None,
+    dict[str, list[tuple[str, str]] | ScopeSelector | None] | None,
     Field(
         description=(
             "Narrow steps by step id, each as entries takes them, e.g. a fit on "
-            "training groups and scoring on test groups in one request. Each is "
-            "intersected with entries (null covers them all). A step reading "
-            "another via inputs or tracks must narrow to a subset of it."
+            "training groups and scoring on test groups in one request. An item "
+            "replaces the scope that the recipe gives the step, and null removes "
+            "that scope. An item for step@camera narrows one camera within the "
+            "recipe's scope. A bound or pinned step takes none. Each is "
+            "intersected with entries. A step reading another via inputs or tracks "
+            "must narrow to a subset of it."
         )
     ),
 ]

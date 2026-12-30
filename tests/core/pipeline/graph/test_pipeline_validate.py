@@ -23,13 +23,14 @@ from mosaic.core.pipeline.graph import (
     Recipe,
     RecipeInvalid,
     check_recipe,
+    read_recipe,
     reject_unless_valid,
     resolved_columns,
     validation_report,
 )
 from mosaic.core.pipeline.graph import validate as validate_module
 from mosaic.core.pipeline.series_context import series_overlap_refusal
-from tests.helpers import KEEP_AND_DROP, joined_summaries
+from tests.helpers import CONVERT_LABELS_STEP, KEEP_AND_DROP, joined_summaries
 
 type Document = dict[str, object]
 
@@ -1777,3 +1778,33 @@ def test_k_is_not_restated_below_a_template_step_that_did_not_check_out() -> Non
     recipe = _sampled({"n_templates": 8, "strategy": "no-such"}, _clusters({}))
 
     assert [problem.step for problem in _problems(recipe)] == ["templates"]
+
+
+def test_a_scope_on_an_op_that_takes_none_is_refused_at_scope() -> None:
+    step: Document = {**CONVERT_LABELS_STEP, "scope": {"roles": ["train"]}}
+
+    problems = _problems({"steps": [step]})
+
+    assert [(problem.step, problem.where) for problem in problems] == [
+        ("labels", "scope")
+    ]
+    assert "takes no entry scope" in problems[0].message
+
+
+@pytest.mark.parametrize(
+    ("document", "where"),
+    [
+        ({"steps": [{**SPEED_STEP, "cameras": ["top"]}]}, "cameras"),
+        ({"steps": [SPEED_STEP], "cameras": ["top"]}, "cameras"),
+    ],
+    ids=["step", "recipe"],
+)
+def test_an_unknown_key_says_a_newer_mosaic_may_have_written_it(
+    document: Document, where: str
+) -> None:
+    with pytest.raises(RecipeInvalid) as refused:
+        _ = read_recipe(document)
+
+    (problem,) = refused.value.problems
+    assert problem.where == where
+    assert problem.message.endswith("a newer mosaic may have written the recipe")

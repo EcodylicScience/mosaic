@@ -524,6 +524,7 @@ def test_a_step_with_a_camera_problem_gets_no_second_one_from_the_scope() -> Non
             {S1: ("a", "b", "c")},
             catalog=declaration_catalog(),
             reported=reported,
+            recipe_scoped=(),
         )
         return [problem.step for problem in found]
 
