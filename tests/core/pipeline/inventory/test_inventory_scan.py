@@ -68,6 +68,7 @@ from tests.helpers import (
     IN_BOUT_SOURCE,
     Bout,
     defined_dataset,
+    definitions_forgotten,
     referring_unmoved,
     write_events,
     LABELS_VARIANT,
@@ -1595,24 +1596,25 @@ def test_a_single_input_run_with_an_old_marker_is_not_noted_as_pending(
 
 
 def test_a_cache_reports_drift_once_a_referred_index_moves(tmp_path: Path) -> None:
-    ds = defined_dataset(tmp_path, {IN_BOUT_NAME: IN_BOUT_SOURCE})
-    events = write_events(ds, {"s1": [Bout(0, 2, 5)], "s2": [Bout(0, 10, 12)]})
-    with definition_scope(ds, load=True):
-        in_bout = graph_build_feature(
-            f"def:{IN_BOUT_NAME}",
-            None,
-            {"bouts": {"feature": events.feature, "run_id": events.run_id}},
-        )
-    marked = run_feature(ds, in_bout, track=False)
-    ref = FeatureRunRef(marked.feature, str(marked.run_id))
-    cache = InventoryCache(ds)
-    first = cache.get(kinds=["feature"]).record(ref)
+    with definitions_forgotten():
+        ds = defined_dataset(tmp_path, {IN_BOUT_NAME: IN_BOUT_SOURCE})
+        events = write_events(ds, {"s1": [Bout(0, 2, 5)], "s2": [Bout(0, 10, 12)]})
+        with definition_scope(ds, load=True):
+            in_bout = graph_build_feature(
+                f"def:{IN_BOUT_NAME}",
+                None,
+                {"bouts": {"feature": events.feature, "run_id": events.run_id}},
+            )
+        marked = run_feature(ds, in_bout, track=False)
+        ref = FeatureRunRef(marked.feature, str(marked.run_id))
+        cache = InventoryCache(ds)
+        first = cache.get(kinds=["feature"]).record(ref)
 
-    with referring_unmoved(ds, marked):
-        _ = write_events(ds, {"s1": [Bout(0, 3, 6)], "s2": [Bout(0, 10, 12)]})
-        _ = cache.revalidate()
+        with referring_unmoved(ds, marked):
+            _ = write_events(ds, {"s1": [Bout(0, 3, 6)], "s2": [Bout(0, 10, 12)]})
+            _ = cache.revalidate()
 
-        second = cache.get(kinds=["feature"]).record(ref)
+            second = cache.get(kinds=["feature"]).record(ref)
 
     assert first is not None and first.drift == ()
     assert second is not None and second.drift == (("g", "s1"),)
