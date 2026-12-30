@@ -32,8 +32,11 @@ from tests.helpers import (
     APPLYING_NAME,
     APPLYING_SOURCE,
     APPLYING_STORAGE,
+    BOUTS_STORAGE,
     GLOBAL_NAME,
     GLOBAL_SOURCE,
+    IN_BOUT_NAME,
+    IN_BOUT_SOURCE,
     MINIMAL_NAME,
     MINIMAL_SOURCE,
     UPDATE_GOLDEN_ENV,
@@ -85,8 +88,17 @@ CASES: Final = (
         name=GLOBAL_NAME,
         scope=(("g", "s1"), ("g", "s2")),
     ),
+    Case(
+        case_id=f"def:{IN_BOUT_NAME}/bouts",
+        name=IN_BOUT_NAME,
+        params={"bouts": {"feature": BOUTS_STORAGE, "run_id": "1-0123456789"}},
+    ),
 )
-_SOURCES: Final = {MINIMAL_NAME: MINIMAL_SOURCE, GLOBAL_NAME: GLOBAL_SOURCE}
+_SOURCES: Final = {
+    MINIMAL_NAME: MINIMAL_SOURCE,
+    GLOBAL_NAME: GLOBAL_SOURCE,
+    IN_BOUT_NAME: IN_BOUT_SOURCE,
+}
 
 
 def _digest(source: str) -> str:

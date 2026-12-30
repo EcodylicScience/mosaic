@@ -82,6 +82,9 @@ What lives where:
   wait runs.
 - ``failures`` -- failure records written into a dataset, a quarantined entry of
   a step, and the per-fact and single files the store reads, written by hand.
+- ``event_table`` is a feature whose rows a test gives by sequence, so that it can
+  change a referred table under its run id, with a check that the run that reads
+  it keeps its tracks cells.
 - ``extracted_frames`` writes an entry camera of a frames run: its PNGs, its
   ``run_info.json`` records and its frames-index row, and reads back the files
   of a dataset's one frames row.
@@ -573,6 +576,9 @@ from tests.helpers.feature_definitions import (
     APPLYING_SECOND_SOURCE,
     APPLYING_SOURCE,
     APPLYING_STORAGE,
+    BOUTS_NAME,
+    BOUTS_SOURCE,
+    BOUTS_STORAGE,
     CANARY_NAME,
     CANARY_PREFIX,
     OP_REMOVAL,
@@ -586,6 +592,9 @@ from tests.helpers.feature_definitions import (
     GLOBAL_SOURCE,
     HELPED_MEAN_NAME,
     HELPED_MEAN_SOURCE,
+    IN_BOUT_NAME,
+    IN_BOUT_SOURCE,
+    IN_BOUT_STORAGE,
     LABELED_SOURCE,
     MEAN_HELPER_NAME,
     MEAN_HELPER_SOURCE,
@@ -667,6 +676,12 @@ from tests.helpers.failures import (
     write_failure_fact,
     write_legacy_exclusions,
     write_legacy_failure,
+)
+from tests.helpers.event_table import (
+    Bout,
+    EventTable,
+    referring_unmoved,
+    write_events,
 )
 from tests.helpers.extracted_frames import (
     extract_entry_camera,
@@ -1735,6 +1750,10 @@ __all__ = [
     "lined_step",
     "track_cameras",
     "tracked_camera_dataset",
+    "Bout",
+    "EventTable",
+    "referring_unmoved",
+    "write_events",
     "BROKEN_LINKS",
     "broken_link",
     "assert_no_run_names_a_gone_directory",
@@ -1972,6 +1991,9 @@ __all__ = [
     "APPLYING_SECOND_SOURCE",
     "APPLYING_SOURCE",
     "APPLYING_STORAGE",
+    "BOUTS_NAME",
+    "BOUTS_SOURCE",
+    "BOUTS_STORAGE",
     "CANARY_NAME",
     "CANARY_PREFIX",
     "OP_REMOVAL",
@@ -1985,6 +2007,9 @@ __all__ = [
     "GLOBAL_SOURCE",
     "HELPED_MEAN_NAME",
     "HELPED_MEAN_SOURCE",
+    "IN_BOUT_NAME",
+    "IN_BOUT_SOURCE",
+    "IN_BOUT_STORAGE",
     "LABELED_SOURCE",
     "MEAN_HELPER_NAME",
     "MEAN_HELPER_SOURCE",

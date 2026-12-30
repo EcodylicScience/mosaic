@@ -21,6 +21,8 @@ from mosaic.core.pipeline.definitions.sidecar import (
     SIDECAR_FORMAT_VERSION,
     HelperRecord,
     ScalarType,
+    ToolkitModelType,
+    UnionType,
     Attributes,
     DefinitionRef,
     Flags,
@@ -64,6 +66,7 @@ class Holder(DeclaredModel):
 
 
 HOLDER_REF = f"{__name__}:{Holder.__qualname__}"
+RESULT_REF = "mosaic.core.pipeline.types.results:Result"
 TOOLKIT_MODELS: dict[str, type[DeclaredModel]] = {
     POSE_REF: PoseConfig,
     HOLDER_REF: Holder,
@@ -208,8 +211,8 @@ def test_a_format_one_file_reads_with_no_run_tables(tmp_path: Path) -> None:
     assert b"run_tables" not in sidecar_json(sidecar)
 
 
-def test_the_newest_format_is_five() -> None:
-    assert SIDECAR_FORMAT_VERSION == 5
+def test_the_newest_format_is_six() -> None:
+    assert SIDECAR_FORMAT_VERSION == 6
 
 
 def flags(
@@ -266,6 +269,22 @@ def test_the_format_version_follows_the_fields_a_class_declares() -> None:
         == 5
     )
     assert sidecar_format_version(flags(), Attributes(), plain, helpers) == 5
+    referring = (
+        ParamRecord(
+            name="bouts",
+            type=UnionType(
+                kind="union",
+                of=(
+                    ToolkitModelType(kind="toolkit_model", ref=RESULT_REF),
+                    ScalarType(kind="null"),
+                ),
+            ),
+            default=None,
+        ),
+    )
+    assert version(flags(), params=referring) == 6
+    assert version(flags(multi_label_reader=True), run_tables, referring) == 6
+    assert sidecar_format_version(flags(), Attributes(), referring, helpers) == 6
 
 
 def test_a_format_three_file_round_trips_its_multi_label_reader(
@@ -796,3 +815,24 @@ def test_a_reader_of_version_four_refuses_a_format_five_file(
         _ = read_sidecar(path)
 
     assert "newer than the version 4 this toolkit reads" in str(caught.value)
+
+
+def test_a_reader_of_version_five_refuses_a_format_six_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    reference: dict[str, JsonValue] = {
+        "kind": "union",
+        "of": [{"kind": "toolkit_model", "ref": RESULT_REF}, {"kind": "null"}],
+    }
+    path = write(
+        tmp_path,
+        sidecar_data(field("bouts", reference, None), format_version=6),
+        sort_keys=True,
+    )
+    assert read_sidecar(path).params[0].name == "bouts"
+
+    monkeypatch.setattr(sidecar_module, "SIDECAR_FORMAT_VERSION", 5)
+    with pytest.raises(DefinitionCorrupt) as caught:
+        _ = read_sidecar(path)
+
+    assert "newer than the version 5 this toolkit reads" in str(caught.value)

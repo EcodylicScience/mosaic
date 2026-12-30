@@ -87,7 +87,14 @@ from mosaic.core.pipeline.types.inputs import Inputs as InputsBase
 from mosaic.core.pipeline.types.artifacts import ArtifactSpec
 from mosaic.core.pipeline.types.inputs import TrackInput
 from mosaic.core.pipeline.types.labels import GroundTruthLabelsSource, LabelsSource
-from mosaic.core.pipeline.types.results import DefinitionModel, Result
+from mosaic.core.pipeline.types.results import (
+    BodyLengthResult,
+    BodyScaleResult,
+    DefinitionModel,
+    NNResult,
+    Result,
+    ResultColumn,
+)
 from mosaic.optional_dependency import OptionalModule
 from mosaic.core.label_converter import LABEL_CONVERTERS
 from mosaic.core.pipeline.graph.resolve import (
@@ -105,6 +112,8 @@ from mosaic.core.track_converter import TRACK_CONVERTERS
 from tests.helpers import (
     MINIMAL_NAME,
     CANARY_VARIABLE,
+    IN_BOUT_NAME,
+    IN_BOUT_SOURCE,
     MINIMAL_SOURCE,
     NOTED_HELPER_NAME,
     NOTED_HELPER_SOURCE,
@@ -353,8 +362,8 @@ class ValidatedParams(ParamsBase):
         return abs(value)
 
 
-class ResultParams(ParamsBase):
-    source: Result | None = None
+class NNResultParams(ParamsBase):
+    source: NNResult | None = None
 
 
 class FieldInputs(InputsBase[TrackInput]):
@@ -566,9 +575,9 @@ def _reach(params: object) -> int:
             id="field validator",
         ),
         pytest.param(
-            (feature(Params=ResultParams),),
+            (feature(Params=NNResultParams),),
             [("params_reference", "source")],
-            id="Result field",
+            id="NNResult field",
         ),
         pytest.param(
             (feature(Params=MetadataParams),),
@@ -1042,7 +1051,7 @@ def test_a_definition_model_outside_its_one_form_is_refused_naming_the_condition
 @pytest.mark.parametrize(
     ("params", "field", "type_name"),
     [
-        pytest.param(ResultParams, "source", "Result", id="Result"),
+        pytest.param(NNResultParams, "source", "NNResult", id="NNResult"),
         pytest.param(ArtifactSpecParams, "source", "ArtifactSpec", id="ArtifactSpec"),
         pytest.param(LabelsParams, "labels", "GroundTruthLabelsSource", id="labels"),
         pytest.param(BareLabelsParams, "labels", "LabelsSource", id="labels base"),
@@ -1055,6 +1064,181 @@ def test_the_other_reference_types_stay_refused_in_a_fitting_class(
 
     assert (check, found) == ("params_reference", field)
     assert f"typed {type_name}" in message
+
+
+REFERENCE_REF: Final = f"{Result.__module__}:{Result.__qualname__}"
+REFERENCE_SPELLING: Final = 'Annotated[Result | None, Declared("...")] = None'
+
+
+class ReferenceParams(ParamsBase):
+    bouts: Annotated[Result | None, Declared("The bouts.")] = None
+
+
+class ReversedReferenceParams(ParamsBase):
+    bouts: None | Result = None
+
+
+class TwoReferenceParams(ParamsBase):
+    bouts: Result | None = None
+    scale: Annotated[Result | None, Declared("The scale.")] = None
+
+
+class ReferenceAndModelParams(ParamsBase):
+    model: DefinitionModel | None = None
+    bouts: Result | None = None
+
+
+def _assert_reference_record(sidecar: DefinitionSidecar, name: str) -> None:
+    record = record_of(sidecar, name)
+    assert isinstance(record.type, UnionType)
+    assert record.type.of == (
+        ToolkitModelType(kind="toolkit_model", ref=REFERENCE_REF),
+        ScalarType(kind="null"),
+    )
+    assert record.default is None
+
+
+@pytest.mark.parametrize(
+    ("cls", "names"),
+    [
+        pytest.param(feature(Params=ReferenceParams), ("bouts",), id="alone"),
+        pytest.param(
+            feature(Params=ReversedReferenceParams), ("bouts",), id="None first"
+        ),
+        pytest.param(feature(Params=TwoReferenceParams), ("bouts", "scale"), id="two"),
+        pytest.param(
+            feature(Params=ReferenceAndModelParams, fits=True),
+            ("bouts",),
+            id="beside model in a fitting class",
+        ),
+    ],
+)
+def test_a_run_reference_is_recorded(cls: type, names: tuple[str, ...]) -> None:
+    sidecar = declare(cls)
+
+    for name in names:
+        _assert_reference_record(sidecar, name)
+    assert sidecar.format_version == 6
+    rebuilt = rebuild_params_model(sidecar, toolkit_model)
+    reference = {"feature": "upstream", "run_id": "1-abc"}
+    pinned: dict[str, object] = {name: reference for name in names}
+    dumped = rebuilt.from_overrides(pinned).identity_dump()
+    assert {name: dumped[name] for name in names} == pinned
+
+
+class ParametrizedReferenceParams(ParamsBase):
+    source: Result[str] | None = None
+
+
+class BodyLengthReferenceParams(ParamsBase):
+    source: BodyLengthResult | None = None
+
+
+class BodyScaleReferenceParams(ParamsBase):
+    source: BodyScaleResult | None = None
+
+
+class ColumnReferenceParams(ParamsBase):
+    source: ResultColumn | None = None
+
+
+class ListReferenceParams(ParamsBase):
+    source: list[Result] = Field(default_factory=list[Result])
+
+
+class AnnotatedMemberReferenceParams(ParamsBase):
+    source: Annotated[Result, Declared("The bouts.")] | None = None
+
+
+class ReferenceHolder(DeclaredModel):
+    source: Result | None = None
+
+
+class NestedReferenceParams(ParamsBase):
+    inner: ReferenceHolder = ReferenceHolder()
+
+
+class BareReferenceParams(ParamsBase):
+    source: Result = Result(feature="upstream")
+
+
+class RequiredReferenceParams(ParamsBase):
+    source: Result | None
+
+
+class DefaultedReferenceParams(ParamsBase):
+    source: Result | None = Result(feature="upstream")
+
+
+class FactoryReferenceParams(ParamsBase):
+    source: Result | None = Field(default_factory=lambda: None)
+
+
+class ExcludedReferenceParams(ParamsBase):
+    source: Annotated[Result | None, HASH_EXCLUDE] = None
+
+
+@pytest.mark.parametrize(
+    ("params", "field"),
+    [
+        pytest.param(ParametrizedReferenceParams, "source", id="Result[str]"),
+        pytest.param(NNResultParams, "source", id="NNResult"),
+        pytest.param(BodyLengthReferenceParams, "source", id="BodyLengthResult"),
+        pytest.param(BodyScaleReferenceParams, "source", id="BodyScaleResult"),
+        pytest.param(ColumnReferenceParams, "source", id="ResultColumn"),
+        pytest.param(ArtifactSpecParams, "source", id="ArtifactSpec"),
+        pytest.param(LabelsParams, "labels", id="labels source"),
+        pytest.param(ListReferenceParams, "source", id="list"),
+        pytest.param(NestedReferenceParams, "inner.source", id="nested model"),
+        pytest.param(BareReferenceParams, "source", id="without None"),
+        pytest.param(RequiredReferenceParams, "source", id="no default"),
+        pytest.param(DefaultedReferenceParams, "source", id="another default"),
+        pytest.param(FactoryReferenceParams, "source", id="default factory"),
+        pytest.param(ExcludedReferenceParams, "source", id="HASH_EXCLUDE"),
+        pytest.param(AnnotatedMemberReferenceParams, "source", id="inner Annotated"),
+    ],
+)
+def test_a_reference_outside_its_one_form_is_refused_with_the_accepted_spelling(
+    params: type[ParamsBase], field: str
+) -> None:
+    ((check, found, message),) = _reference_findings(feature(Params=params))
+
+    assert (check, found) == ("params_reference", field)
+    assert f"{field.rpartition('.')[2]}: {REFERENCE_SPELLING}" in message
+
+
+@pytest.mark.parametrize(
+    "helpers",
+    [
+        pytest.param({}, id="without helpers"),
+        pytest.param({"first": b"FIRST = 1\n"}, id="with helpers"),
+    ],
+)
+def test_a_declared_reference_is_written_at_format_six(
+    helpers: dict[str, bytes],
+) -> None:
+    source = IN_BOUT_SOURCE + "".join(f"\nfrom . import {name}\n" for name in helpers)
+
+    sidecar = declare_source(source.encode("utf-8"), IN_BOUT_NAME, helpers)
+
+    assert sidecar.format_version == 6
+    _assert_reference_record(sidecar, "bouts")
+
+
+class ReferenceModelFieldParams(ParamsBase):
+    model: Result | None = None
+
+
+def test_a_result_named_model_stays_refused_as_before() -> None:
+    ((check, found, message),) = _reference_findings(
+        feature(Params=ReferenceModelFieldParams, fits=True)
+    )
+
+    assert (check, found) == ("params_reference", "model")
+    assert message == (
+        "model is typed Result, a reference to another run, which a definition "
+        "cannot hold"
+    )
 
 
 def test_a_class_without_a_multi_label_reader_is_written_as_before() -> None:

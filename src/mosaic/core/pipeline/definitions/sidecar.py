@@ -103,7 +103,7 @@ __all__ = [
 SIDECAR_FORMAT: Final = "mosaic-feature-definition"
 """The ``format`` every sidecar names."""
 
-SIDECAR_FORMAT_VERSION: Final = 5
+SIDECAR_FORMAT_VERSION: Final = 6
 """The newest ``format_version`` this toolkit reads.
 
 It increases when a recorded field is added or changes meaning. A reader fills
@@ -111,12 +111,15 @@ each field an earlier version lacks with its default. A sidecar is written at th
 version :func:`sidecar_format_version` names, which is the newest only for a
 definition that records a field of that version. Version 2 added ``run_tables``,
 version 3 added ``multi_label_reader``, version 4 added the
-``descriptive_name`` and the ``examples`` of a parameter record, and version 5
-added ``helpers``.
+``descriptive_name`` and the ``examples`` of a parameter record, version 5
+added ``helpers``, and version 6 added a param that names another run. The next
+free number is 7.
 """
 
 _MODEL_MARKER: Final = "$model"
 _MODEL_SET: Final = "set"
+_RUN_REFERENCE_REF: Final = "mosaic.core.pipeline.types.results:Result"
+"""The ``ref`` of the toolkit model of a param that names another run."""
 _UPSTREAM: Final = "upstream__from__tracks"
 """The feature a probe ``Result`` names, for an ``Inputs`` that reads no tracks."""
 
@@ -474,14 +477,18 @@ def sidecar_format_version(
 ) -> int:
     """Return the format version a sidecar holding these records is written in.
 
-    It is 5 when there are *helpers*, 4 when a record of *params*, at any depth, has
-    a ``descriptive_name`` or ``examples``, 3 when the class declares
+    It is 6 when a top-level record of *params* names another run, 5 when there are
+    *helpers*, 4 when a record of *params*, at any depth, has a
+    ``descriptive_name`` or ``examples``, 3 when the class declares
     ``multi_label_reader``, True or False, 2 when it declares ``run_tables``, and 1
     otherwise, so a sidecar of a definition that records none of these stays
     byte-identical to one written before version 2 and older toolkits read it. An
     older toolkit's records forbid an unknown field, and the version lets it refuse
-    a newer sidecar by its format.
+    a newer sidecar by its format. A toolkit before version 6 could rebuild a run
+    reference and pin an unpinned one to the newest run.
     """
+    if any(_names_a_run(record.type) for record in params):
+        return 6
     if helpers:
         return 5
     if without_display_facts(params) != params:
@@ -489,6 +496,14 @@ def sidecar_format_version(
     if "multi_label_reader" in flags.model_fields_set:
         return 3
     return 2 if "run_tables" in attributes.model_fields_set else 1
+
+
+def _names_a_run(node: TypeNode) -> bool:
+    """Whether the type tree *node* is a union with the toolkit model of ``Result``."""
+    return isinstance(node, UnionType) and any(
+        isinstance(member, ToolkitModelType) and member.ref == _RUN_REFERENCE_REF
+        for member in node.of
+    )
 
 
 def without_display_facts(

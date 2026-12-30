@@ -10,10 +10,12 @@ by a bare identifier, so there a ``str`` field stays one. One rule in
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Final
 
 import pytest
 
+from mosaic.core.pipeline.definitions.scope import definition_scope
 from mosaic.core.pipeline.graph import (
     Recipe,
     check_recipe,
@@ -21,6 +23,13 @@ from mosaic.core.pipeline.graph import (
     params_reference_site,
 )
 from mosaic.core.pipeline.graph.resolve import run_reference_fields
+from tests.helpers import (
+    IN_BOUT_NAME,
+    IN_BOUT_SOURCE,
+    defined_dataset,
+    forget_imported_definitions,
+    imported_definitions,
+)
 
 type Document = dict[str, object]
 
@@ -102,6 +111,19 @@ def test_the_cleanup_reads_the_result_fields_of_every_registered_feature() -> No
     assert {name: fields for name, fields in found.items() if fields} == {
         name: fields for name, fields in expected.items() if fields
     }
+
+
+def test_a_definitions_reference_field_is_read_without_importing_it(
+    tmp_path: Path,
+) -> None:
+    ds = defined_dataset(tmp_path, {IN_BOUT_NAME: IN_BOUT_SOURCE})
+    forget_imported_definitions()
+
+    with definition_scope(ds, load=False):
+        found = run_reference_fields(f"def:{IN_BOUT_NAME}")
+
+    assert "bouts" in found
+    assert not imported_definitions()
 
 
 def test_a_column_name_field_is_no_run_reference_site() -> None:

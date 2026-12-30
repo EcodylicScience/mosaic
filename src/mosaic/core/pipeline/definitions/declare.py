@@ -179,6 +179,10 @@ _MODEL_MARKER: Final = "$model"
 _TOOLKIT_PREFIX: Final = "mosaic."
 _ACCEPTED_FORM: Final = "Annotated[list[str] | None, Declared(...)]"
 _MODEL_TYPES: Final = frozenset((DefinitionModel, type(None)))
+_REFERENCE_MEMBERS: Final = frozenset((Result, type(None)))
+"""The members of the one annotation that names another run."""
+_REFERENCE_ANNOTATION: Final = 'Annotated[Result | None, Declared("...")] = None'
+"""How a field that names another run is written, after its name."""
 
 _ALIAS_ATTRIBUTES: Final = (
     "alias",
@@ -228,7 +232,11 @@ _SCALARS: Final = (
 )
 
 _REFERENCE_TYPES: Final[tuple[type, ...]] = (Result, LabelsSource)
-"""The types of a field that names another run, which a definition cannot hold."""
+"""The types of a field that names another run.
+
+A definition holds one only as a top-level field typed ``Result | None``, or
+``DefinitionModel | None`` for its ``model``.
+"""
 
 _JSON_VALUE: Final[TypeAdapter[JsonValue]] = TypeAdapter(JsonValue)
 
@@ -908,6 +916,14 @@ def _join(path: str | None, name: str) -> str:
     return name if path is None else f"{path}.{name}"
 
 
+def _is_run_reference(annotation: object) -> bool:
+    """Whether *annotation* is ``Result | None``, written in either order."""
+    return (
+        get_origin(annotation) in (Union, types.UnionType)
+        and frozenset(get_args(annotation)) == _REFERENCE_MEMBERS
+    )
+
+
 def _is_toolkit_model(model: type) -> TypeIs[type[DeclaredModel]]:
     return issubclass(model, DeclaredModel) and model.__module__.startswith(
         _TOOLKIT_PREFIX
@@ -1008,14 +1024,24 @@ class _ParamsWalker:
         self, model: type[BaseModel], name: str, info: FieldInfo, path: str
     ) -> ParamRecord | None:
         found = len(self._findings.found)
-        node = self._type(info.annotation, path)
+        # ``path`` is ``name`` for a field of ``Params`` itself. ``model`` is
+        # reserved for the definition's own fit.
+        holds_reference = path == name != MODEL_FIELD and _is_run_reference(
+            info.annotation
+        )
+        if holds_reference:
+            self._reference_field_findings(info, path)
+            node = self._reference_type()
+        else:
+            node = self._type(info.annotation, path)
         constraints = self._constraints(info, path)
         self._attribute_findings(info, path)
         holds_model = self._admits_model and path == MODEL_FIELD
         if holds_model:
             self._model_field_findings(info, path)
         if info.is_required():
-            if not holds_model:
+            # A missing default of a reference is one of its own findings.
+            if not (holds_model or holds_reference):
                 self._findings.add("params_default", path, f"{path} has no default")
             return None
         try:
@@ -1068,6 +1094,36 @@ class _ParamsWalker:
                 "params_metadata", path, f"{path} has examples that JSON cannot hold"
             )
             return ()
+
+    @staticmethod
+    def _reference_type() -> TypeNode:
+        """The record of a run reference, the same for either order of its union."""
+        return UnionType(
+            kind="union",
+            of=(
+                ToolkitModelType(kind="toolkit_model", ref=_ref(Result)),
+                ScalarType(kind="null"),
+            ),
+        )
+
+    def _reference_field_findings(self, info: FieldInfo, path: str) -> None:
+        """Refuse a ``Result | None`` field with another default or ``HASH_EXCLUDE``."""
+        written = f"Write it as {path}: {_REFERENCE_ANNOTATION}"
+        if info.default is not None or info.default_factory is not None:
+            self._findings.add(
+                "params_reference",
+                path,
+                f"{path} is typed Result | None, which must default to None, "
+                f"without a default factory. {written}",
+            )
+        metadata: list[object] = info.metadata
+        if any(isinstance(entry, HashExclude) for entry in metadata):
+            self._findings.add(
+                "params_reference",
+                path,
+                f"{path} is typed Result | None and must not be HASH_EXCLUDE, "
+                f"which drops the referred run's id from the identity. {written}",
+            )
 
     def _model_field_findings(self, info: FieldInfo, path: str) -> None:
         """Refuse a ``model`` field that is not the one admitted form."""
@@ -1162,6 +1218,16 @@ class _ParamsWalker:
         origin = get_origin(annotation)
         arguments: tuple[object, ...] = get_args(annotation)
         if origin is Annotated:
+            top_level = "." not in path and path != MODEL_FIELD
+            held = arguments[0]
+            if top_level and (held is Result or Result in get_args(held)):
+                self._findings.add(
+                    "params_reference",
+                    path,
+                    f"{path} has Annotated metadata below the top level of its "
+                    f"type. Write it as {path}: {_REFERENCE_ANNOTATION}",
+                )
+                return None
             self._findings.add(
                 "params_type",
                 path,
@@ -1245,12 +1311,18 @@ class _ParamsWalker:
             self._admits_model = True
             return ToolkitModelType(kind="toolkit_model", ref=_ref(annotation))
         if any(issubclass(annotation, each) for each in _REFERENCE_TYPES):
-            self._findings.add(
-                "params_reference",
-                path,
+            message = (
                 f"{path} is typed {annotation.__name__}, a reference to another run, "
-                "which a definition cannot hold",
+                "which a definition cannot hold"
             )
+            field = path.rpartition(".")[2]
+            # ``model`` names the definition's own fit, so no other spelling helps.
+            if field != MODEL_FIELD:
+                message += (
+                    ". A definition names a run only in a top-level field written "
+                    f"{field}: {_REFERENCE_ANNOTATION}"
+                )
+            self._findings.add("params_reference", path, message)
             return None
         if _is_toolkit_model(annotation):
             return ToolkitModelType(kind="toolkit_model", ref=_ref(annotation))

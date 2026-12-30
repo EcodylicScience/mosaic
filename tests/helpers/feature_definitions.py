@@ -40,6 +40,10 @@ definition name of the same constant (``MINIMAL_NAME`` for ``MINIMAL_SOURCE``):
   class that pickles, and ``GLOBAL_SOURCE``'s feature fitting an instance of it.
 - ``PAIRED_SOURCE``: ``MINIMAL_SOURCE`` importing the two helper files of
   ``PAIRED_HELPERS``.
+- ``BOUTS_SOURCE``: a per-sequence feature that writes one bout per animal, over
+  the frames whose ``X`` is over the param ``threshold``.
+- ``IN_BOUT_SOURCE``: a feature whose param ``bouts`` names a run of such a table,
+  and which marks the frames of each animal that lie in one of its bouts.
 
 ``plan_refused`` plans a recipe the dataset cannot run, refusing and not.
 """
@@ -85,6 +89,9 @@ __all__ = [
     "APPLYING_SECOND_SOURCE",
     "APPLYING_SOURCE",
     "APPLYING_STORAGE",
+    "BOUTS_NAME",
+    "BOUTS_SOURCE",
+    "BOUTS_STORAGE",
     "CANARY_NAME",
     "CANARY_PREFIX",
     "CANARY_SOURCE",
@@ -93,6 +100,9 @@ __all__ = [
     "GLOBAL_SOURCE",
     "HELPED_MEAN_NAME",
     "HELPED_MEAN_SOURCE",
+    "IN_BOUT_NAME",
+    "IN_BOUT_SOURCE",
+    "IN_BOUT_STORAGE",
     "LABELED_SOURCE",
     "MEAN_HELPER_NAME",
     "MEAN_HELPER_SOURCE",
@@ -156,6 +166,12 @@ TABLED_STORAGE: Final = f"def.{TABLED_NAME}__from__tracks"
 """The storage of the runs of ``TABLED_NAME`` over the tracks."""
 TABLED_TABLE: Final = "means.parquet"
 """The run table that ``TABLED_SOURCE`` declares and writes."""
+BOUTS_NAME: Final = "bouts"
+BOUTS_STORAGE: Final = f"def.{BOUTS_NAME}__from__tracks"
+"""The storage of the runs of ``BOUTS_NAME`` over the tracks."""
+IN_BOUT_NAME: Final = "in-bout"
+IN_BOUT_STORAGE: Final = f"def.{IN_BOUT_NAME}__from__tracks"
+"""The storage of the runs of ``IN_BOUT_NAME`` over the tracks."""
 
 CANARY_VARIABLE: Final = "MOSAIC_TEST_DEFINITION_CANARY"
 """The environment variable naming the file that ``CANARY_SOURCE`` appends to."""
@@ -399,6 +415,111 @@ class PoseCount:
     def apply(self, df: pd.DataFrame) -> pd.DataFrame:
         out = df[[key for key in _KEYS if key in df.columns]].copy()
         out["keypoints"] = len(self.params.keypoints)
+        return out
+'''
+
+
+BOUTS_SOURCE: Final = f'''"""One bout of each animal, where its X is over a threshold."""
+
+from pathlib import Path
+
+import pandas as pd
+
+from mosaic.core.params import Params as ParamsBase
+from mosaic.core.pipeline.types import DependencyLookup, InputStream, TrackInputs
+
+
+class Bouts:
+    """One bout per animal with a frame whose ``X`` is over ``threshold``.
+
+    ``start`` is the first such frame. ``stop`` is the frame after the last one,
+    so the stop frame does not count.
+    """
+
+    name = "{BOUTS_NAME}"
+    version = "1"
+    parallelizable = True
+    scope_dependent = False
+    accepts_overlap = False
+    emits = "individual"
+    consumed_roots = ()
+
+    class Inputs(TrackInputs):
+        pass
+
+    class Params(ParamsBase):
+        threshold: float = 5.0
+
+    def __init__(self, inputs=None, params=None):
+        self.inputs = inputs if inputs is not None else self.Inputs(("tracks",))
+        self.params = self.Params.from_overrides(params)
+
+    def load_state(
+        self,
+        run_root: Path,
+        artifact_paths: dict[str, Path],
+        dependency_lookups: dict[str, DependencyLookup],
+    ) -> bool:
+        return True
+
+    def fit(self, inputs: InputStream) -> None:
+        return None
+
+    def save_state(self, run_root: Path) -> None:
+        return None
+
+    def apply(self, df: pd.DataFrame) -> pd.DataFrame:
+        over = df[df["X"] > self.params.threshold]
+        bouts = over.groupby("id", as_index=False).agg(
+            start=("frame", "min"), stop=("frame", "max")
+        )
+        bouts["stop"] += 1
+        bouts["group"] = df["group"].iloc[0]
+        bouts["sequence"] = df["sequence"].iloc[0]
+        return bouts
+'''
+
+IN_BOUT_SOURCE: Final = f'''"""Marks the frames that lie in a bout of another run."""
+
+from pathlib import Path
+from typing import Annotated
+
+import pandas as pd
+
+from mosaic.behavior.feature_library.feature_template__per_sequence import (
+    MyPerSequenceFeature,
+)
+from mosaic.core.params import Declared, Params
+from mosaic.core.pipeline.types import Result
+
+
+class InBout(MyPerSequenceFeature):
+    """Marks the frames of each animal that lie in one of its bouts."""
+
+    name = "{IN_BOUT_NAME}"
+    version = "1"
+
+    class Params(Params):
+        bouts: Annotated[Result | None, Declared("The bouts to mark.")] = None
+
+    def load_state(self, run_root, artifact_paths, dependency_lookups) -> bool:
+        self._bouts: dict[tuple[str, str], Path] | None = dependency_lookups.get(
+            "bouts"
+        )
+        return True
+
+    def apply(self, df: pd.DataFrame) -> pd.DataFrame:
+        out = df[["frame", "time", "id", "group", "sequence"]].copy()
+        out["in_bout"] = False
+        if self._bouts is None:
+            raise ValueError("{IN_BOUT_NAME} needs the params field bouts")
+        entry = (str(df["group"].iloc[0]), str(df["sequence"].iloc[0]))
+        path = self._bouts.get(entry)
+        if path is None:
+            return out
+        for bout in pd.read_parquet(path).itertuples():
+            inside = out["frame"].between(bout.start, bout.stop, inclusive="left")
+            out.loc[inside & (out["id"] == bout.id), "in_bout"] = True
         return out
 '''
 
