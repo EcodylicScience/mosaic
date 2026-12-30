@@ -768,8 +768,8 @@ def _unmatched_counts(ds: Dataset, execution_id: str) -> dict[str, int]:
     ``entries_rows_unmatched`` counts the entries that had rows dropped, and
     ``entries_unmatched`` the entries that the run lost before any ran: those
     the inputs' intersection left out, those whose tracks are of unknown
-    camera, and those that hold no table of the source variant an op names. An
-    attempt with no log reports 0 of each.
+    camera, and those of an op's scope that hold no table of the source variant
+    it names. An attempt with no log reports 0 of each.
     """
     snapshot = read_run(run_log_dir_for(ds), execution_id)
     if snapshot is None:

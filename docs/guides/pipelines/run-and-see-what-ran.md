@@ -271,10 +271,19 @@ mosaic pipeline run -m dataset.yaml --recipe @recipe.json --workers 4
 mosaic pipeline run -m dataset.yaml --request <request id> --workers 4
 ```
 
-`convert-tracks` and `resample-tracks` take the same options outside a recipe:
-`mosaic convert-tracks -m dataset.yaml --workers 4`, or `mosaic run --kind
-convert-tracks --workers 4` (or `--kind resample-tracks`). Any other `--kind` refuses
-them.
+`convert-tracks` and `resample-tracks` take the same options outside a recipe, through
+`mosaic convert-tracks -m dataset.yaml --workers 4` or through `mosaic run` with their
+params. `resample-tracks` reads one tracks variant, which `mosaic inventory -m
+dataset.yaml --kind tracks-variant` lists (`""` names the tables without a variant id):
+
+```bash
+mosaic run -m dataset.yaml --kind convert-tracks --workers 4 \
+    --params '{"source_format": "<source format>"}'
+mosaic run -m dataset.yaml --kind resample-tracks --workers 4 \
+    --params '{"target_fps": 30, "source_tracks_run_id": "<tracks run id>"}'
+```
+
+Any other `--kind` refuses these options.
 
 The count changes neither a run's identity nor its outputs, so a run with four workers
 is a cache hit for one with one, and a recipe never carries it. `--parallel-mode thread`

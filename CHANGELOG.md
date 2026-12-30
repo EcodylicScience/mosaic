@@ -8,6 +8,48 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
+## Unreleased: resample-tracks and assign-arenas require their source tracks
+
+No run id or tracks variant of a run that names its source moves, and no op version,
+feature version, recipe hash, entry name or file format changes. The golden lines of
+runs without a source are replaced by lines of named sources.
+
+- Breaking: `resample-tracks` and `assign-arenas` require `source_tracks_run_id`, in a
+  run and in a recipe. An omitted or null value is refused. `mosaic inventory -m
+  dataset.yaml --kind tracks-variant` lists the variants, a recipe can name the step
+  that writes one with `{"step": "<id>"}`, and `""` names the tables without a variant
+  id.
+- A pipeline request submitted before this change whose recipe names no source fails at
+  the steps that have not run. Submit it again with the source named.
+- Results made without a source stay on disk and readable. A run that names the source
+  computes a new result beside them. After such a run, a read of that entry that names
+  no variant is refused, because the entry holds the old variant beside the new one:
+  name the new one with `tracks_run_id`.
+- A named source with no table in scope is refused before any table is written. When
+  some entries of the run have no table of the source, it writes none for them. A run
+  with a scope (entries, groups, sequences, a sequence tag or a saved selection) and
+  every recipe step report them in the run log (`entries_unmatched`). A direct run
+  without a scope does not.
+- Fixed: an op step whose tracks field (`source_tracks_run_id`, or `tracks_run_id` of
+  `convert-labels`) named an `assign-arenas` step looked for that step's run id and
+  found no tables. Feature steps that named one with `tracks` were not affected.
+- Fixed: a plan did not see the camera of a table that an `assign-arenas` step had
+  written once the source table of that entry was gone. A join with tracks of another
+  camera could then pass.
+- Changed: a recipe that names a step without tracks in an op's tracks field is refused
+  by validation.
+- Changed: the catalog reports `resample-tracks` as `scope_dependent: false`, and a job
+  queue may split it. A plan names it before its source exists once the step that writes
+  the source has an id. Below an `assign-arenas` step that has no id yet, it has none.
+- Changed: a finished `resample-tracks` step stays complete in a plan after its source
+  tables are gone.
+- New: `Op.tracks_reference` names the params field that holds the tracks variant an op
+  reads. An op of a plugin with a `source_tracks_run_id` field must declare it. Without
+  the declaration a recipe's step reference in the field gives the run id of the step,
+  validation does not check that the step writes tracks, and a plan does not check the
+  op's source tables or their camera. `graph.resolve.tracks_reference_field` replaces
+  `graph.model.tracks_variant_field`.
+
 ## Unreleased: reconcile keeps a history of renamed ids
 
 No run id, recipe hash, op version, feature version, entry name, index column or golden

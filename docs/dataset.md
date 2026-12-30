@@ -1897,9 +1897,22 @@ each `id` becomes the tank's position in the layout, so one id names one tank in
 sequence of the recording, and an overlapped feature reads the same animal across a
 division boundary. Frames are unchanged.
 
+`source_tracks_run_id` names the tracks variant to read. `assign-arenas` requires it, and
+so does `resample-tracks`. `mosaic inventory -m dataset.yaml --kind tracks-variant` lists
+the variants as `tracks-variant/<run id>`, and the part after the slash is the id. In a
+recipe, `{"step": "<id>"}` names the step that writes the variant. `""` names the tables
+without a variant id, listed as `tracks-variant/`.
+
 ```bash
-mosaic run -m dataset.yaml --kind assign-arenas --params '{}'
+mosaic run -m dataset.yaml --kind assign-arenas \
+    --params '{"source_tracks_run_id": "<tracks run id>"}'
 ```
+
+A variant with no table among the run's entries is refused before any table is written.
+When some entries of the run have no table of the variant, it writes none for them. A run
+with a scope (entries, groups, sequences, a sequence tag or a saved selection) and every
+recipe step report them in the run log (`entries_unmatched`). A direct run without a
+scope does not.
 
 Run the features on the assigned variant. A feature that pairs animals pairs only
 within one arena, and a feature that measures across animals without arenas is refused

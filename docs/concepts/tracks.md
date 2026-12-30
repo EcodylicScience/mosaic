@@ -241,15 +241,14 @@ named with `source_tracks_run_id`.
 To read the tracks as they are, name the variant with `tracks_run_id`. Tracks read
 through a link are not left out: reconcile the linked dataset.
 
-Each read without a named variant says which entries it leaves out. A feature run,
-`resample-tracks` and `assign-arenas` say so in a warning and their log, and count them
-in `entries_unmatched`. A plan has a caution, and the MCP tool `list_sequences` a
-`tracks_note`. `mosaic pipeline run`, `submit` and `score` and the MCP tool
-`submit_pipeline` list them under `unknown_camera`, which is empty when none is left
-out. The three commands, and `mosaic pipeline verify`, `input-size` and `settle`, name
-them on standard error. The reason of a verified step names the entries that it did not
-compare. `mosaic pipeline status` does not show these entries afterwards. A feature that
-lost a variant this way gets a new run id.
+Each read without a named variant says which entries it leaves out. A feature run says so
+in a warning and its log, and counts them in `entries_unmatched`. A plan has a caution,
+and the MCP tool `list_sequences` a `tracks_note`. `mosaic pipeline run`, `submit` and
+`score` and the MCP tool `submit_pipeline` list them under `unknown_camera`, which is
+empty when none is left out. The three commands, and `mosaic pipeline verify`,
+`input-size` and `settle`, name them on standard error. The reason of a verified step
+names the entries that it did not compare. `mosaic pipeline status` does not show these
+entries afterwards. A feature that lost a variant this way gets a new run id.
 
 Converting labels that are [placed on tracks](../guides/analysis/import-labels.md) by
 their times fails each entry whose tracks are all of unknown camera, with the reason.

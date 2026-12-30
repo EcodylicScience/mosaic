@@ -181,9 +181,20 @@ that it has not finished.
   `reference_fields` all read it. A feature or `def:` field is a site only as a
   `Result` or `ArtifactSpec` (`result`) or a `LabelsSource` (`labels`); its bare `str`
   fields hold columns, modes, paths and text and are no site. Only an op's bare `str`
-  field is the `identifier` site, which names a model. A new `str` field of a feature
-  changes nothing here; `test_run_reference_fields.py` pins the sites of every
-  registered feature.
+  field is the `identifier` site. It names a model, or a tracks variant in the field that
+  `Op.tracks_reference` declares. A new `str` field of a feature changes nothing here;
+  `test_run_reference_fields.py` pins the sites of every registered feature.
+- `Op.tracks_reference` is read through `tracks_reference_field` (`resolve.py`). A step
+  reference in that field gets the upstream's `tracks_variant`, and stays as written
+  while the upstream has none, because `""` names real tables. Validation refuses one to
+  a step that writes no tracks, as for a feature's `tracks`
+  (`_tracks_reference_problems`). `source_table_problems`, `JoinedCameras` and
+  `written_tracks.py` find an op's source through the same field. An op without the
+  declaration gets none of these checks and takes the run id of the step it names
+  (`test_pipeline_tracks_reference.py`, `tests/meta/test_tracks_reference_declared.py`).
+  `resample-tracks` and `assign-identities` are not `scope_dependent`, since their params
+  name the run. `assign-arenas` is, since its run id covers the arena layouts of its
+  entries, and it has no id while its source has no row in scope.
 - The `model` of a `def:` step typed `DefinitionModel | None` is a reference site that
   names a fit of the step's own definition (`definition_model_field`, `resolve.py`). A
   `{"step": ...}` there substitutes as a `Result` does, `{feature, run_id}` of the fit's
@@ -1248,10 +1259,11 @@ that it has not finished.
   columns where the chain of explicit references ends at a `convert-tracks` step
   (`written_tracks.py`, `_Walk.tracks_of`): the converter's declared schema guarantees
   its required columns, and `TrackConverter.writes_keypoints` its `pose` families. The
-  chain passes only through `resample-tracks`, `assign-arenas` and `assign-identities`
-  by their `source_tracks_run_id` reference, a private set beside `TRACK_WRITING_OPS`
-  and not an `Op` declaration. A step with no `tracks`, or a broken chain, reads
-  `tracks_columns`, and a plan's measured columns win (`test_pipeline_columns.py`).
+  chain passes only through `resample-tracks`, `assign-arenas` and `assign-identities` by
+  the step reference in their `Op.tracks_reference` field. The three are a private set
+  beside `TRACK_WRITING_OPS` and not an `Op` declaration. A step with no `tracks`, or a
+  broken chain, reads `tracks_columns`, and a plan's measured columns win
+  (`test_pipeline_columns.py`).
 - A feature declares `requires` and `provides` with the references of
   `core/pipeline/column_contract.py`. Validation checks them with no dataset
   (`columns.py`), the plan against the tracks parquet footers, and `run_feature` per

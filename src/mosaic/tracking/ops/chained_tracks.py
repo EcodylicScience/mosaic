@@ -78,9 +78,9 @@ _SOURCE_DESCRIPTION: Final = (
 
 _SOURCE_NOT_NAMED: Final = (
     "this op needs source_tracks_run_id, the tracks variant to read. "
-    "'mosaic inventory --kind tracks-variant' lists the variants, a recipe can "
-    'name the step that writes one with {"step": "<id>"}, and "" names the '
-    "tables without a variant id."
+    "'mosaic inventory -m dataset.yaml --kind tracks-variant' lists the variants, "
+    'a recipe can name the step that writes one with {"step": "<id>"}, and "" '
+    "names the tables without a variant id."
 )
 
 
@@ -154,8 +154,9 @@ def check_source_rows(
             returns them.
         kind: The op.
         source: The source variant, ``""`` for the tables without a variant id.
-        entries: The entries that the scope names, or ``None`` for the whole
-            dataset, whose other entries can hold other variants.
+        entries: The entries of the run's scope, which a recipe step always
+            names. ``None`` is a direct run without a scope, whose other entries can
+            hold other variants and are not reported.
 
     Raises:
         SourceVariantNotFound: *rows* is empty.
@@ -167,8 +168,8 @@ def check_source_rows(
             else "this scope has no tracks table without a variant id"
         )
         message = (
-            f"{kind}: {absent}. 'mosaic inventory' lists the tracks variants of "
-            "each entry."
+            f"{kind}: {absent}. 'mosaic inventory -m dataset.yaml --kind "
+            "tracks-variant' lists the variants of the dataset."
         )
         raise SourceVariantNotFound(message)
     if entries is None:

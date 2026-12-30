@@ -817,14 +817,17 @@ The layout is set per recording: `group=` names the recording's group, and `sequ
 names an undivided recording's sequence. Set it again for each recording.
 
 ```bash
-mosaic run -m dataset.yaml --kind assign-arenas --params '{}'
+mosaic run -m dataset.yaml --kind assign-arenas \
+    --params '{"source_tracks_run_id": "<tracks run id>"}'
 mosaic run -m dataset.yaml --feature roi-occupancy \
     --tracks-run-id assign-arenas.0.1-<digest> --params '{"rois": ["feeder"]}'
 ```
 
-`--tracks-run-id` names the assigned tracks variant, not the `run_id` that the first
-command prints. `mosaic inventory -m dataset.yaml` lists the variant as
-`tracks-variant/assign-arenas.0.1-<digest>`, and the part after the slash is the id.
+`source_tracks_run_id` names the tracks to assign, and [Arenas](../../dataset.md#arenas)
+says how to find it. `--tracks-run-id` names the assigned tracks variant, not the
+`run_id` that the first command prints. `mosaic inventory -m dataset.yaml` lists the
+variant as `tracks-variant/assign-arenas.0.1-<digest>`, and the part after the slash is
+the id.
 
 A stored name that an arena lacks fails that entry, naming both. An entry of several
 arenas needs the `arena` column that `assign-arenas` writes.

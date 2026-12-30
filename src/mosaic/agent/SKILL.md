@@ -453,8 +453,9 @@ than that without asking the user.
 - Tanks of one camera's view are **arenas**. Declare them once per recording
   (`mosaic arenas set -r <recording> --xs ... --ys ...`, `ds.set_arena_layout`,
   `manage_dataset` action `set_arenas`) as half-open pixel rects, then run the
-  `assign-arenas` op (it refuses a centimeter or world-frame table) and every feature
-  on the variant it writes. Its rows gain `arena`, rows in an excluded rect or no arena
+  `assign-arenas` op (it refuses a centimeter or world-frame table), naming the tracks
+  it reads in `source_tracks_run_id`, and every feature on the variant it writes. Its
+  rows gain `arena`, rows in an excluded rect or no arena
   are dropped and counted (`rows_dropped`), and at capacity 1 each `id` is the tank's
   ordinal in every sequence. Run it before any overlapped feature or any feature that relates
   individuals on a multi-tank recording:
@@ -761,13 +762,16 @@ The rules are in https://ecodylicscience.github.io/mosaic/concepts/tracks/.
   run-log gets a `rows_unmatched` event for each entry and input position with dropped
   rows. It gets one `entries_unmatched` event when the run's scope names entries that an
   input lacks, or when entries whose tracks are of unknown camera are left out, with or
-  without a scope. `mosaic status`, `mosaic run` and the status tools report
-  `entries_rows_unmatched` (entries with dropped rows) and `entries_unmatched` (entries
-  left out), for a `mosaic run --kind` op too. On an undeclared step a nonzero count
-  means the output has fewer rows or entries than the inputs. Tell the user, and declare
-  `join` where every row of input 0 must stay. A step with `join` keeps every row of
-  input 0. There `entries_rows_unmatched` counts the entries where `extra: "drop"`
-  dropped later-input rows that matched none. Input 0 loses nothing.
+  without a scope. A `resample-tracks` or `assign-arenas` run with a scope, and every
+  recipe step of the two, gets one for the entries that have no table of its source
+  variant. A direct run without a scope does not. `mosaic status`, `mosaic run` and the
+  status tools report `entries_rows_unmatched` (entries with dropped rows) and
+  `entries_unmatched` (entries left out), for a `mosaic run --kind` op too. On an
+  undeclared step a nonzero count means the output has fewer rows or entries than the
+  inputs. Tell the user, and declare `join` where every row of input 0 must stay. A step
+  with `join` keeps every row of input 0. There `entries_rows_unmatched` counts the
+  entries where `extra: "drop"` dropped later-input rows that matched none. Input 0 loses
+  nothing.
 - Velocity, speed and heading angle come from features. The `mosaic_v1` schema refuses
   them in a tracks table. Run `speed-angvel`, or `heading` with its method chosen.
   `speed-angvel` writes `angvel` only over a table with an `ANGLE` column. Without one,
@@ -925,8 +929,20 @@ The rules are in https://ecodylicscience.github.io/mosaic/concepts/tracks/.
   `tracks_run_id=` (`submit_request`, `run_pipeline`; `--tracks-run-id` on `mosaic
   pipeline plan`, `submit` and `run`; `tracks_run_id` on `plan_recipe` and
   `submit_pipeline`), or pin the step to the step that produced it. Add that step if
-  the recipe lacks it, since a step whose output exists is complete. `resample-tracks`
-  and `assign-arenas` take `source_tracks_run_id`.
+  the recipe lacks it, since a step whose output exists is complete.
+- `resample-tracks` and `assign-arenas` require `source_tracks_run_id`, the tracks
+  variant to read, in a run and in a recipe. `mosaic inventory -m dataset.yaml --kind
+  tracks-variant` lists the variants as `tracks-variant/<run id>`, a recipe can name the
+  step that writes one with `{"step": "<id>"}`, and `""` names the tables without a
+  variant id (`tracks-variant/`). A variant with no table in scope is refused before any
+  table is written. When some entries of the run have no table of the variant, it writes
+  none for them. A run with a scope (entries, groups, sequences, a sequence tag or a
+  saved selection) and every recipe step report them in `entries_unmatched`. A direct run
+  without a scope does not. A recipe reference in this field to a step that writes no
+  tracks is refused. A result that was made without a source stays on disk. A run that
+  names the source computes a new one beside it. After such a run, a read of that entry
+  that names no variant is refused, because the entry holds the old variant beside the
+  new one: name the new one with `tracks_run_id`.
 - A feature that follows `id` across frames (`speed-angvel`, the smoothing and windowed
   features; `describe_step_types` gives each step type's `follows_ids`) is a problem at
   `inputs` when it reads tracks whose row records no tracklets, such as `infer-pose`
@@ -1537,8 +1553,8 @@ https://ecodylicscience.github.io/mosaic/guides/tracking/train-a-pose-model/.
   change. `preprocess` and `extract-frames` write every camera
   (https://ecodylicscience.github.io/mosaic/concepts/tracks/#several-cameras).
 - Tracks from before the `camera` setting name no camera on such an entry. A read that
-  names no variant leaves them out and says so: a run in `entries_unmatched`, a plan in
-  a caution, `list_sequences` in `tracks_note`, `mosaic pipeline run`, `submit` and
+  names no variant leaves them out and says so: a feature run in `entries_unmatched`, a
+  plan in a caution, `list_sequences` in `tracks_note`, `mosaic pipeline run`, `submit` and
   `score` and the tool `submit_pipeline` in `unknown_camera`, `mosaic pipeline verify`,
   `input-size` and `settle` on standard error. A verified step's reason names the
   entries that it did not compare. `mosaic pipeline status` does not show them later.

@@ -81,9 +81,9 @@ OTHERS = tuple(f"seq_{letter}" for letter in "cdefghi")
 
 MESSAGE = (
     "this op needs source_tracks_run_id, the tracks variant to read. "
-    "'mosaic inventory --kind tracks-variant' lists the variants, a recipe can "
-    'name the step that writes one with {"step": "<id>"}, and "" names the '
-    "tables without a variant id."
+    "'mosaic inventory -m dataset.yaml --kind tracks-variant' lists the variants, "
+    'a recipe can name the step that writes one with {"step": "<id>"}, and "" '
+    "names the tables without a variant id."
 )
 
 UNNAMED = [
@@ -287,7 +287,8 @@ def test_a_source_without_a_row_in_scope_is_refused_and_writes_nothing(
         _ = run_op(ds, kind, params, track=False)
 
     assert str(refused.value) == (
-        f"{kind}: {reason} 'mosaic inventory' lists the tracks variants of each entry."
+        f"{kind}: {reason} 'mosaic inventory -m dataset.yaml --kind tracks-variant' "
+        "lists the variants of the dataset."
     )
     assert refused.value.error_kind == "not_found"
     assert_tree_unchanged(tracks, before)
@@ -341,6 +342,25 @@ def test_named_entries_without_a_table_of_the_source_are_reported(
         "This run writes none for them."
     )
     assert written == ["seq_a"]
+
+
+@pytest.mark.parametrize("kind", SOURCING_KINDS)
+def test_a_recipe_step_without_a_scope_reports_the_entries_without_the_source(
+    tmp_path: Path, kind: ChainedKind
+) -> None:
+    """The plan gives the step its entries, which the run then reports against."""
+    ds, source = _partly_sourced(tmp_path / "ds", labeled=True)
+    recipe = _recipe(kind, {"source_tracks_run_id": source})
+    submitted = submit_request(ds, recipe)
+
+    outcome = execute_step(ds, submitted.request, "chain", execution_id="left-out")
+
+    assert outcome.state == "ran"
+    (event,) = logged_events(ds.base_dir, "left-out", "entries_unmatched")
+    assert event["count"] == len(OTHERS)
+    assert event["entries"] == [
+        {"key": sequence, "inputs": []} for sequence in OTHERS[:5]
+    ]
 
 
 @pytest.mark.parametrize(

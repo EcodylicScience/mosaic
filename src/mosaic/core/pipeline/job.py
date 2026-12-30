@@ -761,7 +761,7 @@ class JobContext:
         """Record that the run leaves *count* entries out before any entry runs.
 
         The inputs' intersection leaves an entry out, and so does a source variant
-        an op names when the entry holds no table of it.
+        an op names when its scope names an entry that holds no table of it.
 
         *entries* names at most five of them, each with the positions of the
         inputs that lack it. *message* says why, where the run knows. A report like

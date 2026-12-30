@@ -42,13 +42,16 @@ are in `graph/AGENTS.md`.
   entries of a run with a scope that the intersection leaves out
   (`ResolvedScope.entries_left_out`), and `run_feature` writes one `entries_unmatched`
   event. Under every scope those entries include the ones an unpinned `tracks` input
-  loses to an unknown camera (`ResolvedScope.unknown_camera`). The event then carries
-  the reason as `message`, and `run_feature` warns with it. `build_manifest` itself
-  does not warn. `RunLogSnapshot` folds them as `entries_rows_unmatched` (the distinct entries
-  with a `rows_unmatched` event) and `entries_unmatched` (the last event's count). The
-  status wires and the `mosaic run` payload report both counts. Neither event is a
-  status or terminal, and neither marks the run `partial`
-  (`tests/core/test_unmatched_rows_events.py`).
+  loses to an unknown camera (`ResolvedScope.unknown_camera`). The event then carries the
+  reason as `message`, and `run_feature` warns with it. `build_manifest` itself does not
+  warn. A `resample-tracks` or `assign-arenas` run with a scope, which every recipe step
+  is, writes the same event, with a `message`, for the entries of its scope that its
+  source variant lacks, and a direct run without a scope writes none
+  (`chained_tracks.check_source_rows`). `RunLogSnapshot` folds them as
+  `entries_rows_unmatched` (the distinct entries with a `rows_unmatched` event) and
+  `entries_unmatched` (the last event's count). The status wires and the `mosaic run`
+  payload report both counts. Neither event is a status or terminal, and neither marks
+  the run `partial` (`tests/core/test_unmatched_rows_events.py`).
 - **A feature run with files ahead of its rows is `inconsistent` once it has ended.**
   `process_liveness.py` is the one rule for whether an attempt's process may still run.
   The inventory reads it over the run-logs (`IndexReader.run_ended`) for an unfinished

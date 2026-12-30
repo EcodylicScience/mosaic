@@ -76,12 +76,13 @@ dataset then records which pipelines were applied to it. A whole number in `para
 read as an integer, so a recipe that writes `5.0` and one that writes `5` are one
 recipe.
 
-### The five ways a step references another
+### How a step references another
 
 | Spelling | Means |
 | --- | --- |
 | `"inputs": [{"step": "speed"}]` | Read that step's feature output |
 | `"tracks": {"step": "trex"}` | Read the tracks variant that op produced |
+| `"params": {"source_tracks_run_id": {"step": "trex"}}` | Give an op the tracks variant that step writes |
 | `"params": {"f": {"step": "x"}}` | Take that step's artifact, named by the field |
 | `"params": {"labels": {"step": "labels"}}` | Read the labels variant a `convert-labels` step writes |
 | `"after": ["transcode"]` | Ordering only, no data reference |
@@ -89,6 +90,11 @@ recipe.
 A `labels` reference names a `convert-labels` step: the field takes that step's label
 kind, and the run reads the variant it writes, even where the dataset holds another
 conversion of the same labels. A labels reference to any other step is refused.
+
+The params field that names an op's tracks, such as `source_tracks_run_id` of
+`resample-tracks` and `assign-arenas` or `tracks_run_id` of `convert-labels`, takes the
+tracks variant of the step it references. A reference there to a step that writes no
+tracks is refused.
 
 A reference sits at the exact place it substitutes, so there is no separate edge list
 to drift from the step bodies.

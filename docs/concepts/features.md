@@ -250,7 +250,10 @@ cover, and the run still ends `finished`. The run-log records each loss. A decla
   entries that the scope of the run (entries, groups or sequences) names and an input
   lacks, and lists up to five of them with the inputs that lack each. It also counts the
   entries whose [tracks are of unknown camera](tracks.md#tracks-of-unknown-camera), in a
-  run without a scope too, and then says why in `message`.
+  run without a scope too, and then says why in `message`. A `resample-tracks` or
+  `assign-arenas` run with a scope, and every recipe step of the two, writes one for the
+  entries of the run that hold no table of its `source_tracks_run_id`. A direct run
+  without a scope does not.
 
 `mosaic status` and `mosaic run` print `entries_rows_unmatched`, the number of entries
 with a `rows_unmatched` event, and `entries_unmatched`, the count of the other event.

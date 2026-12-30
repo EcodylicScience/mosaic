@@ -689,8 +689,8 @@ def _read_sources(
     if rows.empty:
         msg = (
             f"{ASSIGN_IDENTITIES_KIND}: the tracks variant {source} has no row in "
-            "this scope. 'mosaic inventory' lists the tracks variants of each "
-            "entry."
+            "this scope. 'mosaic inventory -m dataset.yaml --kind tracks-variant' "
+            "lists the variants of the dataset."
         )
         raise AssignIdentitiesNotFound(msg)
     by_entry = {

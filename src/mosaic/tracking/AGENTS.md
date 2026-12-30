@@ -91,6 +91,15 @@ extraction, and mosaic's side of the external Ultralytics and POLO environments.
   records it (`table_schema`) on its row beside the camera. A source whose schema is not
   installed is checked against the recorded base
   (`tests/core/pipeline/test_resample_tracks.py`, `tests/tracking/ops/test_assign_arenas.py`).
+- An op whose params name a tracks variant declares the field as `Op.tracks_reference`
+  ([graph guide](../core/pipeline/graph/AGENTS.md)). `resample-tracks` and
+  `assign-arenas` require it (`SourceTracksRunId` with `omitted_source_as_null`,
+  `ops/chained_tracks.py`). Both read their rows through `chained_source_rows`, and
+  `run` passes them to `check_source_rows`, which refuses a variant without a row and
+  reports the named entries without one. `plan_identity` refuses neither. That of
+  `resample-tracks` reads no row, and a plan reads its finished output as complete after
+  the source is gone. That of `assign-arenas` defers while the source has no row in
+  scope (`tests/tracking/ops/test_chained_source_required.py`).
 
 ## SLEAP inference
 
