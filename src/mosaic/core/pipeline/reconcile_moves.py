@@ -411,7 +411,14 @@ def _entries_by_variant(frame: pd.DataFrame) -> dict[str, set[tuple[str, str]]]:
 
 
 type RunReading = Literal[
-    "before", "later", "shared", "linked", "mixed", "unplaced", "undecided"
+    "before",
+    "later",
+    "shared",
+    "linked",
+    "mixed",
+    "source_moved",
+    "unplaced",
+    "undecided",
 ]
 
 
@@ -424,6 +431,7 @@ def reading_of_move(
     entries: set[tuple[str, str]],
     *,
     earlier: bool = False,
+    others: Collection[str] | None = None,
 ) -> RunReading:
     """Which rows a run that names *old* read, *old* moving or having moved to *new*.
 
@@ -469,6 +477,16 @@ def reading_of_move(
     over own rows and over an entry of a link that has been removed reads ``before``
     too: nothing tells that entry from one whose own row was dropped.
 
+    A run over camera views reads a table of each entry under every variant that it
+    names, one variant for each camera, so a row of one camera's variant tells
+    nothing about the table of another. *others* holds the ids of the other
+    cameras' variants: their rows place no entry, and their linked rows are no rows
+    that *old* named. An entry of such a run with no row under *old* or *new* makes
+    it read ``undecided`` while a linked dataset is unread, and then
+    ``source_moved`` when a linked dataset has a row that *old* may have named: the
+    linked dataset has moved its variant since. Both go before the lines of the
+    table from "mixed" on. :func:`readings_of_run` judges the run as a whole.
+
     Args:
         ds: The dataset.
         variants: What :func:`variant_entries` returns.
@@ -477,6 +495,9 @@ def reading_of_move(
         named: Every tracks variant that the run names.
         entries: The entries that the run read.
         earlier: Whether an earlier pass finished the move.
+        others: For a run over camera views, the ids of the other cameras'
+            variants, before and after their moves. ``None`` for a run over a
+            tracks input.
     """
     own_old = variants.own.get(old, set())
     own_new = variants.own.get(new, set())
@@ -491,14 +512,21 @@ def reading_of_move(
     if later:
         return "shared" if moved else "later"
 
+    named = set(named) - set(others or ())
     unmoved = entries - moved
     placed = {entry for entry in unmoved if _has_row(variants, named, entry)}
-    linked = {
-        entry
-        for entry in unmoved
-        if old in variants.linked.get(entry, set())
-        or (entry not in placed and _has_moved_linked(variants, old, entry))
+    linked_old = {
+        entry for entry in unmoved if old in variants.linked.get(entry, set())
     }
+    rowless = unmoved - placed - linked_old
+    linked_moved = set[tuple[str, str]]()
+    if others is None:
+        linked_moved = {
+            entry for entry in rowless if _has_moved_linked(variants, old, entry, ())
+        }
+    elif found := _reading_of_rowless(variants, old, rowless, others):
+        return found
+    linked = linked_old | linked_moved
     if linked:
         return "mixed" if moved else "linked"
     if earlier and any(old in variants.linked.get(entry, set()) for entry in moved):
@@ -506,6 +534,111 @@ def reading_of_move(
     if not variants.links_read and unmoved - placed:
         return "undecided"
     return "before" if moved else "unplaced"
+
+
+@dataclass(frozen=True, slots=True)
+class RunReadings:
+    """Which rows a run read, for each camera move of a variant that it names.
+
+    Attributes:
+        by_move: The reading of each move, by the old id.
+        source_moved: The variant that a linked dataset has moved, when the run
+            reads ``source_moved``.
+    """
+
+    by_move: dict[str, RunReading] = field(default_factory=dict)
+    source_moved: str = ""
+
+
+def readings_of_run(
+    ds: Dataset,
+    variants: VariantEntries,
+    named: Sequence[str],
+    entries: set[tuple[str, str]],
+    moves: Mapping[str, str],
+    *,
+    views: bool,
+    other_moves: Mapping[str, str] | None = None,
+    earlier: Collection[str] = (),
+) -> RunReadings:
+    """Which rows a run read, for each of its camera *moves*.
+
+    A run over a tracks input reads each move by :func:`reading_of_move`. A run
+    over camera views is judged entry by entry and variant by variant, the
+    variants that do not move here included, and as a whole: while any variant is
+    ``undecided``, every move is; failing that, when any variant reads
+    ``source_moved``, every move does. Moving the other cameras alone would give
+    the run an address that no run mints. A run with no camera move is not judged.
+
+    Args:
+        ds: The dataset.
+        variants: What :func:`variant_entries` returns.
+        named: Every tracks variant that the run names.
+        entries: The entries that the run read.
+        moves: The new id of each variant of *named* that a camera move takes there.
+        views: Whether the run reads camera views.
+        other_moves: The new id of each variant of *named* that moves for another
+            reason.
+        earlier: The old ids of the moves that an earlier pass finished.
+    """
+    all_moves = {**(other_moves or {}), **moves}
+
+    def others(variant: str) -> set[str] | None:
+        if not views:
+            return None
+        rest = set(named) - {variant, all_moves.get(variant)}
+        return rest | {all_moves[one] for one in rest if one in all_moves}
+
+    by_move: dict[str, RunReading] = {
+        old: reading_of_move(
+            ds,
+            variants,
+            old,
+            new,
+            named,
+            entries,
+            earlier=old in earlier,
+            others=others(old),
+        )
+        for old, new in moves.items()
+    }
+    if not views or not moves:
+        return RunReadings(by_move)
+    found: dict[str, RunReading] = dict(by_move)
+    for variant in named:
+        if variant in all_moves:
+            continue
+        rowless = {
+            entry for entry in entries if not _has_row(variants, (variant,), entry)
+        }
+        reading = _reading_of_rowless(
+            variants, variant, rowless, others(variant) or set[str]()
+        )
+        if reading:
+            found[variant] = reading
+    moved = next((v for v in named if found.get(v) == "source_moved"), "")
+    whole: RunReading | None = "source_moved" if moved else None
+    if "undecided" in found.values():
+        whole, moved = "undecided", ""
+    if whole is not None:
+        by_move = dict.fromkeys(moves, whole)
+    return RunReadings(by_move, moved)
+
+
+def _reading_of_rowless(
+    variants: VariantEntries,
+    variant: str,
+    rowless: set[tuple[str, str]],
+    others: Collection[str],
+) -> Literal["undecided", "source_moved"] | None:
+    """What the entries without a row of *variant* tell of a run over views."""
+    if not rowless:
+        return None
+    if not variants.links_read:
+        return "undecided"
+    if any(_has_moved_linked(variants, variant, entry, others) for entry in rowless):
+        return "source_moved"
+    return None
 
 
 def _has_row(
@@ -519,14 +652,22 @@ def _has_row(
 
 
 def _has_moved_linked(
-    variants: VariantEntries, old: str, entry: tuple[str, str]
+    variants: VariantEntries,
+    old: str,
+    entry: tuple[str, str],
+    others: Collection[str],
 ) -> bool:
-    """Whether a linked row of *entry* may be one that *old* named before it moved."""
+    """Whether a linked row of *entry* may be one that *old* named before it moved.
+
+    A row of a variant in *others* is not.
+    """
     recipe = parse_op_run_id(old)
     return recipe is not None and any(
         found is not None
         and (found.kind, found.version) == (recipe.kind, recipe.version)
-        for found in map(parse_op_run_id, variants.linked.get(entry, set()))
+        for found in map(
+            parse_op_run_id, variants.linked.get(entry, set()).difference(others)
+        )
     )
 
 

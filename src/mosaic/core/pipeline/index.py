@@ -504,7 +504,9 @@ def feature_run_roots(ds: Dataset, storage: str, run_id: str) -> tuple[Path, ...
     """Each existing root of a run, in lookup order, for a site that globs a pattern.
 
     A run directory that *ds* created and a linked one that holds the rest of
-    the same run are both listed, *ds* first once it exists.
+    the same run are both listed, *ds* first once it exists. A linked dataset
+    whose manifest declares no ``features`` root holds no run, and is passed
+    over.
 
     Returns:
         The run root of each dataset of ``ds.lookup_order("features")`` whose
@@ -513,6 +515,7 @@ def feature_run_roots(ds: Dataset, storage: str, run_id: str) -> tuple[Path, ...
     roots = (
         feature_run_root(linked.dataset, storage, run_id)
         for linked in ds.lookup_order("features")
+        if not linked.link_id or linked.dataset.has_root("features")
     )
     return tuple(root for root in roots if root.is_dir())
 

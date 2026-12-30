@@ -11,7 +11,8 @@ The run_id is recomputed by the one identity site, :func:`compute_run_id`, fed a
 rebuilt from the same file's ``_scope`` and ``_resolved`` blocks.
 Feature-to-feature upstreams are substituted through the shared remap first,
 so a chain re-addresses in one bottom-up pass; the runs here are ordered so
-an upstream lands before the downstream that reads it.
+an upstream lands before the downstream that reads it. A run over several
+cameras names a run or a tracks variant for each, and both are substituted.
 """
 
 from __future__ import annotations
@@ -22,7 +23,7 @@ from collections.abc import Generator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import TYPE_CHECKING, TypeGuard
+from typing import TYPE_CHECKING
 
 from pydantic import ValidationError
 
@@ -36,6 +37,7 @@ from mosaic.core.pipeline._utils import (
     LabelRevisionTerm,
     ResolvedScope,
 )
+from mosaic.core.pipeline._views import feature_references, views_of
 from mosaic.core.pipeline.definitions.scope import definition_scope
 from mosaic.core.pipeline.definitions.sidecar import DefinitionRef
 from mosaic.core.pipeline.definitions.store import is_definition_slug
@@ -83,12 +85,13 @@ from mosaic.core.pipeline.rename_history import (
 from mosaic.core.pipeline.reconcile_moves import (
     MoveRecord,
     RunReading,
+    RunReadings,
     VariantEntries,
     delete_move_record,
     drop_rows_of_deleted_target,
     move_record_path,
     pending_moves,
-    reading_of_move,
+    readings_of_run,
     relocate_by_record,
     resume_recorded_moves,
     retract_move,
@@ -102,6 +105,7 @@ from mosaic.core.pipeline.loading import (
     expands_individuals,
 )
 from mosaic.core.pipeline.run import (
+    build_output_path,
     build_run_params_payload,
     compute_run_id,
     input_manifest,
@@ -173,18 +177,6 @@ def _missing_feature(slug: str, recorded: DefinitionRef | None) -> str:
     )
 
 
-def _is_result(value: object) -> TypeGuard["Result[str]"]:
-    """Narrow *value* to ``Result[str]``.
-
-    A bare ``isinstance(value, Result)`` leaves the type argument unknown -- a
-    plain ``object`` gives the checker nothing to infer it from -- so the checker
-    reports every ``.feature``/``.run_id`` access on it as unknown. ``Result``'s
-    TypeVar is bound to ``str`` and defaults to it, so ``Result[str]`` is the only
-    argument it can carry; stated once here, the same guard ``resolve.py`` uses.
-    """
-    return isinstance(value, Result)
-
-
 def _overlap_frames(params: RunParams | None) -> int:
     """The overlap a run recorded, defaulting to none.
 
@@ -240,6 +232,8 @@ class _RunRead:
     # Whether the document carried the key at all, so a restamp of a run that
     # predates the record leaves it out.
     states_output_space: bool = True
+    # Whether the run reads camera views, a table of each entry for each camera.
+    reads_views: bool = False
     # The scope rebuilt with upstreams substituted, filled by ``_classify`` and
     # read by ``_relocate`` to rewrite the run's recorded provenance so the next
     # pass reproduces its new identifier.
@@ -286,13 +280,64 @@ def _covered(
     *latest* is the scope of its latest invocation, all that its record names. A run
     filled by several invocations has a row of every entry.
     """
+    return latest | _rowed(ds, storage_name, run_id)
+
+
+def _rowed(ds: "Dataset", storage_name: str, run_id: str) -> set[tuple[str, str]]:
+    """The entries that a run has index rows of."""
     frame = feature_index(feature_index_path(ds, storage_name)).read(run_id=run_id)
     rows = zip(frame["group"], frame["sequence"], strict=True)
-    return latest | {(str(group), str(sequence)) for group, sequence in rows}
+    return {(str(group), str(sequence)) for group, sequence in rows}
 
 
-# The tracks variants that a run records, and the entries that it read.
-type _Recorded = tuple[tuple[str, ...], set[tuple[str, str]]]
+def _entries_judged(
+    ds: "Dataset",
+    storage_name: str,
+    run_id: str,
+    run_root: Path,
+    latest: set[tuple[str, str]],
+    *,
+    views: bool,
+) -> set[tuple[str, str]]:
+    """The entries that tell which rows of a moved tracks variant a run read.
+
+    These are the entries of :func:`_covered`, and a run over views leaves out
+    those that it certainly lost: an entry with no index row of the run, no output
+    in *run_root* and none in a linked root of the run. One camera that lacks an
+    entry is enough to lose it, so such an entry says nothing about the others.
+    While a link that provides features is unread, an output may be behind it, so
+    none is left out, and a run that lost an entry can be reported for a recompute
+    until the link is back. A run that lost every entry keeps them all.
+    """
+    covered = _covered(ds, storage_name, run_id, latest)
+    if not views:
+        return covered
+    roots = (run_root, *feature_run_roots(ds, storage_name, run_id))
+    if ds.unreachable_links("features"):
+        return covered
+    rowed = _rowed(ds, storage_name, run_id)
+    kept = {
+        entry
+        for entry in covered
+        if entry in rowed
+        or any(build_output_path(*entry, root).exists() for root in roots)
+    }
+    return kept or covered
+
+
+@dataclass(frozen=True, slots=True)
+class _Recorded:
+    """What a run read, as far as a tracks move asks.
+
+    Attributes:
+        named: The tracks variants that it records.
+        entries: The entries that it read.
+        views: Whether it reads camera views.
+    """
+
+    named: tuple[str, ...] = ()
+    entries: set[tuple[str, str]] = field(default_factory=set)
+    views: bool = False
 
 
 def _recorded(
@@ -303,11 +348,15 @@ def _recorded(
     A run with no record at all can never be relocated, and reads no variant. The
     record is read from *run_root*, by default the directory of *run_id*.
     """
-    read = read_run_params(run_root or feature_run_root(ds, storage_name, run_id))
+    root = run_root or feature_run_root(ds, storage_name, run_id)
+    read = read_run_params(root)
     if read.params is None:
-        return None if read.state == "unreadable" else ((), set())
-    latest = read.params.entry_scope()
-    return read.params.variant_ids()[0], _covered(ds, storage_name, run_id, latest)
+        return None if read.state == "unreadable" else _Recorded()
+    views = read.params.reads_views()
+    entries = _entries_judged(
+        ds, storage_name, run_id, root, read.params.entry_scope(), views=views
+    )
+    return _Recorded(read.params.variant_ids()[0], entries, views)
 
 
 def _recorded_mid_move(
@@ -333,8 +382,11 @@ def _recorded_mid_move(
     readable = [recorded for recorded in found if recorded is not None]
     if not readable or len(readable) != len(found):
         return None
-    variants = tuple(dict.fromkeys(old for read, _ in readable for old in read))
-    return variants, {entry for _, entries in readable for entry in entries}
+    return _Recorded(
+        tuple(dict.fromkeys(old for run in readable for old in run.named)),
+        {entry for run in readable for entry in run.entries},
+        any(run.views for run in readable),
+    )
 
 
 def runs_by_reading(ds: "Dataset", old: str, new: str) -> dict[RunReading, list[str]]:
@@ -356,16 +408,32 @@ def runs_by_reading(ds: "Dataset", old: str, new: str) -> dict[RunReading, list[
         "shared": [],
         "linked": [],
         "mixed": [],
+        "source_moved": [],
         "unplaced": [],
         "undecided": [],
     }
+    moves = {
+        record.old_address: record.new_address
+        for record in pending_moves(ds.base_dir)
+        if record.key == "tracking"
+    }
+    moves[old] = new
     for storage_name in feature_storages(ds):
         for run_id in _run_ids(ds, storage_name):
             run = _recorded(ds, storage_name, run_id)
-            if run is None or old not in run[0]:
+            if run is None or old not in run.named:
                 continue
-            reading = reading_of_move(ds, variants, old, new, *run, earlier=True)
-            runs[reading].append(f"{storage_name}/{run_id}")
+            named = {one: moves[one] for one in run.named if one in moves}
+            readings = readings_of_run(
+                ds,
+                variants,
+                run.named,
+                run.entries,
+                named,
+                views=run.views,
+                earlier=named,
+            )
+            runs[readings.by_move[old]].append(f"{storage_name}/{run_id}")
     return runs
 
 
@@ -388,22 +456,21 @@ def _moves_of(
         Which rows the run read, by the old id of each move that it names.
     """
     hidden: dict[tuple[ReconcileKey, str], str] = {}
-    readings: dict[str, RunReading] = {}
-    for old in read.tracks_old:
-        new = state.remap.get(("tracking", old))
-        if new is None:
-            continue
-        entries = _covered(ds, read.storage_name, read.run_id, read.entries)
-        reading = reading_of_move(
+    moves = _camera_moves(read.tracks_old, state)
+    readings = RunReadings()
+    if moves:
+        entries = _entries_judged(
             ds,
-            variants,
-            old,
-            new,
-            read.tracks_old,
-            entries,
-            earlier=("tracking", old) in state.earlier,
+            read.storage_name,
+            read.run_id,
+            read.run_root,
+            read.entries,
+            views=read.reads_views,
         )
-        readings[old] = reading
+        run = _Recorded(read.tracks_old, entries, read.reads_views)
+        readings = _readings_under(ds, variants, run, state)
+    for old, reading in readings.by_move.items():
+        new = moves[old]
         if reading == "unplaced":
             read.unfollowed = (
                 f"no index has a row of the entries it read from tracks variant {old}, "
@@ -415,6 +482,12 @@ def _moves_of(
                 f"it read some rows of tracks variant {old} in this dataset, which "
                 f"moved to {new}, and some through a link, which did not; compute "
                 "it again"
+            )
+        elif reading == "source_moved":
+            read.unfollowed = (
+                f"it read some rows of tracks variant {readings.source_moved} "
+                "through a link, and the linked dataset has moved that variant "
+                "since, so no dataset holds what the run names; compute it again"
             )
         elif reading == "shared":
             read.unfollowed = (
@@ -428,9 +501,39 @@ def _moves_of(
             for key in ("tracks", "tracking"):
                 hidden[(key, old)] = state.remap.pop((key, old))
     try:
-        yield readings
+        yield readings.by_move
     finally:
         state.remap.update(hidden)
+
+
+def _camera_moves(named: tuple[str, ...], state: ReconcileState) -> dict[str, str]:
+    """The new id of each variant of *named* that *state* moves for its camera."""
+    return {
+        old: new
+        for old in named
+        if (new := state.remap.get(("tracking", old))) is not None
+    }
+
+
+def _readings_under(
+    ds: "Dataset", variants: VariantEntries, run: _Recorded, state: ReconcileState
+) -> RunReadings:
+    """:func:`~.reconcile_moves.readings_of_run` for the moves of *state*."""
+    moves = _camera_moves(run.named, state)
+    return readings_of_run(
+        ds,
+        variants,
+        run.named,
+        run.entries,
+        moves,
+        views=run.views,
+        other_moves={
+            old: new
+            for old in run.named
+            if (new := state.remap.get(("tracks", old))) is not None
+        },
+        earlier={old for old in moves if ("tracking", old) in state.earlier},
+    )
 
 
 def _record_path_of(ds: "Dataset", old: str, new: str) -> Path:
@@ -447,7 +550,7 @@ def _needs_move(reading: RunReading, *, followed: bool) -> bool:
     """Whether a later pass needs the move to relocate or to report the run."""
     if reading == "before":
         return not followed
-    return reading in ("shared", "mixed", "unplaced", "undecided")
+    return reading in ("shared", "mixed", "source_moved", "unplaced", "undecided")
 
 
 class FeatureReconciler:
@@ -517,6 +620,7 @@ class FeatureReconciler:
             if params is not None
             else None,
             states_output_space=params is None or params.records_output_space,
+            reads_views=params is not None and params.reads_views(),
         )
 
     def _build(
@@ -643,21 +747,11 @@ class FeatureReconciler:
         self, run: _Recorded, state: ReconcileState, variants: VariantEntries
     ) -> set[str]:
         """The old id of each move that a run which was not processed needs."""
+        readings = _readings_under(self._ds, variants, run, state)
         return {
             old
-            for old in run[0]
-            if (new := state.remap.get(("tracking", old))) is not None
-            and _needs_move(
-                reading_of_move(
-                    self._ds,
-                    variants,
-                    old,
-                    new,
-                    *run,
-                    earlier=("tracking", old) in state.earlier,
-                ),
-                followed=False,
-            )
+            for old, reading in readings.by_move.items()
+            if _needs_move(reading, followed=False)
         }
 
     def _delete_tracking_records(
@@ -981,6 +1075,7 @@ class FeatureReconciler:
         # this run's inputs before recomputing. Mutates the rebuilt feature in
         # place, the same idiom `resolve_references` uses.
         _remap_feature_refs(read.feature, read.moved_inputs, state)
+        _remap_view_variants(read.feature, state)
         tracks_new = tuple(
             sorted({state.resolved("tracks", v) for v in read.tracks_old})
         )
@@ -1132,32 +1227,50 @@ class FeatureReconciler:
     def _camera_conflict(self, read: _RunRead, state: ReconcileState) -> str:
         """A reason if the run names another camera than a variant moved to.
 
-        A run that names a camera, such as an overlay drawn over coordinates from
-        another camera than the one it named, cannot follow the variant: a fresh
-        run would be refused. The camera of a moved variant is the one that mints
-        its new id, which its sidecar tells before and after the move.
+        A run names a camera in ``params.camera``, as an overlay drawn over the
+        coordinates of a camera does, and as the key of each view over a tracks
+        variant. Such a run cannot follow a variant of another camera, because a
+        fresh run would be refused. The views name the new ids here
+        (:func:`_remap_view_variants`).
         """
         if read.feature is None:
             return ""
         camera: object = getattr(read.feature.params, "camera", None)
-        if not isinstance(camera, str) or not camera:
-            return ""
+        views = views_of(read.feature)
         for old in read.tracks_old:
             new = state.remap.get(("tracking", old))
             if new is None:
                 continue
-            root = self._ds.get_root("tracks")
-            sidecar = read_tracks_variant(root, new) or read_tracks_variant(root, old)
-            if sidecar is None or new != tracks_run_id(
-                sidecar.op,
-                sidecar.version,
-                {**tracks_terms(sidecar), "camera": camera},
+            if (
+                isinstance(camera, str)
+                and camera
+                and not self._read_from(old, new, camera)
             ):
                 return (
                     f"params.camera names {camera!r}, and tracks variant {old} "
                     f"moved to {new}, which was not read from that camera"
                 )
+            for key, view in [] if views is None else views.ordered():
+                if view == new and not self._read_from(old, new, key):
+                    return (
+                        f"views[{key}] names tracks variant {old}, which moved to "
+                        f"{new}, which was not read from camera {key!r}"
+                    )
         return ""
+
+    def _read_from(self, old: str, new: str, camera: str) -> bool:
+        """Whether the variant *old*, which moved to *new*, was read from *camera*.
+
+        The camera of a moved variant is the one that mints its new id, which its
+        sidecar tells before and after the move.
+        """
+        root = self._ds.get_root("tracks")
+        sidecar = read_tracks_variant(root, new) or read_tracks_variant(root, old)
+        return sidecar is not None and new == tracks_run_id(
+            sidecar.op,
+            sidecar.version,
+            {**tracks_terms(sidecar), "camera": camera},
+        )
 
     def _unconfirmed_inputs(self, read: _RunRead) -> str:
         """A reason a moved id cannot be trusted as a pure re-address, else ``""``.
@@ -1177,13 +1290,12 @@ class FeatureReconciler:
                 "run predates the recorded-resolution block, so its upstream "
                 "variants are unknown; recompute rather than move"
             )
-        for item in read.feature.inputs.root:
-            if isinstance(item, Result) and item.run_id is None:
-                return f"upstream {item.feature!r} was never pinned to a run"
-        for name in type(read.feature.params).model_fields:
-            value: object = getattr(read.feature.params, name)
-            if _is_result(value) and value.feature and value.run_id is None:
-                return f"params.{name} reference {value.feature!r} was never pinned"
+        for where, ref in _feature_refs(read.feature):
+            if ref.run_id is not None:
+                continue
+            if where.startswith("inputs["):
+                return f"upstream {ref.feature!r} was never pinned to a run"
+            return f"{where} reference {ref.feature!r} was never pinned"
         return ""
 
     def _apply(
@@ -1271,38 +1383,21 @@ class FeatureReconciler:
         When a run relocates because an upstream moved, its recorded ``_inputs`` and
         ``_resolved`` still name the *old* upstream, so the next pass could not
         reproduce the new identifier. This restamps them from the substituted
-        feature (whose ``Result`` ids ``_classify`` already pinned to their new
-        values) and the resolved tracks/labels variants, preserving ``_scope`` and
-        ``_frame_range`` exactly. A relocation with no upstream move rewrites the
-        same content -- harmless.
+        feature (whose ``Result`` ids and view variants ``_classify`` already set
+        to their new values) and the resolved tracks/labels variants, preserving
+        ``_scope`` and ``_frame_range`` exactly. A relocation with no upstream move
+        rewrites the same content -- harmless.
         """
         if read.feature is None or read.scope is None:
             return None
-        # The feature-to-feature and params half of ``_resolved``, from the
-        # substituted feature (whose Result ids ``_classify`` pinned to their new
-        # values); ``build_run_params_payload`` appends the tracks/labels variants
-        # from the scope. Same order and skip rule as ``resolve_references``:
-        # inputs then params in declaration order, empty-feature references dropped.
-        resolutions: list[dict[str, str | None]] = []
-        for position, item in enumerate(read.feature.inputs.root):
-            if isinstance(item, Result) and item.feature:
-                resolutions.append(
-                    {
-                        "where": f"inputs[{position}]",
-                        "feature": item.feature,
-                        "run_id": item.run_id,
-                    }
-                )
-        for name in type(read.feature.params).model_fields:
-            value: object = getattr(read.feature.params, name)
-            if _is_result(value) and value.feature:
-                resolutions.append(
-                    {
-                        "where": f"params.{name}",
-                        "feature": value.feature,
-                        "run_id": value.run_id,
-                    }
-                )
+        # The feature references of ``_resolved``, from the substituted feature
+        # (whose Result ids ``_classify`` pinned to their new values);
+        # ``build_run_params_payload`` appends the tracks/labels variants from the
+        # scope. The order and the skip rule are those of ``resolve_references``.
+        resolutions: list[dict[str, str | None]] = [
+            {"where": where, "feature": ref.feature, "run_id": ref.run_id}
+            for where, ref in _feature_refs(read.feature)
+        ]
         return build_run_params_payload(
             read.feature,
             read.frame_start,
@@ -1338,19 +1433,16 @@ def _has_footers(file_specs: Sequence[tuple[TableReference, LoadSpec]]) -> bool:
     return True
 
 
-def _feature_refs(feature: "Feature") -> Generator["Result[str]"]:
-    """Every upstream feature reference of *feature*, pinned or not.
+def _feature_refs(feature: "Feature") -> Generator[tuple[str, "Result[str]"]]:
+    """Every upstream feature reference of *feature*, pinned or not, with its place.
 
-    Read from the ``Result``-shaped references in ``inputs`` and in the top-level
-    ``params`` fields -- the same places ``resolve_references`` pins.
+    The references of :func:`~._views.feature_references`, which
+    ``resolve_references`` pins, that name a feature. A param whose ``Result``
+    names none is no upstream.
     """
-    for item in feature.inputs.root:
-        if isinstance(item, Result):
-            yield item
-    for name in type(feature.params).model_fields:
-        value: object = getattr(feature.params, name)
-        if _is_result(value) and value.feature:
-            yield value
+    for where, ref in feature_references(feature):
+        if ref.feature:
+            yield where, ref
 
 
 def _upstream_feature_runs(feature: "Feature") -> tuple[str, ...]:
@@ -1358,7 +1450,9 @@ def _upstream_feature_runs(feature: "Feature") -> tuple[str, ...]:
 
     Used to order the runs bottom-up and to detect a blocked upstream.
     """
-    return tuple(ref.run_id for ref in _feature_refs(feature) if ref.run_id is not None)
+    return tuple(
+        ref.run_id for _, ref in _feature_refs(feature) if ref.run_id is not None
+    )
 
 
 def _remap_feature_refs(
@@ -1374,11 +1468,30 @@ def _remap_feature_refs(
     move of this pass in *state*, when one is given. An upstream that did not move
     keeps its id.
     """
-    for ref in _feature_refs(feature):
+    for _, ref in _feature_refs(feature):
         if ref.run_id is None:
             continue
         found = moved_inputs.get(("features", ref.feature, ref.run_id), ref.run_id)
         ref.run_id = found if state is None else state.resolved("features", found)
+
+
+def _remap_view_variants(feature: "Feature", state: ReconcileState) -> None:
+    """Point each tracks variant of *feature*'s views at its new id, in place.
+
+    No part of :func:`_remap_feature_refs`, because :func:`_repointed` calls that
+    one and restores run ids alone.
+    """
+    views = views_of(feature)
+    if views is None:
+        return
+    # All views are of one kind, so this holds every camera or none.
+    variants = {
+        camera: state.resolved("tracks", view)
+        for camera, view in views.root.items()
+        if isinstance(view, str)
+    }
+    if variants:
+        views.root = variants
 
 
 @contextmanager
@@ -1392,7 +1505,7 @@ def _repointed(
     See :func:`_remap_feature_refs`. The recorded ids come back afterwards, because
     ``_classify`` compares the recorded identifier with the one of those upstreams.
     """
-    recorded = [(ref, ref.run_id) for ref in _feature_refs(feature)]
+    recorded = [(ref, ref.run_id) for _, ref in _feature_refs(feature)]
     _remap_feature_refs(feature, moved_inputs, state)
     try:
         yield
@@ -1448,8 +1561,11 @@ def _look_up_moved_inputs(
     The linked datasets are only read, and what comes back is an id, so no path
     under a link reaches the pass.
 
-    Tracks inputs are left out, because a run can have read the old id through
-    a link, which :func:`~.reconcile_moves.reading_of_move` decides.
+    Tracks inputs, the variants of views included, are left out, because a run
+    can have read the old id through a link, and the history does not say.
+    :func:`~.reconcile_moves.reading_of_move` decides what a link read for camera
+    moves alone. A move to a new identity scheme that an earlier pass finished is
+    neither followed nor reported, for an input and a view alike.
 
     Returns:
         What to list as errors: a link that does not open for another reason
@@ -1472,7 +1588,7 @@ def _look_up_moved_inputs(
     for read in reads:
         if read.feature is None:
             continue
-        for ref in _feature_refs(read.feature):
+        for _, ref in _feature_refs(read.feature):
             if ref.run_id is None:
                 continue
             new = _moved_feature_run(ds, links, history, state, ref.feature, ref.run_id)

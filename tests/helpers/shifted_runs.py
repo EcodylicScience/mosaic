@@ -83,7 +83,7 @@ class ShiftedRun:
 
 def _flipped(run_id: str) -> str:
     prefix, digest = run_id.rsplit("-", 1)
-    return f"{prefix}-{('1' if digest[-1] == '0' else '0')}{digest[1:]}"
+    return f"{prefix}-{('1' if digest[0] == '0' else '0')}{digest[1:]}"
 
 
 def add_converted_variant(ds: Dataset) -> str:

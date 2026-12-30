@@ -279,6 +279,11 @@ class TrackingReconciler:
                 "No row tells what they read, to compute again: "
                 f"{_listed(runs['unplaced'])}. "
             )
+        if runs["source_moved"]:
+            named += (
+                "Over a linked variant that has moved since, to compute again: "
+                f"{_listed(runs['source_moved'])}. "
+            )
         if runs["mixed"]:
             named += (
                 f"Partly over linked rows, to compute again: {_listed(runs['mixed'])}. "

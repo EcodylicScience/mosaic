@@ -834,3 +834,54 @@ def test_a_row_of_another_camera_outside_the_scope_is_not_read(
     )
 
     assert sorted(result_outputs(ds, result)) == [_key(X)]
+
+
+class _TrackletViewsFeature(ViewsFeature):
+    """A :class:`ViewsFeature` that keeps the tracklets answers it was handed."""
+
+    name = "views-probe-tracklets"
+
+    def __init__(
+        self,
+        inputs: ViewsInputs | None = None,
+        params: dict[str, object] | None = None,
+    ) -> None:
+        super().__init__(inputs, params)
+        self.tracklets: dict[Entry, bool | None] = {}
+
+    def set_tracklets(self, by_entry: Mapping[Entry, bool | None]) -> None:
+        self.tracklets = dict(by_entry)
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "answer"),
+    [
+        (True, True, True),
+        (True, False, False),
+        (False, None, False),
+        (True, None, None),
+    ],
+)
+def test_the_ids_of_an_entry_follow_only_when_those_of_every_camera_do(
+    tmp_path: Path,
+    first: bool | None,
+    second: bool | None,
+    answer: bool | None,
+) -> None:
+    ds = make_dataset(tmp_path / "ds")
+    views: dict[str, str] = {}
+    for camera, carries in (("a", first), ("b", second)):
+        # A blank cell of this producer says nothing of the ids.
+        views[camera] = f"sleap.0.1-{camera * 10}"
+        add_tracks_table(
+            ds,
+            views[camera],
+            track_table(*X),
+            camera=camera,
+            carries_tracklets=carries,
+        )
+    feature = _TrackletViewsFeature(ViewsInputs(()), {"views": views})
+
+    _ = run_feature(ds, feature)
+
+    assert feature.tracklets == {X: answer}

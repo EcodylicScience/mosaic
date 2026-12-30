@@ -2679,6 +2679,30 @@ def tracklets_by_entry(
     return dict(sorted(answers.items()))
 
 
+def tracklets_by_view_entry(
+    ds: Dataset, variants: Collection[str], entries: Collection[Entry]
+) -> dict[Entry, bool | None]:
+    """Return each entry's answer for a run over camera views, sorted by entry.
+
+    Such a run reads the table of each entry under every one of *variants*, one
+    for each camera. Each camera answers as :func:`tracklets_by_entry` does for
+    its variant. The entry's ids follow animals only when every camera that has a
+    row of it says so: one ``False`` makes it ``False``, and otherwise a row that
+    does not say makes it ``None``.
+
+    Raises:
+        AmbiguousTracksVariant: As :func:`select_variant_rows`.
+    """
+    found: dict[Entry, set[bool | None]] = {}
+    for variant in variants:
+        for entry, answer in tracklets_by_entry(ds, variant, entries).items():
+            found.setdefault(entry, set()).add(answer)
+    return {
+        entry: False if False in answers else None if None in answers else True
+        for entry, answers in sorted(found.items())
+    }
+
+
 @dataclass(frozen=True, slots=True)
 class RecordedRow:
     """The tracks row that records an entry's published table.

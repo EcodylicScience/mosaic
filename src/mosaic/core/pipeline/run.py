@@ -252,6 +252,7 @@ from .media_scale import (
 )
 from .tracks_index import (
     tracklets_by_entry,
+    tracklets_by_view_entry,
     tracks_compositions,
     UnknownCameraWarning,
     unknown_camera_message,
@@ -4335,6 +4336,11 @@ def _run_feature_impl(
         if "tracks" in feature.inputs.root:
             tracklets = tracklets_by_entry(
                 ds, tracks_run_id, read_entries, variants=resolved.tracks_variants
+            )
+        elif views is not None:
+            # The variants of its cameras, none for views over feature runs.
+            tracklets = tracklets_by_view_entry(
+                ds, resolved.tracks_variants, read_entries
             )
     _hand_tracklets(feature, tracklets)
 

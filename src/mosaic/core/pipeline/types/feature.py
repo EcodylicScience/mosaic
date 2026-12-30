@@ -338,7 +338,9 @@ class SetsTracklets(Protocol):
     the map also covers the neighboring entries whose rows the run reads, inside its
     scope or not. ``False`` means the entry's ids restart each frame, and ``None``
     that the row does not say. A
-    run that reads no ``tracks`` input passes an empty map.
+    run over camera views answers from the row of every camera's variant
+    (``tracklets_by_view_entry``), and any other run that reads no ``tracks`` input
+    passes an empty map.
     A process worker calls it on the instance it builds, with the same map. The
     map stays fixed for the run, so thread workers share it.
     """

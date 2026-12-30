@@ -955,8 +955,25 @@ are in `graph/AGENTS.md`.
   the `features` kind, with every move that needs no lookup made. A stop at a run keeps
   these messages in its own. The id counts for that run alone,
   never in `state.remap`, which has no storage. A tracks input is not looked up, because
-  `reading_of_move` decides what a link read. Links are opened only for an input with no
-  directory in the dataset itself that the history renamed.
+  the run may have read the old id through a link. `reading_of_move` decides that for
+  camera moves alone, so a move to a new identity scheme that an earlier pass finished is
+  neither followed nor reported, for inputs and views alike. Links are opened only for an
+  input with no directory in the dataset itself that the history renamed.
+- A run over views follows what each camera reads. `_feature_refs`
+  (`reconcile_features.py`) yields the `feature_references` that name a feature, so the
+  views over runs order the runs, move and are looked up in the history as inputs are.
+  The tracks variants of a `CameraViews` take their new ids with the `_tracks` term
+  (`_remap_view_variants`). The key of a view is compared with the camera that mints the
+  new id of a moved variant, as `params.camera` is, and a run that names another camera
+  is reported for a recompute (`_camera_conflict`, `test_reconcile_views.py`). A run
+  over views reads every entry under each camera's variant, so `readings_of_run` judges
+  each named variant by its own rows, entry by entry, the variants that this dataset
+  does not move included. An entry that the run certainly lost is not judged
+  (`_entries_judged`). While any camera is `undecided`, none moves. Otherwise, when a
+  linked dataset has moved the variant of any camera, the run reads `source_moved` as a
+  whole. When this dataset has
+  no move for any variant that the run names, a source's move is neither followed nor
+  reported, as for a run over a tracks input.
 - During a `reconcile`, `lookup_order` skips a link whose manifest cannot be used
   (`UNUSABLE_LINK_ERRORS` in `core/manifest.py`) as it skips an unreachable one, so
   every read of the pass counts it as offline. A target that declares no root, as an
@@ -1196,7 +1213,9 @@ are in `graph/AGENTS.md`.
   false with its variant, and `tracklets_by_entry` gives each entry's answer from the
   row a run reads, labeled or not, which `run_feature` hands to a feature's `set_tracklets`
   (`tests/core/pipeline/test_tracks_index.py`). An overlapped run's map also covers the
-  neighbors it reads outside its scope (`tests/core/pipeline/test_run_feature.py`).
+  neighbors it reads outside its scope (`tests/core/pipeline/test_run_feature.py`). A run
+  over camera views takes each camera's answer from its variant, and `False` from any
+  camera wins (`tracklets_by_view_entry`, `test_apply_views.py`).
 - `write_tracks_row` requires `carries_tracklets`. A tracker passes its own answer to
   `publish_tracks_table`. An op that derives a variant from another copies
   `read_carries_tracklets` of its source row, and never passes `None` or a constant
