@@ -48,6 +48,7 @@ from mosaic.core.pipeline.index import (
     missing_outputs_error,
 )
 from mosaic.core.pipeline.inventory.params import read_linked_run_params
+from mosaic.core.pipeline.param_runs import encode_param_runs, referred_value
 from mosaic.core.pipeline.storage_names import derive_storage_name
 
 if TYPE_CHECKING:
@@ -64,6 +65,7 @@ __all__ = [
     "missing_reference_file",
     "other_feature_text",
     "other_version_text",
+    "param_runs_cell",
     "read_run_references",
     "refuse_missing_reference_files",
     "refuse_unpinned_model",
@@ -518,6 +520,8 @@ class ReferenceRead:
             table. A row with a blank path is one of them, under the path at
             which the run stores the entry.
         rows: The number of rows that name a table, with or without its file.
+        values: What a cell records of each entry that the run has a row of,
+            of any file type and with or without its file.
     """
 
     name: str
@@ -527,6 +531,7 @@ class ReferenceRead:
     paths: Mapping[Entry, Path]
     missing: Mapping[Entry, Path]
     rows: int
+    values: Mapping[Entry, str]
 
 
 def read_run_references(
@@ -573,13 +578,12 @@ def read_run_references(
         if run_id is None:
             continue
         indexed = feature_rows(ds, storage, run_id=run_id)
-        cells = {
-            (str(row["group"]), str(row["sequence"])): (
-                str(row["abs_path"]),
-                str(row["link_id"]),
-            )
-            for _, row in indexed.iterrows()
-        }
+        cells: dict[Entry, tuple[str, str]] = {}
+        values: dict[Entry, str] = {}
+        for _, row in indexed.iterrows():
+            entry = (str(row["group"]), str(row["sequence"]))
+            cells[entry] = (str(row["abs_path"]), str(row["link_id"]))
+            values[entry] = referred_value(str(row["output_digest"]))
         if offline:
             for entry in sorted(set(entries) - cells.keys()):
                 if not owes_no_row(entry):
@@ -605,8 +609,20 @@ def read_run_references(
         rows = len(paths) + len(missing)
         if missing and not paths:
             raise missing_outputs_error(storage, run_id, list(missing.values()), rows)
-        reads[field] = ReferenceRead(name, field, storage, run_id, paths, missing, rows)
+        reads[field] = ReferenceRead(
+            name, field, storage, run_id, paths, missing, rows, values
+        )
     return reads
+
+
+def param_runs_cell(reads: Mapping[str, ReferenceRead], entry: Entry) -> str:
+    """The ``consumed_param_runs`` cell of *entry*, ``""`` without a reference."""
+    return encode_param_runs(
+        {
+            field: read.values.get(entry, referred_value(None))
+            for field, read in reads.items()
+        }
+    )
 
 
 def missing_reference_file(

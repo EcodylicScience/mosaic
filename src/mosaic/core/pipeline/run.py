@@ -9,7 +9,7 @@ import threading
 import time
 import warnings
 from contextlib import contextmanager, suppress
-from dataclasses import dataclass, field, replace
+from dataclasses import asdict, dataclass, field, replace
 from functools import cache
 from collections.abc import (
     Callable,
@@ -79,13 +79,18 @@ from .converted_table import SourceReadFailed
 from .definitions.fit_run import (
     ReferenceRead,
     missing_reference_file,
+    param_runs_cell,
     read_run_references,
     refuse_unpinned_model,
     refuse_unpinned_reference,
     refuse_unusable_fit_run,
     refuse_unusable_reference_runs,
 )
-from .definitions.loader import applied_definition, definition_ref_of
+from .definitions.loader import (
+    applied_definition,
+    definition_ref_of,
+    definition_run_references,
+)
 from .definitions.store import (
     DEFINITIONS_PACKAGE,
     DEFINITIONS_ROOT,
@@ -326,6 +331,7 @@ from .parallelism import (
     process_capable,
     valid_admission_margin,
 )
+from .param_runs import RunReference, param_runs_moved
 from .params_facts import params_equal_defaults, params_identity_digest
 from .parquet_reader import (
     FooterRecord,
@@ -1721,6 +1727,17 @@ def _media_scale_reason(recorded: str, current: str) -> str:
     return "nothing records which media scale it read"
 
 
+def _param_runs_reason(recorded: str) -> str:
+    """Why a cached entry was refused for the tables of the runs its params name.
+
+    Args:
+        recorded: The ``consumed_param_runs`` cell the entry's row recorded.
+    """
+    if recorded:
+        return "a run named in its params was computed again"
+    return "nothing records which table of a run named in its params it read"
+
+
 def _model_state_blind_warning(
     feature_name: str, blank: Sequence[FitReference], count: int
 ) -> str:
@@ -2427,6 +2444,11 @@ def build_run_params_payload(
     full source ``digest``. A reader finds the version that wrote the run from it,
     and the digest is the term ``compute_run_id`` hashes.
 
+    ``_run_references`` is written for a definition that names other runs in its
+    params, as each reference's ``field``, ``feature`` and ``run_id`` sorted by
+    field. A status read finds the rows to compare from it, without the
+    feature's class. It is provenance and enters no hash.
+
     ``_output_track_space`` is the track space of the run's output when it differs
     from the space of the tracks the run read (*output_track_space*, written as
     given: ``reconcile`` carries a space a later release names), and ``null`` when
@@ -2533,6 +2555,12 @@ def build_run_params_payload(
             "name": definition.name,
             "digest": definition.digest,
         }
+    run_references = [
+        asdict(RunReference(name, reference.feature, str(reference.run_id)))
+        for name, reference in sorted(definition_run_references(feature).items())
+    ]
+    if run_references:
+        payload["_run_references"] = run_references
     return payload
 
 
@@ -3559,6 +3587,7 @@ class _CachedOutput:
         model_state: The fit-state cell its row recorded.
         summary_join: The summary-join cell its row recorded.
         media_scale: The media-scale cell its row recorded.
+        param_runs: The cell of the referred tables its row recorded.
     """
 
     n_rows: int
@@ -3569,6 +3598,7 @@ class _CachedOutput:
     model_state: str
     summary_join: str
     media_scale: str
+    param_runs: str
 
 
 @dataclass
@@ -5217,6 +5247,7 @@ def _run_feature_impl(
                 )
                 scale_was = recorded_reads.media_scale
                 scale_now = media_scale_now(entry)
+                param_runs_was = recorded_reads.param_runs
                 disposition = cached_entry_disposition(was_made_from, now_made_of)
                 tracks_disposition = cached_entry_disposition(tracks_was, tracks_now)
                 refusal: str | None = None
@@ -5236,6 +5267,10 @@ def _run_feature_impl(
                     refusal = neighbors_refusal
                 elif model_disposition == "recompute":
                     refusal = _model_state_reason(model_state_was, model_state_now)
+                elif param_runs_moved(
+                    param_runs_was, param_runs_cell(references, entry)
+                ):
+                    refusal = _param_runs_reason(param_runs_was)
                 elif summary_disposition == "recompute":
                     refusal = _SUMMARY_JOIN_REASON
                 elif cached_entry_disposition(scale_was, scale_now) == "recompute":
@@ -5283,6 +5318,7 @@ def _run_feature_impl(
                     model_state=model_state_was,
                     summary_join=summary_was,
                     media_scale=scale_was,
+                    param_runs=param_runs_was,
                 )
 
             if state_ready and not overwrite:
@@ -5319,6 +5355,7 @@ def _run_feature_impl(
                             consumed_model_state=cached.model_state,
                             consumed_summary_join=cached.summary_join,
                             consumed_media_scale=cached.media_scale,
+                            consumed_param_runs=cached.param_runs,
                             n_rows=cached.n_rows,
                             params_hash=params_hash,
                             identity_scheme=FEATURE_IDENTITY_SCHEME,
@@ -5632,6 +5669,9 @@ def _run_feature_impl(
                         ),
                         consumed_media_scale=media_scale_now(
                             (meta.group, meta.sequence)
+                        ),
+                        consumed_param_runs=param_runs_cell(
+                            references, (meta.group, meta.sequence)
                         ),
                         n_rows=outcome.rows,
                         params_hash=params_hash,

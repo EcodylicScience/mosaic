@@ -60,6 +60,7 @@ from mosaic.core.pipeline.run_params_document import (
     ScopeCells,
     read_document_tolerantly,
 )
+from mosaic.core.pipeline.param_runs import RunReference
 from mosaic.core.spaces import TrackSpace, is_track_space
 from mosaic.core.pipeline.index import (
     DatasetRoots,
@@ -261,6 +262,10 @@ class RunParams(BaseModel):
         None, alias="_fit_references"
     )
     """The fits the run read, ``None`` for a file written before the record."""
+    run_references_record: list[RunReference] = Field(
+        default_factory=list, alias="_run_references"
+    )
+    """The runs whose tables a definition's params name."""
     output_space_record: str | None = Field(None, alias="_output_track_space")
     """The track space the run's output is in when that differs from its input's,
     ``None`` when the output keeps the space of its input and for a file written
@@ -620,6 +625,14 @@ class RunParams(BaseModel):
                 pattern=pattern if isinstance(pattern, str) else None,
             ),
         )
+
+    def run_references(self) -> tuple[RunReference, ...]:
+        """The runs a definition's params name, as ``_run_references`` records them.
+
+        Returns:
+            The references sorted by field, and none for a file without the key.
+        """
+        return tuple(self.run_references_record)
 
     def upstream_references(self) -> tuple[frozenset[RunKey], frozenset[str]]:
         """The feature runs this run read, as ``(pairs, storages)``.

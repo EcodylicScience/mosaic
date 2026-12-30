@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import shutil
 from collections.abc import Callable, Mapping
 from pathlib import Path
@@ -35,10 +36,12 @@ from mosaic.core.pipeline.index import (
     feature_index_path,
     feature_run_root,
 )
+from mosaic.core.pipeline.inventory.params import RunParams, read_linked_run_params
 from mosaic.core.pipeline.manifest import (
     reads_as_holding_no_entry,
     runs_without_rows,
 )
+from mosaic.core.pipeline.param_runs import RunReference
 from mosaic.core.pipeline.pipeline import FeatureStep, Pipeline
 from mosaic.core.pipeline.resolve import resolve_references
 from mosaic.core.pipeline.run import (
@@ -77,6 +80,7 @@ from tests.helpers import (
     fit_over,
     latest_events,
     make_dataset,
+    referring_unmoved,
     registered_features,
     run_modes,
     settled_bouts_dataset,
@@ -756,6 +760,7 @@ def test_an_offline_link_that_may_hold_a_row_refuses_the_run(tmp_path: Path) -> 
     with definition_scope(offline, load=True):
         never = build_feature(f"def:{NEVER_NAME}", None, {"bouts": _naming(events)})
     before = _feature_bytes(offline)
+    refusals: list[str] = []
 
     for overwrite in (False, True):
         with pytest.raises(LinkUnreachableError) as caught:
@@ -765,14 +770,15 @@ def test_an_offline_link_that_may_hold_a_row_refuses_the_run(tmp_path: Path) -> 
                 overwrite=overwrite,
                 track=False,
             )
+        refusals.append(str(caught.value))
     with pytest.raises(LinkUnreachableError):
         _ = run_feature(offline, never, track=False)
     (verdict,) = verify_plan(offline, plan).steps
 
-    message = str(caught.value)
-    assert "'bouts'" in message and str(events.run_id) in message
-    assert "g__s1" in message
-    assert "would treat it as an entry without a row" in message
+    for message in refusals:
+        assert "'bouts'" in message and str(events.run_id) in message
+        assert "g__s1" in message
+        assert "would treat it as an entry without a row" in message
     assert verdict.status == "error"
     assert "would treat it as an entry without a row" in str(verdict.reason)
     assert _feature_bytes(offline) == before
@@ -940,6 +946,304 @@ def test_a_linked_row_without_a_path_names_the_file_in_its_dataset(
     assert marked.failed_entries == ("g__s1",)
     (event,) = latest_events(copy, "entry_error")
     assert str(_event_file(source, events, "s1")) in str(event["error"])
+
+
+# --- the cell that records the referred tables ----------------------------------------
+
+COMPUTED_AGAIN: Final = "a run named in its params was computed again"
+NO_RECORD: Final = "nothing records which table of a run named in its params it read"
+CHANGED: Final = {"s1": [Bout(0, 3, 6)], "s2": VALUES["s2"]}
+"""``VALUES`` with another bout in ``s1``."""
+
+UNSET_SOURCE: Final = IN_BOUT_SOURCE.replace(
+    f'raise ValueError("{IN_BOUT_NAME} needs the params field bouts")',
+    "return out",
+    1,
+)
+"""``IN_BOUT_SOURCE`` marking no frame when ``bouts`` is unset."""
+
+
+def _index_rows(ds: Dataset, result: Result) -> pd.DataFrame:
+    index = feature_index(feature_index_path(ds, result.feature)).read()
+    return index[index["run_id"] == result.run_id]
+
+
+def _column(ds: Dataset, result: Result, column: str) -> dict[str, str]:
+    """The cell of *column* in each row of *result*'s run, by sequence."""
+    rows = _index_rows(ds, result)
+    return {str(row["sequence"]): str(row[column]) for _, row in rows.iterrows()}
+
+
+def _cells(ds: Dataset, result: Result) -> dict[str, str]:
+    return _column(ds, result, "consumed_param_runs")
+
+
+def _digests(ds: Dataset, result: Result) -> dict[str, str]:
+    return _column(ds, result, "output_digest")
+
+
+def _edit_index(
+    ds: Dataset, storage: str, sequence: str, column: str, value: str
+) -> None:
+    """Set *column* of the row of *sequence* in the index of *storage*."""
+    path = feature_index_path(ds, storage)
+    rows = pd.read_csv(path, dtype=str, keep_default_na=False)
+    rows.loc[rows["sequence"] == sequence, column] = value
+    rows.to_csv(path, index=False)
+
+
+def test_a_computed_row_records_the_digest_of_the_referred_row(
+    tmp_path: Path,
+) -> None:
+    ds = _dataset(tmp_path)
+    events = write_events(ds, VALUES)
+
+    marked = run_feature(ds, _in_bout(ds, bouts=_naming(events)), track=False)
+
+    digests = _digests(ds, events)
+    assert all(digests.values())
+    assert _cells(ds, marked) == {
+        sequence: f"bouts={digest}" for sequence, digest in digests.items()
+    }
+
+
+def test_an_entry_without_a_referred_row_records_none(tmp_path: Path) -> None:
+    ds = _dataset(tmp_path)
+    events = write_events(ds, VALUES, entries=[("g", "s1")])
+
+    marked = run_feature(ds, _in_bout(ds, bouts=_naming(events)), track=False)
+
+    assert _cells(ds, marked)["s2"] == "bouts=none"
+
+
+def test_every_entry_of_a_settled_referred_run_records_none(tmp_path: Path) -> None:
+    ds, events = settled_bouts_dataset(tmp_path)
+    variant = "convert-trex.0.2-2222222222"
+    add_tracks_variant(ds, variant, "s1", "s2", std_format="mosaic_v1")
+
+    marked = run_feature(
+        ds, _in_bout(ds, bouts=_naming(events)), tracks_run_id=variant, track=False
+    )
+
+    assert _cells(ds, marked) == {"s1": "bouts=none", "s2": "bouts=none"}
+
+
+def test_a_referred_row_of_another_file_type_is_not_read_as_none(
+    tmp_path: Path,
+) -> None:
+    ds = _dataset(tmp_path)
+    events = write_events(ds, VALUES)
+    _edit_index(ds, EVENTS, "s1", "abs_path", "s1.npz")
+
+    marked = run_feature(ds, _in_bout(ds, bouts=_naming(events)), track=False)
+
+    assert _cells(ds, marked)["s1"] == f"bouts={_digests(ds, events)['s1']}"
+
+
+def test_an_entry_whose_referred_table_changed_is_computed_alone(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    ds = _dataset(tmp_path)
+    events = write_events(ds, VALUES)
+    feature = _in_bout(ds, bouts=_naming(events))
+    marked = run_feature(ds, feature, track=False)
+    loaded = _loaded_keys(monkeypatch)
+
+    with referring_unmoved(ds, marked):
+        assert write_events(ds, CHANGED).run_id == events.run_id
+        loaded.clear()
+        _ = capsys.readouterr()
+        _ = run_feature(ds, feature, track=False)
+        err = capsys.readouterr().err
+        assert loaded == ["g__s1"]
+        assert COMPUTED_AGAIN in err and "source moved" not in err
+        assert _frames_marked(_marked(ds, marked, "s1")) == [3, 4, 5]
+
+        _ = write_events(ds, CHANGED)
+        loaded.clear()
+        _ = run_feature(ds, feature, track=False)
+        assert loaded == []
+
+
+def test_an_entry_the_referred_run_gains_is_computed_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = _dataset(tmp_path)
+    events = write_events(ds, VALUES, entries=[("g", "s1")])
+    feature = _in_bout(ds, bouts=_naming(events))
+    marked = run_feature(ds, feature, track=False)
+    loaded = _loaded_keys(monkeypatch)
+
+    with referring_unmoved(ds, marked):
+        _ = write_events(ds, VALUES, entries=[("g", "s2")])
+        loaded.clear()
+        _ = run_feature(ds, feature, track=False)
+
+    assert loaded == ["g__s2"]
+    assert _cells(ds, marked)["s2"] == f"bouts={_digests(ds, events)['s2']}"
+    assert _frames_marked(_marked(ds, marked, "s2")) == [10, 11]
+
+
+def test_a_referred_file_deleted_after_its_entry_was_computed_changes_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = _dataset(tmp_path)
+    events = write_events(ds, VALUES)
+    feature = _in_bout(ds, bouts=_naming(events))
+    marked = run_feature(ds, feature, track=False)
+    before = _cells(ds, marked)
+    _event_file(ds, events, "s1").unlink()
+    loaded = _loaded_keys(monkeypatch)
+
+    again = run_feature(ds, feature, track=False)
+
+    assert loaded == []
+    assert not again.failed_entries
+    assert _cells(ds, marked) == before and all(before.values())
+
+
+def test_a_change_in_either_of_two_referred_runs_computes_the_entry_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = _dataset(tmp_path, ZONED_SOURCE)
+    zones = write_events(ds, VALUES, table=0)
+    bouts = write_events(ds, VALUES, table=1)
+    feature = _in_bout(ds, zones=_naming(zones), bouts=_naming(bouts))
+    marked = run_feature(ds, feature, track=False)
+    assert _cells(ds, marked)["s1"] == (
+        f"bouts={_digests(ds, bouts)['s1']},zones={_digests(ds, zones)['s1']}"
+    )
+    loaded = _loaded_keys(monkeypatch)
+
+    with referring_unmoved(ds, marked):
+        _ = write_events(ds, CHANGED, table=0)
+        loaded.clear()
+        _ = run_feature(ds, feature, track=False)
+        assert loaded == ["g__s1"]
+
+        _ = write_events(ds, {**VALUES, "s2": [Bout(0, 1, 2)]}, table=1)
+        loaded.clear()
+        _ = run_feature(ds, feature, track=False)
+        assert loaded == ["g__s2"]
+
+
+@pytest.mark.parametrize("lost", ["cell", "row"])
+def test_an_output_without_a_recorded_cell_is_computed_once(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    lost: str,
+) -> None:
+    ds = _dataset(tmp_path)
+    events = write_events(ds, VALUES)
+    feature = _in_bout(ds, bouts=_naming(events))
+    marked = run_feature(ds, feature, track=False)
+    if lost == "cell":
+        _edit_index(ds, marked.feature, "s1", "consumed_param_runs", "")
+    else:
+        path = feature_index_path(ds, marked.feature)
+        rows = pd.read_csv(path, dtype=str, keep_default_na=False)
+        rows[rows["sequence"] != "s1"].to_csv(path, index=False)
+    loaded = _loaded_keys(monkeypatch)
+    _ = capsys.readouterr()
+
+    _ = run_feature(ds, feature, track=False)
+
+    assert loaded == ["g__s1"]
+    assert NO_RECORD in capsys.readouterr().err
+    assert _cells(ds, marked)["s1"] == f"bouts={_digests(ds, events)['s1']}"
+    loaded.clear()
+    _ = run_feature(ds, feature, track=False)
+    assert loaded == []
+
+
+def test_a_referred_digest_that_is_filled_later_computes_the_entry_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = _dataset(tmp_path)
+    events = write_events(ds, VALUES)
+    _edit_index(ds, EVENTS, "s1", "output_digest", "")
+    feature = _in_bout(ds, bouts=_naming(events))
+    marked = run_feature(ds, feature, track=False)
+    assert _cells(ds, marked)["s1"] == "bouts=undigested"
+    loaded = _loaded_keys(monkeypatch)
+
+    with referring_unmoved(ds, marked):
+        _ = run_feature(ds, EventTable(VALUES), track=False)
+        assert loaded == [] and _digests(ds, events)["s1"]
+        _ = run_feature(ds, feature, track=False)
+        assert loaded == ["g__s1"]
+        loaded.clear()
+        _ = run_feature(ds, feature, track=False)
+        assert loaded == []
+
+
+def test_a_definition_whose_reference_is_unset_records_nothing_and_is_served(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = _dataset(tmp_path, UNSET_SOURCE)
+    feature = _in_bout(ds)
+    marked = run_feature(ds, feature, track=False)
+    loaded = _loaded_keys(monkeypatch)
+
+    _ = run_feature(ds, feature, track=False)
+
+    assert loaded == []
+    assert _cells(ds, marked) == {"s1": "", "s2": ""}
+    run_root = feature_run_root(ds, marked.feature, str(marked.run_id))
+    document = json.loads((run_root / "params.json").read_text())
+    assert "_run_references" not in document
+
+
+def test_params_json_names_the_set_references_by_field(tmp_path: Path) -> None:
+    ds = _dataset(tmp_path, ZONED_SOURCE)
+    zones = write_events(ds, VALUES, table=0)
+    bouts = write_events(ds, VALUES, table=1)
+
+    marked = run_feature(
+        ds, _in_bout(ds, zones=_naming(zones), bouts=_naming(bouts)), track=False
+    )
+
+    run_id = str(marked.run_id)
+    run_root = feature_run_root(ds, marked.feature, run_id)
+    document = json.loads((run_root / "params.json").read_text())
+    assert document["_run_references"] == [
+        {"field": "bouts", "feature": EVENTS, "run_id": bouts.run_id},
+        {"field": "zones", "feature": EVENTS, "run_id": zones.run_id},
+    ]
+    params = read_linked_run_params(ds, marked.feature, run_id).params
+    assert params is not None
+    assert params.run_references() == (
+        RunReference("bouts", EVENTS, str(bouts.run_id)),
+        RunReference("zones", EVENTS, str(zones.run_id)),
+    )
+    assert RunParams.model_validate({}).run_references() == ()
+
+
+def test_a_linked_row_is_compared_with_the_referred_table_read_now(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = make_dataset(tmp_path / "source", name="source")
+    add_track_sequences(source, ("g", "s1"), ("g", "s2"))
+    _ = define_feature(source, IN_BOUT_NAME, IN_BOUT_SOURCE)
+    events = write_events(source, VALUES)
+    _ = run_feature(source, _in_bout(source, bouts=_naming(events)), track=False)
+    source.save()
+    copy = copy_of(source, tmp_path / "copy", provides=("features",))
+    add_track_sequences(copy, ("g", "s1"), ("g", "s2"))
+    _ = define_feature(copy, IN_BOUT_NAME, IN_BOUT_SOURCE)
+    feature = _in_bout(copy, bouts=_naming(events))
+    loaded = _loaded_keys(monkeypatch)
+    _ = run_feature(copy, feature, track=False)
+    assert loaded == []
+
+    _ = write_events(copy, CHANGED, entries=[("g", "s1")])
+    loaded.clear()
+    _ = run_feature(copy, feature, track=False)
+
+    assert loaded == ["g__s1"]
 
 
 # --- a series read across a recording -------------------------------------------------

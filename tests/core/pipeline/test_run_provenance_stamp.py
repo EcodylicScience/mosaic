@@ -229,3 +229,24 @@ def test_the_fit_references_move_no_identifier() -> None:
     run_id, _ = compute_run_id(_sequence_classifier(), None, None, ResolvedScope())
 
     assert run_id == "0.3-ecb068ee95"
+
+
+def test_the_payload_of_a_built_in_holds_no_run_reference() -> None:
+    payload = build_run_params_payload(
+        _sequence_classifier(), None, None, ResolvedScope(), []
+    )
+
+    assert list(payload) == [
+        "_params",
+        "_inputs",
+        "_frame_range",
+        "_overlap_frames",
+        "_time_range",
+        "_join",
+        "_execution_id",
+        "_mosaic_version",
+        "_scope",
+        "_resolved",
+        "_fit_references",
+        "_output_track_space",
+    ]

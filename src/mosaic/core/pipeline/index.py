@@ -315,6 +315,11 @@ class FeatureIndexRow(RunIndexRowBase):
     # A run that reads this row as a feature input takes the cell into its part of
     # ``consumed_input_composition`` (``input_part``), so it recomputes with this row.
     consumed_media_scale: str = ""
+    # For each params field of a definition's run that names another run, what
+    # the referred row of this entry held (``param_runs.py``). Blank on every
+    # other row, a built-in's included. Recorded and compared, never hashed. A
+    # text cell and not a path, so ``merge_linked_rows`` leaves it as stored.
+    consumed_param_runs: str = ""
     # The digest of the output file's bytes, taken by the publisher from the staged
     # file before its rename (``write_parquet_digested``), or from the file for an
     # output the publisher did not write. Blank on a row written before the column
@@ -711,6 +716,8 @@ class RecordedTracksReads:
             joined no summary key.
         media_scale: Its ``consumed_media_scale``, empty when the row read no media
             scale.
+        param_runs: Its ``consumed_param_runs``, empty for a row of a run that
+            names no other run in its params.
         inputs: Its ``consumed_input_composition``, empty without a feature
             input whose upstream records a declared root.
         output_digest: Its ``output_digest``, empty for a row written before the
@@ -724,6 +731,7 @@ class RecordedTracksReads:
     model_state: str = ""
     summary_join: str = ""
     media_scale: str = ""
+    param_runs: str = ""
     inputs: str = ""
     output_digest: str = ""
     distribution: str = ""
@@ -755,6 +763,7 @@ def _tracks_reads_of(rows: pd.DataFrame) -> dict[Entry, RecordedTracksReads]:
             model_state=str(row.get("consumed_model_state", "")),
             summary_join=str(row.get("consumed_summary_join", "")),
             media_scale=str(row.get("consumed_media_scale", "")),
+            param_runs=str(row.get("consumed_param_runs", "")),
             inputs=str(row.get("consumed_input_composition", "")),
             output_digest=str(row.get("output_digest", "")),
             distribution=str(row.get("feature_distribution", "")),
