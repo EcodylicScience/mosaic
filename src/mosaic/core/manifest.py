@@ -346,6 +346,8 @@ _DEFAULT_ROOTS: Final[dict[str, str]] = {
     "selections": "selections",
     # declared: one file per recording, camera and kind, such as a calibration
     "cameras": "cameras",
+    # derived: each camera's clock, recomputable from the media and the manifest
+    "clocks": "clocks",
     # declared: arena layouts, one file per recording and camera
     "arenas": "arenas",
     # declared: feature definitions, source a user reads before running it
@@ -403,6 +405,7 @@ def backfill_roots(roots: dict[str, str]) -> dict[str, str]:
         "frame_predictions",
         "selections",
         "cameras",
+        "clocks",
         "arenas",
         DEFINITIONS_ROOT,
     ):

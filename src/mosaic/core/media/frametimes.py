@@ -6,6 +6,7 @@ time in seconds.
 
 from __future__ import annotations
 
+import io
 from pathlib import Path
 
 import numpy as np
@@ -27,14 +28,23 @@ def read_frametimes_npy(
     Raises:
         MediaProbeError: If the file is not an array of numbers of shape
             ``(2, N)``, a value is not finite, a number is not whole or does not
-            increase, or a time decreases. The message gives the file.
+            increase, or a time decreases. The message gives the file. Where the
+            file could not be read, the cause is the ``OSError``. A damaged file
+            has no cause.
     """
     try:
-        with path.open("rb") as f:
-            loaded = np.load(f, allow_pickle=False)
-    except (OSError, ValueError, EOFError) as exc:
-        message = f"could not read an array of numbers from {path}: {exc}"
+        content = path.read_bytes()
+    except OSError as exc:
+        message = f"could not read {path}: {exc}"
         raise MediaProbeError(message) from exc
+    # The file is read, so whatever numpy raises is of its content. An OSError of
+    # numpy is no cause of the refusal, which would then read as a failed read.
+    # A MemoryError is damage too: a damaged header can claim a huge shape.
+    try:
+        loaded = np.load(io.BytesIO(content), allow_pickle=False)
+    except Exception as exc:
+        message = f"could not read an array of numbers from {path}: {exc}"
+        raise MediaProbeError(message) from None
     if isinstance(loaded, np.lib.npyio.NpzFile):
         message = f"an archive, not an array of numbers: {path}"
         raise MediaProbeError(message)

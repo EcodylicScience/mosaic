@@ -251,7 +251,20 @@ from .scan_findings import (
 from .pipeline.artifact_kinds import ArtifactKind, LinkedKind
 from .pipeline.index_stamp import IndexStamp, file_stamp
 from .pipeline.refusal import Refusal
-from .pipeline.entry_cameras import entry_key_owners, shared_key_error
+from .pipeline.clock_build import (
+    ClockBuildReport,
+    ClockCamera,
+    ClockFile,
+    ClockMedia,
+    build_entry_clocks,
+    clock_media,
+    indexed_facts,
+)
+from .pipeline.entry_cameras import (
+    entry_key_owners,
+    multi_camera_entries,
+    shared_key_error,
+)
 from .pipeline.atomic_temps import sweep_atomic_temps
 from .pipeline.file_digest import file_digest, md5_digest
 from .pipeline.entry_pool import (
@@ -556,6 +569,7 @@ _INDEX_PATH_COLUMNS: Final[Mapping[str, tuple[str, ...]]] = {
     # pointing at the old one's filesystem -- and reported itself portable.
     "labels": LABELS_INDEX_PATH_COLUMNS,
     "models": MODEL_INDEX_PATH_COLUMNS,
+    "clocks": ("anchors",),
     **{key: root.path_columns for key, root in TRACKING_ROOTS.items()},
 }
 
@@ -12596,7 +12610,7 @@ class Dataset:
                 df,
                 entry_group,
                 str(first["camera"]),
-                (route_derivatives, derivative_df),
+                self._member_route(entry_group, (route_derivatives, derivative_df)),
             )
             placement = members.place(entry_sequence, resolved.facts)
         return dataclasses.replace(resolved, placement=placement)
@@ -12687,24 +12701,13 @@ class Dataset:
             return None
         return self.measured_entry_fps(*entry)
 
-    def _member_placement(
-        self,
-        df: "pd.DataFrame",
-        group: str,
-        camera: str,
-        routing: "tuple[bool, pd.DataFrame | None]",
-    ) -> _MemberPlacement:
-        """Return the placement of the divided recording *group*'s sequences, for *camera*.
+    def _member_route(
+        self, group: str, routing: "tuple[bool, pd.DataFrame | None]"
+    ) -> "Callable[[str, pd.DataFrame], ResolvedMedia]":
+        """Return what routes the rows of a sequence of *group* as media reads do.
 
-        The sequences are :meth:`recording_members`, found among the rows of
-        *df* and of the tracks index. *df* is the originals index, which routes
-        their clips, and *routing* is :meth:`media_routing_context`.
+        *routing* is :meth:`media_routing_context`.
         """
-        tracks = (
-            tracks_rows(self)
-            if self.has_root("tracks")
-            else pd.DataFrame(columns=["run_id", "group", "sequence"])
-        )
         route_derivatives, derivative_df = routing
 
         def route(sequence: str, rows: pd.DataFrame) -> ResolvedMedia:
@@ -12712,6 +12715,26 @@ class Dataset:
                 group, sequence, rows, route_derivatives, derivative_df
             )
 
+        return route
+
+    def _member_placement(
+        self,
+        df: "pd.DataFrame",
+        group: str,
+        camera: str,
+        route: "Callable[[str, pd.DataFrame], ResolvedMedia]",
+    ) -> _MemberPlacement:
+        """Return the placement of the divided recording *group*'s sequences, for *camera*.
+
+        The sequences are :meth:`recording_members`, found among the rows of
+        *df*, the originals index, and of the tracks index. *route* resolves a
+        sequence's clips from its rows.
+        """
+        tracks = (
+            tracks_rows(self)
+            if self.has_root("tracks")
+            else pd.DataFrame(columns=["run_id", "group", "sequence"])
+        )
         rows = df[df["group"] == group]
         # Named as recording_entries names them: media rows as media resolution
         # names them, tracks rows as their index's cells read.
@@ -12949,8 +12972,9 @@ class Dataset:
             if placement is None:
                 member = (block.group, block.camera)
                 if member not in divided:
+                    routing = (route_derivatives, derivative_df)
                     divided[member] = self._member_placement(
-                        df, *member, (route_derivatives, derivative_df)
+                        df, *member, self._member_route(block.group, routing)
                     )
                 placement = divided[member].place(block.sequence, resolved.facts)
             return dataclasses.replace(
@@ -13084,7 +13108,9 @@ class Dataset:
             df = pd.DataFrame(columns=["group", "sequence", "camera"])
         routing = self.media_routing_context()
         placements = {
-            group: self._member_placement(df, group, "", routing)
+            group: self._member_placement(
+                df, group, "", self._member_route(group, routing)
+            )
             for group in {group for group, _ in entries}
         }
         starts: dict[Entry, int | str] = {}
@@ -13095,6 +13121,152 @@ class Dataset:
             elif opening is not None:
                 starts[group, sequence] = opening
         return starts
+
+    def build_clocks(
+        self, entries: Iterable[Entry] | None = None, *, only_stale: bool = False
+    ) -> ClockBuildReport:
+        """Build the clocks of *entries*, one row and at most one payload per camera.
+
+        A camera's frames are timed by what its media source declares
+        (:class:`~mosaic.core.manifest.MediaClock`), or by what its store's recorder
+        names. An entry that fails loses its former clocks, unless one of its files,
+        or a media source that may own them, cannot be read.
+
+        Args:
+            entries: The ``(group, sequence)`` pairs, or ``None`` for every entry of
+                two or more cameras. An entry that left the media index loses its
+                clocks.
+            only_stale: Whether to leave an entry whose clocks are current.
+
+        Returns:
+            What the build did with each entry, a failure included.
+
+        Raises:
+            FileNotFoundError: If *entries* are given and the originals index does
+                not exist.
+            ValueError: If the clocks index holds a damaged number cell.
+            DirectIndexWriteRefused: If a batch attempt runs the build.
+        """
+        wanted = set(multi_camera_entries(self) if entries is None else entries)
+        if not wanted:
+            return ClockBuildReport()
+        df = self._load_media_index()
+        shared: dict[Entry, FileNotFoundError] = {}
+        blocks = self._owned_media_rows(df, None, shared)
+        routing = self.media_routing_context()
+        first_frame = self._clock_first_frames(df, routing)
+        cameras: dict[Entry, list[ClockCamera]] = {}
+        listed: set[Entry] = set()
+        for block in blocks:
+            named = (block.group, block.sequence_label)
+            if wanted.isdisjoint((block.entry, named)):
+                continue
+            listed |= {block.entry, named}
+            cameras.setdefault(named, []).append(
+                self._clock_camera(block, routing, first_frame)
+            )
+        gone = wanted - listed
+        refused = {entry: shared[entry] for entry in gone if entry in shared}
+        for entry in gone - refused.keys():
+            cameras[entry] = []
+        return build_entry_clocks(self, cameras, only_stale=only_stale, refused=refused)
+
+    def _clock_camera(
+        self,
+        block: _ScopedMediaRows,
+        routing: "tuple[bool, pd.DataFrame | None]",
+        first_frame: Callable[[_ScopedMediaRows], int],
+    ) -> ClockCamera:
+        """Return the camera of *block* as a clock build reads it."""
+        series = [row for _, row in block.rows.iterrows()]
+        rows = tuple(row_mapping(row) for row in series)
+        paths = tuple(self.resolve_path(str(row["abs_path"])) for row in series)
+
+        def files() -> tuple[ClockFile, ...]:
+            return tuple(
+                ClockFile(
+                    path, row, _row_window(cells), self._clock_media(row, routing)
+                )
+                for path, row, cells in zip(paths, rows, series, strict=True)
+            )
+
+        return ClockCamera(
+            block.camera, rows, paths, files, functools.partial(first_frame, block)
+        )
+
+    def _clock_media(
+        self,
+        row: Mapping[str, object],
+        routing: "tuple[bool, pd.DataFrame | None]",
+    ) -> ClockMedia:
+        """Return the counts and rates that a clock takes from the media row *row*.
+
+        *routing* is :meth:`media_routing_context`. Only the indexes are read.
+
+        Raises:
+            MediaProbeError: If the row, or the row of its derivative, has no stored
+                facts.
+        """
+        route_derivatives, derivative_df = routing
+
+        def derivative() -> MediaFacts | None:
+            if not route_derivatives:
+                return None
+            path = derivative_path_for_target(row, "analysis", self.get_root("media"))
+            if path is None:
+                return None
+            found = self.derivative_row(path, derivative_df)
+            if found is None:
+                message = f"the media index does not list the derivative {path}"
+                raise MediaProbeError(message)
+            return indexed_facts(row_mapping(found))
+
+        return clock_media(row, derivative)
+
+    def _clock_first_frames(
+        self, df: "pd.DataFrame", routing: "tuple[bool, pd.DataFrame | None]"
+    ) -> Callable[[_ScopedMediaRows], int]:
+        """Return what gives the first frame of one camera's rows of *df*.
+
+        It is the first frame of :meth:`resolve_media`, found without a derivative
+        of the media: a video that awaits its transcode counts with its own frames
+        (:meth:`_clock_media`). The verdict and the placement of a recording are
+        found once. The function raises ``MediaProbeError`` where the rows cannot be
+        placed.
+        """
+        divided: dict[str, dict[str, OrderFacts] | UnplacedSequence] = {}
+        members: dict[tuple[str, str], _MemberPlacement] = {}
+
+        def route(_sequence: str, rows: pd.DataFrame) -> ResolvedMedia:
+            cells = [row_mapping(row) for _, row in rows.iterrows()]
+            return ResolvedMedia(
+                paths=[self.resolve_path(str(row["abs_path"])) for row in cells],
+                facts=[self._clock_media(row, routing).rated_facts() for row in cells],
+                windows=[None] * len(cells),
+            )
+
+        def placement(block: _ScopedMediaRows) -> int | UnplacedSequence:
+            group = block.group
+            if self.recording_kind(group) != "divided":
+                return _undeclared_division(group, block.rows) or 0
+            if group not in divided:
+                divided[group] = _recording_divided(group, df[df["group"] == group])
+            recorded = _division_placement(group, divided[group], block.rows)
+            if recorded is not None:
+                return recorded
+            member = (group, block.camera)
+            if member not in members:
+                members[member] = self._member_placement(df, *member, route)
+            own = route(block.sequence, block.rows).facts
+            return members[member].place(block.sequence, own)
+
+        def first_frame(block: _ScopedMediaRows) -> int:
+            placed = placement(block)
+            if isinstance(placed, UnplacedSequence):
+                raise MediaProbeError(placed.reason)
+            return placed
+
+        return first_frame
 
     def media_entries(self) -> frozenset[Entry]:
         """Every ``(group, sequence)`` the originals index holds media for.

@@ -146,6 +146,7 @@ class TestMigration:
             "frame_predictions",
             "selections",
             "cameras",
+            "clocks",
             "arenas",
             DEFINITIONS_ROOT,
         )

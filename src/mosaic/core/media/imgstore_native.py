@@ -26,11 +26,13 @@ the window's chunks alone, from 0 at the window's first frame.
 
 from __future__ import annotations
 
+import errno
+import io
+import os
 import re
 import warnings
-import zipfile
-import zlib
 from bisect import bisect_right
+from collections.abc import Callable
 from pathlib import Path
 
 import cv2
@@ -48,7 +50,6 @@ _STORE_MD_FILENAME = "metadata.yaml"
 _STORE_MD_KEY = "__store"
 _FRAME_TIME_KEY = "frame_time"
 _FRAME_NUMBER_KEY = "frame_number"
-_INDEX_EXTENSIONS = (".npz", ".yaml")
 
 # Store classes. Loopbio's internal recorder tags video stores as
 # "VideoImgStoreFFMPEG"; imgstore reads those with the plain video code path.
@@ -112,11 +113,20 @@ def _resolve_store_paths(path: Path | str) -> tuple[Path, Path]:
         metadata_path = p
     else:
         message = f"not an imgstore (no {_STORE_MD_FILENAME}): {p}"
-        raise MediaProbeError(message)
+        raise MediaProbeError(message) from _stat_error(p)
     if not metadata_path.is_file():
         message = f"imgstore metadata not found: {metadata_path}"
-        raise MediaProbeError(message)
+        raise MediaProbeError(message) from _stat_error(metadata_path)
     return basedir, metadata_path
+
+
+def _stat_error(path: Path) -> OSError | None:
+    """Return why *path* cannot be found, ``None`` where it is there."""
+    try:
+        _ = path.stat()
+    except OSError as error:
+        return error
+    return None
 
 
 def _ensure_mapping(value: object, source: Path) -> None:
@@ -146,45 +156,67 @@ def _load_chunk_index(
 
     Returns ``None`` if neither index file exists: an interrupted or crashed
     recording can leave its final chunk without a written index, and imgstore
-    skips such a chunk rather than failing the whole store. Raises
-    :class:`MediaProbeError` if an index file exists but is malformed or
-    unreadable -- that is corruption, not an interrupted recording.
+    skips such a chunk rather than failing the whole store.
+
+    Raises:
+        MediaProbeError: If an index file is damaged, which is corruption and not
+            an interrupted recording. The message gives the file.
+        OSError: If an index file cannot be read.
     """
-    npz_path = Path(f"{index_base}{_INDEX_EXTENSIONS[0]}")
-    if npz_path.is_file():
-        with npz_path.open("rb") as f:
-            data = np.load(f)
-            if _FRAME_TIME_KEY not in data.files:
-                message = f"chunk index missing {_FRAME_TIME_KEY}: {npz_path}"
-                raise MediaProbeError(message)
-            times = np.asarray(data[_FRAME_TIME_KEY], dtype=np.float64).reshape(-1)
-            numbers: object = None
-            if _FRAME_NUMBER_KEY in data.files:
-                # An object array, which is not unpickled, or a damaged member.
-                try:
-                    numbers = data[_FRAME_NUMBER_KEY]
-                except (
-                    ValueError,
-                    EOFError,
-                    NotImplementedError,
-                    zipfile.BadZipFile,
-                    zlib.error,
-                ):
-                    numbers = None
-            return times, _frame_numbers(numbers, times.size)
-    yaml_path = Path(f"{index_base}{_INDEX_EXTENSIONS[1]}")
-    if yaml_path.is_file():
-        with yaml_path.open("r") as f:
-            data = yaml.safe_load(f)
-        _ensure_mapping(data, yaml_path)
-        times = data.get(_FRAME_TIME_KEY)
-        if times is None:
-            message = f"chunk index missing {_FRAME_TIME_KEY}: {yaml_path}"
-            raise MediaProbeError(message)
-        frame_times = np.asarray(times, dtype=np.float64).reshape(-1)
-        numbers = data.get(_FRAME_NUMBER_KEY)
-        return frame_times, _frame_numbers(numbers, frame_times.size)
+    for extension, parse in ((".npz", _npz_index), (".yaml", _yaml_index)):
+        path = Path(f"{index_base}{extension}")
+        try:
+            content = path.read_bytes()
+        except FileNotFoundError:
+            continue
+        # The file is read, so whatever the parsers raise is of its content. An
+        # OSError of theirs is no cause of the refusal, which would then read as a
+        # failed read. A lack of memory says nothing of the content.
+        try:
+            return parse(content, path)
+        except (MediaProbeError, MemoryError):
+            raise
+        except Exception as error:
+            message = f"could not read the chunk index {path}: {error}"
+            raise MediaProbeError(message) from None
     return None
+
+
+def _npz_index(
+    content: bytes, path: Path
+) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.int64] | None]:
+    data = np.load(io.BytesIO(content))
+    if isinstance(data, np.ndarray):
+        message = f"chunk index is not an archive: {path}"
+        raise MediaProbeError(message)
+    if _FRAME_TIME_KEY not in data.files:
+        message = f"chunk index missing {_FRAME_TIME_KEY}: {path}"
+        raise MediaProbeError(message)
+    times = np.asarray(data[_FRAME_TIME_KEY], dtype=np.float64).reshape(-1)
+    numbers: object = None
+    if _FRAME_NUMBER_KEY in data.files:
+        # An object array, which is not unpickled, or a damaged member.
+        try:
+            numbers = data[_FRAME_NUMBER_KEY]
+        except MemoryError:
+            raise
+        except Exception:
+            numbers = None
+    return times, _frame_numbers(numbers, times.size)
+
+
+def _yaml_index(
+    content: bytes, path: Path
+) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.int64] | None]:
+    data = yaml.safe_load(content)
+    _ensure_mapping(data, path)
+    times = data.get(_FRAME_TIME_KEY)
+    if times is None:
+        message = f"chunk index missing {_FRAME_TIME_KEY}: {path}"
+        raise MediaProbeError(message)
+    frame_times = np.asarray(times, dtype=np.float64).reshape(-1)
+    numbers = data.get(_FRAME_NUMBER_KEY)
+    return frame_times, _frame_numbers(numbers, frame_times.size)
 
 
 def _frame_numbers(values: object, count: int) -> npt.NDArray[np.int64] | None:
@@ -206,6 +238,22 @@ def _frame_numbers(values: object, count: int) -> npt.NDArray[np.int64] | None:
     if ((array < -(2**63)) | (array >= 2**63)).any():
         return None
     return array.astype(np.int64)
+
+
+def _leads_to(kind: Callable[[], bool]) -> bool:
+    """Whether a listed entry is of the *kind* it is asked for.
+
+    A link that leads nowhere is of none.
+
+    Raises:
+        OSError: If the entry cannot be read.
+    """
+    try:
+        return kind()
+    except OSError as error:
+        if error.errno in (errno.ELOOP, errno.ENOTDIR):
+            return False
+        raise
 
 
 def _chunk_record(
@@ -286,6 +334,10 @@ class NativeStore:
         # A missing __store key yields None, which is not a mapping.
         _ensure_mapping(descriptor, metadata_path)
 
+        synchronization = parsed.get("synchronization")
+        self._synchronization = (
+            synchronization if isinstance(synchronization, str) else ""
+        )
         self._format = str(descriptor.get("format", "") or "")
         encoding = descriptor.get("encoding")
         self._encoding = encoding if isinstance(encoding, str) and encoding else None
@@ -294,7 +346,11 @@ class NativeStore:
 
         raw_shape = descriptor.get("imgshape", ())
         _ensure_sequence(raw_shape, metadata_path)
-        img_shape = tuple(int(v) for v in raw_shape)
+        try:
+            img_shape = tuple(int(v) for v in raw_shape)
+        except (TypeError, ValueError) as exc:
+            message = f"malformed imgstore imgshape (not numbers): {metadata_path}"
+            raise MediaProbeError(message) from exc
         if len(img_shape) < 2:
             message = (
                 f"malformed imgstore imgshape (need at least 2 dims): {metadata_path}"
@@ -329,7 +385,9 @@ class NativeStore:
         self._times_by_chunk: dict[int, npt.NDArray[np.float64]] = {}
         chunk_numbers: list[npt.NDArray[np.int64] | None] = []
         frame_count = 0
-        discovered = self._discover_chunks(store_class)
+        listed = self._discover_chunks(store_class)
+        listed_at = dict(listed)
+        discovered = [chunk_id for chunk_id, _ in listed]
         if window is not None:
             discovered = self._window_chunks(discovered, window)
         for chunk_id in discovered:
@@ -337,6 +395,9 @@ class NativeStore:
             index = _load_chunk_index(index_base)
             path = self._chunk_path(chunk_id)
             if index is None:
+                # A chunk that left since it was listed left with a share, and is
+                # no interrupted recording.
+                _ = listed_at[chunk_id].stat()
                 if window is not None:
                     message = (
                         f"chunk {chunk_id} of the imgstore {self._basedir} has no "
@@ -389,6 +450,11 @@ class NativeStore:
     @property
     def format(self) -> str:
         return self._format
+
+    @property
+    def synchronization(self) -> str:
+        """How the recorder synchronized the camera, ``""`` where it does not say."""
+        return self._synchronization
 
     @property
     def frame_times(self) -> npt.NDArray[np.float64]:
@@ -486,25 +552,24 @@ class NativeStore:
 
     # --- Chunk discovery ---
 
-    def _discover_chunks(self, store_class: str) -> list[int]:
-        if self._is_video:
-            ids = [
-                int(entry.stem)
-                for entry in self._basedir.iterdir()
-                if entry.is_file()
-                and entry.suffix == self._video_ext
-                and entry.stem.isdigit()
-            ]
-        elif store_class == _DIRECTORY_STORE_CLASS:
-            ids = [
-                int(entry.name)
-                for entry in self._basedir.iterdir()
-                if entry.is_dir() and entry.name.isdigit()
-            ]
-        else:
+    def _discover_chunks(self, store_class: str) -> list[tuple[int, Path]]:
+        """The id and the listed path of each chunk, in ascending order."""
+        if not self._is_video and store_class != _DIRECTORY_STORE_CLASS:
             message = f"unsupported imgstore class: {store_class!r}"
             raise MediaProbeError(message)
-        return sorted(ids)
+        listed: list[tuple[int, Path]] = []
+        with os.scandir(self._basedir) as entries:
+            for entry in entries:
+                path = Path(entry.path)
+                if self._is_video:
+                    is_chunk = path.suffix == self._video_ext and path.stem.isdigit()
+                    kind = entry.is_file
+                else:
+                    is_chunk = path.name.isdigit()
+                    kind = entry.is_dir
+                if is_chunk and _leads_to(kind):
+                    listed.append((int(path.stem), path))
+        return sorted(listed)
 
     def _window_chunks(self, discovered: list[int], window: StoreWindow) -> list[int]:
         """Return the chunks of *window*, refusing a chunk that the store lacks."""

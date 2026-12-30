@@ -143,6 +143,9 @@ _ROOT_SHAPES: Final[tuple[tuple[str, IndexShape], ...]] = (
     ("cameras", "root"),
     # The arena layouts' index, one row per recording and camera.
     ("arenas", "root"),
+    # The camera clocks' index. It has no opener: a closed-form clock has no
+    # file, and an opener needs a row class that refuses a blank path.
+    ("clocks", "root"),
     *((key, "root") for key in TRACKING_ROOTS),
 )
 

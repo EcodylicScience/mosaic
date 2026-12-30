@@ -26,6 +26,7 @@ FORBIDDEN = (
     "mosaic.core.pipeline.arena_index",
     "mosaic.core.pipeline.camera_index",
     "mosaic.core.pipeline.calibration_index",
+    "mosaic.core.pipeline.clock_index",
     "mosaic.core.pipeline.sequence_index",
     "mosaic.core.pipeline.dataset_indexes",
 )

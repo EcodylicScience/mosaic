@@ -213,6 +213,7 @@ What lives where:
   installed track converters of one test with the plugin module that an entry point
   names, and a child process that sees an installed distribution declaring some.
 - ``entry_writes`` -- the write of an entry task, wrapped to fault it or hold it.
+- ``failed_reads``: a file whose content stops coming partway.
 - ``shared_fs``: a simulated shared mount whose hosts lag behind one another, list
   late, read holes and missing or empty files, report ``EEXIST`` for a link that
   succeeded and stall from a seed, and a clock that only a sleep moves.
@@ -590,6 +591,7 @@ from tests.helpers.example_downloads import (
     tar_gz,
     tar_gz_with,
 )
+from tests.helpers.failed_reads import fail_read
 from tests.helpers.failures import (
     quarantine_entry,
     write_failure_fact,
@@ -1658,6 +1660,7 @@ __all__ = [
     "broken_link",
     "assert_no_run_names_a_gone_directory",
     "make_logs_unwritable",
+    "fail_read",
     "CompanionReadConverter",
     "GroupValuedConverter",
     "ListedConverter",
