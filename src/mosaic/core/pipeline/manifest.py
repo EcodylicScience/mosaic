@@ -209,8 +209,8 @@ class ResolvedInput:
             ``consumed_input_composition`` (:func:`input_part` of each
             upstream row's ``consumed_composition``,
             ``consumed_input_composition``, ``consumed_model_state``,
-            ``consumed_summary_join`` and ``consumed_media_scale``), for
-            the feature resolver only.
+            ``consumed_summary_join``, ``consumed_media_scale`` and
+            ``consumed_param_runs``), for the feature resolver only.
         run_id: The upstream run a feature input resolved to, ``""`` for the
             tracks resolver and for a run that is not there.
     """

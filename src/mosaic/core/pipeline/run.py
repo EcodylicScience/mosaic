@@ -2815,13 +2815,13 @@ def _refuse_writes_into(feature: Feature, scratch: Path, run_id: str) -> None:
         )
 
 
-def _refuse_unusable_model(
+def _refuse_unusable_references(
     ds: Dataset, feature: Feature, storage_feature_name: str
 ) -> None:
-    """Refuse an unusable run reference or ``model`` of a definition.
+    """Refuse a definition's unusable run references and its unusable ``model``.
 
-    Covers each run reference and then the ``model``. Runs before the references
-    are pinned and before the run root exists. A refused run leaves the features
+    Checks each run reference, then the ``model``. Runs before the references are
+    pinned and before the run root exists. A refused run leaves the features
     root unwritten. A built-in feature returns without a read.
 
     Raises:
@@ -4115,7 +4115,7 @@ def _run_feature_impl(
         raise ValueError(refusal)
 
     # A definition's references are checked before any root of the run is written.
-    _refuse_unusable_model(ds, feature, storage_feature_name)
+    _refuse_unusable_references(ds, feature, storage_feature_name)
 
     # Pin every unpinned upstream *before* anything hashes or reads it. An
     # unpinned reference used to be resolved after the digest, into a local that

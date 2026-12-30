@@ -541,7 +541,7 @@ def test_a_definition_model_naming_no_run_is_not_resolved(
     ds = defined_dataset(tmp_path, {APPLYING_NAME: APPLYING_SOURCE})
     model = {"feature": APPLYING_STORAGE}
     feature = applying_instance(ds, model)
-    monkeypatch.setattr(run_module, "_refuse_unusable_model", _checks_nothing)
+    monkeypatch.setattr(run_module, "_refuse_unusable_references", _checks_nothing)
     monkeypatch.setattr(run_module, "resolve_references", _pins_nothing)
 
     with pytest.raises(ValueError, match="Field 'model' names no run"):
