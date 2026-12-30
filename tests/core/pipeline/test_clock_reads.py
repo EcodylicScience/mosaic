@@ -960,3 +960,54 @@ def test_rows_kept_beside_an_unreadable_source_read_while_current(
     edit_originals(ds, "A", video_uuid=originals_rows(ds)["video_uuid"].iloc[1])
     declare_source(ds, stores_dir(tmp_path), clock={"kind": "timestamps"})
     assert "declaration" in str(_refused(ds))
+
+
+def _variable_first_member(tmp_path: Path) -> tuple[Dataset, Callable[[], None]]:
+    """A continuous group ``g`` of ``s1`` and ``s2``, and how ``s1`` gets a variable rate."""
+    ds = rate_views(
+        tmp_path,
+        view_clip("a", group="g", sequence="s1"),
+        view_clip("a", group="g", sequence="s2"),
+    )
+    ds.set_continuous_groups(["g"])
+
+    def vary() -> None:
+        rows = originals_rows(ds)
+        make_variable_rate(ds, "a")
+        varied = originals_rows(ds)
+        later = rows["sequence"] == "s2"
+        varied.loc[later] = rows.loc[later]
+        varied.to_csv(originals_index_path(ds), index=False)
+
+    return ds, vary
+
+
+def _transcodes(message: str) -> list[str]:
+    return [part for part in message.split("`") if part.startswith("mosaic run ")]
+
+
+def test_a_build_after_an_untranscoded_member_names_its_transcode_alone(
+    tmp_path: Path,
+) -> None:
+    ds, vary = _variable_first_member(tmp_path)
+    vary()
+
+    failed = ds.build_clocks([("g", "s1"), ("g", "s2")]).failed
+
+    first, second = failed["g", "s1"].message, failed["g", "s2"].message
+    assert len(_transcodes(first)) == 1 and "g:s1" in _transcodes(first)[0]
+    assert len(_transcodes(second)) == 1 and "g:s1" in _transcodes(second)[0]
+    assert "remove it from the group" not in second
+
+
+def test_a_read_after_an_untranscoded_member_names_one_transcode(
+    tmp_path: Path,
+) -> None:
+    ds, vary = _variable_first_member(tmp_path)
+    _ = _built(ds, ("g", "s1"), ("g", "s2"))
+    vary()
+
+    for entry in (("g", "s1"), ("g", "s2")):
+        message = str(_refused(ds, entry))
+        assert len(_transcodes(message)) == 1, message
+        assert "remove it from the group" not in message

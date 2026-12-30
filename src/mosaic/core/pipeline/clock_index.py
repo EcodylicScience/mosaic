@@ -88,6 +88,7 @@ __all__ = [
     "shared_clocks_root",
     "clocks_compositions",
     "linked_clock_refusal",
+    "missing_clock_columns",
     "read_clock_rows",
     "read_entry_clocks",
     "transcode_command",
@@ -95,10 +96,10 @@ __all__ = [
 ]
 
 CLOCKS_ROOT: Final = "clocks"
+"""The root key, which the default manifest also uses as the directory name."""
 
 PAYLOAD_COLUMNS: Final = ("frame", "session_time", "frame_number")
 """The columns of a camera's payload."""
-"""The root key, which the default manifest also uses as the directory name."""
 
 _NUMBER_COLUMNS: Final = (
     "offset_s",
@@ -287,8 +288,19 @@ def _row_of(path: Path, record: Mapping[str, str]) -> ClockRow:
     )
 
 
+def missing_clock_columns(cells: pd.DataFrame) -> list[str]:
+    """Return the columns of a clocks index that the frame *cells* lacks.
+
+    An ``index.csv`` under the clocks root that lacks one is not mosaic's.
+    """
+    return [column.name for column in fields(ClockRow) if column.name not in cells]
+
+
 def read_clock_rows(ds: Dataset) -> list[ClockRow]:
     """Return the rows of *ds*'s clocks index, none for an absent root or index.
+
+    An index without any column has no rows either: it is empty, or it was read
+    for display behind a refused open.
 
     Reads without the lock and writes nothing. One damaged number cell fails the
     read of the whole index.
@@ -297,7 +309,8 @@ def read_clock_rows(ds: Dataset) -> list[ClockRow]:
         ValueError: A number cell does not hold its column's number, the message
             naming the index, the row, the column and the cell's text. Or the
             clocks root is the directory of another root, or the ``index.csv``
-            there lacks a column of a clocks index.
+            there does not parse or lacks a column of a clocks index.
+        OSError: If the index cannot be opened.
     """
     if not ds.has_root(CLOCKS_ROOT):
         return []
@@ -309,10 +322,16 @@ def read_clock_rows(ds: Dataset) -> list[ClockRow]:
         return []
     # The cells as text: a typed read widens a whole-number column that holds a
     # fraction, and the error would then name an intact row.
-    cells = overlaid_index(path)
-    if cells is None:
-        cells = read_index_frame(path)
-    lacking = [column.name for column in fields(ClockRow) if column.name not in cells]
+    try:
+        cells = overlaid_index(path)
+        if cells is None:
+            cells = read_index_frame(path)
+    except ValueError as error:
+        message = f"{path}: it does not parse as CSV: {error}"
+        raise ValueError(message) from error
+    if not len(cells.columns):
+        return []
+    lacking = missing_clock_columns(cells)
     if lacking:
         message = (
             f"{path} is not a clocks index: it lacks the column {lacking[0]!r}. "
@@ -698,8 +717,8 @@ def cached_clock_rows(ds: Dataset) -> _ClockReads:
 def clocks_compositions(ds: Dataset, entries: Iterable[Entry]) -> dict[Entry, str]:
     """Return the clock digest of each of *entries* that has a clock.
 
-    An entry without a clock is absent, as is every entry while a cell of the index
-    is damaged, which is printed on stderr. The digest is that of the rows as they
+    An entry without a clock is absent, as is every entry while the index cannot be
+    used, which is printed on stderr. The digest is that of the rows as they
     are. Whether they are current is not asked: a clock whose media changed keeps
     its digest until a build. Reads the clocks index alone, without its lock, and
     opens no payload and no media index.
@@ -1009,9 +1028,25 @@ def linked_clock_refusal(ds: Dataset, entry: Entry) -> ClockMissing | None:
 def _entry_clocks(ds: Dataset, reads: _ClockReads, entry: Entry) -> EntryClocks:
     """The clocks of *entry*, each current.
 
+    A refused open of an index gives a read nothing of what the index holds, so it
+    is then the reason of a missing clock, in place of what the empty or held rows
+    say.
+
     Raises:
         ClockMissing: If it has none, or one of them is not current.
     """
+    with refused_opens() as refused:
+        try:
+            return _current_entry_clocks(ds, reads, entry)
+        except ClockMissing as error:
+            if not refused:
+                raise
+            cause = refused_open_cause(f"the index {refused[0]}")
+            raise _missing(entry, "", cause, "") from error
+
+
+def _current_entry_clocks(ds: Dataset, reads: _ClockReads, entry: Entry) -> EntryClocks:
+    """The clocks of *entry* as its indexes read. See :func:`_entry_clocks`."""
     command = _build_command(ds, entry)
     remedy = f"Run `{command}`."
     try:
@@ -1087,7 +1122,7 @@ def read_entry_clocks(
             store has none, or a clock is stale: the version of the clock rules,
             its media, its first frame or its declaration changed, or its payload
             is absent, cannot be read or differs.
-        ValueError: If the clocks index holds a damaged number cell.
+        ValueError: If the clocks index cannot be used (:func:`read_clock_rows`).
     """
     reads = cached_clock_rows(ds)
     found: dict[Entry, EntryClocks] = {}
@@ -1125,7 +1160,7 @@ def _refuse_changed_companion(
 ) -> None:
     """Refuse the clock of *camera* whose companion file is not the one of its build.
 
-    A file below the missing path of its media source is not compared.
+    A file below the path of an absent media source is not compared.
 
     Raises:
         ClockMissing: If the file changed, is gone or cannot be read.
@@ -1205,7 +1240,7 @@ def read_reported_clocks(
             changed companion file, which is then left out of the result.
 
     Raises:
-        ValueError: If the clocks index holds a damaged number cell.
+        ValueError: If the clocks index cannot be used (:func:`read_clock_rows`).
     """
     reads = cached_clock_rows(ds)
     found: dict[Entry, ReportedClocks] = {}

@@ -206,7 +206,8 @@ def clock_report(
         One record per entry, sorted.
 
     Raises:
-        ValueError: If the clocks index holds a damaged number cell.
+        ValueError: If the clocks index cannot be used
+            (:func:`~mosaic.core.pipeline.clock_index.read_clock_rows`).
     """
     wanted = sorted(set(entries))
     refused: dict[Entry, ClockMissing] = {}

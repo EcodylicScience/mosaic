@@ -72,13 +72,22 @@ _HOLE_PERIODS: Final = 1.5
 _PHASE_LIMIT: Final = 0.25
 """The part of a period by which a frame may miss its trigger's place."""
 
+_VIDEO_SPAN_LIMIT: Final = 2.0
+"""The periods by which two whole recordings, one of a triggered video, may differ."""
+
+_GAINED_PERIODS: Final = 1.3
+"""The periods by which the offset of two stores may change over their shared counts."""
+
+_MIN_SHARED_COUNTS: Final = 4
+"""The fewest counts of two stores over which the change of their offset is read."""
+
 _RATE_AGREEMENT: Final = 1e-3
 """The relative difference up to which two periods, or two rates, are one."""
 
 _COUNTER_KINDS: Final[frozenset[ClockKind]] = frozenset(
     {"frame_number", "frame_number_offset"}
 )
-"""The kinds whose times count from the smallest counter of their ``clock_id``."""
+"""The kinds whose times are a counter times the period of one count."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -95,6 +104,8 @@ class SourceClock:
         triggered: Whether one trigger drives the cameras of the ``clock_id``. The
             counter is then the :func:`trigger_slots` of ``times``, and the periods
             of these cameras must agree.
+        companion: Whether the times are those of a companion file of a video, and
+            not of a store.
         rate_hz: The frame rate.
         n_frames: The number of frames.
         offset_s: The declared seconds to add to the source time, or ``None``.
@@ -107,6 +118,7 @@ class SourceClock:
     times: NDArray[np.float64] | None = None
     numbers: NDArray[np.int64] | None = None
     triggered: bool = False
+    companion: bool = False
     rate_hz: float | None = None
     n_frames: int = 0
     offset_s: float | None = None
@@ -338,12 +350,14 @@ def session_clocks(sources: Mapping[str, SourceClock]) -> dict[str, CameraClock]
     """The clocks of the cameras of one entry, sorted by camera.
 
     Cameras of one ``clock_id`` share one session time, so their source times must
-    count from one zero. ``timestamps`` keeps the recorded time, a counter kind
-    counts from the smallest counter of the ``clock_id``, and ``rate_offset`` counts
-    from the camera's first frame, which its ``offset_s`` places. A ``clock_id``
-    that holds a counter kind beside ``timestamps`` therefore needs an ``offset_s``
-    for each of its cameras, and a ``rate_offset`` camera beside another kind needs
-    its own. Cameras of one kind need none.
+    count from one zero. ``timestamps`` keeps the recorded time. A counter kind
+    counts a store from the smallest counter of the stores on the ``clock_id``. A
+    ``triggered`` camera and a ``rate_offset`` camera count from their own first
+    frame. A ``clock_id`` that holds a counter kind beside ``timestamps`` therefore
+    needs an ``offset_s`` for each of its cameras. A ``rate_offset`` camera beside
+    another kind needs its own, and so does a ``companion`` camera beside a store,
+    unless every camera of the ``clock_id`` is ``timestamps`` at epoch times. The
+    counter cameras of one ``clock_id`` must count at one rate.
 
     Cameras of several
     ``clock_id``s are placed on one session time only when each of them has an
@@ -357,8 +371,9 @@ def session_clocks(sources: Mapping[str, SourceClock]) -> dict[str, CameraClock]
 
     Raises:
         ValueError: A source does not give a clock, the periods of two cameras on one
-            trigger differ, one session time has epoch times and other ones, or the
-            cameras of one ``clock_id`` do not count from one zero.
+            trigger or the periods per count of two counter cameras differ, one session
+            time has epoch times and other ones, or the cameras of one ``clock_id``
+            do not count from one zero.
     """
     cameras = sorted(sources)
     by_clock: dict[str, list[str]] = {}
@@ -410,6 +425,7 @@ def _timelines(sources: Mapping[str, SourceClock]) -> dict[str, _Timeline]:
     counters: dict[str, _Integers] = {}
     values: dict[str, _Floats] = {}
     periods: dict[str, float] = {}
+    count_periods: dict[str, float] = {}
     for camera, source in sources.items():
         try:
             if source.kind == "rate_offset":
@@ -419,6 +435,8 @@ def _timelines(sources: Mapping[str, SourceClock]) -> dict[str, _Timeline]:
             values[camera] = unit_values(times[camera], numbers)
             if numbers is not None:
                 counters[camera] = numbers - source.frame_number_offset
+                if values[camera].size:
+                    count_periods[camera] = period_of(values[camera])
             elif values[camera].size:
                 periods[camera] = period_of(values[camera])
         except ValueError as error:
@@ -442,14 +460,24 @@ def _timelines(sources: Mapping[str, SourceClock]) -> dict[str, _Timeline]:
             if sources[camera].triggered
         }
     )
+    _refuse_two_count_rates(sources, times, counters, count_periods)
 
     smallest_period = min(periods.values())
-    smallest_count = min((int(counter[0]) for counter in counters.values()), default=0)
+    # A triggered camera counts its own frames from 0, whatever a store's counter
+    # starts at.
+    smallest_count = min(
+        (
+            int(counter[0])
+            for camera, counter in counters.items()
+            if not sources[camera].triggered
+        ),
+        default=0,
+    )
     timelines: dict[str, _Timeline] = {}
     for camera, source in sources.items():
         period = periods.get(camera, smallest_period)
         if camera in counters:
-            counts = counters[camera] - smallest_count
+            counts = counters[camera] - (0 if source.triggered else smallest_count)
             seconds = np.asarray(counts * period, dtype=np.float64)
             holes = np.diff(counts) > 1
         else:
@@ -511,11 +539,10 @@ def _refuse_two_triggers(triggered: Mapping[str, tuple[_Floats, _Integers]]) -> 
     }
     for a, b in combinations(spans, 2):
         (span_a, slots_a), (span_b, slots_b) = spans[a], spans[b]
-        period_a, period_b = span_a / slots_a, span_b / slots_b
-        apart = abs(period_a - period_b) * min(slots_a, slots_b)
-        limit = _PHASE_LIMIT * min(period_a, period_b)
-        if one_period((period_a, period_b)) or apart <= limit:
+        periods = (span_a / slots_a, span_b / slots_b)
+        if not _add_up_apart(periods, min(slots_a, slots_b), _PHASE_LIMIT):
             continue
+        period_a, period_b = periods
         message = (
             f"the trigger periods of cameras {a!r} and {b!r} differ: {period_a:.6g} s "
             f"and {period_b:.6g} s. One trigger does not drive both, or one camera "
@@ -524,27 +551,136 @@ def _refuse_two_triggers(triggered: Mapping[str, tuple[_Floats, _Integers]]) -> 
         raise ValueError(message)
 
 
+def _add_up_apart(periods: tuple[float, float], counts: float, limit: float) -> bool:
+    """Whether two periods are not one and add up to more than *limit* periods apart.
+
+    The difference is summed over *counts*, and *limit* is in the shorter period.
+    """
+    apart = abs(periods[0] - periods[1]) * counts
+    return not one_period(periods) and apart > limit * min(periods)
+
+
+def _refuse_two_count_rates(
+    sources: Mapping[str, SourceClock],
+    times: Mapping[str, _Floats],
+    counters: Mapping[str, _Integers],
+    periods: Mapping[str, float],
+) -> None:
+    """Refuse counter cameras of one ``clock_id`` whose counts last differently long.
+
+    They share the period of one count. A counter that skips every second trigger
+    agrees, because it rises by two. Two estimates must both show a difference,
+    because each alone refuses cameras of one trigger:
+
+    - *periods*, the trimmed mean over the camera's own intervals, which a pause
+      with a standing counter does not lengthen. It must add up to a quarter of a
+      period over the shorter camera. Jitter moves it, and so does a trigger that
+      changes its rate after one camera stopped.
+    - For two stores, what :func:`_gains_apart` reads at the counts that both
+      hold.
+    - For a pair with a triggered video, whose slots count from 0, each camera's
+      recorded seconds per count over its whole recording, which must add up to
+      two periods. This still refuses one trigger that changes its rate when one
+      of the two stops early.
+
+    Two triggered cameras are compared by :func:`_refuse_two_triggers`.
+    """
+    for a, b in combinations(periods, 2):
+        if sources[a].triggered and sources[b].triggered:
+            continue
+        counts = min(int(counters[c][-1] - counters[c][0]) for c in (a, b))
+        trimmed = (periods[a], periods[b])
+        if not _add_up_apart(trimmed, counts, _PHASE_LIMIT):
+            continue
+        cause = ""
+        if sources[a].triggered or sources[b].triggered:
+            spanned_a, spanned_b = (
+                float(times[c][-1] - times[c][0])
+                / int(counters[c][-1] - counters[c][0])
+                for c in (a, b)
+            )
+            if not _add_up_apart((spanned_a, spanned_b), counts, _VIDEO_SPAN_LIMIT):
+                continue
+            cause = ", or the trigger changed its rate after one of them stopped"
+        elif not _gains_apart(
+            (times[a], counters[a]), (times[b], counters[b]), min(trimmed)
+        ):
+            continue
+        message = (
+            f"the periods per count of cameras {a!r} and {b!r} differ: {trimmed[0]:.6g} "
+            f"s and {trimmed[1]:.6g} s. They may not count one trigger, or the delay "
+            f"or clock of one host changed during the recording{cause}. Declare kind: "
+            f"timestamps only if each camera counts its own frames: for cameras on one "
+            f"trigger it pairs worse."
+        )
+        raise ValueError(message)
+
+
+def _gains_apart(
+    first: tuple[_Floats, _Integers], second: tuple[_Floats, _Integers], period: float
+) -> bool:
+    """Whether the recorded times of two stores move apart over their shared counts.
+
+    Each store gives its times and its counters. The offset between their times at
+    one count is compared between the first third and the last third of the shared
+    counts, by the median of each, so that a late frame or a short backlog does not
+    move it. The change must be more than 1.3 periods, and more than the relative
+    difference up to which two periods are one, which the drift between the clocks
+    of two hosts stays below. Fewer than four shared counts are not compared.
+    """
+    shared, at_first, at_second = np.intersect1d(
+        first[1], second[1], assume_unique=True, return_indices=True
+    )
+    if shared.size < _MIN_SHARED_COUNTS:
+        return False
+    third = max(2, shared.size // 3)
+    offsets = second[0][at_second] - first[0][at_first]
+    gained = abs(float(np.median(offsets[-third:]) - np.median(offsets[:third])))
+    between = float(np.median(shared[-third:]) - np.median(shared[:third])) * period
+    return gained > _GAINED_PERIODS * period and gained > _RATE_AGREEMENT * between
+
+
 def _refuse_two_zeros(clock_id: str, sources: Mapping[str, SourceClock]) -> None:
     """Refuse cameras of one ``clock_id`` whose times do not count from one zero."""
     kinds = {source.kind for source in sources.values()}
     without = [camera for camera, source in sources.items() if source.offset_s is None]
     if "timestamps" in kinds and kinds & _COUNTER_KINDS:
         lacking = without
-    elif len(kinds) > 1:
-        lacking = [c for c in without if sources[c].kind == "rate_offset"]
     else:
-        return
+        stores = any(
+            source.kind != "rate_offset" and not _of_a_video(source)
+            for source in sources.values()
+        )
+        # Epoch times share a zero wherever they were recorded.
+        epoch = all(
+            source.kind == "timestamps"
+            and source.times is not None
+            and source.times[0] >= EPOCH_START_S
+            for source in sources.values()
+        )
+        lacking = [
+            camera
+            for camera in without
+            if (sources[camera].kind == "rate_offset" and len(kinds) > 1)
+            or (_of_a_video(sources[camera]) and stores and not epoch)
+        ]
     if not lacking:
         return
     held = ", ".join(f"camera {c!r} ({source.kind})" for c, source in sources.items())
     named = ", ".join(f"camera {camera!r}" for camera in lacking)
     message = (
         f"the cameras of clock_id {clock_id!r} do not count from one zero: {held}. "
-        f"timestamps keeps the recorded time, a frame counter counts from the "
-        f"smallest counter of the clock_id, and rate_offset from the first frame. "
-        f"Declare an offset_s for {named} that places it on one time."
+        f"timestamps keeps the recorded times of a store or a file, the counter of "
+        f"a store counts from the smallest counter of the stores on the clock_id, a "
+        f"video under a trigger or rate_offset counts from its first frame. Declare "
+        f"an offset_s for {named} that places it on one time."
     )
     raise ValueError(message)
+
+
+def _of_a_video(source: SourceClock) -> bool:
+    """Whether *source* times a video by its companion file, and not a store."""
+    return source.companion or source.triggered
 
 
 def _refuse_epoch_beside_other_times(

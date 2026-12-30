@@ -68,6 +68,7 @@ from tests.helpers import (
     make_dataset,
     observed,
     rate_views,
+    transcode_view,
     record_numbers,
     refused_reads,
     replace_file,
@@ -600,7 +601,9 @@ def _built_pair(tmp_path: Path) -> Dataset:
 
 
 def test_a_clock_digest_and_row_from_a_refused_open_are_not_cached(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     ds = _built_pair(tmp_path)
     index = clock_index_path(ds)
@@ -609,8 +612,38 @@ def test_a_clock_digest_and_row_from_a_refused_open_are_not_cached(
     with display_reads():
         with refused_reads(monkeypatch, index):
             assert not clocks_compositions(ds, [REC])
+            with pytest.raises(ClockMissing) as refused:
+                _ = read_entry_clocks(ds, [REC])
+            message = str(refused.value)
+            assert "refused to open" in message
+            assert "clocks build" not in message
         assert clocks_compositions(ds, [REC])
         assert read_entry_clocks(ds, [REC])
+    # The index is good, so nothing says to move it.
+    assert "is not a clocks index" not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("refused_index", ["media_raw", "media"])
+def test_a_refused_open_of_a_media_index_is_the_reason_of_a_missing_clock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, refused_index: str
+) -> None:
+    clips = [view_clip(camera, codec="mjpeg") for camera in "ab"]
+    ds = rate_views(tmp_path, *clips, offsets={"a": 0.0, "b": 0.0})
+    for clip in clips:
+        _ = transcode_view(ds, clip)
+    _ = ds.build_clocks()
+    index = ds.get_root(refused_index) / "index.csv"
+    track_index(ds.base_dir, index)
+
+    with display_reads():
+        with refused_reads(monkeypatch, index):
+            with pytest.raises(ClockMissing) as refused:
+                _ = read_entry_clocks(ds, [REC])
+        assert read_entry_clocks(ds, [REC])
+
+    message = str(refused.value)
+    assert f"refused to open the index {index}" in message
+    assert "mosaic scan" not in message and "clocks build" not in message
 
 
 @pytest.mark.parametrize("display", [True, False])
@@ -646,7 +679,7 @@ def test_the_media_of_a_refused_open_is_not_cached_for_the_clocks(
 
     with display_reads():
         with refused_reads(monkeypatch, media):
-            with pytest.raises(ClockMissing, match="lists no media"):
+            with pytest.raises(ClockMissing, match="refused to open the index"):
                 _ = read_entry_clocks(ds, [REC])
         assert read_entry_clocks(ds, [REC])
 

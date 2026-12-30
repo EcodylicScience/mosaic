@@ -22,6 +22,7 @@ import math
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from functools import cache, partial
 from dataclasses import dataclass, field, replace
+from itertools import combinations
 from pathlib import Path
 from typing import TYPE_CHECKING, Final, Literal, NamedTuple
 
@@ -113,6 +114,15 @@ _FRAMETIMES_NAME: Final = "frametimes.npy"
 
 _PERIOD_FACTOR: Final = 2.0
 """How far a companion's median interval may be from the media's frame period."""
+
+# The shared counts at each end of two stores whose time differences are read alone:
+# a shift that begins late in a recording does not move the median over all of them.
+_END_COUNTS: Final = 31
+
+# The periods by which two stores' times at one count may be apart, or that difference
+# may change, without a note. One missed trigger moves the times by exactly one period,
+# so at a limit of one period the jitter would decide whether it is noted.
+_APART_PERIODS: Final = 0.75
 
 type _Reads = Literal["store", "companion", "rate"]
 
@@ -833,6 +843,7 @@ def _companion_source(measured: _Measured) -> SourceClock:
         clock_id="frametimes_npy",
         times=times,
         triggered=triggered,
+        companion=True,
     )
 
 
@@ -947,6 +958,8 @@ def _together(
     try:
         clocks = session_clocks(sources)
         notes = list(common_time_notes(clocks.values()))
+        notes.extend(_uncorrected_counter_notes(sources))
+        notes.extend(_counts_apart_notes(sources, clocks))
         for group in _companion_groups(measured, sources):
             notes.extend(
                 f"the drift between cameras {a!r} and {b!r} was not checked, because "
@@ -961,6 +974,125 @@ def _together(
                 raise item.plan.error(reason.removeprefix(alone)) from error
         raise ClockBuildError(reason) from error
     return clocks, notes
+
+
+def _uncorrected_counter_notes(sources: Mapping[str, SourceClock]) -> list[str]:
+    """One note for each ``clock_id`` that corrects some counters and not others.
+
+    A ``frame_number`` store beside a ``frame_number_offset`` camera is right only
+    where its counter is the one that the declared counts are measured against.
+    """
+    kinds: dict[str, dict[str, list[str]]] = {}
+    for camera, source in sources.items():
+        if not source.triggered:
+            of_clock = kinds.setdefault(source.clock_id, {})
+            of_clock.setdefault(source.kind, []).append(camera)
+    return [
+        f"clock_id {clock_id!r} holds frame_number_offset cameras, and nothing is "
+        f"subtracted from the counters of the frame_number cameras "
+        f"{_quoted_names(found['frame_number'])}"
+        for clock_id, found in kinds.items()
+        if "frame_number" in found and "frame_number_offset" in found
+    ]
+
+
+def _counts_apart_notes(
+    sources: Mapping[str, SourceClock], clocks: Mapping[str, CameraClock]
+) -> list[str]:
+    """One note for each two counter stores whose counts were recorded apart.
+
+    Stores that each count their own frames agree in their period and pair wrong
+    frames without any other sign, and so do stores of one trigger when one
+    counter stands still or misses triggers. Stores of one ``clock_id`` are
+    compared over the counts that both hold, by the median difference of their
+    times over all of them, over the first 31 and over the last 31.
+
+    Where the times of both are epoch times, a median that is more than
+    ``_APART_PERIODS`` periods from the difference that the declared ``offset_s``
+    accounts for is noted. Where they are not, the two have no common zero, and
+    only a change of more than that from the start to the end is noted. It is a
+    note, because the clocks of two hosts can be apart or drift while the
+    counters are right.
+    """
+    stores = {
+        camera: (source, source.times, source.numbers - source.frame_number_offset)
+        for camera, source in sorted(sources.items())
+        if source.kind in ("frame_number", "frame_number_offset")
+        and not (source.companion or source.triggered)
+        and source.times is not None
+        and source.numbers is not None
+    }
+    notes: list[str] = []
+    for a, b in combinations(stores, 2):
+        (source_a, times_a, counts_a), (source_b, times_b, counts_b) = (
+            stores[a],
+            stores[b],
+        )
+        if source_a.clock_id != source_b.clock_id:
+            continue
+        _, at_a, at_b = np.intersect1d(
+            counts_a, counts_b, assume_unique=True, return_indices=True
+        )
+        if not at_a.size:
+            continue
+        differences = times_b[at_b] - times_a[at_a]
+        whole, first, last = (
+            float(np.median(part))
+            for part in (
+                differences,
+                differences[:_END_COUNTS],
+                differences[-_END_COUNTS:],
+            )
+        )
+        declared = (source_b.offset_s or 0.0) - (source_a.offset_s or 0.0)
+        limit = _APART_PERIODS * clocks[a].period_s
+        changed = abs(last - first) > limit
+        furthest = max((whole, first, last), key=lambda found: abs(found - declared))
+        epoch = min(times_a[0], times_b[0]) >= EPOCH_START_S
+        if epoch:
+            if abs(furthest - declared) <= limit:
+                continue
+        elif not changed:
+            continue
+        if changed:
+            placed, check = "", "Declare"
+            if declared:
+                placed = f", while their offset_s accounts for {declared:.6g} s"
+                check = (
+                    "Check the offset_s, and set it again or remove it if you change "
+                    "the kind. Declare"
+                )
+            zeros = "" if epoch else ", with the offset_s between their zeros,"
+            notes.append(
+                f"at the same counts, the times of camera {b!r} less those of camera "
+                f"{a!r} are {first:.6g} s at the start and {last:.6g} s at the "
+                f"end{placed}, so pairing by the counter may join frames that were "
+                f"not taken together. {check} kind: timestamps{zeros} if each camera "
+                f"counts its own frames, or frame_number_offset if one trigger drives "
+                f"both and their counters started differently. A slow steady change "
+                f"points to drifting clocks, and a sudden one to a counter that stood "
+                f"still or missed triggers. frame_number_offset does not repair such a "
+                f"counter. kind: timestamps{zeros} does, where the recorded times of "
+                f"both agree to well within half a period. Clocks of two hosts that "
+                f"drift give this note too, while the pairs are right"
+            )
+            continue
+        recorded = whole if abs(whole - declared) > limit else furthest
+        late, early = (b, a) if recorded >= 0 else (a, b)
+        placed, check = "", "Declare"
+        if declared:
+            after = declared if late == b else -declared
+            side = "after" if after >= 0 else "before"
+            placed = f", and their offset_s places it {abs(after):.6g} s {side}"
+            check = "Check the offset_s, declare"
+        notes.append(
+            f"camera {late!r} records the same counts {abs(recorded):.6g} s after "
+            f"camera {early!r}{placed}, so pairing by the counter may join frames that "
+            f"were not taken together. {check} frame_number_offset if their counters "
+            f"started differently, or kind: timestamps if each camera counts its own "
+            f"frames. Host clocks that are apart give this note too"
+        )
+    return notes
 
 
 def _companion_groups(

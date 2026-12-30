@@ -9,6 +9,7 @@ from numpy.typing import NDArray
 from mosaic.core.session_clock import (
     EPOCH_START_S,
     CameraClock,
+    ClockKind,
     GridRateRequired,
     SourceClock,
     common_time_notes,
@@ -570,6 +571,286 @@ def test_a_rate_without_an_offset_beside_another_kind_is_refused(other: str) -> 
         _ = session_clocks({"a": beside, "b": rated})
 
 
+def _video_beside_a_store(
+    kind: ClockKind, *, offset_s: float | None, epoch: float = 0.0
+) -> dict[str, SourceClock]:
+    """A store ``a`` and a companion video ``b`` of one kind on one ``clock_id``.
+
+    The store's counter starts at 50 and its times at 5 s. The video starts 2 s
+    after the store, and its file gives its times from 0.
+    """
+    times = epoch + 5.0 + _every(100, 0.1)
+    numbers = np.arange(50, 150, dtype=np.int64)
+    own = epoch + _every(100, 0.1)
+    if kind == "timestamps":
+        return {
+            "a": _timed(times, clock_id="rig"),
+            "b": SourceClock(
+                kind="timestamps",
+                clock_id="rig",
+                times=own,
+                companion=True,
+                offset_s=offset_s,
+            ),
+        }
+    return {
+        "a": _counted(numbers, times=times, clock_id="rig"),
+        "b": SourceClock(
+            kind="frame_number",
+            clock_id="rig",
+            times=own,
+            triggered=True,
+            companion=True,
+            offset_s=offset_s,
+        ),
+    }
+
+
+@pytest.mark.parametrize("kind", ["frame_number", "timestamps"])
+def test_a_video_beside_a_store_of_its_kind_needs_its_offset(
+    kind: ClockKind,
+) -> None:
+    with pytest.raises(ValueError, match="offset_s for camera 'b' that") as refused:
+        _ = session_clocks(_video_beside_a_store(kind, offset_s=None))
+    assert "clock_id 'rig'" in str(refused.value)
+
+
+@pytest.mark.parametrize(
+    ("kind", "offset_s"), [("frame_number", 2.0), ("timestamps", 7.0)]
+)
+def test_an_offset_of_the_video_alone_places_it_beside_a_store(
+    kind: ClockKind, offset_s: float
+) -> None:
+    # A counter kind counts the store from its smallest counter, so the video's
+    # offset is in seconds since then. Recorded times are the store's own.
+    a, b = _pair(*_video_beside_a_store(kind, offset_s=offset_s).values())
+    pairs = pair_frames(a, b)
+    assert pairs.counts.paired == 80
+    assert (pairs.frame_a - pairs.frame_b).tolist() == [20] * 80
+
+
+def test_epoch_times_of_a_video_beside_a_store_need_no_offset() -> None:
+    sources = _video_beside_a_store("timestamps", offset_s=None, epoch=EPOCH)
+    a, b = _pair(*sources.values())
+    assert pair_frames(a, b).counts.paired == 50
+
+
+def _counting(rate_hz: float, *, step: int = 1) -> SourceClock:
+    """A camera that records 10 s, and counts *step* at each of its own frames."""
+    count = int(10 * rate_hz)
+    return _counted(
+        np.arange(count, dtype=np.int64) * step, times=_at_rate(count, rate_hz)
+    )
+
+
+@pytest.mark.parametrize(("first", "second"), [(10.0, 20.0), (30.0, 50.0)])
+def test_counters_of_two_rates_are_refused(first: float, second: float) -> None:
+    with pytest.raises(ValueError, match="kind: timestamps") as refused:
+        _ = session_clocks({"a": _counting(first), "b": _counting(second)})
+    message = str(refused.value)
+    assert "'a'" in message and "'b'" in message
+    assert f"{1 / first:.6g} s" in message
+    assert f"{1 / second:.6g} s" in message
+
+
+def test_a_shared_counter_that_rises_by_two_is_one_rate() -> None:
+    a, b = _pair(_counting(20.0), _counting(10.0, step=2))
+    assert pair_frames(a, b).counts.paired == 100
+
+
+def test_a_pause_of_a_standing_counter_is_one_rate() -> None:
+    paused = _every(100, 0.1)
+    paused[50:] += 30.0
+    numbers = np.arange(100, dtype=np.int64)
+    a, b = _pair(_counted(numbers, times=paused), _counted(numbers))
+    assert pair_frames(a, b).counts.paired == 100
+
+
+def test_a_small_drift_between_two_counters_is_one_rate() -> None:
+    numbers = np.arange(1000, dtype=np.int64)
+    a, b = _pair(_counted(numbers), _counted(numbers, period=0.10005))
+    assert pair_frames(a, b).counts.paired == 1000
+
+
+def test_the_jitter_of_a_short_counter_camera_is_not_a_second_rate() -> None:
+    # 1% apart over three counts adds up to a small part of a period.
+    numbers = np.arange(4, dtype=np.int64)
+    a, b = _pair(_counted(numbers), _counted(numbers, period=0.101))
+    assert pair_frames(a, b).counts.paired == 4
+
+
+def _assert_equal_counters_pair(a: SourceClock, b: SourceClock) -> None:
+    """Every counter that both cameras hold pairs with itself."""
+    assert a.numbers is not None and b.numbers is not None
+    pairs = pair_frames(*_pair(a, b))
+    shared = np.intersect1d(a.numbers, b.numbers)
+    assert a.numbers[pairs.frame_a].tolist() == shared.tolist()
+    assert b.numbers[pairs.frame_b].tolist() == shared.tolist()
+
+
+def _jittered(count: int, rng: np.random.Generator) -> SourceClock:
+    """A counter camera on a 100 Hz trigger, stamped with jitter of 0.2 periods."""
+    times = 1.0 + _every(count, 0.01) + rng.normal(0.0, 0.002, count)
+    return _counted(
+        np.arange(count, dtype=np.int64), times=np.maximum.accumulate(times)
+    )
+
+
+@pytest.mark.parametrize("count", [1000, 20])
+def test_the_jitter_of_one_trigger_is_not_a_second_rate(count: int) -> None:
+    rng = np.random.default_rng(0)
+    for _ in range(10):
+        _assert_equal_counters_pair(_jittered(count, rng), _jittered(count, rng))
+
+
+def test_a_stall_that_one_camera_catches_up_is_one_rate() -> None:
+    # Each stall of 5 periods is made up at 0.6 periods a frame.
+    intervals = np.full(9999, 0.1)
+    for stall in range(500, 9999, 1000):
+        intervals[stall] = 0.6
+        intervals[stall + 1 : stall + 13] = 0.06
+        intervals[stall + 13] = 0.08
+    times = np.concatenate([[0.0], np.cumsum(intervals)])
+    numbers = np.arange(10000, dtype=np.int64)
+    _assert_equal_counters_pair(
+        _counted(numbers, times=times), _counted(numbers, period=0.1)
+    )
+
+
+@pytest.mark.parametrize("factor", [2, 3])
+def test_a_trigger_that_speeds_up_after_a_camera_stopped_is_one_rate(
+    factor: int,
+) -> None:
+    times = _every(1500, 0.01)
+    times[500:] = times[499] + np.arange(1, 1001) * (0.01 / factor)
+    numbers = np.arange(1500, dtype=np.int64)
+    _assert_equal_counters_pair(
+        _counted(numbers, times=times), _counted(numbers[:600], times=times[:600])
+    )
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "seconds"),
+    [(30.0, 60.0, 10), (29.97, 30.1, 600)],
+)
+def test_close_rates_of_two_counters_are_refused(
+    first: float, second: float, seconds: int
+) -> None:
+    def counting(rate_hz: float) -> SourceClock:
+        count = int(seconds * rate_hz)
+        return _counted(
+            np.arange(count, dtype=np.int64), times=_at_rate(count, rate_hz)
+        )
+
+    with pytest.raises(ValueError, match="kind: timestamps"):
+        _ = session_clocks({"a": counting(first), "b": counting(second)})
+
+
+def test_two_rates_over_a_few_frames_are_refused() -> None:
+    four = _counted(np.arange(4, dtype=np.int64), times=_at_rate(4, 10.0))
+    eight = _counted(np.arange(8, dtype=np.int64), times=_at_rate(8, 20.0))
+    with pytest.raises(ValueError, match="kind: timestamps"):
+        _ = session_clocks({"a": four, "b": eight})
+
+
+def test_a_triggered_video_at_another_rate_than_a_store_is_refused() -> None:
+    # The video counts from 0, so no count of it is one of the store's.
+    numbers = np.arange(1000, 1100, dtype=np.int64)
+    video = SourceClock(
+        kind="frame_number",
+        clock_id="counter",
+        times=_at_rate(200, 20.0),
+        triggered=True,
+        offset_s=0.0,
+    )
+    store = _counted(numbers, times=_at_rate(100, 10.0))
+    with pytest.raises(ValueError, match="kind: timestamps"):
+        _ = session_clocks({"a": store, "b": video})
+
+
+def _stamped(times: Floats, rng: np.random.Generator, jitter_s: float) -> SourceClock:
+    """A counter camera whose frames are stamped at *times* with Gaussian jitter."""
+    stamped = np.maximum.accumulate(times + rng.normal(0.0, jitter_s, times.size))
+    return _counted(np.arange(times.size, dtype=np.int64), times=stamped)
+
+
+def test_a_late_first_frame_of_one_store_is_not_a_second_rate() -> None:
+    # The first frame arrives 2.5 periods late and the backlog with it.
+    rng = np.random.default_rng(0)
+    times = 1.0 + _every(300, 0.005)
+    late = times.copy()
+    late[0] += 0.0125
+    late = np.maximum.accumulate(late)
+    for _ in range(10):
+        _assert_equal_counters_pair(
+            _stamped(times, rng, 0.00075), _stamped(late, rng, 0.00075)
+        )
+
+
+def test_a_late_last_frame_of_one_store_is_not_a_second_rate() -> None:
+    rng = np.random.default_rng(0)
+    times = 1.0 + _every(300, 0.01)
+    late = times.copy()
+    late[-1] += 0.025
+    for _ in range(10):
+        _assert_equal_counters_pair(
+            _stamped(times, rng, 0.0015), _stamped(late, rng, 0.0015)
+        )
+
+
+def test_a_pause_inside_a_gap_at_the_end_of_the_shared_counts_is_one_rate() -> None:
+    # ``a`` lost the counts 300 to 599, the pause among them, and ``b`` stopped at 499.
+    rng = np.random.default_rng(0)
+    times = 1.0 + _every(1000, 0.01)
+    times[450:] += 10.0
+    numbers = np.arange(1000, dtype=np.int64)
+    kept = (numbers < 300) | (numbers >= 600)
+    for _ in range(10):
+        a, b = _stamped(times, rng, 0.0015), _stamped(times[:500], rng, 0.0015)
+        assert a.times is not None
+        _assert_equal_counters_pair(_counted(numbers[kept], times=a.times[kept]), b)
+
+
+def test_the_drift_of_two_hosts_over_a_long_recording_is_not_a_second_rate() -> None:
+    # 100 ppm add up to four periods between the first third and the last.
+    rng = np.random.default_rng(0)
+    times = 1.0 + _every(60000, 0.01)
+    drifted = 1.0 + _every(60000, 0.01 * 1.0001)
+    for _ in range(8):
+        _assert_equal_counters_pair(
+            _stamped(times, rng, 0.0025), _stamped(drifted, rng, 0.0025)
+        )
+
+
+def test_stores_that_share_fewer_than_four_counts_are_not_compared() -> None:
+    numbers = np.arange(2, dtype=np.int64)
+    late = np.array([0.0, 0.35])
+    _assert_equal_counters_pair(_counted(numbers), _counted(numbers, times=late))
+
+
+def test_the_refusal_of_a_video_names_a_rate_change_as_a_possible_cause() -> None:
+    # One trigger of 100 then 200 Hz, and the video stopped at the change.
+    times = 1.0 + _every(1000, 0.01)
+    times[400:] = times[399] + _every(601, 0.005)[1:]
+    video = SourceClock(
+        kind="frame_number",
+        clock_id="counter",
+        times=times[:400] - 1.0,
+        triggered=True,
+        offset_s=0.0,
+    )
+    store = _counted(np.arange(1000, dtype=np.int64), times=times)
+    with pytest.raises(ValueError, match="changed its rate after one of them stopped"):
+        _ = session_clocks({"a": store, "b": video})
+    with pytest.raises(ValueError, match="kind: timestamps") as refused:
+        _ = session_clocks({"a": _counting(10.0), "b": _counting(20.0)})
+    assert "changed its rate" not in str(refused.value)
+    message = str(refused.value)
+    assert "may not count one trigger" in message
+    assert "delay or clock of one host changed during the recording" in message
+    assert "pairs worse" in message
+
+
 def test_cameras_of_one_clock_without_a_common_time_give_a_note() -> None:
     times = _every(11, 0.1)
     apart = session_clocks({"a": _timed(times), "b": _timed(times + 1233.4)})
@@ -744,14 +1025,6 @@ def test_epoch_times_rounded_to_a_millisecond_give_the_period_at_540_fps() -> No
 
 def test_the_unit_of_two_intervals_is_the_shorter() -> None:
     assert trigger_slots(np.array([0.0, 0.02, 0.06])).tolist() == [0, 1, 3]
-
-
-def test_the_trigger_periods_of_a_frame_counter_are_not_compared() -> None:
-    a, b = _pair(
-        _counted(np.arange(100), period=0.02),
-        _counted(np.arange(0, 100, 2), period=0.02, times=_every(50, 0.02)),
-    )
-    assert a.period_s == b.period_s
 
 
 # Drift

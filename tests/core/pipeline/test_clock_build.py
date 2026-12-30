@@ -39,6 +39,7 @@ from mosaic.core.pipeline.dataset_indexes import iter_dataset_indexes
 from mosaic.core.pipeline.file_digest import file_digest
 from mosaic.core.pipeline.index_commit import DirectIndexWriteRefused, IndexBuild
 from mosaic.core.pipeline.scan_claim import ScanClaim
+from mosaic.core.pipeline.visibility import VISIBILITY_LIMIT_VARIABLE
 from mosaic.core.session_clock import CameraClock, pair_frames
 from tests.helpers import (
     add_videos,
@@ -60,11 +61,13 @@ from tests.helpers import (
     transcode_view,
     view_clip,
     views_dir,
+    track_index,
     write_clocked_store,
     write_store_chunk,
     write_view_frametimes,
     fail_read,
     write_division_rows,
+    refused_reads,
 )
 
 REC = ("", "rec")
@@ -1585,7 +1588,7 @@ def test_an_entry_that_stops_the_call_leaves_the_earlier_ones_published(
     _ = ds.build_clocks()
     later = _rows(ds, "good")
     for recording in ("bad", "good"):
-        late = frame_times(10, start=5.0, period=0.2)
+        late = frame_times(10, start=5.0)
         folder = stores_dir(tmp_path)
         _ = write_clocked_store(folder, "B", late, range(2, 12), recording=recording)
     ds.index_media([stores_dir(tmp_path)])
@@ -1629,7 +1632,7 @@ def test_a_crash_before_the_index_write_leaves_the_old_rows(
     ds = store_pair(tmp_path)
     _ = ds.build_clocks()
     index = clock_index_path(ds).read_bytes()
-    late = frame_times(10, start=5.0, period=0.2)
+    late = frame_times(10, start=5.0)
     _ = write_clocked_store(stores_dir(tmp_path), "B", late, range(2, 12))
     ds.index_media([stores_dir(tmp_path)])
 
@@ -1848,6 +1851,421 @@ def test_two_sources_of_one_default_clock_and_two_kinds_fail(
     assert "camera 'A' (frame_number)" in message
     assert "camera 'B' (timestamps)" in message
     assert report.failed[REC].camera is None
+
+
+def _store_beside_a_video(tmp_path: Path, sync: str) -> Dataset:
+    """Stores ``A`` and ``B`` at 0.5 s, counted from 5, and a video ``C`` from 1.5 s.
+
+    The video's file gives its times from 0.
+    """
+    ds = clock_dataset(tmp_path)
+    views = views_dir(ds)
+    for serial in "AB":
+        at = frame_times(40, start=0.5)
+        numbers = range(5, 45)
+        _ = write_clocked_store(views, serial, at, numbers=numbers, sync=sync)
+    ds.index_media([views])
+    add_videos(ds, view_clip("C", frames=40))
+    _ = write_view_frametimes(ds, "C", frame_times(40))
+    return ds
+
+
+@pytest.mark.parametrize(
+    ("kind", "sync"), [("frame_number", "framenumber"), ("timestamps", "timestamp")]
+)
+def test_a_video_on_the_clock_of_stores_of_its_kind_needs_its_offset(
+    tmp_path: Path, kind: str, sync: str
+) -> None:
+    ds = _store_beside_a_video(tmp_path, sync)
+    clock = {"kind": kind, "reader": "frametimes_npy", "clock_id": "host"}
+    declare_source(ds, views_dir(ds), clock=clock)
+
+    report = ds.build_clocks()
+
+    assert "offset_s for camera 'C' that" in _failure(report)
+
+
+@pytest.mark.parametrize(
+    ("kind", "sync", "offset_s"),
+    [("frame_number", "framenumber", 1.0), ("timestamps", "timestamp", 1.5)],
+)
+def test_an_offset_of_the_video_pairs_it_with_the_stores_in_part(
+    tmp_path: Path, kind: str, sync: str, offset_s: float
+) -> None:
+    ds = _store_beside_a_video(tmp_path, sync)
+    clock = {
+        "kind": kind,
+        "reader": "frametimes_npy",
+        "clock_id": "host",
+        "offset_s": {"C": offset_s},
+    }
+    declare_source(ds, views_dir(ds), clock=clock)
+
+    report = ds.build_clocks()
+
+    assert not report.failed
+    assert _paired(ds, "A", "C") == [(index + 10, index) for index in range(30)]
+
+
+def test_a_scan_refuses_stores_that_count_at_two_rates(tmp_path: Path) -> None:
+    ds = clock_dataset(tmp_path)
+    for serial, rate in (("A", 10), ("B", 20)):
+        at = frame_times(4 * rate, period=1 / rate)
+        _ = write_clocked_store(stores_dir(tmp_path), serial, at)
+    declare_source(ds, stores_dir(tmp_path))
+
+    result = ds.scan_media()
+
+    (finding,) = [f for f in result.findings if f.problem == "clock_failed"]
+    assert "'A'" in finding.message and "'B'" in finding.message
+    assert "kind: timestamps" in finding.message
+
+
+def test_a_scan_accepts_a_trigger_that_speeds_up_after_a_camera_stopped(
+    tmp_path: Path,
+) -> None:
+    ds = clock_dataset(tmp_path)
+    times = frame_times(500, period=0.01)
+    times += frame_times(1000, start=times[-1] + 0.005, period=0.005)
+    for serial, count in (("A", 1500), ("B", 600)):
+        _ = write_clocked_store(stores_dir(tmp_path), serial, times[:count])
+    declare_source(ds, stores_dir(tmp_path))
+
+    result = ds.scan_media()
+
+    assert not [f for f in result.findings if f.problem == "clock_failed"]
+    assert _paired(ds, "A", "B") == [(index, index) for index in range(600)]
+
+
+def _started_apart(
+    tmp_path: Path,
+    *,
+    start: float = 1.7e9,
+    later_s: float = 5.0,
+    jitter_s: float = 0.0,
+    clock: Mapping[str, object] | None = None,
+) -> list[str]:
+    """The notes on stores ``A`` and ``B`` that both count 200 frames from 0.
+
+    ``B`` starts *later_s* after ``A``, and every other frame of it is stamped
+    *jitter_s* late.
+    """
+    ds = clock_dataset(tmp_path)
+    for serial, begin in (("A", start), ("B", start + later_s)):
+        at = frame_times(200, start=begin, period=0.05)
+        if serial == "B":
+            at = [time + jitter_s * (index % 2) for index, time in enumerate(at)]
+        _ = write_clocked_store(stores_dir(tmp_path), serial, at)
+    declare_source(ds, stores_dir(tmp_path), clock=clock)
+
+    _ = ds.index_media([stores_dir(tmp_path)])
+
+    report = ds.build_clocks()
+
+    assert report.built == (REC,), report
+    return list(report.notes.get(REC, ()))
+
+
+def test_stores_that_record_one_count_seconds_apart_are_noted(tmp_path: Path) -> None:
+    (note,) = _started_apart(tmp_path)
+
+    assert "camera 'B' records the same counts 5 s after camera 'A'" in note
+    assert "frame_number_offset" in note and "kind: timestamps" in note
+
+
+@pytest.mark.parametrize(
+    ("later_s", "jitter_s"), [(0.0, 0.0), (0.0, 0.02), (0.035, 0.0)]
+)
+def test_stores_within_the_limit_at_their_counts_give_no_note(
+    tmp_path: Path, later_s: float, jitter_s: float
+) -> None:
+    assert not _started_apart(tmp_path, later_s=later_s, jitter_s=jitter_s)
+
+
+def test_relative_times_of_two_stores_are_not_compared(tmp_path: Path) -> None:
+    assert not _started_apart(tmp_path, start=0.0)
+
+
+@pytest.mark.parametrize(
+    "clock",
+    [
+        {"kind": "frame_number_offset", "frame_number_offset": {"A": 100, "B": 0}},
+        {"kind": "frame_number", "offset_s": {"B": 5.0}},
+    ],
+    ids=["frame_number_offset", "offset_s"],
+)
+def test_a_declaration_that_places_the_counts_gives_no_note(
+    tmp_path: Path, clock: Mapping[str, object]
+) -> None:
+    assert not _started_apart(tmp_path, clock=clock)
+
+
+def test_an_offset_that_contradicts_equal_times_is_named_as_that(
+    tmp_path: Path,
+) -> None:
+    clock = {"kind": "frame_number", "offset_s": {"B": 5.0}}
+
+    (note,) = _started_apart(tmp_path, later_s=0.0, clock=clock)
+
+    assert "camera 'B' records the same counts 0 s after camera 'A'" in note
+    assert "their offset_s places it 5 s after" in note
+    assert "Check the offset_s" in note
+
+
+type _Stamps = Callable[[np.ndarray], np.ndarray]
+
+
+def _stamped_apart(
+    tmp_path: Path,
+    stamps: _Stamps,
+    *,
+    start: float,
+    of_a: _Stamps | None = None,
+    clock: Mapping[str, object] | None = None,
+) -> list[str]:
+    """The notes on stores ``A`` and ``B`` that both count 400 frames at 20 Hz.
+
+    *stamps* gives the times of ``B`` from the true ones, and *of_a* those of ``A``,
+    which are the true ones without it.
+    """
+    ds = clock_dataset(tmp_path)
+    at = np.asarray(frame_times(400, start=start, period=0.05))
+    a_times = at if of_a is None else of_a(at.copy())
+    for serial, times in (("A", a_times), ("B", stamps(at.copy()))):
+        _ = write_clocked_store(stores_dir(tmp_path), serial, times.tolist())
+    declare_source(ds, stores_dir(tmp_path), clock=clock)
+    _ = ds.index_media([stores_dir(tmp_path)])
+
+    report = ds.build_clocks()
+
+    assert report.built == (REC,), report
+    return list(report.notes.get(REC, ()))
+
+
+def _later_from(frame: int, seconds: float) -> _Stamps:
+    def stamps(times: np.ndarray) -> np.ndarray:
+        times[frame:] += seconds
+        return times
+
+    return stamps
+
+
+def _missed_triggers(times: np.ndarray) -> np.ndarray:
+    for frame in (220, 280, 320):
+        times[frame:] += 0.05
+    return times
+
+
+def _jittered(times: np.ndarray) -> np.ndarray:
+    return times + np.random.default_rng(7).normal(0.0, 0.0125, times.size)
+
+
+def _backlog_at_the_start(times: np.ndarray) -> np.ndarray:
+    times[:40] = times[40]
+    return times
+
+
+def _late_middle(times: np.ndarray) -> np.ndarray:
+    times[60:340] = np.minimum(times[60:340] + 1.0, times[340])
+    return times
+
+
+def _late_first_frame(times: np.ndarray) -> np.ndarray:
+    times[:3] = times[0] + 0.125
+    return times
+
+
+def _noisy(seed: int, periods: float, stamps: _Stamps | None = None) -> _Stamps:
+    """*stamps*, then a jitter of *periods* of the 50 ms period, without going back."""
+
+    def noisy(times: np.ndarray) -> np.ndarray:
+        if stamps is not None:
+            times = stamps(times)
+        jitter = np.random.default_rng(seed).normal(0.0, 0.05 * periods, times.size)
+        return np.maximum.accumulate(times + jitter)
+
+    return noisy
+
+
+def _one_missed(frame: int) -> _Stamps:
+    return _later_from(frame, 0.05)
+
+
+def _late_last_frame(times: np.ndarray) -> np.ndarray:
+    times[-1] += 0.125
+    return times
+
+
+def _drifting(start_apart_s: float) -> _Stamps:
+    """``B`` *start_apart_s* after ``A``, falling behind by 1.25 periods more.
+
+    The first 50 and the last 50 frames hold the difference, so the medians of the two
+    ends are exactly the values there.
+    """
+
+    def stamps(times: np.ndarray) -> np.ndarray:
+        behind = 0.0625 * np.clip((np.arange(times.size) - 50) / 300, 0.0, 1.0)
+        return times + start_apart_s + behind
+
+    return stamps
+
+
+EPOCH_AND_RELATIVE = pytest.mark.parametrize(
+    "start", [1.7e9, 1233.0], ids=["epoch", "relative"]
+)
+
+
+@EPOCH_AND_RELATIVE
+@pytest.mark.parametrize(
+    ("stamps", "at_end"),
+    [
+        (_later_from(20, 30.0), 30.0),
+        (_later_from(240, 30.0), 30.0),
+        (_later_from(360, 30.0), 30.0),
+        (_later_from(380, 30.0), 30.0),
+        (_missed_triggers, 0.15),
+    ],
+    ids=["pause-5", "pause-60", "pause-90", "pause-95", "missed-triggers"],
+)
+def test_counts_that_fall_apart_inside_a_recording_are_noted(
+    tmp_path: Path, stamps: _Stamps, at_end: float, start: float
+) -> None:
+    (note,) = _stamped_apart(tmp_path, stamps, start=start)
+
+    assert f"are 0 s at the start and {at_end:.6g} s at the end" in note
+    assert "frame_number_offset does not repair such a counter" in note
+    zeros = ", with the offset_s between their zeros," if start < 1e9 else ""
+    assert f"kind: timestamps{zeros} does, where the recorded times" in note
+
+
+@EPOCH_AND_RELATIVE
+def test_recorded_times_pair_a_counter_that_missed_triggers(
+    tmp_path: Path, start: float
+) -> None:
+    clock = {"kind": "timestamps"}
+    assert not _stamped_apart(tmp_path, _missed_triggers, start=start, clock=clock)
+
+    ds = Dataset(manifest_path=tmp_path / "ds" / "dataset.yaml").load()
+    assert _paired(ds, "A", "B") == [
+        (frame + sum(frame >= missed for missed in (220, 280, 320)), frame)
+        for frame in range(397)
+    ]
+
+
+@EPOCH_AND_RELATIVE
+@pytest.mark.parametrize(
+    "stamps", [_jittered, _late_first_frame], ids=["jitter", "late-first-frame"]
+)
+def test_counts_that_stay_together_give_no_note(
+    tmp_path: Path, stamps: _Stamps, start: float
+) -> None:
+    assert not _stamped_apart(tmp_path, stamps, start=start)
+
+
+@pytest.mark.parametrize(
+    "stamps",
+    [_backlog_at_the_start, _late_middle],
+    ids=["start", "middle"],
+)
+def test_counts_apart_in_one_stretch_are_noted(tmp_path: Path, stamps: _Stamps) -> None:
+    (note,) = _stamped_apart(tmp_path, stamps, start=1.7e9)
+
+    assert "were not taken together" in note
+
+
+@EPOCH_AND_RELATIVE
+@pytest.mark.parametrize("periods", [0.05, 0.2])
+@pytest.mark.parametrize("frame", [240, 360], ids=["at-60", "at-90"])
+@pytest.mark.parametrize("seed", range(5))
+def test_one_missed_trigger_is_noted_through_jitter(
+    tmp_path: Path, seed: int, frame: int, periods: float, start: float
+) -> None:
+    (note,) = _stamped_apart(
+        tmp_path,
+        _noisy(seed, periods, _one_missed(frame)),
+        of_a=_noisy(seed + 100, periods),
+        start=start,
+    )
+
+    assert "were not taken together" in note
+
+
+@EPOCH_AND_RELATIVE
+@pytest.mark.parametrize(
+    "late",
+    [None, _late_first_frame, _late_last_frame],
+    ids=["none", "late-first", "late-last"],
+)
+@pytest.mark.parametrize("seed", range(5))
+def test_jitter_of_both_stores_gives_no_note(
+    tmp_path: Path, seed: int, late: _Stamps | None, start: float
+) -> None:
+    assert not _stamped_apart(
+        tmp_path,
+        _noisy(seed, 0.3, late),
+        of_a=_noisy(seed + 100, 0.3),
+        start=start,
+    )
+
+
+@EPOCH_AND_RELATIVE
+@pytest.mark.parametrize(("frame", "noted"), [(384, True), (385, False)])
+def test_a_missed_trigger_needs_sixteen_counts_after_it(
+    tmp_path: Path, frame: int, noted: bool, start: float
+) -> None:
+    notes = _stamped_apart(tmp_path, _one_missed(frame), start=start)
+
+    assert bool(notes) is noted
+
+
+@EPOCH_AND_RELATIVE
+@pytest.mark.parametrize("apart_s", [0.0, 5.0])
+def test_a_change_names_each_remedy_with_its_condition(
+    tmp_path: Path, apart_s: float, start: float
+) -> None:
+    (note,) = _stamped_apart(tmp_path, _drifting(apart_s), start=start)
+
+    at_end = apart_s + 0.0625
+    assert f"are {apart_s:.6g} s at the start and {at_end:.6g} s at the end" in note
+    zeros = ", with the offset_s between their zeros," if start < 1e9 else ""
+    assert f"kind: timestamps{zeros} if each camera counts its own frames" in note
+    assert (
+        "frame_number_offset if one trigger drives both and their counters started "
+        "differently"
+    ) in note
+    assert "A slow steady change points to drifting clocks" in note
+    assert "drift give this note too, while the pairs are right" in note
+
+
+def test_a_change_beside_a_declared_offset_says_to_check_it(tmp_path: Path) -> None:
+    (note,) = _stamped_apart(
+        tmp_path,
+        _drifting(5.0),
+        start=1.7e9,
+        clock={"kind": "frame_number", "offset_s": {"B": 5.0}},
+    )
+
+    assert "while their offset_s accounts for 5 s" in note
+    assert "Check the offset_s, and set it again or remove it if you change" in note
+    assert "the kind. Declare kind: timestamps" in note
+
+
+def test_counters_beside_declared_offset_counters_are_noted(tmp_path: Path) -> None:
+    ds = clock_dataset(tmp_path)
+    for serial, folder in (("A", "one"), ("B", "two")):
+        path = (tmp_path / folder).resolve()
+        _ = write_clocked_store(path, serial, frame_times(20), numbers=range(5, 25))
+        ds.index_media([path])
+    clock = {"kind": "frame_number_offset", "frame_number_offset": {"B": 5}}
+    declare_source(ds, (tmp_path / "two").resolve(), clock=clock)
+
+    report = ds.build_clocks()
+
+    assert report.built == (REC,)
+    (note,) = report.notes[REC]
+    assert "frame_number_offset" in note
+    assert "'A'" in note and "'B'" not in note
+    assert "motif:framenumber:relative" in note
 
 
 def test_a_store_that_no_source_claims_has_its_default(tmp_path: Path) -> None:
@@ -2196,3 +2614,120 @@ def test_a_build_keeps_an_index_that_is_not_a_clocks_index(tmp_path: Path) -> No
         _ = ds.build_clocks()
 
     assert index.read_text() == "trial,trigger\n1,2\n"
+
+
+def test_an_empty_clocks_index_is_built_over(tmp_path: Path) -> None:
+    ds = store_pair(tmp_path)
+    declare_source(ds, stores_dir(tmp_path))
+    path = clock_index_path(ds)
+    path.parent.mkdir(exist_ok=True)
+    path.touch()
+
+    result = ds.scan_media()
+
+    assert [f for f in result.findings if f.problem == "clock_failed"] == []
+    assert set(_rows(ds)) == {"A", "B"}
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads every file")
+def test_a_clocks_index_that_cannot_be_opened_is_one_finding(
+    tmp_path: Path,
+) -> None:
+    ds = store_pair(tmp_path)
+    declare_source(ds, stores_dir(tmp_path))
+    _ = ds.build_clocks()
+    path = clock_index_path(ds)
+    _ = write_clocked_store(stores_dir(tmp_path), "C", frame_times(10))
+    path.chmod(0)
+    try:
+        result = ds.scan_media()
+    finally:
+        path.chmod(0o644)
+
+    (finding,) = [f for f in result.findings if f.problem == "clock_failed"]
+    assert str(path) in finding.message and "Permission denied" in finding.message
+    assert sorted(originals_rows(ds)["camera"]) == ["A", "B", "C"]
+
+
+def test_a_refused_open_of_the_clocks_index_is_a_finding_without_a_repair(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = store_pair(tmp_path)
+    declare_source(ds, stores_dir(tmp_path))
+    _ = ds.build_clocks()
+    path = clock_index_path(ds)
+
+    with refused_reads(monkeypatch, path):
+        result = ds.scan_media()
+
+    (finding,) = [f for f in result.findings if f.problem == "clock_failed"]
+    assert str(path) in finding.message
+    assert "refused to open" in finding.message
+    assert "Move it" not in finding.message
+
+
+def test_a_tracked_clocks_index_with_changed_bytes_is_one_finding(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = store_pair(tmp_path)
+    declare_source(ds, stores_dir(tmp_path))
+    _ = ds.build_clocks()
+    path = clock_index_path(ds)
+    track_index(ds.base_dir, path)
+    _ = path.write_bytes(path.read_bytes() + b"\n")
+    changed = path.read_bytes()
+    _ = write_clocked_store(stores_dir(tmp_path), "C", frame_times(10))
+    monkeypatch.setenv(VISIBILITY_LIMIT_VARIABLE, "0.2")
+
+    result = ds.scan_media()
+
+    (finding,) = [f for f in result.findings if f.problem == "clock_failed"]
+    assert path.name in finding.message and "--accept-current" in finding.message
+    # The media index was written.
+    assert "Nothing was written" not in finding.message
+    assert sorted(originals_rows(ds)["camera"]) == ["A", "B", "C"]
+    assert path.read_bytes() == changed
+
+
+@pytest.mark.parametrize(
+    "damaged",
+    [(b",rec,", b",\xff\xfe,"), (b"\n", b",one,more\n")],
+    ids=["not-text", "ragged-row"],
+)
+def test_a_clocks_index_that_does_not_parse_names_the_file(
+    tmp_path: Path, damaged: tuple[bytes, bytes]
+) -> None:
+    ds = store_pair(tmp_path)
+    declare_source(ds, stores_dir(tmp_path))
+    _ = ds.build_clocks()
+    path = clock_index_path(ds)
+    lines = path.read_bytes().splitlines(keepends=True)
+    _ = path.write_bytes(b"".join([*lines[:-1], lines[-1].replace(*damaged, 1)]))
+
+    with pytest.raises(ValueError, match="index.csv") as refused:
+        _ = ds.build_clocks()
+    assert str(path) in str(refused.value)
+    result = ds.scan_media()
+
+    (finding,) = [f for f in result.findings if f.problem == "clock_failed"]
+    assert str(path) in finding.message
+
+
+@pytest.mark.parametrize("pass_", ["portable", "rewrite"])
+def test_a_path_pass_leaves_a_foreign_clocks_index_alone(
+    tmp_path: Path, pass_: str
+) -> None:
+    ds = store_pair(tmp_path)
+    path = clock_index_path(ds)
+    path.parent.mkdir(exist_ok=True)
+    _ = path.write_text(f"trial,abs_path\n1,{ds.base_dir}/clocks/t.csv\n")
+    written = path.read_bytes()
+
+    if pass_ == "portable":
+        changed = ds.make_portable()
+    else:
+        changed = ds.rewrite_index_paths({str(ds.base_dir): "/elsewhere"})
+
+    assert str(path) not in changed
+    assert path.read_bytes() == written
+    assert sorted(found.name for found in path.parent.iterdir()) == ["index.csv"]
