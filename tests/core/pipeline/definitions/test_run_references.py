@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Final
 
 import pandas as pd
+import pyarrow.parquet as pq
 import pytest
 
 from mosaic.behavior.feature_library.nearestneighbor import NearestNeighbor
@@ -32,9 +33,16 @@ from mosaic.core.pipeline.entry_task import EntryLoad, NeighborLoad
 from mosaic.core.pipeline.graph import Recipe, plan_pipeline, run_pipeline
 from mosaic.core.pipeline.graph.resolve import build_feature
 from mosaic.core.pipeline.index import (
+    drifted_entries,
     feature_index,
     feature_index_path,
     feature_run_root,
+)
+from mosaic.core.pipeline.inventory import (
+    DatasetInventory,
+    FeatureRunRef,
+    InventoryCache,
+    inventory,
 )
 from mosaic.core.pipeline.inventory.params import RunParams, read_linked_run_params
 from mosaic.core.pipeline.manifest import (
@@ -78,9 +86,12 @@ from tests.helpers import (
     divided_recording,
     empty_tracks_table,
     fit_over,
+    imported_definitions,
+    forget_imported_definitions,
     latest_events,
     make_dataset,
     referring_unmoved,
+    replace_with_impostor,
     registered_features,
     run_modes,
     settled_bouts_dataset,
@@ -1313,3 +1324,303 @@ def test_a_refused_entry_leaves_the_other_outputs_of_a_series_as_in_a_full_run(
     assert not again.failed_entries
     for name, table in partial.items():
         pd.testing.assert_frame_equal(table, pd.read_parquet(out / name))
+
+
+# --- a status read, and the step below ------------------------------------------------
+
+BELOW_NAME: Final = "below-marks"
+BELOW_SOURCE: Final = f'''"""The marks of a run of {IN_BOUT_NAME}, read as an input."""
+
+import pandas as pd
+
+from mosaic.behavior.feature_library.feature_template__per_sequence import (
+    MyPerSequenceFeature,
+)
+from mosaic.core.pipeline.types import Inputs, Result
+
+
+class BelowMarks(MyPerSequenceFeature):
+    """Copies the marks."""
+
+    name = "{BELOW_NAME}"
+    version = "1"
+
+    class Inputs(Inputs[Result]):
+        pass
+
+    def apply(self, df: pd.DataFrame) -> pd.DataFrame:
+        return df[["frame", "time", "id", "group", "sequence", "in_bout"]].copy()
+'''
+
+
+def _with_step_below(events: Result) -> Recipe:
+    recipe = _in_bout_request(events).model_dump(mode="json", exclude_unset=True)
+    recipe["steps"].append(
+        {
+            "id": "below",
+            "type": "feature",
+            "feature": f"def:{BELOW_NAME}",
+            "inputs": [{"step": "d"}],
+        }
+    )
+    return Recipe.model_validate(recipe)
+
+
+def _planned_drift(ds: Dataset, recipe: Recipe) -> dict[str, list[str]]:
+    """The entries that a plan of *recipe* names as drifted, by step and sequence."""
+    return {
+        step.step_id: [sequence for _, sequence in step.drift]
+        for step in plan_pipeline(ds, recipe).steps
+    }
+
+
+def _recorded_drift(found: DatasetInventory, result: Result) -> list[str]:
+    """The sequences of *result*'s run that the inventory *found* names as drifted."""
+    record = found.record(FeatureRunRef(result.feature, str(result.run_id)))
+    assert record is not None
+    return [sequence for _, sequence in record.drift]
+
+
+def _inventory_drift(ds: Dataset, result: Result) -> list[str]:
+    return _recorded_drift(inventory(ds, kinds=["feature"]), result)
+
+
+def _status_drift(ds: Dataset, result: Result) -> list[str]:
+    """The sequences that :func:`drifted_entries` names for *result*'s run."""
+    run_id = str(result.run_id)
+    params = read_linked_run_params(ds, result.feature, run_id).params
+    drifted = drifted_entries(ds, result.feature, run_id, params)
+    return [sequence for _, sequence in drifted]
+
+
+def test_a_plan_and_the_inventory_name_the_entry_whose_referred_table_changed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = _dataset(tmp_path)
+    events = write_events(ds, VALUES)
+    recipe = _in_bout_request(events)
+    marked = run_feature(ds, _in_bout(ds, bouts=_naming(events)), track=False)
+    loaded = _loaded_keys(monkeypatch)
+
+    with referring_unmoved(ds, marked):
+        _ = write_events(ds, CHANGED)
+        assert _planned_drift(ds, recipe) == {"d": ["s1"]}
+        assert _inventory_drift(ds, marked) == ["s1"]
+
+        loaded.clear()
+        _ = run_pipeline(ds, recipe)
+
+        assert loaded == ["g__s1"]
+        assert _planned_drift(ds, recipe) == {"d": []}
+        assert _inventory_drift(ds, marked) == []
+
+
+def test_a_step_below_is_drifted_once_its_input_is_computed_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = defined_dataset(
+        tmp_path, {IN_BOUT_NAME: IN_BOUT_SOURCE, BELOW_NAME: BELOW_SOURCE}
+    )
+    events = write_events(ds, VALUES)
+    recipe = _with_step_below(events)
+    _ = run_pipeline(ds, recipe)
+    marked = run_feature(ds, _in_bout(ds, bouts=_naming(events)), track=False)
+    below_id = plan_pipeline(ds, recipe).step("below").run_id
+    below = Result(feature=f"def.{BELOW_NAME}__from__{marked.feature}", run_id=below_id)
+    loaded = _loaded_keys(monkeypatch)
+
+    with referring_unmoved(ds, marked), referring_unmoved(ds, below):
+        _ = write_events(ds, CHANGED)
+        _ = run_feature(ds, _in_bout(ds, bouts=_naming(events)), track=False)
+        assert _planned_drift(ds, recipe) == {"d": [], "below": ["s1"]}
+        assert _inventory_drift(ds, below) == ["s1"]
+
+        loaded.clear()
+        _ = run_pipeline(ds, recipe)
+
+        assert loaded == ["g__s1"]
+        assert _planned_drift(ds, recipe) == {"d": [], "below": []}
+
+
+def test_a_status_read_shows_an_entry_with_a_deleted_referred_file_as_current(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = _dataset(tmp_path)
+    events = write_events(ds, VALUES)
+    recipe = _in_bout_request(events)
+    _ = run_pipeline(ds, recipe)
+    _event_file(ds, events, "s1").unlink()
+    loaded = _loaded_keys(monkeypatch)
+
+    assert _planned_drift(ds, recipe) == {"d": []}
+    _ = run_pipeline(ds, recipe)
+    assert loaded == []
+
+
+def test_a_referred_run_without_rows_leaves_the_other_reference_compared(
+    tmp_path: Path,
+) -> None:
+    ds = _dataset(tmp_path, ZONED_SOURCE)
+    zones = write_events(ds, VALUES, table=0)
+    bouts = write_events(ds, VALUES, table=1)
+    marked = run_feature(
+        ds, _in_bout(ds, zones=_naming(zones), bouts=_naming(bouts)), track=False
+    )
+    path = feature_index_path(ds, EVENTS)
+    rows = pd.read_csv(path, dtype=str, keep_default_na=False)
+    rows[rows["run_id"] != zones.run_id].to_csv(path, index=False)
+
+    with referring_unmoved(ds, marked):
+        assert _status_drift(ds, marked) == []
+        assert _inventory_drift(ds, marked) == []
+
+        _ = write_events(ds, CHANGED, table=1)
+
+        assert _status_drift(ds, marked) == ["s1"]
+        assert _inventory_drift(ds, marked) == ["s1"]
+
+
+def test_a_settled_referred_run_reads_as_no_row_of_any_entry(tmp_path: Path) -> None:
+    ds, events = settled_bouts_dataset(tmp_path)
+    variant = "convert-trex.0.2-2222222222"
+    add_tracks_variant(ds, variant, "s1", "s2", std_format="mosaic_v1")
+    marked = run_feature(
+        ds, _in_bout(ds, bouts=_naming(events)), tracks_run_id=variant, track=False
+    )
+    assert _status_drift(ds, marked) == []
+    assert _inventory_drift(ds, marked) == []
+
+    _edit_index(ds, marked.feature, "s1", "consumed_param_runs", "bouts=0000000000")
+
+    assert _status_drift(ds, marked) == ["s1"]
+
+
+def test_a_settled_referred_run_shows_no_drift_while_a_link_is_offline(
+    tmp_path: Path,
+) -> None:
+    ds, events = settled_bouts_dataset(tmp_path)
+    variant = "convert-trex.0.2-2222222222"
+    add_tracks_variant(ds, variant, "s1", "s2", std_format="mosaic_v1")
+    marked = run_feature(
+        ds, _in_bout(ds, bouts=_naming(events)), tracks_run_id=variant, track=False
+    )
+    _edit_index(ds, marked.feature, "s1", "consumed_param_runs", "bouts=0000000000")
+    offline = _with_offline_link(ds, tmp_path)
+
+    assert _status_drift(offline, marked) == []
+    assert _inventory_drift(offline, marked) == []
+
+
+def test_a_status_read_opens_no_table_and_imports_no_definition(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = _dataset(tmp_path)
+    events = write_events(ds, VALUES)
+    marked = run_feature(ds, _in_bout(ds, bouts=_naming(events)), track=False)
+    _ = write_events(ds, CHANGED)
+    forget_imported_definitions()
+
+    def no_table(*args: object, **kwargs: object) -> None:
+        raise AssertionError("a status read opened a table")
+
+    monkeypatch.setattr(pd, "read_parquet", no_table)
+    monkeypatch.setattr(pq, "read_table", no_table)
+
+    assert _status_drift(ds, marked) == ["s1"]
+    assert _inventory_drift(ds, marked) == ["s1"]
+    assert imported_definitions() == []
+
+
+def test_a_status_read_shows_no_drift_while_an_offline_link_may_hold_a_row(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    copy, events = _linked_copy(tmp_path, source_entries=[("g", "s1")])
+    feature = _in_bout(copy, bouts=_naming(events))
+    marked = run_feature(copy, feature, track=False)
+    (link,) = copy.manifest.links
+    manifest = copy.resolve_link_path(link) / "dataset.yaml"
+    offline = take_link_offline(copy)
+
+    assert _status_drift(offline, marked) == []
+    assert _inventory_drift(offline, marked) == []
+
+    _ = manifest.with_name("dataset.yaml.away").rename(manifest)
+    back = Dataset(manifest_path=copy.manifest_path).load()
+    assert _status_drift(back, marked) == []
+    loaded = _loaded_keys(monkeypatch)
+    _ = run_feature(back, _in_bout(back, bouts=_naming(events)), track=False)
+    assert loaded == []
+
+
+def test_a_status_read_compares_the_rows_it_has_while_a_link_is_offline(
+    tmp_path: Path,
+) -> None:
+    copy, events = _linked_copy(tmp_path, source_entries=[("g", "s1")])
+    marked = run_feature(copy, _in_bout(copy, bouts=_naming(events)), track=False)
+    offline = take_link_offline(copy)
+
+    with referring_unmoved(offline, marked):
+        _ = write_events(
+            offline, {**VALUES, "s2": [Bout(0, 1, 2)]}, entries=[("g", "s2")]
+        )
+
+        assert _status_drift(offline, marked) == ["s2"]
+        assert _inventory_drift(offline, marked) == ["s2"]
+
+
+def test_a_link_that_goes_away_after_it_was_opened_shows_no_drift(
+    tmp_path: Path,
+) -> None:
+    copy, events = _linked_copy(tmp_path, source_entries=[("g", "s1")])
+    marked = run_feature(copy, _in_bout(copy, bouts=_naming(events)), track=False)
+    cache = InventoryCache(copy)
+    assert _status_drift(copy, marked) == []
+    assert _recorded_drift(cache.get(kinds=["feature"]), marked) == []
+    (link,) = copy.manifest.links
+    source = copy.resolve_link_path(link)
+
+    _ = source.rename(source.with_name("source.away"))
+
+    assert _status_drift(copy, marked) == []
+    _ = cache.revalidate()
+    assert _recorded_drift(cache.get(kinds=["feature"]), marked) == []
+
+
+def test_a_link_that_holds_another_dataset_shows_no_drift(tmp_path: Path) -> None:
+    copy, events = _linked_copy(tmp_path, source_entries=[("g", "s1")])
+    marked = run_feature(copy, _in_bout(copy, bouts=_naming(events)), track=False)
+    assert _status_drift(copy, marked) == []
+    (link,) = copy.manifest.links
+    source = Dataset(manifest_path=copy.resolve_link_path(link) / "dataset.yaml").load()
+    shutil.rmtree(source.get_root("features"))
+    replace_with_impostor(source)
+
+    assert _status_drift(copy, marked) == []
+
+    opened = Dataset(manifest_path=copy.manifest_path).load()
+    found = inventory(opened, kinds=["feature"])
+    assert _recorded_drift(found, marked) == []
+    assert any(link.id in error for error in found.errors), found.errors
+
+
+def test_a_status_read_reports_a_row_the_reachable_link_no_longer_holds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    copy, events = _linked_copy(tmp_path, source_entries=[("g", "s1")])
+    feature = _in_bout(copy, bouts=_naming(events))
+    marked = run_feature(copy, feature, track=False)
+    (link,) = copy.manifest.links
+    source = Dataset(manifest_path=copy.resolve_link_path(link) / "dataset.yaml").load()
+    path = feature_index_path(source, EVENTS)
+    rows = pd.read_csv(path, dtype=str, keep_default_na=False)
+    rows[rows["sequence"] != "s1"].to_csv(path, index=False)
+
+    with referring_unmoved(copy, marked):
+        assert _status_drift(copy, marked) == ["s1"]
+        assert _inventory_drift(copy, marked) == ["s1"]
+
+        loaded = _loaded_keys(monkeypatch)
+        _ = run_feature(copy, feature, track=False)
+
+        assert loaded == ["g__s1"]
+        assert _status_drift(copy, marked) == []

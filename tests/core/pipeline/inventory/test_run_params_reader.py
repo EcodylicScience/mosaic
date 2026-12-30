@@ -860,3 +860,16 @@ def test_a_run_over_views_of_runs_reads_the_run_of_each_view() -> None:
     assert record.input_sources() == (("up", "r1"), ("up", "r2"))
     assert record.input_runs() == (("up", "r1"), ("up", "r2"))
     assert record.view_cameras() == {"a", "b"}
+
+
+def test_a_malformed_run_references_block_costs_only_itself(tmp_path: Path) -> None:
+    document: dict[str, object] = {
+        "_scope": {"entries": [["", "seq_a"]]},
+        "_run_references": "not a list",
+    }
+
+    read = read_run_params(_write(tmp_path / "run", document))
+
+    assert read.params is not None
+    assert read.params.run_references() == ()
+    assert read.params.entry_scope() == {("", "seq_a")}

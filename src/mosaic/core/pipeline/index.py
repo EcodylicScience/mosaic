@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Final, Protocol
 import pandas as pd
 
 from mosaic.core.entry import Entry, entry_token, make_entry_key
+from mosaic.core.manifest import UNUSABLE_LINK_ERRORS, DatasetLink
 from mosaic.core.pipeline.cache_disposition import cached_entry_disposition
 from mosaic.core.pipeline.composition import input_part, join_input_cells
 from mosaic.core.pipeline.media_scale import (
@@ -28,6 +29,12 @@ from mosaic.core.pipeline.index_csv import (
 )
 from mosaic.core.pipeline.row_families import register_row_family
 from mosaic.core.pipeline.linked_rows import merge_linked_rows
+from mosaic.core.pipeline.param_runs import (
+    RunReference,
+    encode_param_runs,
+    param_runs_moved,
+    referred_value,
+)
 from mosaic.core.pipeline.series_cell import (
     MemberCells,
     encode_overlap,
@@ -279,7 +286,8 @@ class FeatureIndexRow(RunIndexRowBase):
     # ``media_scale=<cell>;`` (its ``consumed_media_scale``), ``join=<keys>;`` (its
     # ``consumed_summary_join``) and then ``state|`` (its ``consumed_model_state``)
     # when each is not blank: ``media_scale=<cell>;join=<keys>;state|own/inherited``
-    # (``input_part`` in ``composition.py``).
+    # (``input_part`` in ``composition.py``). ``references=<cell>;`` (its
+    # ``consumed_param_runs``) leads all of them when it is not blank.
     # A ``tracks`` input's part is blank, and so is the cell of a run whose every
     # part is blank. Kept apart from ``consumed_composition``, which holds this
     # run's own declared roots.
@@ -955,6 +963,9 @@ class DriftReads:
             reads the indexes with, and the file is read once.
         strict: :meth:`fit_record` raises for a record that cannot be read
             instead of reading it as none.
+        mismatched_links: The links providing features that *ds* leaves out
+            because their path holds another dataset. Each may hold the row
+            that :meth:`param_runs_now` does not find.
     """
 
     def __init__(
@@ -963,6 +974,7 @@ class DriftReads:
         feature_frame: Callable[[Path], pd.DataFrame] = _read_feature_frame,
         *,
         strict: bool = False,
+        mismatched_links: Sequence[DatasetLink] = (),
     ) -> None:
         self._ds: Dataset = ds
         self._feature_frame: Callable[[Path], pd.DataFrame] = feature_frame
@@ -990,6 +1002,9 @@ class DriftReads:
         self._settled: dict[tuple[str, str, Entry], bool] = {}
         self._unfinished: dict[tuple[str, str], bool] = {}
         self._by_params: dict[tuple[str, str], bool] = {}
+        self._mismatched_links: Sequence[DatasetLink] = mismatched_links
+        self._referred: dict[tuple[str, str], tuple[dict[Entry, str], bool]] = {}
+        self._link_missing: bool | None = None
 
     @property
     def dataset(self) -> Dataset:
@@ -1015,6 +1030,55 @@ class DriftReads:
     ) -> dict[Entry, RecordedTracksReads]:
         """What :func:`recorded_tracks_reads` returns, from the shared frame."""
         return _tracks_reads_of(self._rows(storage, run_id))
+
+    def param_runs_now(self, references: Sequence[RunReference], entry: Entry) -> str:
+        """The ``consumed_param_runs`` cell that a status read compares for *entry*.
+
+        It names each field of *references* whose referred run has an answer. A
+        run with a row of *entry* answers with that row. A run with rows of
+        other entries, or one that wrote none by rule
+        (:meth:`wrote_no_row_by_rule`), answers that it has none, unless a link
+        that provides features is offline or mismatched and may hold the row.
+        Every other field is left out, and :func:`~.param_runs.param_runs_moved`
+        does not compare it.
+        """
+        values: dict[str, str] = {}
+        for reference in references:
+            digests, ran = self._referred_run(reference.feature, reference.run_id)
+            digest = digests.get(entry)
+            if digest is None and (not ran or self._a_link_is_missing()):
+                continue
+            values[reference.field] = referred_value(digest)
+        return encode_param_runs(values)
+
+    def _referred_run(self, storage: str, run_id: str) -> tuple[dict[Entry, str], bool]:
+        """A referred run's digests by entry, and whether it is known to have run."""
+        known = self._referred.get((storage, run_id))
+        if known is None:
+            digests = {
+                entry: read.output_digest
+                for entry, read in self.tracks_reads(storage, run_id).items()
+            }
+            ran = bool(digests) or self.wrote_no_row_by_rule(storage, run_id)
+            known = self._referred[storage, run_id] = (digests, ran)
+        return known
+
+    def _a_link_is_missing(self) -> bool:
+        """Is a link that provides features offline or mismatched now? Asked once.
+
+        The links are opened again, because a link that opened for an earlier
+        read may be offline by now and its index then reads as empty. A link
+        that cannot be used counts as missing, so this read raises for none.
+        """
+        if self._link_missing is None:
+            try:
+                self._link_missing = bool(
+                    self._mismatched_links
+                    or self._ds.fresh_unreachable_links("features")
+                )
+            except UNUSABLE_LINK_ERRORS:
+                self._link_missing = True
+        return self._link_missing
 
     def fit_state(self, reference: FitReference) -> str:
         """The fit-state digest of the fit *reference* names, read once per fit.
@@ -1869,7 +1933,13 @@ def drifted_entries(
       inputs cell, ``consumed_model_state`` and ``consumed_summary_join``),
       joined the same way, which recomputes an entry after a fit its upstream
       read was fitted again, and after its upstream entry was merged under
-      another rule;
+      another rule. The upstream row's ``consumed_param_runs`` is in its part
+      too;
+    - the runs its params name: the row's ``consumed_param_runs`` against what
+      the referred rows of the entry hold now, field by field
+      (:meth:`DriftReads.param_runs_now`,
+      :func:`~.param_runs.param_runs_moved`). A referred run that has no answer
+      is not compared;
     - its merge: a row whose ``consumed_summary_join`` is
       :data:`LEGACY_SUMMARY_JOIN` followed by keys, which ``mosaic reconcile``
       writes on a row that an earlier rule merged differently. It differs from
@@ -1979,6 +2049,7 @@ def drifted_entries(
         channels = [(was, cells.roots) if roots else ("", "")]
         earlier_merge = False
         moved_neighbors = False
+        moved_references = False
         if run_params is not None:
             read = recorded_reads.get(entry, RecordedTracksReads())
             channels.append((read.composition, cells.tracks))
@@ -1987,6 +2058,10 @@ def drifted_entries(
             if read.media_scale:
                 channels.append((read.media_scale, scales_now[entry]))
             earlier_merge = read.summary_join.startswith(LEGACY_SUMMARY_JOIN)
+            moved_references = param_runs_moved(
+                read.param_runs,
+                shared.param_runs_now(run_params.run_references(), entry),
+            )
             moved_neighbors = bool(read.neighbors) and (
                 recompute_reason(
                     read.neighbors,
@@ -1999,6 +2074,7 @@ def drifted_entries(
         if (
             earlier_merge
             or moved_neighbors
+            or moved_references
             or any(
                 cached_entry_disposition(recorded, current) == "recompute"
                 for recorded, current in channels
@@ -2228,6 +2304,7 @@ def _current_input_cells(
                     read.model_state,
                     read.summary_join,
                     read.media_scale,
+                    read.param_runs,
                 )
                 for entry, read in upstream_reads.items()
             }

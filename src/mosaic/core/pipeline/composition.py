@@ -279,7 +279,12 @@ def composition_drift(
 
 
 def input_part(
-    own: str, inherited: str, state: str, summary_join: str, media_scale: str
+    own: str,
+    inherited: str,
+    state: str,
+    summary_join: str,
+    media_scale: str,
+    param_runs: str = "",
 ) -> str:
     """One feature input's part of a downstream's ``consumed_input_composition``.
 
@@ -301,7 +306,11 @@ def input_part(
     and the part is then never blank. An upstream entry recomputed under another
     media scale therefore moves the part of every row that reads it, and a blank
     cell, which is a row that read no scale or one written before the cell
-    existed, adds nothing.
+    existed, adds nothing. A non-blank *param_runs*, the upstream row's
+    ``consumed_param_runs``, leads the whole part as
+    ``f"references={param_runs};"``, and the part is then never blank. An
+    upstream entry recomputed after a referred table changed therefore moves the
+    part of every row that reads it.
 
     The spelling is injective. *own*, *state*, *summary_join* and *media_scale*
     hold none of ``/``, ``|`` and ``;``: they are digests, ``root=digest`` and
@@ -311,7 +320,11 @@ def input_part(
     holds from deeper parts. That prefix carries a scale exactly when it starts
     with ``media_scale=``, which ends at its first ``;``, a join exactly when
     what follows starts with ``join=``, which ends at its next ``;``, and a state
-    exactly when the rest of it holds a ``|``.
+    exactly when the rest of it holds a ``|``. *param_runs* holds none of the
+    three either, being ``field=value`` pairs joined with ``,``, so the prefix
+    carries it exactly when it starts with ``references=``, which ends at its
+    first ``;``. No state starts so: a state cell that starts with a field named
+    ``references`` has its ``|`` before any ``;``.
 
     Args:
         own: The upstream row's ``consumed_composition``.
@@ -319,12 +332,14 @@ def input_part(
         state: The upstream row's ``consumed_model_state``.
         summary_join: The upstream row's ``consumed_summary_join``.
         media_scale: The upstream row's ``consumed_media_scale``.
+        param_runs: The upstream row's ``consumed_param_runs``.
     """
-    stated = own or inherited or state or summary_join or media_scale
+    stated = own or inherited or state or summary_join or media_scale or param_runs
     body = f"{own}/{inherited}" if stated else ""
     with_state = f"{state}|{body}" if state else body
     with_join = f"join={summary_join};{with_state}" if summary_join else with_state
-    return f"media_scale={media_scale};{with_join}" if media_scale else with_join
+    scaled = f"media_scale={media_scale};{with_join}" if media_scale else with_join
+    return f"references={param_runs};{scaled}" if param_runs else scaled
 
 
 def join_input_cells(per_input: Sequence[Mapping[Entry, str]]) -> dict[Entry, str]:

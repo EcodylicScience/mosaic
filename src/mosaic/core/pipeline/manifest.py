@@ -2029,6 +2029,7 @@ def _resolve_feature(
             text_cell(row.get("consumed_model_state")),
             text_cell(row.get("consumed_summary_join")),
             text_cell(row.get("consumed_media_scale")),
+            text_cell(row.get("consumed_param_runs")),
         )
 
     if missing_all and not all_entries:

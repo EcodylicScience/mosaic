@@ -17,6 +17,7 @@ import pytest
 
 from mosaic.cli._features import build_feature
 from mosaic.core import dataset as dataset_module
+from mosaic.core.pipeline.definitions.scope import definition_scope
 from mosaic.core.pipeline.identity_scheme import (
     FEATURE_IDENTITY_SCHEME,
     write_identity_scheme,
@@ -26,6 +27,7 @@ from mosaic.core.entry import Entry
 from mosaic.core.helpers import make_entry_key
 from mosaic.core.manifest import DatasetLink
 from mosaic.core.pipeline.graph import Recipe, run_pipeline
+from mosaic.core.pipeline.graph.resolve import build_feature as graph_build_feature
 from mosaic.core.pipeline.index import (
     FitDrift,
     feature_index,
@@ -35,6 +37,7 @@ from mosaic.core.pipeline.index import (
 from mosaic.core.pipeline.inventory import (
     Coverage,
     FeatureRunRef,
+    InventoryCache,
     LabelsVariantRef,
     TracksVariantRef,
     inventory,
@@ -61,6 +64,12 @@ from mosaic.core.pipeline.types import Result
 from mosaic.core.scope import Scope
 from tests.helpers import (
     CONVERTED_ENTRIES,
+    IN_BOUT_NAME,
+    IN_BOUT_SOURCE,
+    Bout,
+    defined_dataset,
+    referring_unmoved,
+    write_events,
     LABELS_VARIANT,
     SOURCE_ENTRIES,
     add_labels,
@@ -1583,3 +1592,27 @@ def test_a_single_input_run_with_an_old_marker_is_not_noted_as_pending(
     assert record is not None
     assert record.identity_scheme == "6"
     assert "reconcile_pending" not in record.extra
+
+
+def test_a_cache_reports_drift_once_a_referred_index_moves(tmp_path: Path) -> None:
+    ds = defined_dataset(tmp_path, {IN_BOUT_NAME: IN_BOUT_SOURCE})
+    events = write_events(ds, {"s1": [Bout(0, 2, 5)], "s2": [Bout(0, 10, 12)]})
+    with definition_scope(ds, load=True):
+        in_bout = graph_build_feature(
+            f"def:{IN_BOUT_NAME}",
+            None,
+            {"bouts": {"feature": events.feature, "run_id": events.run_id}},
+        )
+    marked = run_feature(ds, in_bout, track=False)
+    ref = FeatureRunRef(marked.feature, str(marked.run_id))
+    cache = InventoryCache(ds)
+    first = cache.get(kinds=["feature"]).record(ref)
+
+    with referring_unmoved(ds, marked):
+        _ = write_events(ds, {"s1": [Bout(0, 3, 6)], "s2": [Bout(0, 10, 12)]})
+        _ = cache.revalidate()
+
+        second = cache.get(kinds=["feature"]).record(ref)
+
+    assert first is not None and first.drift == ()
+    assert second is not None and second.drift == (("g", "s1"),)

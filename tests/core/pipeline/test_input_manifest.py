@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import itertools
 from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import cast
@@ -1087,33 +1088,44 @@ def test_parts_that_differ_in_where_the_media_scale_begins_differ() -> None:
     assert inherited != own
 
 
+def test_an_input_part_with_referred_tables_leads_with_their_cell() -> None:
+    cell = "bouts=d1,zones=none"
+    scale = "cm_per_pixel=0.25"
+
+    assert input_part("own", "inherited", "", "", "", cell) == (
+        "references=bouts=d1,zones=none;own/inherited"
+    )
+    assert input_part("", "", "", "", "", cell) == ("references=bouts=d1,zones=none;/")
+    assert input_part("own", "inherited", "model=d1", "arena", scale, cell) == (
+        "references=bouts=d1,zones=none;media_scale=cm_per_pixel=0.25;"
+        "join=arena;model=d1|own/inherited"
+    )
+
+
 def test_every_input_part_over_a_small_alphabet_is_its_own_spelling() -> None:
-    """No two ``(own, inherited, state, join, scale)`` tuples give one part."""
+    """No two ``(own, inherited, state, join, scale, cell)`` tuples give one part."""
     halves = ("", "a", "b")
-    states = ("", "s", "t")
+    states = ("", "s", "references=d")
     joins = ("", "k", "k,l")
     scales = ("", "cm_per_pixel=0.5", "cm_per_pixel=unrecorded")
-    inherited = {""}
-    for _ in range(2):
-        inherited |= {
-            input_part(own, deeper, state, join, scale)
-            for own in halves
-            for deeper in inherited
-            for state in states
-            for join in joins
-            for scale in scales
-        }
-    spelled: dict[str, tuple[str, str, str, str, str]] = {}
-    for own in halves:
-        for deeper in sorted(inherited):
-            for state in states:
-                for join in joins:
-                    for scale in scales:
-                        part = input_part(own, deeper, state, join, scale)
-                        if not (own or deeper or state or join or scale):
-                            continue
-                        key = (own, deeper, state, join, scale)
-                        assert spelled.setdefault(part, key) == key
+    cells = ("", "f=d", "f=none,g=undigested")
+    # One level of upstream parts over all six arguments, two values each, so a
+    # deeper part starts with each of the prefixes.
+    deeper = itertools.product(
+        ("", "a"),
+        ("", "a/"),
+        ("", "references=d"),
+        ("", "k"),
+        ("", "cm_per_pixel=0.5"),
+        ("", "f=d"),
+    )
+    inherited = {input_part(*key) for key in deeper}
+    spelled: dict[str, tuple[str, str, str, str, str, str]] = {}
+    for key in itertools.product(
+        halves, sorted(inherited), states, joins, scales, cells
+    ):
+        if any(key):
+            assert spelled.setdefault(input_part(*key), key) == key
 
 
 def test_build_manifest_and_the_current_cells_give_equal_input_parts(

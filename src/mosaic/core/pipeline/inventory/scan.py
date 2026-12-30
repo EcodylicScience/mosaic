@@ -550,10 +550,16 @@ def _feature_records(
     return _feature_runs(ds, reader, target, _drift_reads(ds, reader), settles=settles)
 
 
-def _drift_reads(ds: Dataset, reader: IndexReader) -> DriftReads:
+def _drift_reads(
+    ds: Dataset,
+    reader: IndexReader,
+    mismatched_links: Sequence[DatasetLink] = (),
+) -> DriftReads:
     """One read of each feature index and one tracks cell per variant set."""
     return DriftReads(
-        ds, lambda path: reader.frame(path, lambda: feature_index(path).read())
+        ds,
+        lambda path: reader.frame(path, lambda: feature_index(path).read()),
+        mismatched_links=mismatched_links,
     )
 
 
@@ -903,7 +909,7 @@ def inventory(
     errors: list[str] = []
     unavailable: set[ArtifactKind] = set()
 
-    reading = _without_mismatched_links(ds, wanted, errors)
+    reading, mismatched = _without_mismatched_links(ds, wanted, errors)
     links = _Links(reading)
     for kind in sorted(wanted):
         if kind == "media-derivative":
@@ -921,7 +927,9 @@ def inventory(
             records.extend(media_variant_records(reading, asked, reader))
             continue
         if kind == "feature":
-            records.extend(_merged_feature_records(reading, asked, reader, links))
+            records.extend(
+                _merged_feature_records(reading, asked, reader, links, mismatched)
+            )
             continue
         build = _builder(kind)
         if build is None:
@@ -1001,13 +1009,17 @@ def _builder(kind: ArtifactKind) -> _Builder | None:
 
 def _without_mismatched_links(
     ds: Dataset, wanted: frozenset[ArtifactKind], errors: list[str]
-) -> Dataset:
+) -> tuple[Dataset, tuple[DatasetLink, ...]]:
     """*ds* less each link whose path holds another dataset.
 
     A mismatched link costs the linked records of each kind it provides, and one
     error per wanted kind names it in *errors*. The own records and every other
     link stay, so the own builders, whose reads follow the links of their
     inputs too, read *ds* less that link.
+
+    Returns:
+        That reader, and the mismatched links that provide features, whose rows
+        it cannot see.
     """
     reading, mismatches = without_mismatched_links(ds)
     errors.extend(
@@ -1017,7 +1029,7 @@ def _without_mismatched_links(
         if (linked_kind := LINKED_KIND.get(kind)) is not None
         and linked_kind in link.provides
     )
-    return reading
+    return reading, tuple(link for link, _ in mismatches if "features" in link.provides)
 
 
 def without_mismatched_links(
@@ -1169,7 +1181,11 @@ def _tracks_drift_over(
 
 
 def _merged_feature_records(
-    ds: Dataset, asked: InventoryScope, reader: IndexReader, links: _Links
+    ds: Dataset,
+    asked: InventoryScope,
+    reader: IndexReader,
+    links: _Links,
+    mismatched_links: Sequence[DatasetLink],
 ) -> Sequence[AnyRecord]:
     """Every feature run of *ds* and of the datasets it links, measured over *ds*.
 
@@ -1179,10 +1195,11 @@ def _merged_feature_records(
     entry whose tracks *ds* converted again reads as drifted. The own runs share
     that target and one :class:`DriftReads`. A joined run counts as present the
     entries that owe it nothing over the inputs *ds* reads, whatever its link
-    reads.
+    reads. *mismatched_links* are the links *ds* leaves out that provide
+    features.
     """
     target = narrow_target(reportable_universe(ds, asked.tracks_run_id), asked.selector)
-    drift_reads = _drift_reads(ds, reader)
+    drift_reads = _drift_reads(ds, reader, mismatched_links)
     held: list[tuple[str, list[ArtifactRecord[Entry]]]] = [
         ("", _feature_runs(ds, reader, target, drift_reads))
     ]
