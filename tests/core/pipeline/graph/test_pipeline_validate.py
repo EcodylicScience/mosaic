@@ -721,7 +721,7 @@ def test_a_missing_optional_dependency_is_a_problem_not_a_crash(
 ) -> None:
     """Construction raises ImportError for a package outside the prerequisites."""
 
-    def _unavailable(_spec: object) -> NoReturn:
+    def _unavailable(_spec: object, **_: object) -> NoReturn:
         raise ImportError("lightning-action is required")
 
     monkeypatch.setattr(validate_module, "build_step_feature", _unavailable)
@@ -1178,7 +1178,7 @@ def test_the_label_control_fields_are_the_keys_a_labels_field_adds() -> None:
     assert set(LABEL_CONTROL_FIELDS) == {"remap", "mask", "behavior"}
     assert set(LABEL_CONTROL_FIELDS) == set(ParamsStepRef.model_fields) - set(
         StepRef.model_fields
-    )
+    ) - {"cameras"}
     assert set(LABEL_CONTROL_FIELDS) == source_controls
 
 

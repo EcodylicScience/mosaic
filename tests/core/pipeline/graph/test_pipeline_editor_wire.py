@@ -128,7 +128,8 @@ def test_reference_fields_agree_with_how_validation_substitutes() -> None:
         assert isinstance(properties, dict)
         for field_name in properties:
             site = params_reference_site(entry.type, entry.name, field_name)
-            expected = site if site in ("result", "identifier", "labels") else None
+            sites = ("result", "identifier", "labels", "views")
+            expected = site if site in sites else None
             assert not (entry.type == "feature" and site == "identifier"), (
                 entry.name,
                 field_name,

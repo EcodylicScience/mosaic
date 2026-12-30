@@ -2110,7 +2110,9 @@ TOOLS: Final[tuple[ToolSpec, ...]] = (
             "mosaic features help <help_card>, before you propose one. "
             "A field marked reference "
             '\'result\' takes {"step": "<id>"} naming another step, with an '
-            'optional pattern. Any string field may take {"step": "<id>"}, '
+            'optional pattern; \'views\' takes {"step": "<id>", "cameras": "all"}, '
+            "or a list of cameras, and reads that step's run or tracks of each. "
+            'Any string field may take {"step": "<id>"}, '
             "which substitutes that step's run or model id. detail 'schema' "
             "adds the params JSON Schema." + _PAGING
         ),

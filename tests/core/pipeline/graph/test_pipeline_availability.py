@@ -192,7 +192,7 @@ def test_a_construction_that_fails_for_the_same_reason_is_reported_once(
 ) -> None:
     """A feature that imports a missing package on construction raises ImportError."""
 
-    def _raises(_spec: object) -> NoReturn:
+    def _raises(_spec: object, **_: object) -> NoReturn:
         raise ImportError("frobnicate is not installed")
 
     monkeypatch.setattr(validate_module, "build_step_feature", _raises)

@@ -182,6 +182,7 @@ from mosaic.core.pipeline.label_controls import LABEL_CONTROL_FIELDS
 from mosaic.core.pipeline.types import (
     TEMPLATES_ARTIFACT_NAME,
     ArtifactSpec,
+    CameraViews,
     DefinitionModel,
     Result,
 )
@@ -762,6 +763,7 @@ def _check_step(step: Step, recipe: Recipe, walk: _Walk) -> list[Problem]:
         # An op's field would take the run of the step it names, and its params
         # would report that as a second fault.
         *(tracks_problems if isinstance(step, OpStepSpec) else []),
+        *_views_reference_problems(step, name, expected_kind, walk),
     ]
     problems.extend(unsubstitutable)
     if isinstance(step, FeatureStepSpec):
@@ -811,14 +813,22 @@ def _check_step(step: Step, recipe: Recipe, walk: _Walk) -> list[Problem]:
                 if key != OVERWRITE_PARAM
             },
         )
+    # The fields whose reference names every camera of a step. A recipe knows
+    # none, so resolution wrote each a stand-in for them.
+    stand_ins = [
+        field_name
+        for field_name, reference in params_step_refs(step.params).items()
+        if reference.cameras == "all"
+        and params_reference_site(step.type, name, field_name) == "views"
+    ]
     feature: Feature | None = None
     try:
         if isinstance(step, FeatureStepSpec):
-            feature = build_step_feature(spec)
+            feature = build_step_feature(spec, stand_ins=stand_ins)
             built = feature.params
             stand_in = _feature_stand_in(spec, feature)
         else:
-            built = build_step_op_params(spec)
+            built = build_step_op_params(spec, stand_ins=stand_ins)
             stand_in = _op_stand_in(spec)
     except StepBuildError as exc:
         walk.broken.add(step.id)
@@ -846,6 +856,7 @@ def _check_step(step: Step, recipe: Recipe, walk: _Walk) -> list[Problem]:
             problems.append(Problem(step.id, where, message))
         return problems
 
+    problems.extend(_unpinned_view_problems(step, built))
     problems.extend(_glob_reference_problems(step, name, built))
     problems.extend(_artifact_feature_problems(step, name, built, walk))
     if isinstance(step, FeatureStepSpec):
@@ -1465,8 +1476,28 @@ def _reference_site_problems(step: Step, name: str, kind: str) -> list[Problem]:
                     f"{name}'s {field_name!r} holds a plain value rather than a "
                     f"run reference, so a step reference has nothing to "
                     f"substitute into. A reference resolves into a field declared "
-                    f"as a Result or an ArtifactSpec or as a labels source"
-                    f"{model_identifier}",
+                    f"as a Result or an ArtifactSpec or CameraViews or as a labels "
+                    f"source{model_identifier}",
+                )
+            )
+        elif site == "views" and reference.cameras is None:
+            written = json.dumps({"step": reference.step, "cameras": "all"})
+            found.append(
+                Problem(
+                    step.id,
+                    f"params.{field_name}",
+                    f"{name}'s {field_name!r} holds a view for each camera, so its "
+                    f"reference names the cameras: {written}, or a list of them",
+                )
+            )
+        elif site != "views" and reference.cameras is not None:
+            found.append(
+                Problem(
+                    step.id,
+                    f"params.{field_name}",
+                    f"{name}'s {field_name!r} holds one value, so its reference "
+                    f"takes no cameras. A reference with cameras goes into a field "
+                    f"declared as CameraViews",
                 )
             )
         elif site != "labels" and (
@@ -1739,6 +1770,75 @@ def _tracks_reference_problems(step: Step, walk: _Walk) -> list[Problem]:
             f"no tracks variant, so there is nothing for {unnamed} to name",
         )
     ]
+
+
+def _views_reference_problems(
+    step: Step, name: str, kind: str, walk: _Walk
+) -> list[Problem]:
+    """A ``cameras`` reference must name a step that has a view for each camera.
+
+    A view is a run of a feature step, or the tracks variant of an op that writes
+    tracks. It is one variant or one run, so the reference takes no pattern.
+    """
+    found: list[Problem] = []
+    for field_name, reference in params_step_refs(step.params).items():
+        if params_reference_site(kind, name, field_name) != "views":
+            continue
+        where = f"params.{field_name}"
+        if reference.pattern:
+            message = (
+                f"{name}'s {field_name!r} reads a run or a tracks variant of each "
+                f"camera, so its reference takes no pattern"
+            )
+            found.append(Problem(step.id, where, message))
+        upstream = walk.declaration_behind(reference.step)
+        if upstream is None:
+            continue
+        produces = upstream.produces
+        if produces.kind == "feature" or produces.writes_tracks:
+            continue
+        message = (
+            f"{reference.step!r} runs {produces.name!r}, which "
+            f"{_written_instead(upstream)}, so it has no view of each camera for "
+            f"{field_name!r} to read. Name a feature step, or an op that writes "
+            f"tracks"
+        )
+        found.append(Problem(step.id, where, message))
+    return found
+
+
+def _written_instead(declared: Declaration) -> str:
+    """What an op that writes no tracks does write, as a clause."""
+    if declared.produces.writes_media:
+        return "writes media"
+    if declared.produces.writes_labels:
+        return "writes labels"
+    if declared.category == "train":
+        return "writes a model"
+    return "writes no tracks"
+
+
+def _unpinned_view_problems(step: Step, built: Params) -> list[Problem]:
+    """A problem at each camera of a mapping over runs that names no run.
+
+    One without a run id reads the latest run of its storage, which is the run of
+    one camera, for every view. A reference pins each camera's run, so only a
+    mapping written into the recipe can lack one.
+    """
+    found: list[Problem] = []
+    for field_name in step.params:
+        value: object = getattr(built, field_name, None)
+        if not isinstance(value, CameraViews):
+            continue
+        for camera, view in value.ordered():
+            if isinstance(view, str) or view.run_id is not None:
+                continue
+            message = (
+                f"camera {camera!r} names no run_id. A view over runs names the run "
+                f"of its camera, because the latest run is one camera's"
+            )
+            found.append(Problem(step.id, f"params.{field_name}", message))
+    return found
 
 
 def _labels_reference_problems(

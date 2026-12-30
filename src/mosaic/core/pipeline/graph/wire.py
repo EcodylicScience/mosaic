@@ -137,7 +137,7 @@ def render_location(location: Sequence[int | str]) -> str:
     return rendered
 
 
-type ReferenceKind = Literal["result", "identifier", "labels"]
+type ReferenceKind = Literal["result", "identifier", "labels", "views"]
 """What a params field accepts in place of a value: a run reference, or a bare id.
 
 ``result`` takes ``{"step": ...}`` substituted as ``{feature, run_id}``;
@@ -145,7 +145,9 @@ type ReferenceKind = Literal["result", "identifier", "labels"]
 how an op names a model and, in the field that its ``tracks_reference``
 declares, a tracks variant. No feature has one. ``labels`` takes a
 ``convert-labels`` step, substituted as its label kind and pinning the labels
-variant it writes. See ``params_reference_site``.
+variant it writes. See ``params_reference_site``. ``views`` takes
+``{"step": ..., "cameras": ...}``, substituted as a ``CameraViews`` mapping of
+camera to that camera's tracks variant or run.
 """
 
 
@@ -396,7 +398,8 @@ class ParamRow(GraphModel):
         description: What it means, with its unit and, for a field that
             nothing reads, why.
         reference: ``result`` when the field takes a reference to another
-            step's run, which the type shows as a recipe writes it.
+            step's run, and ``views`` when it takes a reference to every camera
+            of a step. The type shows either as a recipe writes it.
         help_card: The help card on choosing its value, empty when it has none.
     """
 
@@ -408,7 +411,9 @@ class ParamRow(GraphModel):
     default: JsonValue = None
     constraints: str = Field(default="", exclude_if=_is_unset)
     description: str = ""
-    reference: Literal["result"] | None = Field(default=None, exclude_if=_is_unset)
+    reference: Literal["result", "views"] | None = Field(
+        default=None, exclude_if=_is_unset
+    )
     help_card: str = Field(default="", exclude_if=_is_unset)
 
 

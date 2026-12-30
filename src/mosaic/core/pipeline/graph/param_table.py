@@ -223,6 +223,10 @@ def description_text(spec: Mapping[str, JsonValue], *, markup: Markup = PLAIN) -
     return f"{text} {note}" if text else note
 
 
+_VIEWS_TYPE: Final = '{"step": "<id>", "cameras": "all" | ["<camera>", ...]}'
+"""How a recipe writes a reference into a field that holds a view of each camera."""
+
+
 _SCHEMA_MAPS: Final = frozenset({"properties", "patternProperties", "$defs"})
 """The keywords whose value maps names to schemas. The names are not keywords."""
 
@@ -371,8 +375,8 @@ def param_fields(
                 continue
             path = f"{prefix}{name}"
             fields.append(ParamField(path, spec, name in required))
-            is_result = depth == 1 and references.get(name) == "result"
-            inner = None if is_result else _nested_model(spec, models)
+            is_reference = depth == 1 and references.get(name) in ("result", "views")
+            inner = None if is_reference else _nested_model(spec, models)
             if inner is not None and depth < MAX_PARAM_DEPTH:
                 walk(inner, f"{path}.", depth + 1)
 
@@ -397,8 +401,10 @@ def param_rows(
     Args:
         schema: A params model's JSON Schema.
         reference_fields: The top-level fields that accept a step reference.
-            A ``result`` field is typed as the reference a recipe writes and is
-            not expanded. An ``identifier`` field keeps its own type.
+            A ``result`` or ``views`` field is typed as the reference a recipe
+            writes and is not expanded. A ``views`` reference names a step and
+            the cameras of it whose views the field reads. An ``identifier``
+            field keeps its own type.
         help_cards: The name of the help card of each path that has one.
 
     Returns:
@@ -419,22 +425,24 @@ def param_rows(
     rows: list[ParamRow] = []
     for field in param_fields(schema, references):
         spec = field.spec
-        is_result = references.get(field.path) == "result"
+        site = references.get(field.path)
+        if site == "views":
+            written, reference = _VIEWS_TYPE, site
+        elif site == "result":
+            written, reference = _result_type(spec, models), site
+        else:
+            written, reference = type_text(spec, aliases), None
         rows.append(
             ParamRow(
                 path=field.path,
                 descriptive_name=str(spec.get("x-mosaic-descriptive-name", "") or ""),
-                type=(
-                    _result_type(spec, models)
-                    if is_result
-                    else type_text(spec, aliases)
-                ),
+                type=written,
                 required=field.required,
                 constructed=not field.required and "default" not in spec,
                 default=spec.get("default"),
                 constraints=constraints_text(spec),
                 description=description_text(spec),
-                reference="result" if is_result else None,
+                reference=reference,
                 help_card=cards.get(field.path, ""),
             )
         )

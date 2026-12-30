@@ -31,6 +31,7 @@ beside the loaders.
 from __future__ import annotations
 
 import math
+from collections import Counter
 from collections.abc import Mapping
 from typing import Annotated, ClassVar, Final, Literal, Self
 
@@ -52,6 +53,7 @@ from mosaic.core.pipeline.label_controls import LabelBehavior, LabelMask, LabelR
 from mosaic.core.pipeline.label_series import LabelRevisionRef, refuse_other_tag_key
 from mosaic.core.scope import Scope
 from mosaic.core.strict_model import is_none
+from mosaic.core.wording import and_listed
 
 from .expand import expand_repeats
 from .step_ids import step_scope_of
@@ -140,12 +142,34 @@ def canonical_number(value: JsonValue) -> JsonValue:
 
 
 def canonical_params(params: Mapping[str, JsonValue]) -> dict[str, JsonValue]:
-    """A step's *params* with every whole-number float written as an integer.
+    """A step's *params* in the one form that a recipe holds them.
 
-    Applied when a recipe is parsed, so the plan, the saved file, the digest and
-    the step that runs all see one value (:func:`canonical_number`).
+    Every whole-number float is written as an integer
+    (:func:`canonical_number`), and the ``cameras`` list of a top-level step
+    reference is sorted, since its order carries no meaning. Applied when a
+    recipe is parsed, so the plan, the saved file, the digest and the step that
+    runs all see one value.
     """
-    return {key: canonical_number(value) for key, value in params.items()}
+    return {
+        key: _sorted_cameras(canonical_number(value)) for key, value in params.items()
+    }
+
+
+def _sorted_cameras(value: JsonValue) -> JsonValue:
+    """*value*, with the ``cameras`` list of a step reference sorted.
+
+    A list that holds anything but names is left for :class:`ParamsStepRef` to
+    refuse, because sorting it can raise a ``TypeError`` before the validation.
+    """
+    if not isinstance(value, dict) or "step" not in value:
+        return value
+    cameras = value.get("cameras")
+    if not isinstance(cameras, list):
+        return value
+    names = [camera for camera in cameras if isinstance(camera, str)]
+    if len(names) != len(cameras):
+        return value
+    return {**value, "cameras": list[JsonValue](sorted(names))}
 
 
 type StepParams = Annotated[dict[str, JsonValue], AfterValidator(canonical_params)]
@@ -198,17 +222,34 @@ class StepRef(GraphModel):
 
 
 class ParamsStepRef(StepRef):
-    """A step reference in a params field, which a labels field may give controls.
+    """A step reference in a params field, which some fields may give more.
 
     ``remap``, ``mask`` and ``behavior`` are the controls of the labels source the
-    reference becomes. They are meaningful only at a labels field, and ``validate``
-    refuses them anywhere else. A step's ``inputs`` and ``tracks`` are plain
+    reference becomes. They are meaningful only at a labels field. ``cameras``
+    names the cameras of the step whose views a ``CameraViews`` field reads,
+    ``"all"`` for every one, and is meaningful only there. ``validate`` refuses
+    each anywhere else. A step's ``inputs`` and ``tracks`` are plain
     :class:`StepRef`, which accepts none of them.
     """
 
     remap: LabelRemap = None
     mask: LabelMask = None
     behavior: LabelBehavior = None
+    cameras: Literal["all"] | list[str] | None = None
+
+    @model_validator(mode="after")
+    def _cameras_are_named_once(self) -> Self:
+        if not isinstance(self.cameras, list):
+            return self
+        if not self.cameras:
+            raise ValueError('cameras names no camera; list them, or write "all"')
+        repeated = sorted(
+            camera for camera, times in Counter(self.cameras).items() if times > 1
+        )
+        if repeated:
+            msg = f"cameras names {and_listed(repeated)} more than once"
+            raise ValueError(msg)
+        return self
 
 
 class StepRun(GraphModel):

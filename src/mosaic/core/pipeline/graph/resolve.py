@@ -34,7 +34,7 @@ from __future__ import annotations
 
 import inspect
 import threading
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass, field, replace
 from functools import lru_cache
 from typing import TYPE_CHECKING, ClassVar, Final, Literal, cast
@@ -100,9 +100,11 @@ from .model import (
     TRACKS_INPUT,
     FeatureStepSpec,
     OpStepSpec,
+    ParamsStepRef,
     Recipe,
     params_step_refs,
 )
+from .step_ids import expanded_step_id, split_step_id
 from .storage import storage_name_of
 from .wire import (
     CatalogEntry,
@@ -632,7 +634,7 @@ def _construct(
     return feature
 
 
-def build_op_params(kind: str, params: Mapping[str, JsonValue]) -> "Params":
+def build_op_params(kind: str, params: Mapping[str, object]) -> "Params":
     """Validate one op step's params against the op's own model.
 
     The op half of :func:`build_feature`, and the same single-site rule. This is
@@ -658,22 +660,34 @@ def build_op_params(kind: str, params: Mapping[str, JsonValue]) -> "Params":
         raise _build_error("params", kind, exc) from exc
 
 
-def build_step_feature(spec: "StepSpec") -> "Feature":
+def build_step_feature(
+    spec: "StepSpec", *, stand_ins: Collection[str] = ()
+) -> "Feature":
     """The feature one resolved feature step would run.
+
+    *stand_ins* names the params fields that hold a stand-in mapping, as
+    :func:`resolve_step_spec` writes for a reference to every camera of a step.
+    Those are handed to the params model as stand-ins. Every other value is
+    validated as it is written, whatever its keys.
 
     Raises:
         StepBuildError: As :func:`build_feature`.
     """
-    return build_feature(spec.feature, list(spec.inputs), dict(spec.params))
+    params = _with_stand_ins(spec.params, stand_ins)
+    return build_feature(spec.feature, list(spec.inputs), params)
 
 
-def build_step_op_params(spec: "StepSpec") -> "Params":
+def build_step_op_params(
+    spec: "StepSpec", *, stand_ins: Collection[str] = ()
+) -> "Params":
     """The validated params one resolved op step would run under.
+
+    *stand_ins* is as :func:`build_step_feature` takes it.
 
     Raises:
         StepBuildError: As :func:`build_op_params`.
     """
-    return build_op_params(spec.op_kind, spec.params)
+    return build_op_params(spec.op_kind, _with_stand_ins(spec.params, stand_ins))
 
 
 def _accepts(inputs_cls: type, payload: list[object]) -> bool:
@@ -1247,7 +1261,7 @@ def _entry_of_class(
     field_types = _field_types_of(getattr(cls, "Params", None))
     for field_name, annotation in field_types.items():
         site = _reference_site_of(kind, annotation)
-        if site == "result" or site == "identifier" or site == "labels":
+        if site != "unsupported" and site != "unknown":
             reference_fields[field_name] = site
     ground_truth_fields = tuple(
         sorted(
@@ -1704,7 +1718,9 @@ def _is_identifier_field(annotation: object) -> bool:
     return any(candidate is str for candidate in candidates)
 
 
-type ReferenceSite = Literal["result", "identifier", "labels", "unsupported", "unknown"]
+type ReferenceSite = Literal[
+    "result", "identifier", "labels", "views", "unsupported", "unknown"
+]
 """What a params field can be substituted with, read off its declared type.
 
 ``result`` takes ``{feature, run_id}`` -- a ``Result`` or an ``ArtifactSpec``.
@@ -1713,8 +1729,10 @@ and, in the field its ``tracks_reference`` declares, a tracks variant.
 A feature has no such site: its ``str`` fields hold columns, modes, paths and text.
 ``labels`` takes a label conversion step: the field gets its label kind, and the
 step's run is pinned to the labels variant it writes.
-``unsupported`` is a field that holds neither, so a reference landing there would
-be substituted into a number or a boolean and rejected by the model with a
+``views`` is a ``CameraViews`` field: it takes a reference that names cameras, and
+gets the tracks variant or the run of each.
+``unsupported`` is a field that holds none of these, so a reference landing there
+would be substituted into a number or a boolean and rejected by the model with a
 message about the substituted value rather than about the reference. ``unknown``
 is a field the model does not declare at all.
 """
@@ -1736,7 +1754,8 @@ def params_reference_site(kind: str, name: str, field_name: str) -> ReferenceSit
 def run_reference_fields(name: str) -> frozenset[str]:
     """The top-level params fields of feature *name* that may name another run.
 
-    A field typed as a ``Result`` or an ``ArtifactSpec`` names a feature run. A
+    A field typed as a ``Result`` or an ``ArtifactSpec`` names a feature run, and
+    a ``CameraViews`` field can name one for each camera. A
     bare ``str`` field of a feature holds a column name, a mode, a path or free
     text, so it names none. A cleanup reads a run whose params are unknown as
     reading every run when its feature declares one (:mod:`~.cleanup`). Empty
@@ -1745,7 +1764,7 @@ def run_reference_fields(name: str) -> frozenset[str]:
     return frozenset(
         field_name
         for field_name, annotation in _params_field_types("feature", name).items()
-        if _reference_site_of("feature", annotation) == "result"
+        if _reference_site_of("feature", annotation) in ("result", "views")
     )
 
 
@@ -1772,6 +1791,13 @@ def _is_definition_model_field(annotation: object) -> bool:
     return any(candidate is DefinitionModel for candidate in candidates)
 
 
+def _is_views_field(annotation: object) -> bool:
+    """Does this declared type hold a view for each of several cameras?"""
+    from mosaic.core.pipeline.types.views import CameraViews
+
+    return any(form is CameraViews for form in _field_forms(annotation))
+
+
 def _reference_site_of(kind: str, annotation: object) -> ReferenceSite:
     """How a reference would substitute into a field declared as *annotation*.
 
@@ -1783,9 +1809,76 @@ def _reference_site_of(kind: str, annotation: object) -> ReferenceSite:
         return "labels"
     if _is_reference_field(annotation):
         return "result"
+    if _is_views_field(annotation):
+        return "views"
     if kind == "op" and _is_identifier_field(annotation):
         return "identifier"
     return "unsupported"
+
+
+def _views_payload(
+    recipe: Recipe,
+    reference: ParamsStepRef,
+    resolved: Mapping[str, ResolvedStep],
+) -> dict[str, JsonValue] | None:
+    """What a ``cameras`` reference substitutes: each camera with what it reads.
+
+    Each camera reads its own step, ``<step>@<camera>``: the tracks variant that
+    an op writes, or ``{feature, run_id}`` of a feature step's run. Where the
+    reference names the recipe's step, a camera whose step is not in *resolved*
+    reads that step, which is how a document, where no step is expanded,
+    resolves. A reference that names an expansion has no such reading, since the
+    bare step is then another camera's work. ``"all"`` names no camera
+    there, and gives the stand-in mapping
+    (:data:`~mosaic.core.pipeline.types.views.STAND_IN_CAMERAS`).
+
+    Returns:
+        The mapping, or ``None`` when a camera has no step to read.
+    """
+    from mosaic.core.pipeline.types.views import STAND_IN_CAMERAS
+
+    runs_op = isinstance(recipe.step(reference.step), OpStepSpec)
+    base, expansion = split_step_id(reference.step)
+    bare = resolved.get(base)
+
+    def view(upstream: ResolvedStep) -> JsonValue:
+        if runs_op:
+            return upstream.tracks_variant
+        return {"feature": upstream.storage_name, "run_id": upstream.run_id}
+
+    if reference.cameras == "all":
+        return None if bare is None else dict.fromkeys(STAND_IN_CAMERAS, view(bare))
+    views: dict[str, JsonValue] = {}
+    for camera in reference.cameras or ():
+        fallback = None if expansion else bare
+        upstream = resolved.get(expanded_step_id(base, camera), fallback)
+        if upstream is None:
+            return None
+        views[camera] = view(upstream)
+    return views
+
+
+def _with_stand_ins(
+    params: Mapping[str, JsonValue], fields: Collection[str]
+) -> dict[str, object]:
+    """*params*, with each stand-in of *fields* as the object a params model takes.
+
+    A stand-in names no camera, so it cannot be validated as the mapping it is
+    written as.
+    """
+    from mosaic.core.pipeline.types import Result
+    from mosaic.core.pipeline.types.views import STAND_IN_CAMERAS, stand_in_views
+
+    built: dict[str, object] = dict(params)
+    for name in fields:
+        value = params.get(name)
+        # A reference to a step with no identity is still written as it was.
+        if isinstance(value, dict) and set(value) == set(STAND_IN_CAMERAS):
+            view = value[STAND_IN_CAMERAS[0]]
+            built[name] = stand_in_views(
+                view if isinstance(view, str) else Result[str].model_validate(view)
+            )
+    return built
 
 
 def resolve_step_spec(
@@ -1815,6 +1908,9 @@ def resolve_step_spec(
       and the reference stays as written while the upstream has none;
     - an op's other params fields declared as a plain ``str`` become the bare
       identifier, which is how an op names a model;
+    - a params field declared as ``CameraViews``, given a reference with
+      ``cameras``, becomes a mapping of camera to that camera's tracks variant
+      or run (:func:`_views_payload`);
     - a params field declared as a labels source becomes ``{"kind": ...}``
       naming the upstream's label kind, with the reference's ``remap``, ``mask``
       and ``behavior`` when it gives them, and the spec's ``labels_run_id`` pins
@@ -1849,6 +1945,11 @@ def resolve_step_spec(
         tracks_field = tracks_reference_field(step.kind)
         params = dict(step.params)
         for name, reference in params_step_refs(step.params).items():
+            if reference.cameras is not None and _is_views_field(types.get(name)):
+                views = _views_payload(recipe, reference, resolved)
+                if views is not None:
+                    params[name] = views
+                continue
             upstream = resolved.get(reference.step)
             if upstream is None:
                 continue
@@ -1893,6 +1994,11 @@ def resolve_step_spec(
         params[PAIR_RULE_FIELD] = pairs
     labels_run_id: str | None = None
     for name, reference in params_step_refs(step.params).items():
+        if reference.cameras is not None and _is_views_field(types.get(name)):
+            views = _views_payload(recipe, reference, resolved)
+            if views is not None:
+                params[name] = views
+            continue
         upstream = resolved.get(reference.step)
         if upstream is None:
             continue

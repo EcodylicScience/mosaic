@@ -176,6 +176,13 @@ that it has not finished.
   source takes beside the kind. A params reference is a `ParamsStepRef`; a step's
   `inputs` and `tracks` stay `StepRef`, which takes none of them, and a params
   reference to any other site is refused for carrying one.
+- A params field typed as `CameraViews` is the `views` reference site. A
+  `{"step": ..., "cameras": "all"}` there, or a list of cameras, names a feature
+  step or an op that writes tracks, and becomes a mapping of camera to that
+  camera's run or tracks variant (`resolve_step_spec`). `canonical_params` sorts
+  a written list, so two orders are one recipe. A recipe read without a dataset
+  has no camera, so `"all"` becomes a stand-in mapping (`types/views.py`)
+  (`test_views_reference.py`).
 - Which fields are reference sites is decided by `_reference_site_of` in `resolve.py`,
   and `params_reference_site`, `run_reference_fields` (cleanup) and the catalog's
   `reference_fields` all read it. A feature or `def:` field is a site only as a

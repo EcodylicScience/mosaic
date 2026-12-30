@@ -25,6 +25,8 @@ What lives where:
 - ``cleanup``: the policy a cleanup is planned under, the retired recipe's runs and
   retirement, the reasons a judging gave, and the observers of a judging and of a
   removal.
+- ``camera_views``: a feature and an op that read several camera variants of one
+  sequence, and their registration for a block.
 - ``camera_plans``: the steps of a recipe that tracks with TREx, a dataset of entries
   of several cameras, and what a plan says of each of its steps.
 - ``catalogs``: the declaration catalogs a graph test validates or plans against,
@@ -394,6 +396,13 @@ from tests.helpers.camera_plans import (
     run_chain_of_camera,
     step_targets,
     trex_step_variant,
+)
+from tests.helpers.camera_views import (
+    VIEWS_FEATURE,
+    VIEWS_OP,
+    ViewsFeature,
+    ViewsParams,
+    registered_views_steps,
 )
 from tests.helpers.catalogs import (
     RESULT_READING_FEATURES,
@@ -2563,6 +2572,11 @@ __all__ = [
     "record_variant_recipe",
     "regenerate_command",
     "registered_features",
+    "VIEWS_FEATURE",
+    "VIEWS_OP",
+    "ViewsFeature",
+    "ViewsParams",
+    "registered_views_steps",
     "register_sleap_model",
     "register_trained_model",
     "register_training_run",
