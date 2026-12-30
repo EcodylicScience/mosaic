@@ -340,6 +340,7 @@ def _plan_cautions(
     cautions.extend(deferred_fit_cautions(plan))
     cautions.extend(plan.reach_cautions)
     cautions.extend(plan.column_cautions)
+    cautions.extend(plan.view_cautions)
     cautions.extend(
         cpu_fit_cautions(plan.steps, {step.step: step.asked for step in steps})
     )

@@ -89,6 +89,7 @@ __all__ = [
     "left_out_cameras",
     "media_steps",
     "named_cameras",
+    "read_by_entry",
     "recorded_expansion",
     "recorded_variants",
     "request_recipe",
@@ -1225,13 +1226,13 @@ def view_entry_sources(expansion: CameraExpansion) -> dict[str, ViewEntries]:
         )
         if views:
             found[step.id] = ViewEntries(views, "any")
-        elif read := tuple(name for name in _read_by_entry(step) if name in found):
+        elif read := tuple(name for name in read_by_entry(step) if name in found):
             found[step.id] = ViewEntries(read, "all")
     return found
 
 
-def _read_by_entry(step: Step) -> list[str]:
-    """The steps whose output *step* reads entry by entry."""
+def read_by_entry(step: Step) -> list[str]:
+    """The steps whose output *step* reads entry by entry, ``views`` aside."""
     if isinstance(step, OpStepSpec):
         ref = params_step_refs(step.params).get(tracks_reference_field(step.kind))
         return [] if ref is None else [ref.step]

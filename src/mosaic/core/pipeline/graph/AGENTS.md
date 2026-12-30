@@ -475,8 +475,19 @@ that it has not finished.
 - A views step, and every step that reads one entry by entry, at any depth, takes its
   entries from the steps of the cameras and not from the plan (`view_entry_sources`): any
   of them for the views step, all of them below it. A literal camera mapping reads no
-  step, so its step keeps the plan's entries. These ids are in `Plan.expansion_targets`
-  and awaited from no conversion.
+  step, so its step keeps the plan's entries. These ids are in `Plan.expansion_targets`,
+  and `Plan.expansion_awaited` gives each the unconverted entries of those steps.
+- A plan asks each camera's step of a views reference for the entries of the views step
+  that have the camera, those of the camera's step before step scopes
+  (`_coverage_findings`), so a step scope that leaves one out is a problem at the field.
+  Each other entry of the views step fails `view_missing` in the run, and
+  `_view_camera_findings` says which of two it is. The media index lists no such camera
+  for it: a caution in `Plan.view_cautions`. The index lists it and it has no tracks: a
+  caution, and a problem of a views feature that depends on its scope, which would cover
+  fewer entries than its run id names. The index is compared before the submission
+  alone, so a camera indexed later refuses no running request. A scope that leaves out a
+  camera that the index lists is the problem below, and one that it does not list gets the
+  caution whether the scope names it or not (`test_views_coverage.py`).
 - A scope that names cameras and leaves out one that the views of a step name, of an
   entry of that step, is one problem at the field (`unread_view_problems`). A submitted
   request is not asked again. A step scope that leaves the entry out clears it.
@@ -772,15 +783,17 @@ that it has not finished.
   definition. Quarantined and excluded entries are never reported
   (`test_pipeline_step_output_check.py`).
 - `_step_scope_problems` refuses a step scope naming no step, on an op that takes no
-  scope or a bound step, or selecting nothing, and a reader planned over entries its
-  `inputs` or `tracks` parent is not. A params reference and `after` carry no entry
-  rule, so `refuse_shortfall` asks such a parent (`PlannedStep.status_parents`) only
-  to be complete. A step that stacks its inputs (`ConsumerDecl.stacks_inputs`) is asked
+  scope or a bound step, or selecting nothing, and a reader planned over entries a
+  parent that it reads entry by entry is not: through `inputs`, `tracks`, the cameras of
+  a views reference, or, for an op below a views step, the params field that names the
+  tracks variant it reads (`_entry_parents`, `test_views_coverage.py`). Any other params
+  reference and `after` carry no entry rule, so `refuse_shortfall` asks such a parent
+  (`PlannedStep.status_parents`) only to be complete. A step that stacks its inputs (`ConsumerDecl.stacks_inputs`) is asked
   for the union of its `inputs` parents (`PlannedStep.stacked_parents`), because each
   entry comes from one of them (`test_a_stack_is_planned_over_the_union_of_its_inputs_and_no_more`).
   A problem for each refused reader stays at that reader. When its parent has a step
   scope, the message of every one of them names every step that reads entries outside
-  it, found by a walk down `inputs` and `tracks` that skips bound steps and stacking
+  it, found by a walk down the same reads that skips bound steps and stacking
   readers. The first one that a bind does not hold, in topological order, carries the
   `step_entries` value and the `--step-scope` tokens: one mapping for the whole
   recipe, where each reader keeps its own scope intersected with the scope of every

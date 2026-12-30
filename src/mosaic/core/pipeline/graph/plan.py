@@ -171,6 +171,7 @@ from .cameras import (
     expansion_targets,
     media_steps,
     named_cameras,
+    read_by_entry,
     recorded_expansion,
     recorded_variants,
     tracks_camera_problems,
@@ -179,6 +180,7 @@ from .cameras import (
     unread_camera_problems,
     unread_view_problems,
     view_entry_sources,
+    view_references,
 )
 from .digest import recipe_digest
 from .heldout import deferred_scope_problem, held_out_fit_problem, listed
@@ -206,7 +208,6 @@ from .model import (
     data_parents,
     params_step_refs,
     referenced_step_ids,
-    references_of,
     refuse_pins_beside_apply,
 )
 from .resolve import (
@@ -475,10 +476,13 @@ class PlannedStep:
         spec: Exactly what it takes to run it, entries already narrowed.
         lane: Which queue this work is offered to.
         parents: The steps it references, ``after`` included.
-        status_parents: The parents it does not read entry by entry: those
-            named only through a params reference, such as templates or a
-            label map, which answer for what they were fitted on, and those
-            named only by ``after``. A step scope sets no entry rule on them.
+        status_parents: The parents it does not read entry by entry
+            (:func:`_entry_parents`): those named only through a params
+            reference, such as templates or a label map, which answer for what
+            they were fitted on, and those named only by ``after``. A step scope
+            sets no entry rule on them. The steps of a views reference, and the
+            step below views that an op reads its tracks variant from, are read
+            entry by entry and are not among them.
         stacked_parents: The parents a step that stacks its inputs reads through
             ``inputs``, set only when there are several. Together they answer
             for the step's entries, each entry from one of them, so the entry
@@ -760,6 +764,11 @@ class Plan:
             Kept for :func:`~.heldout.deferred_fit_cautions`, which cannot read
             groups out of a scope that selects no entries yet. Not part of the
             wire or the fingerprint.
+        view_cautions: The entries of a step that reads several cameras that lack one
+            of them, which the run fails ``view_missing``. Those the media index lists
+            no such camera for, and those whose camera it lists and that have no
+            tracks of it. Empty for a submitted request. The payload lists them with
+            *column_cautions*, and the fingerprint leaves them out.
         column_cautions: The steps whose output will or may lack a column that
             follows from an input column (:func:`~.validate.missing_column_cautions`).
         reach_cautions: The classifiers planned for block cross-validation whose
@@ -833,7 +842,7 @@ class Plan:
             :func:`unscoped_expansion_target` and :func:`covered_entries`. Not part
             of the wire, the fingerprint or plan equality.
         expansion_awaited: The entries of *conversion_lost* that each planned id of
-            *expansions* covers once they are converted. Read through
+            *expansion_targets* covers once they are converted. Read through
             :func:`expansion_awaited`. Not part of the wire, the fingerprint or plan
             equality.
         joined: The cameras behind the rows of each step, read through
@@ -864,6 +873,7 @@ class Plan:
     scanned_files: int = field(default=0, compare=False)
     reach_cautions: tuple[Problem, ...] = ()
     column_cautions: tuple[Problem, ...] = ()
+    view_cautions: tuple[Problem, ...] = ()
     bound: frozenset[str] = frozenset()
     pinned: frozenset[str] = frozenset()
     refit: frozenset[str] = frozenset()
@@ -993,7 +1003,7 @@ def unscoped_expansion_target(plan: Plan, step_id: str) -> frozenset[Entry]:
 
 
 def expansion_awaited(plan: Plan, step_id: str) -> frozenset[Entry]:
-    """The unconverted entries that *step_id*, of an expanded step, covers later.
+    """The unconverted entries that *step_id*, with entries of its own, covers later.
 
     Those of :attr:`Plan.conversion_lost` whose cameras in the media index give them
     to the id, before a step scope narrows it.
@@ -1794,6 +1804,7 @@ def plan_pipeline(
                 scoped=scoped_conversions.get(step.id),
                 emptied=emptied,
                 cameras_named=intended.cameras_named,
+                view_fed=expanded.view_fed,
             )
             step_plan = replace(
                 step_plan,
@@ -2014,6 +2025,10 @@ def plan_pipeline(
         problems = list(findings.problems)
         problems.extend(_pinned_input_problems(graph, pins))
         problems.extend(reached.problems)
+        view_problems, view_cautions = _view_camera_findings(
+            graph, planned, expanded, exempt
+        )
+        problems.extend(view_problems)
         problems.extend(
             _step_scope_problems(
                 graph,
@@ -2156,6 +2171,7 @@ def plan_pipeline(
             deferred_by=deferred_by,
             scanned_files=0 if viewed else _scanned_tracks_files(ds),
             reach_cautions=reached.cautions,
+            view_cautions=tuple(view_cautions),
             column_cautions=missing_column_cautions(
                 graph,
                 catalog,
@@ -2229,7 +2245,9 @@ def plan_pipeline(
                 else frozenset()
             ),
         )
-        found_empty = _emptied_parent_problems(graph, plan, scoped_out)
+        found_empty = _emptied_parent_problems(
+            graph, plan, scoped_out, expansion.refused_views
+        )
         if found_empty:
             plan = replace(
                 plan,
@@ -2675,7 +2693,13 @@ def _tracks_camera_problems(
 def _expansion_awaited(
     expanded: _ExpandedSteps, lost: Mapping[str, frozenset[Entry]]
 ) -> dict[str, frozenset[Entry]]:
-    """The entries of *lost* that each id of an expanded step covers, by its cameras."""
+    """The entries of *lost* that each id with entries of its own covers.
+
+    Those of an expanded step by its cameras, and those of a step that takes its
+    entries from views by those of the steps that it reads. The tracks index is no
+    source: a camera not tracked yet would look like one that an entry does not
+    have.
+    """
     if not lost or not expanded.ids:
         return {}
     awaited = expansion_targets(
@@ -2685,7 +2709,7 @@ def _expansion_awaited(
         track_again=frozenset(),
         cameras_named=expanded.cameras_named,
     )
-    return {step_id: awaited[step_id] for step_id in expanded.ids}
+    return {step_id: awaited[step_id] for step_id in expanded.ids | expanded.view_fed}
 
 
 def _unplanned_camera_problems(
@@ -3014,7 +3038,10 @@ def _scope_that_emptied(
 
 
 def _emptied_parent_problems(
-    graph: Recipe, plan: Plan, scoped_out: Mapping[str, str]
+    graph: Recipe,
+    plan: Plan,
+    scoped_out: Mapping[str, str],
+    refused: Collection[str],
 ) -> list[Problem]:
     """A problem at each read of a step that a step scope left without an entry.
 
@@ -3022,7 +3049,8 @@ def _emptied_parent_problems(
     it through ``inputs`` or ``tracks``, by the entries that the reader covers.
     This function reports the reads that have no such entry: a params reference,
     and one of several stacked inputs, whose entries can all be in the others.
-    *scoped_out* names the step whose scope emptied each step.
+    *scoped_out* names the step whose scope emptied each step, and *refused* the
+    steps whose views cannot be read, which get no problem at them here.
     """
     if not scoped_out:
         return []
@@ -3042,9 +3070,12 @@ def _emptied_parent_problems(
                 [repr(k) for k in step_scope_keys(plan.step_scopes, cause)]
             )
             sites = [
-                where
-                for name, where in references_of(graph.step(planned.step_id))
-                if name == parent and where.startswith("params.")
+                f"params.{field_name}"
+                for field_name, ref in params_step_refs(
+                    graph.step(planned.step_id).params
+                ).items()
+                if parent in referenced_step_ids(ref)
+                and not (planned.step_id in refused and ref.cameras is not None)
             ]
             if parent in planned.stacked_parents:
                 sites.append("inputs")
@@ -3100,6 +3131,7 @@ def _plan_step(
     refused_views: str | None = None,
     pinned_ids: Collection[str] = (),
     cameras_named: Mapping[Entry, frozenset[str]],
+    view_fed: Collection[str],
 ) -> PlannedStep:
     """Resolve one step against everything the walk has already established.
 
@@ -3139,7 +3171,8 @@ def _plan_step(
     step reads it.
     *cameras_named* are the cameras that the scope names of each entry
     (:func:`_op_scope`).
-    *pinned_ids* are the steps the request pins, this one or another.
+    *pinned_ids* are the steps the request pins, this one or another. *view_fed*
+    are the steps that take their entries from views.
     """
     pairs: Literal["once"] | None = "once" if pair_read == "once" else None
     declared = catalog[step.feature if isinstance(step, FeatureStepSpec) else step.kind]
@@ -3155,6 +3188,7 @@ def _plan_step(
             resolved=resolved,
             parents=parents,
             declared=declared,
+            view_fed=view_fed,
         )
 
     inherited = _inherited_deferral(step, planned)
@@ -3282,7 +3316,7 @@ def _plan_step(
         base,
         parents=parents,
         data_parents=data_parents(step),
-        status_parents=_status_parents(step, parents),
+        status_parents=_status_parents(step, parents, view_fed),
         stacked_parents=_stacked_parents(step, declared),
         lane=lane_for(declared, step.params),
         spec=replace(
@@ -3335,6 +3369,7 @@ def _bound_step(
     resolved: Mapping[str, ResolvedStep],
     parents: tuple[str, ...],
     declared: Declaration,
+    view_fed: Collection[str],
 ) -> PlannedStep:
     """The record of a feature step that the submission binds to a run.
 
@@ -3356,7 +3391,7 @@ def _bound_step(
         spec=spec,
         lane=lane_for(declared, step.params),
         parents=parents,
-        status_parents=_status_parents(step, parents),
+        status_parents=_status_parents(step, parents, view_fed),
         stacked_parents=_stacked_parents(step, declared),
         run_id=bound.run_id,
         storage_name=bound.feature,
@@ -3734,7 +3769,7 @@ def _pinned_view(
 
 
 def _pinned_input_problems(recipe: Recipe, pins: Mapping[str, str]) -> list[Problem]:
-    """A problem at ``inputs`` of each step that reads a pinned step through them.
+    """A problem of each step that reads a pinned step through ``inputs`` or views.
 
     A pinned run's per-entry output covers the entries it was fit on alone, so
     a reader over other entries would find none of its own. An apply reads the
@@ -3742,17 +3777,27 @@ def _pinned_input_problems(recipe: Recipe, pins: Mapping[str, str]) -> list[Prob
     """
     found: list[Problem] = []
     for step in recipe.steps:
-        if not isinstance(step, FeatureStepSpec):
-            continue
-        for item in step.inputs:
-            if isinstance(item, StepRef) and item.step in pins:
-                message = (
-                    f"{step.id!r} reads pinned step {item.step!r} through its "
-                    f"inputs, and the pinned run covers only the entries it was "
-                    f"fit on. Read the fit through a model reference, as an "
-                    f"apply does, or leave {item.step!r} unpinned"
-                )
-                found.append(Problem(step.id, "inputs", message))
+        reads: list[tuple[str, str, str]] = []
+        if isinstance(step, FeatureStepSpec):
+            reads = [
+                (item.step, "inputs", "its inputs")
+                for item in step.inputs
+                if isinstance(item, StepRef)
+            ]
+        for field_name, ref in view_references(step).items():
+            if isinstance(ref.cameras, list):
+                where = f"params.{field_name}"
+                reads.extend((name, where, where) for name in referenced_step_ids(ref))
+        for name, where, through in reads:
+            if name not in pins:
+                continue
+            message = (
+                f"{step.id!r} reads pinned step {name!r} through {through}, and the "
+                f"pinned run covers only the entries it was fit on. Read the fit "
+                f"through a model reference, as an apply does, or leave {name!r} "
+                f"unpinned"
+            )
+            found.append(Problem(step.id, where, message))
     return found
 
 
@@ -3884,8 +3929,9 @@ def _step_scope_problems(
     select an entry of such a file leaves the file to the run, which refuses
     the scope if the file's entries fall outside it. A step reading another's
     entries through ``inputs`` or ``tracks`` must be planned over a subset of
-    that step's target, at the place it reads it. A params reference and
-    ``after`` carry no entry rule: a test-scoped step may read a model fitted
+    that step's target, at the place it reads it, and so must a step that reads
+    views, and an op below one (:func:`_entry_parents`). Any other params reference
+    and ``after`` carry no entry rule: a test-scoped step may read a model fitted
     on the training entries.
     """
     found: list[Problem] = []
@@ -3989,7 +4035,9 @@ def _step_scope_problems(
                 )
             found.append(Problem(step_id, where, message))
     if step_scopes or expanded.ids or expanded.view_fed:
-        found.extend(_input_coverage_problems(recipe, planned, step_scopes, held))
+        found.extend(
+            _input_coverage_problems(recipe, planned, step_scopes, held, expanded)
+        )
     return found
 
 
@@ -4026,8 +4074,13 @@ def _input_coverage_problems(
     planned: Mapping[str, PlannedStep],
     step_scopes: Mapping[str, Scope],
     held: Collection[str],
+    expanded: _ExpandedSteps,
 ) -> list[Problem]:
     """A problem at each data input of a step planned over fewer entries than it.
+
+    A step that reads views is asked of each camera's step for the entries that have
+    the camera, those of the step before step scopes (*expanded*). A step whose views
+    are refused is not checked.
 
     A step that stacks its inputs reads each entry from one of them, so its
     entries must lie within the **union** of what its inputs are asked for, and
@@ -4044,13 +4097,13 @@ def _input_coverage_problems(
     """
     findings: list[Problem | _Refusal] = []
     for step in recipe.steps:
-        findings.extend(
-            _coverage_findings(step, planned[step.id].coverage.target, planned)
-        )
+        findings.extend(_coverage_findings(step, planned, expanded))
     refusals = [found for found in findings if isinstance(found, _Refusal)]
     narrowings: dict[str, _Narrowing] = {}
     for parent in sorted({refusal.parent for refusal in refusals}):
-        narrowing = _narrowing_for(recipe, parent, refusals, planned, step_scopes, held)
+        narrowing = _narrowing_for(
+            recipe, parent, refusals, planned, step_scopes, held, expanded
+        )
         if narrowing is not None:
             narrowings[parent] = narrowing
     values = _scope_values(narrowings, step_scopes)
@@ -4071,6 +4124,105 @@ def _input_coverage_problems(
     return problems
 
 
+def _view_camera_findings(
+    recipe: Recipe,
+    planned: Mapping[str, PlannedStep],
+    expanded: _ExpandedSteps,
+    exempt: Collection[str],
+) -> tuple[list[Problem], list[Problem]]:
+    """The problems and the cautions of the entries that lack a camera of a view.
+
+    Of each entry of a views step that the step of a camera does not hold before
+    step scopes, the media index says whether the camera was filmed. A filmed camera
+    that the scope leaves out is the problem of :func:`~.cameras.unread_view_problems`
+    and has no finding here. A camera never filmed is one whether the scope names it
+    or not. A step that depends on its scope would cover fewer
+    entries than its run id names without the tracks of a filmed camera, which is a
+    problem. Every other finding is a caution.
+
+    Nothing is compared for a submitted request, whose expansion reads no cameras:
+    it was compared before the submission, and a camera indexed since changes
+    nothing.
+
+    Args:
+        recipe: The planned steps.
+        planned: What the plan made of each.
+        expanded: The expansion, with the entries of each step before step scopes.
+        exempt: The steps that are not executed.
+
+    Returns:
+        The problems, then the cautions.
+    """
+    problems: list[Problem] = []
+    cautions: list[Problem] = []
+    effect = (
+        "The run fails these entries view_missing, and a step below that depends on "
+        "its scope is then refused coverage_shortfall"
+    )
+    if not expanded.entry_cameras:
+        return problems, cautions
+    for step in recipe.steps:
+        if step.id in exempt or step.id in expanded.expansion.refused_views:
+            continue
+        found = planned[step.id]
+        for field_name, ref in view_references(step).items():
+            if not isinstance(ref.cameras, list):
+                continue
+            unfilmed: dict[Entry, list[str]] = {}
+            untracked: dict[Entry, list[str]] = {}
+            for camera, viewed in zip(
+                ref.cameras, referenced_step_ids(ref), strict=True
+            ):
+                for entry in found.coverage.target - expanded.left[viewed]:
+                    filmed = camera in expanded.entry_cameras.get(entry, ())
+                    named = expanded.cameras_named.get(entry, (camera,))
+                    if filmed and camera not in named:
+                        continue
+                    lacking = untracked if filmed else unfilmed
+                    lacking.setdefault(entry, []).append(camera)
+            where = f"params.{field_name}"
+            remedies = (
+                f"Give step {step.id!r} a step scope without these entries, or pass "
+                f"allow_partial"
+            )
+            if unfilmed:
+                shown = listed(
+                    [
+                        f"{cameras_as_text(cameras)} of {entry_token(*entry)}"
+                        for entry, cameras in sorted(unfilmed.items())
+                    ],
+                    MISSING_SAMPLE,
+                )
+                message = (
+                    f"the media index lists no {shown}, which step {step.id!r} "
+                    f"reads. {effect}. {remedies}"
+                )
+                cautions.append(Problem(step.id, where, message))
+            if not untracked:
+                continue
+            shown = listed(
+                [
+                    f"{entry_token(*entry)} has no tracks of {cameras_as_text(cameras)}"
+                    for entry, cameras in sorted(untracked.items())
+                ],
+                MISSING_SAMPLE,
+            )
+            unread = f"{shown}, which step {step.id!r} reads."
+            if found.kind == "feature" and found.scope_dependent:
+                message = (
+                    f"{unread} The step depends on its scope, and would cover fewer "
+                    f"entries than its run id names. Track the camera, or give step "
+                    f"{step.id!r} a step scope without these entries"
+                )
+                problems.append(Problem(step.id, where, message))
+            else:
+                message = (
+                    f"{unread} {effect}. {remedies}. Tracking the camera also works"
+                )
+                cautions.append(Problem(step.id, where, message))
+    return problems, cautions
+
+
 def _other_cameras(
     step_id: str, planned: Mapping[str, PlannedStep], held: Collection[str]
 ) -> list[str]:
@@ -4089,7 +4241,7 @@ class _Refusal:
 
     Attributes:
         step: The reader.
-        parent: The step it reads through ``inputs`` or ``tracks``.
+        parent: The step it reads entry by entry (:func:`_entry_parents`).
         where: Where it reads it.
         outside: The entries of the reader outside the parent, sorted.
     """
@@ -4120,19 +4272,19 @@ class _Narrowing:
 
 def _coverage_findings(
     step: Step,
-    target: frozenset[Entry],
     planned: Mapping[str, PlannedStep],
+    expanded: _ExpandedSteps,
 ) -> list[Problem | _Refusal]:
-    """The stacking problems of *step*, then each read of a narrower parent."""
-    if not isinstance(step, FeatureStepSpec):
+    """The stacking problems of *step*, then each read of a narrower parent.
+
+    A camera's step that a views reference names, and the step that an op below a
+    views op reads, are left to :func:`_emptied_parent_problems` once all their
+    entries are left out.
+    """
+    if step.id in expanded.expansion.refused_views:
         return []
-    reads: list[tuple[str, str]] = [
-        (item.step, f"inputs[{index}]")
-        for index, item in enumerate(step.inputs)
-        if isinstance(item, StepRef)
-    ]
-    if step.tracks is not None:
-        reads.append((step.tracks.step, "tracks"))
+    target = planned[step.id].coverage.target
+    reads = _entry_parents(step, expanded.view_fed)
     found: list[Problem | _Refusal] = []
     stacked = planned[step.id].stacked_parents
     if stacked:
@@ -4168,14 +4320,17 @@ def _coverage_findings(
                 f"Narrow {step.id!r} or give each input its own entries"
             )
             found.append(Problem(step.id, "inputs", message))
-        reads = [(parent, where) for parent, where in reads if parent not in stacked]
-    for parent, where in reads:
-        above = planned.get(parent)
-        if above is None:
+        reads = [read for read in reads if read.parent not in stacked]
+    for read in reads:
+        above = planned.get(read.parent)
+        if above is None or (read.through != "edge" and above.emptied):
             continue
-        outside = sorted(target - above.coverage.target)
+        asked = target
+        if read.through == "views":
+            asked = target & expanded.left[read.parent]
+        outside = sorted(asked - above.coverage.target)
         if outside:
-            found.append(_Refusal(step.id, parent, where, tuple(outside)))
+            found.append(_Refusal(step.id, read.parent, read.where, tuple(outside)))
     return found
 
 
@@ -4186,15 +4341,18 @@ def _narrowing_for(
     planned: Mapping[str, PlannedStep],
     step_scopes: Mapping[str, Scope],
     held: Collection[str],
+    expanded: _ExpandedSteps,
 ) -> _Narrowing | None:
     """What to narrow so that no reader of *parent* is asked for more than it.
 
     The walk starts at each refused reader of *parent* and goes down through
-    ``inputs`` and ``tracks`` references alone: a params reference and ``after``
-    carry no entry rule, which is also why ``topo.descendants_of`` is not used.
-    A step is listed when its target is not within the parent's, and the walk
+    the reads of :func:`_entry_parents` alone: any other params reference and
+    ``after`` carry no entry rule, which is also why ``topo.descendants_of`` is not
+    used. A step is listed when its target is not within the parent's, and the walk
     goes on only below a listed step, because a step within the parent's target
-    keeps what reads it within the parent's too. A step of *held* takes no scope
+    keeps what reads it within the parent's too. A step that reads a listed step as
+    a view is measured over the entries that have the camera. A step of *held* takes
+    no scope
     and a step that stacks its inputs holds the union of them, so the walk does
     not enter either.
 
@@ -4206,28 +4364,36 @@ def _narrowing_for(
     if scope is None:
         return None
     within = planned[parent].coverage.target
-    children: dict[str, list[str]] = {}
+    children: dict[str, list[tuple[str, bool]]] = {}
     for step in recipe.steps:
-        if not isinstance(step, FeatureStepSpec) or planned[step.id].stacked_parents:
+        if step.id in expanded.expansion.refused_views:
             continue
-        reads = {item.step for item in step.inputs if isinstance(item, StepRef)}
-        if step.tracks is not None:
-            reads.add(step.tracks.step)
-        for read in sorted(reads):
-            children.setdefault(read, []).append(step.id)
+        if planned[step.id].stacked_parents:
+            continue
+        for read in _entry_parents(step, expanded.view_fed):
+            children.setdefault(read.parent, []).append(
+                (step.id, read.through == "views")
+            )
     refused = [refusal for refusal in refusals if refusal.parent == parent]
     listed: set[str] = set()
-    seen: set[str] = set()
-    pending = [refusal.step for refusal in refused]
+    # Each step to measure, with the entries that it is measured over, all for None.
+    pending: list[tuple[str, frozenset[Entry] | None]] = [
+        (refusal.step, None) for refusal in refused
+    ]
     while pending:
-        step_id = pending.pop()
-        if step_id in seen:
+        step_id, over = pending.pop()
+        if step_id in listed or step_id in held:
             continue
-        seen.add(step_id)
-        if step_id in held or planned[step_id].coverage.target <= within:
+        asked = planned[step_id].coverage.target
+        if over is not None:
+            asked &= over
+        if asked <= within:
             continue
         listed.add(step_id)
-        pending.extend(children.get(step_id, ()))
+        pending.extend(
+            (child, expanded.left[step_id] if as_view else None)
+            for child, as_view in children.get(step_id, ())
+        )
     if not listed:
         return None
     order = {step.id: index for index, step in enumerate(topological_order(recipe))}
@@ -4472,13 +4638,61 @@ def _inherited_deferral(
     return None
 
 
-def _status_parents(step: Step, parents: tuple[str, ...]) -> tuple[str, ...]:
-    """The *parents* this step reads through no ``inputs`` or ``tracks`` edge."""
-    reads: set[str] = set()
+@dataclass(frozen=True, slots=True)
+class _EntryRead:
+    """A step that another reads entry by entry, and where.
+
+    Attributes:
+        parent: The step read.
+        where: The place of the reference.
+        through: A feature's ``inputs`` or ``tracks`` edge, a camera of a views
+            reference, or the params field by which an op below a views op names the
+            tracks variant that it reads.
+    """
+
+    parent: str
+    where: str
+    through: Literal["edge", "views", "source"]
+
+
+def _entry_parents(step: Step, view_fed: Collection[str]) -> list[_EntryRead]:
+    """The steps that *step* reads through ``inputs``, ``tracks`` and views.
+
+    Each camera of a views reference is its planned step. An op of *view_fed*, the
+    steps that take their entries from views, also reads the step of *view_fed* that
+    names the tracks variant it reads. Any other params reference names no entry, and
+    neither does an ``after``.
+    """
+    reads: list[_EntryRead] = []
     if isinstance(step, FeatureStepSpec):
-        reads = {item.step for item in step.inputs if isinstance(item, StepRef)}
+        reads = [
+            _EntryRead(item.step, f"inputs[{index}]", "edge")
+            for index, item in enumerate(step.inputs)
+            if isinstance(item, StepRef)
+        ]
         if step.tracks is not None:
-            reads.add(step.tracks.step)
+            reads.append(_EntryRead(step.tracks.step, "tracks", "edge"))
+    elif step.id in view_fed:
+        field_name = tracks_reference_field(step.kind)
+        reads = [
+            _EntryRead(name, f"params.{field_name}", "source")
+            for name in read_by_entry(step)
+            if name in view_fed
+        ]
+    for field_name, ref in view_references(step).items():
+        if isinstance(ref.cameras, list):
+            reads.extend(
+                _EntryRead(name, f"params.{field_name}", "views")
+                for name in referenced_step_ids(ref)
+            )
+    return reads
+
+
+def _status_parents(
+    step: Step, parents: tuple[str, ...], view_fed: Collection[str]
+) -> tuple[str, ...]:
+    """The *parents* this step does not read entry by entry (:func:`_entry_parents`)."""
+    reads = {read.parent for read in _entry_parents(step, view_fed)}
     return tuple(parent for parent in parents if parent not in reads)
 
 
