@@ -21,6 +21,7 @@ from mosaic.core.helpers import make_entry_key
 from mosaic.core.params import Params
 from mosaic.core.pipeline import run as run_module
 from mosaic.core.pipeline.column_contract import Column, Requirement
+from mosaic.core.pipeline.feature_levels import RelatesLevel
 from mosaic.core.pipeline.index import feature_index, feature_index_path
 from mosaic.core.pipeline.label_series import LabelRevisionRef
 from mosaic.core.pipeline.refusal import Refusal
@@ -619,20 +620,57 @@ def test_a_run_over_views_reads_no_covariates(
 
 
 class _Requiring(ViewsFeature):
-    requires: ClassVar[tuple[Requirement, ...]] = (Column("absent_column"),)
+    requires: ClassVar[tuple[Requirement, ...]] = (Column("extra"),)
 
 
-def test_a_table_without_a_required_column_names_the_views(tmp_path: Path) -> None:
+class _ArenaBlind(ViewsFeature):
+    relates: ClassVar[RelatesLevel] = "arena-blind"
+
+
+def _add_column(
+    ds: Dataset, run_id: str, column: str, values: float | list[str]
+) -> None:
+    """Add *column* to the table of the entry ``X`` in the variant *run_id*."""
+    key = make_entry_key(*X)
+    table = tracks_variant_root(ds.get_root("tracks"), run_id) / f"{key}.parquet"
+    frame = pd.read_parquet(table)
+    frame[column] = values
+    frame.to_parquet(table)
+
+
+def _error_of(ds: Dataset, feature: ViewsFeature, execution_id: str) -> str:
+    """The error of the one entry that the run of *feature* loses."""
+    with pytest.raises(AllEntriesFailed):
+        _ = run_feature(ds, feature, execution_id=execution_id)
+    [event] = logged_events(ds.base_dir, execution_id, "entry_error")
+    return str(event["error"])
+
+
+def test_a_table_without_a_required_column_names_its_camera(tmp_path: Path) -> None:
     ds = make_dataset(tmp_path / "ds")
     views = _two_cameras(ds, X)
+    _add_column(ds, views["a"], "extra", 1.0)
 
-    with pytest.raises(AllEntriesFailed):
-        _ = run_feature(ds, _Requiring(params={"views": views}), execution_id="COLUMN")
+    error = _error_of(ds, _Requiring(params={"views": views}), "COLUMN")
 
-    [event] = logged_events(ds.base_dir, "COLUMN", "entry_error")
-    error = str(event["error"])
-    assert "views[a]" in error
+    assert "The table of views[b] lacks 'extra'" in error
+    assert "views[a]" not in error
+
+
+def test_a_table_of_several_arenas_names_its_camera(tmp_path: Path) -> None:
+    ds = make_dataset(tmp_path / "ds")
+    views = _two_cameras(ds, X)
+    key = make_entry_key(*X)
+    root = tracks_variant_root(ds.get_root("tracks"), views["b"])
+    rows = len(pd.read_parquet(root / f"{key}.parquet"))
+    _add_column(
+        ds, views["b"], "arena", ["A1", "A2"] * (rows // 2) + ["A1"] * (rows % 2)
+    )
+
+    error = _error_of(ds, _ArenaBlind(params={"views": views}), "ARENA")
+
     assert "views[b]" in error
+    assert "views[a]" not in error
 
 
 class _EmptyParams(Params):

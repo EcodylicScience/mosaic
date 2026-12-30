@@ -77,25 +77,31 @@ def entry_arena_count(
     )
 
 
-def refuse_arena_blind(name: str, df: pd.DataFrame, arena_count: int) -> None:
+def refuse_arena_blind(
+    name: str, df: pd.DataFrame, arena_count: int, *, view: str | None = None
+) -> None:
     """Refuse an arena-blind feature's input of one entry that spans arenas.
 
     Args:
         name: The feature, for the message.
         df: The entry's input.
         arena_count: What :func:`entry_arena_count` returns for the entry.
+        view: The camera whose table *df* is, for a feature over several cameras.
+            The refusal then names ``views[<camera>]``.
 
     Raises:
         ArenaBlindFeature: If *df* holds two or more arenas, or holds no
             ``arena`` while the recording's layout names two or more.
     """
+    of_view = "" if view is None else f" in views[{view}]"
     if ARENA_COLUMN in df.columns:
         held = sorted({str(arena) for arena in df[ARENA_COLUMN].dropna()})
         if len(held) < 2:
             return
         message = (
-            f"{name} relates individuals across arenas, and this entry holds "
-            f"{len(held)} ({', '.join(held[:4])}{'...' if len(held) > 4 else ''}). "
+            f"{name} relates individuals across arenas, and this entry{of_view} "
+            f"holds {len(held)} "
+            f"({', '.join(held[:4])}{'...' if len(held) > 4 else ''}). "
             "Its measures would pair animals of different arenas. Use a feature "
             "that relates individuals within one arena, or one entry per arena."
         )
@@ -103,7 +109,7 @@ def refuse_arena_blind(name: str, df: pd.DataFrame, arena_count: int) -> None:
     if arena_count >= 2:
         message = (
             f"{name} relates individuals across arenas, and this entry's "
-            f"recording has a layout of {arena_count} arenas while its input "
+            f"recording has a layout of {arena_count} arenas while its input{of_view} "
             "names none. Read tracks that assign-arenas wrote, and a feature that "
             "relates individuals within one arena."
         )

@@ -502,7 +502,8 @@ def build_feature(
         slug: The feature's ``name``.
         inputs_payload: The inputs as JSON -- a list of ``"tracks"`` literals and
             ``{"feature", "run_id"}`` mappings. ``None`` means the default
-            ``["tracks"]``, which is what a feature reading tracks gets.
+            ``["tracks"]``, which is what a feature reading tracks gets, and
+            ``[]`` for a feature whose params have a ``CameraViews`` field.
         params: The params as a mapping, or ``None`` for the defaults. Passed
             through ``from_overrides``, so a partial mapping for a field with a
             default factory is merged onto that default rather than replacing it
@@ -614,10 +615,10 @@ def _construct(
             slug,
             'inputs must be a list, e.g. ["tracks"] or [{"feature": "speed-angvel__from__tracks"}]',
         )
+    if inputs_payload is None:
+        inputs_payload = [] if _declares_views(cls) else ["tracks"]
     try:
-        inputs_obj = inputs_cls.model_validate(
-            ["tracks"] if inputs_payload is None else inputs_payload
-        )
+        inputs_obj = inputs_cls.model_validate(inputs_payload)
     except ValidationError as exc:
         raise _build_error("inputs", slug, exc) from exc
 
@@ -632,6 +633,18 @@ def _construct(
         raise _build_error("params", slug, exc) from exc
     narrow_to_apply(feature)
     return feature
+
+
+def _declares_views(cls: type) -> bool:
+    """Whether the params of *cls* have a field that names several cameras."""
+    from pydantic import BaseModel
+
+    params_cls: object = getattr(cls, "Params", None)
+    if not (isinstance(params_cls, type) and issubclass(params_cls, BaseModel)):
+        return False
+    return any(
+        _is_views_field(field.annotation) for field in params_cls.model_fields.values()
+    )
 
 
 def build_op_params(kind: str, params: Mapping[str, object]) -> "Params":

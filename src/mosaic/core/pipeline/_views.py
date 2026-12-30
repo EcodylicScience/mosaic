@@ -27,6 +27,7 @@ __all__ = [
     "is_view_edge",
     "reads_no_entries",
     "unnamed_view",
+    "unpinned_cameras",
     "view_camera",
     "views_of",
     "views_refusals",
@@ -116,21 +117,30 @@ def view_camera(where: str) -> str:
     return where.removeprefix(_VIEW_EDGE).removesuffix("]")
 
 
+def unpinned_cameras(views: CameraViews) -> Iterator[tuple[str, Result[str]]]:
+    """Each camera, in order, whose view is a run that names no run id.
+
+    Such a view would be pinned to the latest run of its feature, which is the
+    same run for every camera.
+    """
+    for camera, view in views.ordered():
+        if isinstance(view, Result) and not view.run_id:
+            yield camera, view
+
+
 def unnamed_view(feature: Feature) -> tuple[str, str] | None:
     """The first view over a run that names no run id, as ``(where, message)``.
 
-    Such a view would be pinned to the latest run of its feature, which is the
-    same run for every camera. ``None`` when every view names its run.
+    ``None`` when every view names its run (:func:`unpinned_cameras`).
     """
     for field_name, views in _views_fields(feature):
-        for camera, view in views.ordered():
-            if isinstance(view, Result) and view.feature and not view.run_id:
-                message = (
-                    f"view {camera!r} names feature {view.feature!r} and names no "
-                    f"run id. The latest run of the feature would be the same run "
-                    f"for every camera, so name the run of camera {camera!r}"
-                )
-                return f"params.{field_name}", message
+        for camera, view in unpinned_cameras(views):
+            message = (
+                f"view {camera!r} names feature {view.feature!r} and names no "
+                f"run id. The latest run of the feature would be the same run "
+                f"for every camera, so name the run of camera {camera!r}"
+            )
+            return f"params.{field_name}", message
     return None
 
 

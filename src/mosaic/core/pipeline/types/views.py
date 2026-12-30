@@ -35,9 +35,16 @@ class CameraViews(RootModel[dict[str, str] | dict[str, Result[str]]]):
     The order of the mapping carries no meaning. The identity digest sorts keys,
     and :meth:`ordered` gives the views to whoever reads them.
 
+    A run refuses a view over a run that names no run id.
+
     Examples:
         CameraViews({"left": "trex.4-0a1b2c3d4e", "right": "trex.4-5f6a7b8c9d"})
-        CameraViews({"left": Result(feature="speed"), "right": Result(feature="speed")})
+        CameraViews(
+            {
+                "left": Result(feature="speed", run_id="0.1-0a1b2c3d4e"),
+                "right": Result(feature="speed", run_id="0.1-5f6a7b8c9d"),
+            }
+        )
     """
 
     @model_validator(mode="wrap")

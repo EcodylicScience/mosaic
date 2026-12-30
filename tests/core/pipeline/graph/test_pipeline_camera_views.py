@@ -1343,23 +1343,6 @@ def test_an_apply_over_a_views_step_that_cannot_run_is_a_problem_of_the_plan(
     assert _places_of(plan, "lined")
 
 
-def _variants_of(ds: Dataset, *entries: Entry) -> dict[str, str]:
-    """A variant of each of ``a`` and ``b`` over *entries*."""
-    run_ids: dict[str, str] = {}
-    for camera in "ab":
-        run_id = f"trex.0.1-{camera * 10}"
-        for group, sequence in entries:
-            add_tracks_table(
-                ds,
-                run_id,
-                track_table(group, sequence),
-                camera=camera,
-                consumed_composition=f"raw-{camera}",
-            )
-        run_ids[camera] = run_id
-    return run_ids
-
-
 @pytest.fixture
 def child_steps(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Register the views feature in every process started afterwards."""
@@ -1380,7 +1363,7 @@ def test_a_refused_views_step_records_why_and_is_not_orphaned(
     tmp_path: Path, child_steps: None, detached: bool
 ) -> None:
     ds = make_dataset(tmp_path / "ds")
-    variants = _variants_of(ds, X)
+    variants = camera_variants(ds, X)
     swapped = views_recipe({"a": variants["b"], "b": variants["a"]})
     request = submit_request(ds, swapped).request
 
@@ -1407,7 +1390,7 @@ def test_a_refused_views_step_records_why_and_is_not_orphaned(
 
 def test_a_request_with_a_tracks_run_id_runs_a_views_step(tmp_path: Path) -> None:
     ds = make_dataset(tmp_path / "ds")
-    variants = _variants_of(ds, X)
+    variants = camera_variants(ds, X)
 
     done = run_pipeline(ds, views_recipe(variants), tracks_run_id=variants["a"])
 
@@ -1419,7 +1402,7 @@ def test_an_entry_that_loses_a_camera_keeps_its_earlier_result(
     tmp_path: Path, allow_partial: bool
 ) -> None:
     ds = make_dataset(tmp_path / "ds")
-    variants = _variants_of(ds, X, Y)
+    variants = camera_variants(ds, X, Y)
     _ = run_pipeline(ds, views_recipe(variants))
     path = tracks_index_path(ds)
     rows = pd.read_csv(path, dtype=str, keep_default_na=False)

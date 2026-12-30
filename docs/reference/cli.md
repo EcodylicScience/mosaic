@@ -86,7 +86,7 @@ $ mosaic run [OPTIONS]
 * `--probe <int>`: With --graph-request: compute only the N largest entries of the step (1 to 5), the first alone and then two at once in threads, to measure what the step costs. A process phase runs at 5: the two smallest entries run as a pair of worker processes after the three in threads. A feature that is not process-capable computes at most 3. Needs --execution-id.
 * `--step-entries <str>`: With --graph-request: compute only this group:sequence entry of the step (repeatable). Needs --execution-id.
 * `--params <str>`: Params as inline JSON, @file.json, or @- (stdin).
-* `--inputs <str>`: Feature inputs as JSON (default ["tracks"]). Feature runs only.
+* `--inputs <str>`: Feature inputs as JSON (default ["tracks"], and [] for a feature that reads camera views). Feature runs only.
 * `--groups <str>`: Scope to these groups.
 * `--sequences <str>`: Scope to these sequences.
 * `--entries <str>`: Scope to group:sequence pairs (repeatable). A bare token is a sequence in the empty group. @name, alone, scopes to a saved selection.

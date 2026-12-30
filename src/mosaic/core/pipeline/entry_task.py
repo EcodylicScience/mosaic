@@ -226,7 +226,8 @@ class EntryLoad:
             only the footers of inputs that are missing here or moved since.
         join: The step's declared merge, ``None`` for the undeclared one.
         missing_inputs: The positions of the later inputs that hold no file for
-            the entry, which the declared merge refuses before it reads a file.
+            the entry, which the declared merge refuses before it reads a file,
+            and over views the positions of the cameras that hold none.
         series: The members of the entry's recording part that a series walk
             reads around the entry, ``None`` for a feature that does not read
             its series across a recording. Each member is loaded whole with the
@@ -585,9 +586,16 @@ def apply_series(
 
 
 def check_entry_table(
-    feature: Feature, table: pd.DataFrame, arena_count: int | None
+    feature: Feature,
+    table: pd.DataFrame,
+    arena_count: int | None,
+    *,
+    view: str | None = None,
 ) -> None:
     """Refuse an entry's table that lacks the feature's columns or spans arenas it cannot.
+
+    *view* is the camera of a table that a feature over several cameras reads,
+    which the refusal then names.
 
     Raises:
         MissingInputColumns: The table lacks a column the feature requires.
@@ -595,10 +603,13 @@ def check_entry_table(
             over a table that spans arenas.
     """
     check_input_columns(
-        feature, table.columns, numeric=table.select_dtypes(include="number").columns
+        feature,
+        table.columns,
+        numeric=table.select_dtypes(include="number").columns,
+        view=view,
     )
     if arena_count is not None:
-        refuse_arena_blind(feature.name, table, arena_count)
+        refuse_arena_blind(feature.name, table, arena_count, view=view)
 
 
 def _write_entry_output(
@@ -821,8 +832,8 @@ def _apply_views(
         return EntryFailure.capture(key, error, portable=False)
     if tables is None:
         return _unwritten_report(())
-    for table in tables.values():
-        check_entry_table(feature, table, arena_count)
+    for camera, table in tables.items():
+        check_entry_table(feature, table, arena_count, view=camera)
     input_bytes = sum(
         int(table.memory_usage(index=True).sum()) for table in tables.values()
     )

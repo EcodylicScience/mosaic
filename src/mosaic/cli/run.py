@@ -137,7 +137,10 @@ def run_command(
         str | None,
         typer.Option(
             "--inputs",
-            help='Feature inputs as JSON (default ["tracks"]). Feature runs only.',
+            help=(
+                'Feature inputs as JSON (default ["tracks"], and [] for a feature '
+                "that reads camera views). Feature runs only."
+            ),
         ),
     ] = None,
     groups: RunGroupsOption = None,

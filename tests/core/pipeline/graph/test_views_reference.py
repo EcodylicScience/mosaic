@@ -298,10 +298,15 @@ def test_a_views_reference_takes_no_pattern() -> None:
     assert "takes no pattern" in problem.message
 
 
-def test_a_literal_run_of_each_camera_names_its_run() -> None:
+@pytest.mark.parametrize(
+    "unpinned", [{}, {"run_id": None}, {"run_id": ""}], ids=["omitted", "null", "empty"]
+)
+def test_a_literal_run_of_each_camera_names_its_run(
+    unpinned: dict[str, str | None],
+) -> None:
     views = {
         "a": {"feature": "speed-angvel__from__tracks", "run_id": "0.1-aaaaaaaaaa"},
-        "b": {"feature": "speed-angvel__from__tracks"},
+        "b": {"feature": "speed-angvel__from__tracks", **unpinned},
     }
 
     problem = _the_problem("params.views", _views_step(views))

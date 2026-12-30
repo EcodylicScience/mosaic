@@ -1239,30 +1239,34 @@ def needs_of(
 
 
 class MissingInputColumns(ValueError):
-    """A feature's merged input lacks a column that its declaration requires.
+    """The input of a feature lacks a column that its declaration requires.
 
-    Raised per entry before ``apply``, and ``run_feature`` records it as that
-    entry's failure. Every feature's message has one form, naming the missing
-    columns and the merged inputs.
+    Raised per entry before ``apply`` or ``apply_views``, and ``run_feature``
+    records it as that entry's failure. The message names the missing columns and
+    the merged inputs, or the one camera whose table lacks them.
 
     Attributes:
         feature: The feature's name.
         missing: The requirements that the frame does not meet.
-        inputs: The step's inputs, as ``tracks`` or the producing feature.
+        inputs: The step's inputs, as ``tracks`` or the producing feature, or
+            ``views[<camera>]`` alone for the table of one camera.
     """
 
     def __init__(
         self, feature: str, missing: Sequence[NamedColumns], inputs: Sequence[str]
     ) -> None:
+        # Imported here, because _views imports the loader, which imports this
+        # module.
+        from ._views import is_view_edge
+
         self.feature: str = feature
         self.missing: tuple[NamedColumns, ...] = tuple(missing)
         self.inputs: tuple[str, ...] = tuple(inputs)
         listed = "; ".join(need.label for need in self.missing)
         merged = ", ".join(self.inputs) or "no inputs"
-        message = (
-            f"{feature} cannot read its input. The frame merged from {merged} "
-            f"lacks {listed}"
-        )
+        of_view = len(self.inputs) == 1 and is_view_edge(self.inputs[0])
+        lacking = f"table of {merged}" if of_view else f"frame merged from {merged}"
+        message = f"{feature} cannot read its input. The {lacking} lacks {listed}"
         super().__init__(message)
 
     def __reduce__(
@@ -1284,6 +1288,7 @@ def check_input_columns(
     columns: Iterable[object],
     *,
     numeric: Iterable[object] | None = None,
+    view: str | None = None,
 ) -> None:
     """Raise unless *columns* meet every requirement that *feature* declares.
 
@@ -1292,10 +1297,12 @@ def check_input_columns(
 
     Args:
         feature: The feature about to apply.
-        columns: The columns of its merged frame.
+        columns: The columns of its merged frame, or of one camera's table.
         numeric: The numeric columns among *columns*, which alone meet a
             :class:`Payload` requirement. ``None`` reads every column as
             numeric.
+        view: The camera whose table this is, for a feature over several
+            cameras. The error then names ``views[<camera>]`` alone.
 
     Raises:
         MissingInputColumns: Naming every requirement the frame does not meet.
@@ -1312,17 +1319,12 @@ def check_input_columns(
         if not need.unknown and not need.met_by(numbers if need.payload else present)
     ]
     if missing:
-        # Imported here, because _views imports the loader, which imports this
-        # module.
-        from ._views import views_of
-
-        views = views_of(feature)
         inputs = (
             [
                 item if isinstance(item, str) else item.feature
                 for item in feature.inputs.root
             ]
-            if views is None
-            else [f"views[{camera}]" for camera, _ in views.ordered()]
+            if view is None
+            else [f"views[{view}]"]
         )
         raise MissingInputColumns(feature.name, missing, inputs)

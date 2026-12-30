@@ -53,7 +53,7 @@ from mosaic.core.pipeline.params_facts import (
     params_equal_defaults,
     params_identity_digest,
 )
-from mosaic.core.pipeline.stored_table import StoredTable
+from mosaic.core.pipeline.table_reference import TableReference
 from mosaic.core.pipeline.tracks_index import read_tracks_index
 from mosaic.core.pipeline.types import DependencyLookup, InputStream
 from mosaic.core.pipeline.run import (
@@ -467,7 +467,7 @@ def _on_seq_b(
     real = entry_task_module.load_entry_data
 
     def load(
-        file_specs: list[tuple[StoredTable, LoadSpec]],
+        file_specs: list[tuple[TableReference, LoadSpec]],
         load_now: Callable[[], pd.DataFrame | None],
     ) -> pd.DataFrame | None:
         if any("seq_b" in str(table.path) for table, _ in file_specs):
@@ -513,8 +513,10 @@ def test_an_entry_failing_its_column_check_leaves_the_record(
     ds = _dataset(tmp_path)
     calls: list[int] = []
 
-    def fail_first(feature: object, columns: object, *, numeric: object) -> None:
-        _ = (feature, columns, numeric)
+    def fail_first(
+        feature: object, columns: object, *, numeric: object, view: object
+    ) -> None:
+        _ = (feature, columns, numeric, view)
         calls.append(1)
         if len(calls) == 1:
             raise MissingInputColumns("prov-parallel", (), ("tracks",))

@@ -67,6 +67,7 @@ from mosaic.core.json_value import JsonValue
 from mosaic.core.narrowing import is_object_list, is_str_mapping
 
 from .._utils import ResolvedScope, hash_params
+from .._views import unpinned_cameras
 from ..applied_model import MODEL_FOLDER_FIELD, model_folder_text
 from ..column_contract import (
     PAIR_RULE_FIELD,
@@ -1830,18 +1831,15 @@ def _written_instead(declared: Declaration) -> str:
 def _unpinned_view_problems(step: Step, built: Params) -> list[Problem]:
     """A problem at each camera of a mapping over runs that names no run.
 
-    One without a run id reads the latest run of its storage, which is the run of
-    one camera, for every view. A reference pins each camera's run, so only a
-    mapping written into the recipe can lack one.
+    :func:`~.._views.unpinned_cameras` decides which. A reference pins each
+    camera's run, so only a mapping written into the recipe can lack one.
     """
     found: list[Problem] = []
     for field_name in step.params:
         value: object = getattr(built, field_name, None)
         if not isinstance(value, CameraViews):
             continue
-        for camera, view in value.ordered():
-            if isinstance(view, str) or view.run_id is not None:
-                continue
+        for camera, _ in unpinned_cameras(value):
             message = (
                 f"camera {camera!r} names no run_id. A view over runs names the run "
                 f"of its camera, because the latest run is one camera's"

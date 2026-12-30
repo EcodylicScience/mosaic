@@ -40,7 +40,7 @@ from mosaic.core.pipeline.parallelism import (
 )
 from mosaic.core.pipeline._utils import FeatureMeta
 from mosaic.core.pipeline.run import AllEntriesFailed, ApplyPhase, run_feature
-from mosaic.core.pipeline.stored_table import StoredTable
+from mosaic.core.pipeline.table_reference import TableReference
 from mosaic.run_cost import read_run_cost
 from mosaic.runlog import parse_instant, read_run, run_log_dir
 from tests.helpers import (
@@ -469,7 +469,7 @@ def _recorded_loads(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     real = entry_task_module.load_entry_data
 
     def on_load(
-        file_specs: list[tuple[StoredTable, LoadSpec]], *_: object, **__: object
+        file_specs: list[tuple[TableReference, LoadSpec]], *_: object, **__: object
     ) -> None:
         loads.extend(
             name
@@ -884,7 +884,7 @@ def test_an_entry_without_a_table_never_stalls_the_gate(
     real = entry_task_module.load_entry_data
 
     def load(
-        file_specs: list[tuple[StoredTable, LoadSpec]],
+        file_specs: list[tuple[TableReference, LoadSpec]],
         load_now: Callable[[], pd.DataFrame | None],
     ) -> pd.DataFrame | None:
         if any("seq_b" in str(table.path) for table, _ in file_specs):
@@ -910,8 +910,10 @@ def test_an_entry_failing_its_column_check_never_stalls_the_gate(
     ds = _dataset(tmp_path)
     calls: list[int] = []
 
-    def fail_first(feature: object, columns: object, *, numeric: object) -> None:
-        _ = (feature, columns, numeric)
+    def fail_first(
+        feature: object, columns: object, *, numeric: object, view: object
+    ) -> None:
+        _ = (feature, columns, numeric, view)
         calls.append(1)
         if len(calls) == 1:
             raise MissingInputColumns("prov-parallel", (), ("tracks",))

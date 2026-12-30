@@ -1302,7 +1302,8 @@ def report_empty_loads(
     """Report the entries of *run_id* that an input holds no rows for.
 
     Such an entry wrote nothing. Its load gave no rows, or it failed with one of
-    :data:`~.loading.EMPTY_INPUT_REFUSALS` and is in *failed_keys* too.
+    :data:`~.loading.EMPTY_INPUT_REFUSALS` or with
+    :class:`~._views.ViewMissing` and is in *failed_keys* too.
 
     Called by ``run_feature`` after its rows are recorded, with *nothing_computed*
     true when every entry that it computed failed. Nothing happens without such an
