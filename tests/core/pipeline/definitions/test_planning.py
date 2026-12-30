@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import hashlib
 import json
+import shutil
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import ClassVar, Final
 
+import pandas as pd
 import pytest
 
 from mosaic.core.dataset import Dataset
@@ -52,29 +54,37 @@ from mosaic.core.pipeline.graph.resolve import (
 )
 from mosaic.core.pipeline.graph.validate import check_recipe
 from mosaic.core.pipeline.graph.wire import Problem
-from mosaic.core.pipeline.index import feature_run_root
+from mosaic.core.pipeline.index import feature_index_path, feature_run_root
 from mosaic.core.pipeline.inventory.cache import InventoryCache
 from mosaic.core.pipeline.pipeline import FeatureStep, Pipeline
-from mosaic.core.pipeline.run import run_feature
-from mosaic.core.pipeline.types import Inputs
+from mosaic.core.pipeline.run import AllEntriesFailed, run_feature
+from mosaic.core.pipeline.types import Inputs, Result
 from mosaic.core.scope import Scope
 from tests.helpers import (
     APPLYING_NAME,
     APPLYING_STORAGE,
     APPLYING_SECOND_SOURCE,
     APPLYING_SOURCE,
+    BOUTS_NAME,
+    BOUTS_SOURCE,
+    BOUTS_STORAGE,
     CANARY_NAME,
     CANARY_SOURCE,
     CANARY_VARIABLE,
     GLOBAL_NAME,
     GLOBAL_SOURCE,
+    IN_BOUT_NAME,
+    IN_BOUT_SOURCE,
     MINIMAL_NAME,
     MINIMAL_SOURCE,
     NARROWING_NAME,
     NARROWING_SOURCE,
+    Bout,
+    EventTable,
     PlainFeature,
     add_track_sequences,
     applying_instance,
+    copy_of,
     defined_dataset,
     fit_over,
     forget_imported_definitions,
@@ -82,6 +92,9 @@ from tests.helpers import (
     make_dataset,
     noting_definition_loads,
     plan_refused,
+    settled_bouts_dataset,
+    take_link_offline,
+    write_events,
 )
 
 SLUG: Final = f"def:{MINIMAL_NAME}"
@@ -1209,3 +1222,255 @@ def test_a_plan_refuses_an_apply_of_a_request_fit_by_another_version(
     )
 
     assert problem.message == _refusal_text("other_version", outcome.run_id)
+
+
+# --- a run that a definition's reference names -------------------------------
+
+IN_BOUT_SLUG: Final = f"def:{IN_BOUT_NAME}"
+EVENTS: Final = "event-table__from__tracks"
+"""The storage of the runs of ``EventTable``."""
+VALUES: Final = {"s1": [Bout(0, 2, 5)], "s2": [Bout(0, 10, 12)]}
+NO_RUN: Final = "0.1-0000000000"
+
+BOUTS_STEP: Final = {
+    "id": "bouts",
+    "type": "feature",
+    "feature": f"def:{BOUTS_NAME}",
+    "inputs": ["tracks"],
+}
+RESAMPLE_STEP: Final = {
+    "id": "resample",
+    "type": "op",
+    "kind": "resample-tracks",
+    "params": {"target_fps": 30.0, "source_tracks_run_id": ""},
+}
+
+
+def _in_bout_recipe(
+    bouts: Mapping[str, object], *others: Mapping[str, object]
+) -> Recipe:
+    """The steps *others*, and a step ``d`` of ``in-bout`` given *bouts*."""
+    marking = {
+        "id": "d",
+        "type": "feature",
+        "feature": IN_BOUT_SLUG,
+        "inputs": ["tracks"],
+        "params": {"bouts": dict(bouts)},
+    }
+    return Recipe.model_validate({"schema_version": 1, "steps": [*others, marking]})
+
+
+def _naming(result: Result) -> dict[str, object]:
+    return {"feature": result.feature, "run_id": result.run_id}
+
+
+@pytest.fixture
+def marking(tmp_path: Path) -> Dataset:
+    return defined_dataset(
+        tmp_path, {BOUTS_NAME: BOUTS_SOURCE, IN_BOUT_NAME: IN_BOUT_SOURCE}
+    )
+
+
+def _bouts_run(ds: Dataset) -> Result:
+    with definition_scope(ds, load=True):
+        bouts = build_feature(f"def:{BOUTS_NAME}", None, None)
+    return run_feature(ds, bouts, track=False)
+
+
+def _drop_rows(ds: Dataset, run: Result) -> None:
+    """Remove the index rows of *run*, and leave its run directory."""
+    path = feature_index_path(ds, run.feature)
+    rows = pd.read_csv(path, dtype=str, keep_default_na=False)
+    rows[rows["run_id"] != run.run_id].to_csv(path, index=False)
+
+
+def _validated(ds: Dataset, recipe: Recipe) -> tuple[Problem, ...]:
+    """The problems of *recipe* in validation, which reads sidecars only."""
+    forget_imported_definitions()
+    with definition_scope(ds, load=False):
+        problems = check_recipe(recipe)
+    assert not imported_definitions()
+    return problems
+
+
+def _unrefused(ds: Dataset, recipe: Recipe) -> Plan:
+    """The plan of *recipe*, which this dataset can run."""
+    forget_imported_definitions()
+    plan = plan_pipeline(ds, recipe)
+    assert plan.problems == ()
+    assert not imported_definitions()
+    return plan
+
+
+def test_a_literal_reference_without_a_run_id_is_refused_by_validation(
+    marking: Dataset,
+) -> None:
+    (problem,) = _validated(marking, _in_bout_recipe({"feature": EVENTS}))
+
+    assert (problem.step, problem.where) == ("d", "params.bouts")
+    assert problem.message == (
+        f"def:{IN_BOUT_NAME}'s 'bouts' names no run of {EVENTS}. A reference reads "
+        "one run, named by its run id: give run_id, or reference the step that "
+        'computes it as {"step": ...}'
+    )
+
+
+def test_a_reference_to_an_op_step_is_the_one_problem_of_its_step(
+    marking: Dataset,
+) -> None:
+    recipe = _in_bout_recipe({"step": "resample"}, RESAMPLE_STEP)
+
+    (problem,) = _validated(marking, recipe)
+
+    assert (problem.step, problem.where) == ("d", "params.bouts")
+    assert problem.message == (
+        f"def:{IN_BOUT_NAME}'s 'bouts' reads the output table of a feature run, "
+        "and step 'resample' runs the op 'resample-tracks', which writes none. "
+        "Name a step of a feature"
+    )
+
+
+def test_a_reference_to_a_step_of_a_feature_is_no_problem(marking: Dataset) -> None:
+    recipe = _in_bout_recipe({"step": "bouts"}, BOUTS_STEP)
+
+    assert _validated(marking, recipe) == ()
+
+
+def test_a_built_in_may_still_name_an_op_step(marking: Dataset) -> None:
+    scaled = {
+        "id": "scaled",
+        "type": "feature",
+        "feature": "scale-to-bl",
+        "inputs": ["tracks"],
+        "params": {"body_length": {"step": "resample"}},
+    }
+    recipe = Recipe.model_validate(
+        {"schema_version": 1, "steps": [RESAMPLE_STEP, scaled]}
+    )
+
+    assert _validated(marking, recipe) == ()
+
+
+def _missing_text() -> str:
+    return (
+        f"def:{IN_BOUT_NAME}'s 'bouts' names run {NO_RUN} of {EVENTS}, which does "
+        f"not exist. Run {EVENTS} first"
+    )
+
+
+def test_a_plan_refuses_a_literal_run_that_does_not_exist(marking: Dataset) -> None:
+    _ = write_events(marking, VALUES)
+    recipe = _in_bout_recipe({"feature": EVENTS, "run_id": NO_RUN})
+
+    plan = plan_refused(marking, recipe)
+
+    assert plan.problems == (Problem("d", "params.bouts", _missing_text()),)
+
+
+def test_a_plan_refuses_a_literal_run_without_an_output(marking: Dataset) -> None:
+    with pytest.raises(AllEntriesFailed):
+        _ = run_feature(marking, EventTable({}), track=False)
+    (run_root,) = [
+        path
+        for path in (marking.get_root("features") / EVENTS).iterdir()
+        if path.is_dir()
+    ]
+    recipe = _in_bout_recipe({"feature": EVENTS, "run_id": run_root.name})
+
+    (problem,) = plan_refused(marking, recipe).problems
+
+    assert (problem.step, problem.where) == ("d", "params.bouts")
+    assert f"run {run_root.name} of {EVENTS}, which wrote no output" in problem.message
+
+
+def test_a_plan_accepts_a_literal_run_with_rows(marking: Dataset) -> None:
+    events = write_events(marking, VALUES)
+
+    _ = _unrefused(marking, _in_bout_recipe(_naming(events)))
+
+
+def test_a_plan_accepts_a_literal_run_that_settled_with_no_rows(
+    tmp_path: Path,
+) -> None:
+    ds, bouts = settled_bouts_dataset(tmp_path)
+
+    _ = _unrefused(ds, _in_bout_recipe(_naming(bouts)))
+
+
+@pytest.mark.parametrize("output", [True, False], ids=["rows", "no-rows"])
+def test_a_plan_checks_the_run_of_a_bound_step(marking: Dataset, output: bool) -> None:
+    bouts = _bouts_run(marking)
+    if not output:
+        _drop_rows(marking, bouts)
+    recipe = _in_bout_recipe({"step": "bouts"}, BOUTS_STEP)
+    bind = {"bouts": BoundRef(feature=BOUTS_STORAGE, run_id=str(bouts.run_id))}
+    forget_imported_definitions()
+
+    plan = plan_pipeline(marking, recipe, bind=bind, refuse=False)
+
+    assert not imported_definitions()
+    refusal = (
+        f"def:{IN_BOUT_NAME}'s 'bouts' names run {bouts.run_id} of {BOUTS_STORAGE}, "
+        "which wrote no output. Name a run that computed an entry"
+    )
+    found = [problem for problem in plan.problems if problem.step == "d"]
+    assert found == ([] if output else [Problem("d", "params.bouts", refusal)])
+
+
+def test_a_plan_accepts_the_finished_run_of_a_pinned_step(tmp_path: Path) -> None:
+    ds = defined_dataset(
+        tmp_path, {GLOBAL_NAME: GLOBAL_SOURCE, IN_BOUT_NAME: IN_BOUT_SOURCE}
+    )
+    fit = fit_over(ds, f"def:{GLOBAL_NAME}", ("g", "s1"))
+    fitting = {
+        "id": "fit",
+        "type": "feature",
+        "feature": f"def:{GLOBAL_NAME}",
+        "inputs": ["tracks"],
+    }
+    forget_imported_definitions()
+
+    plan = plan_pipeline(
+        ds, _in_bout_recipe({"step": "fit"}, fitting), pins={"fit": fit}
+    )
+
+    assert plan.problems == ()
+    assert not imported_definitions()
+
+
+@pytest.mark.parametrize("applied", [False, True], ids=["unrun", "applied"])
+def test_a_plan_of_a_missing_run_behind_an_unreachable_link(
+    tmp_path: Path, applied: bool
+) -> None:
+    """One problem at ``link_unreachable``, whether or not the step is complete."""
+    source = defined_dataset(tmp_path / "source", {IN_BOUT_NAME: IN_BOUT_SOURCE})
+    copy = copy_of(source, tmp_path / "copy")
+    _ = define_feature(copy, IN_BOUT_NAME, IN_BOUT_SOURCE)
+    events = write_events(copy, VALUES)
+    recipe = _in_bout_recipe(_naming(events))
+    if applied:
+        _ = run_pipeline(copy, recipe)
+    _drop_rows(copy, events)
+    shutil.rmtree(feature_run_root(copy, events.feature, str(events.run_id)))
+    offline = take_link_offline(copy)
+    forget_imported_definitions()
+
+    plan = plan_pipeline(offline, recipe, refuse=False)
+
+    (problem,) = plan.problems
+    assert (problem.step, problem.where) == ("d", "link_unreachable")
+    if applied:
+        asked = f"whether run {events.run_id} of {EVENTS} has an output"
+        assert asked in problem.message
+    assert not imported_definitions()
+
+
+def test_a_reference_to_a_step_of_the_request_is_planned_as_it_runs(
+    marking: Dataset,
+) -> None:
+    recipe = _in_bout_recipe({"step": "bouts"}, BOUTS_STEP)
+    planned = {step.step_id: step.run_id for step in _unrefused(marking, recipe).steps}
+
+    run = run_pipeline(marking, recipe)
+
+    assert {outcome.step_id: outcome.run_id for outcome in run.outcomes} == planned

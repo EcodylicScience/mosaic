@@ -148,6 +148,7 @@ from .resolve import (
     params_reference_site,
     pinned_feature_slug,
     resolve_step_spec,
+    run_reference_fields,
     tracks_reference_field,
 )
 from .step_ids import EXPANSION_SEPARATOR
@@ -169,8 +170,10 @@ from ..definitions.fit_run import (
     is_apply_text,
     other_feature_text,
     other_version_text,
+    unpinned_reference_text,
     unpinned_text,
 )
+from ..definitions.loader import definition_run_references
 from ..definitions.scope import current_scope
 from ..definitions.store import (
     MODEL_FIELD,
@@ -778,6 +781,7 @@ def _check_step(step: Step, recipe: Recipe, walk: _Walk) -> list[Problem]:
     unsubstitutable = [
         *_reference_site_problems(step, name, expected_kind),
         *_definition_model_reference_problems(step, name),
+        *_definition_op_reference_problems(step, name, recipe),
         # An op's field would take the run of the step it names, and its params
         # would report that as a second fault.
         *(tracks_problems if isinstance(step, OpStepSpec) else []),
@@ -885,6 +889,7 @@ def _check_step(step: Step, recipe: Recipe, walk: _Walk) -> list[Problem]:
         checked = edge is None and not empty_inputs
         problems.extend(_column_problems(step, declared, built, walk, checked=checked))
         if feature is not None:
+            problems.extend(_definition_reference_problems(step, name, feature))
             problems.extend(_tag_key_problems(step, feature, declared, walk))
             problems.extend(_series_overlap_problems(step, feature))
             problems.extend(_template_rows_problems(step, feature, built, walk))
@@ -1605,6 +1610,54 @@ def _definition_model_reference_problems(step: Step, name: str) -> list[Problem]
             f"to it takes no pattern. Name the step that fits: "
             f"{json.dumps({'step': reference.step})}",
         )
+    ]
+
+
+def _definition_op_reference_problems(
+    step: Step, name: str, recipe: Recipe
+) -> list[Problem]:
+    """A definition's run reference that names an op step.
+
+    An op does not write a feature table. Asked before the build, which the
+    substituted run of the op would pass.
+    """
+    if not isinstance(step, FeatureStepSpec) or not is_definition_slug(name):
+        return []
+    fields = run_reference_fields(name) - {MODEL_FIELD}
+    found: list[Problem] = []
+    for field_name, reference in params_step_refs(step.params).items():
+        if field_name not in fields:
+            continue
+        referenced = recipe.step(reference.step)
+        if not isinstance(referenced, OpStepSpec):
+            continue
+        message = (
+            f"def:{_definition_name(name)}'s {field_name!r} reads the output table "
+            f"of a feature run, and step {reference.step!r} runs the op "
+            f"{referenced.kind!r}, which writes none. Name a step of a feature"
+        )
+        found.append(Problem(step.id, f"params.{field_name}", message))
+    return found
+
+
+def _definition_reference_problems(
+    step: FeatureStepSpec, name: str, feature: Feature
+) -> list[Problem]:
+    """A definition's run reference, written as literal params, without a run id.
+
+    A reference to a step is given its run by the substitution. Whether a named
+    run exists is a plan's question, which reads the dataset.
+    """
+    substituted = params_step_refs(step.params)
+    definition = _definition_name(name)
+    return [
+        Problem(
+            step.id,
+            f"params.{field_name}",
+            unpinned_reference_text(definition, field_name, reference.feature, None),
+        )
+        for field_name, reference in definition_run_references(feature).items()
+        if reference.run_id is None and field_name not in substituted
     ]
 
 

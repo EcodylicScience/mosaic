@@ -72,12 +72,16 @@ from mosaic.core.wording import and_listed, counted
 from ...nameless_entries import nameless_labels, split_nameless
 from ..column_contract import PairRead
 from ..applied_model import find_unusable_model
-from ..definitions.fit_run import refuse_unusable_fit_run
+from ..definitions.fit_run import (
+    refuse_unusable_fit_run,
+    refuse_unusable_reference_run,
+)
 from ..definitions.scope import definition_scope
 from ..definitions.store import (
     MODEL_FIELD,
     DefinitionModelMissing,
     DefinitionModelRefused,
+    DefinitionReferenceMissing,
     is_definition_slug,
     parse_definition_slug,
 )
@@ -154,7 +158,7 @@ from ..tag_reads import (
     tag_root_problem,
 )
 from ..types.feature import ReadsTags
-from ..types.results import DefinitionModel
+from ..types.results import DefinitionModel, Result
 from ..track_space import TrackSpaceRefused
 from .cameras import (
     CameraCandidates,
@@ -227,6 +231,7 @@ from .resolve import (
     feature_parallelizable,
     op_class_for_kind,
     resolve_step_spec,
+    run_reference_fields,
     tracks_reference_field,
 )
 from .columns import ColumnSet, measured_columns
@@ -1842,7 +1847,8 @@ def plan_pipeline(
                     recipe_scoped=scope_notes.phrases,
                 )
         scoped_out: dict[str, str] = {}
-        # Merged with the steps _link_unreachable_problems refuses after the walk.
+        # The unreachable runs that a definition's model or references name, merged
+        # with the steps _link_unreachable_problems refuses after the walk.
         model_unreachable: list[Problem] = []
         remainders: dict[str, ConversionRemainder] = {}
         splits = ds.splits
@@ -1966,8 +1972,13 @@ def plan_pipeline(
                 )
             if isinstance(step, FeatureStepSpec):
                 findings.problems.extend(_shared_run_problems(graph, step, resolved))
-                for found in _definition_model_run_problems(
-                    ds, step, step_plan, bind=bind, pins=pins
+                for found in (
+                    *_definition_model_run_problems(
+                        ds, step, step_plan, bind=bind, pins=pins
+                    ),
+                    *_definition_reference_run_problems(
+                        ds, step, step_plan, bind=bind, pins=pins
+                    ),
                 ):
                     if found.where == "link_unreachable":
                         model_unreachable.append(found)
@@ -4005,6 +4016,50 @@ def _definition_model_run_problems(
     except (DefinitionModelMissing, DefinitionModelRefused) as refused:
         return [Problem(step.id, f"params.{MODEL_FIELD}", str(refused))]
     return []
+
+
+def _definition_reference_run_problems(
+    ds: Dataset,
+    step: FeatureStepSpec,
+    step_plan: PlannedStep,
+    *,
+    bind: Mapping[str, BoundRef],
+    pins: Mapping[str, str],
+) -> list[Problem]:
+    """What is wrong with the runs that a definition's references name.
+
+    A reference written as literal params names its run, and a reference to a
+    step names the run that *bind* or *pins* resolves. A reference to a step the
+    request runs names a run that does not exist yet, and is not checked. The
+    runs are read through the lookup of ``ds.lookup_order("features")``, without
+    importing a definition or writing a file.
+
+    Returns:
+        A problem at ``params.<field>`` for each reference that a run would
+        refuse, with the text of that refusal. When an unreachable link may
+        provide the run, a problem at ``link_unreachable`` instead.
+    """
+    slug = step_plan.spec.feature
+    if not is_definition_slug(slug):
+        return []
+    fields = run_reference_fields(slug) - {MODEL_FIELD}
+    references = params_step_refs(step.params)
+    name, _ = parse_definition_slug(slug)
+    found: list[Problem] = []
+    for field_name, written in step.params.items():
+        if field_name not in fields or written is None:
+            continue
+        reference = references.get(field_name)
+        if reference is not None and reference.step not in {*bind, *pins}:
+            continue
+        run = Result[str].model_validate(step_plan.spec.params[field_name])
+        try:
+            refuse_unusable_reference_run(ds, run, name=name, field=field_name)
+        except LinkUnreachableError as unreachable:
+            found.append(Problem(step.id, "link_unreachable", str(unreachable)))
+        except DefinitionReferenceMissing as refused:
+            found.append(Problem(step.id, f"params.{field_name}", str(refused)))
+    return found
 
 
 def _pinned_view(

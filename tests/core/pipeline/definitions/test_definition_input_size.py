@@ -14,8 +14,15 @@ from mosaic.core.pipeline.definitions.store import (
     DefinitionReferenceMissing,
     FeatureDefinitionsNotAllowed,
 )
-from mosaic.core.pipeline.graph import Recipe, plan_pipeline, submit_request
+from mosaic.core.pipeline.graph import (
+    Recipe,
+    RecipeInvalid,
+    plan_pipeline,
+    submit_request,
+)
+from mosaic.core.pipeline.graph.digest import recipe_digest
 from mosaic.core.pipeline.graph.input_size import step_entry_sizes, step_input_size
+from mosaic.core.pipeline.graph.store import save_recipe
 from mosaic.core.pipeline.graph.resolve import build_feature
 from mosaic.core.pipeline.input_size import manifest_input_sizes
 from mosaic.core.pipeline.manifest import build_manifest
@@ -117,12 +124,8 @@ def test_sizing_inside_a_disabled_scope_keeps_it_disabled(
     assert sized.value.slug == SLUG
 
 
-def test_sizing_refuses_an_unpinned_reference_with_the_runs_it_could_name(
-    tmp_path: Path,
-) -> None:
-    ds = defined_dataset(tmp_path, {IN_BOUT_NAME: IN_BOUT_SOURCE})
-    events = write_events(ds, {"s1": [Bout(0, 2, 5)], "s2": [Bout(0, 10, 12)]})
-    recipe = Recipe.model_validate(
+def _in_bout_recipe(bouts: dict[str, object]) -> Recipe:
+    return Recipe.model_validate(
         {
             "schema_version": 1,
             "steps": [
@@ -131,13 +134,39 @@ def test_sizing_refuses_an_unpinned_reference_with_the_runs_it_could_name(
                     "type": "feature",
                     "feature": f"def:{IN_BOUT_NAME}",
                     "inputs": ["tracks"],
-                    "params": {
-                        "bouts": {"feature": events.feature, "run_id": events.run_id}
-                    },
+                    "params": {"bouts": bouts},
                 }
             ],
         }
     )
+
+
+def test_sizing_a_saved_recipe_with_an_unpinned_reference_refuses_the_recipe(
+    tmp_path: Path,
+) -> None:
+    ds = defined_dataset(tmp_path, {IN_BOUT_NAME: IN_BOUT_SOURCE})
+    events = write_events(ds, {"s1": [Bout(0, 2, 5)], "s2": [Bout(0, 10, 12)]})
+    pinned = _in_bout_recipe({"feature": events.feature, "run_id": events.run_id})
+    unpinned = _in_bout_recipe({"feature": events.feature})
+    _ = save_recipe(ds.base_dir, unpinned)
+    request = submit_request(ds, pinned).request.model_copy(
+        update={"recipe_digest": recipe_digest(unpinned)}
+    )
+
+    with pytest.raises(RecipeInvalid) as caught:
+        _ = step_input_size(ds, request, "d")
+
+    assert [(found.step, found.where) for found in caught.value.problems] == [
+        ("d", "params.bouts")
+    ]
+
+
+def test_sizing_refuses_an_unpinned_reference_with_the_runs_it_could_name(
+    tmp_path: Path,
+) -> None:
+    ds = defined_dataset(tmp_path, {IN_BOUT_NAME: IN_BOUT_SOURCE})
+    events = write_events(ds, {"s1": [Bout(0, 2, 5)], "s2": [Bout(0, 10, 12)]})
+    recipe = _in_bout_recipe({"feature": events.feature, "run_id": events.run_id})
     planned = plan_pipeline(ds, recipe).step("d")
     with definition_scope(ds, load=True):
         unpinned = build_feature(

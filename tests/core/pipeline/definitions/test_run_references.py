@@ -54,13 +54,11 @@ from tests.helpers import (
     IN_BOUT_STORAGE,
     Bout,
     EventTable,
-    add_tracks_variant,
     applying_instance,
     defined_dataset,
-    empty_tracks_table,
     fit_over,
-    make_dataset,
     registered_features,
+    settled_bouts_dataset,
     tree_snapshot,
     write_events,
 )
@@ -70,7 +68,6 @@ EVENTS: Final = "event-table__from__tracks"
 """The storage of the runs of ``EventTable``."""
 VALUES: Final = {"s1": [Bout(0, 2, 5)], "s2": [Bout(0, 10, 12)]}
 NO_RUN: Final = "0.1-0000000000"
-VARIANT: Final = "convert-trex.0.2-1111111111"
 
 ZONED_SOURCE: Final = IN_BOUT_SOURCE.replace(
     "        bouts: Annotated[",
@@ -298,15 +295,7 @@ def test_a_run_whose_every_entry_failed_has_no_output(tmp_path: Path) -> None:
 
 
 def test_a_run_that_settled_with_no_rows_can_be_named(tmp_path: Path) -> None:
-    ds = make_dataset(tmp_path / "dataset")
-    add_tracks_variant(ds, VARIANT, "s1", "s2", std_format="mosaic_v1")
-    for sequence in ("s1", "s2"):
-        empty_tracks_table(ds, VARIANT, sequence)
-    _ = define_feature(ds, IN_BOUT_NAME, IN_BOUT_SOURCE)
-    _ = define_feature(ds, BOUTS_NAME, BOUTS_SOURCE)
-    with definition_scope(ds, load=True):
-        bouts = build_feature(f"def:{BOUTS_NAME}", None, None)
-    events = run_feature(ds, bouts, track=False)
+    ds, events = settled_bouts_dataset(tmp_path)
     index = feature_index(feature_index_path(ds, events.feature)).read()
     assert index[index["run_id"] == events.run_id].empty
     unpinned = _in_bout(ds, bouts={"feature": BOUTS_STORAGE})

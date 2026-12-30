@@ -638,6 +638,7 @@ from tests.helpers.feature_definitions import (
     noting_definition_loads,
     plan_refused,
     redeclare_field,
+    settled_bouts_dataset,
 )
 from tests.helpers.declared_joins import (
     BinnedRows,
@@ -2054,6 +2055,7 @@ __all__ = [
     "noting_definition_loads",
     "plan_refused",
     "redeclare_field",
+    "settled_bouts_dataset",
     "CHILD_TIMEOUT_SECONDS",
     "EXIT_AFTER_MARK_SECONDS",
     "CLOCK_TICK_SECONDS",

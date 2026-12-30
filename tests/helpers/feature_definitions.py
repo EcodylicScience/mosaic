@@ -46,6 +46,8 @@ definition name of the same constant (``MINIMAL_NAME`` for ``MINIMAL_SOURCE``):
   and which marks the frames of each animal that lie in one of its bouts.
 
 ``plan_refused`` plans a recipe the dataset cannot run, refusing and not.
+``settled_bouts_dataset`` makes a run of ``BOUTS_SOURCE`` that settled with no
+rows.
 """
 
 from __future__ import annotations
@@ -82,7 +84,12 @@ from mosaic.core.pipeline.graph import (
 from mosaic.core.pipeline.graph.resolve import StepSpec, build_feature
 from mosaic.core.pipeline.types import Feature, Result
 from tests.helpers.datasets import make_dataset
-from tests.helpers.tracks import add_track_sequences, track_table
+from tests.helpers.tracks import (
+    add_track_sequences,
+    add_tracks_variant,
+    empty_tracks_table,
+    track_table,
+)
 
 __all__ = [
     "APPLYING_NAME",
@@ -149,6 +156,7 @@ __all__ = [
     "imported_definitions",
     "noting_definition_loads",
     "plan_refused",
+    "settled_bouts_dataset",
 ]
 
 MINIMAL_NAME: Final = "origin-distance"
@@ -933,6 +941,27 @@ def defined_dataset(
     for name, source in sources.items():
         _ = define_feature(dataset, name, source, (helpers or {}).get(name))
     return dataset
+
+
+def settled_bouts_dataset(tmp_path: Path) -> tuple[Dataset, Result]:
+    """A dataset defining ``in-bout`` and ``bouts``, with a settled run of ``bouts``.
+
+    The tracks of both sequences are empty. The run therefore stays out of the
+    index, and it settled by rule.
+    """
+    from mosaic.core.pipeline.definitions.define import define_feature
+    from mosaic.core.pipeline.run import run_feature
+
+    ds = make_dataset(tmp_path / "dataset")
+    variant = "convert-trex.0.2-1111111111"
+    add_tracks_variant(ds, variant, "s1", "s2", std_format="mosaic_v1")
+    for sequence in ("s1", "s2"):
+        empty_tracks_table(ds, variant, sequence)
+    _ = define_feature(ds, IN_BOUT_NAME, IN_BOUT_SOURCE)
+    _ = define_feature(ds, BOUTS_NAME, BOUTS_SOURCE)
+    with definition_scope(ds, load=True):
+        bouts = build_feature(f"def:{BOUTS_NAME}", None, None)
+    return ds, run_feature(ds, bouts, track=False)
 
 
 def redeclare_field(
