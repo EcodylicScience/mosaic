@@ -120,6 +120,12 @@ def scan_command(
     cannot be written is refused. Both are listed on stderr, or under
     ``held_back`` and ``refused`` with ``--json``.
 
+    A media scan builds the clocks of the entries of several cameras that it
+    indexed or changed. An entry whose clocks cannot be built is a finding.
+    ``--json`` lists what became of the clocks under ``clocks``. Without it one
+    line counts the entries, and each note and unused clock declaration is a line
+    on stderr.
+
     A source whose path is missing, a listed file that a rule skips and a group
     pattern that matches no file are warned of on stderr, and listed under
     ``findings`` with ``--json``, each naming its source. The rows of a source
@@ -131,6 +137,7 @@ def scan_command(
     scan of every kind leaves such a kind alone.
     """
     from mosaic.core.media.division_wire import DivisionReportWire, division_report_wire
+    from mosaic.core.pipeline.clock_wire import ClockBuildWire, clock_build_wire
     from mosaic.core.scan_findings import ScanFinding
     from mosaic.tracking import register_ops
 
@@ -155,6 +162,7 @@ def scan_command(
     pruned: dict[str, int] = {}
     findings: list[ScanFinding] = []
     report = DivisionReportWire()
+    clocks = ClockBuildWire()
     for one in kinds:
         # A kind that no source feeds has no scan to prune in, so naming it is
         # what asks for its rows to go. A scan of every kind leaves it alone.
@@ -183,6 +191,7 @@ def scan_command(
                         )
                         written[one] = str(scanned.path)
                         report = division_report_wire(scanned.divisions)
+                        clocks = clock_build_wire(scanned.clocks)
                         findings.extend(scanned.findings)
                     else:
                         raw = (
@@ -222,6 +231,7 @@ def scan_command(
                 "indexes": written,
                 "pruned_rows": pruned,
                 "findings": [finding.model_dump(mode="json") for finding in findings],
+                "clocks": clocks.model_dump(mode="json"),
                 **report.model_dump(mode="json"),
             }
         )
@@ -232,6 +242,28 @@ def scan_command(
         typer.echo(f"pruned {dropped} {one} row(s): no source feeds the {one} index")
     if report.divisions:
         typer.echo(f"divided {len(report.divisions)} sequences")
+    met = (
+        clocks.built,
+        clocks.unchanged,
+        clocks.dropped,
+        clocks.undeclared,
+        clocks.failed,
+    )
+    if any(met):
+        typer.echo(
+            f"clocks: {len(clocks.built)} built, {len(clocks.unchanged)} unchanged, "
+            f"{len(clocks.dropped)} dropped, {len(clocks.undeclared)} undeclared, "
+            f"{len(clocks.failed)} failed"
+        )
+    for source_id in clocks.unused_declarations:
+        typer.echo(
+            f"unused clock declaration: the clock of media source {source_id!r} "
+            "timed no camera of the entries whose clocks this scan looked at",
+            err=True,
+        )
+    for note in clocks.notes:
+        entry = f"{note.group}:{note.sequence}" if note.group else note.sequence
+        typer.echo(f"clock note: {entry!r}: {note.message}", err=True)
     for label, spans in (("held back", report.held_back), ("refused", report.refused)):
         for span in spans:
             typer.echo(

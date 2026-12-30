@@ -60,6 +60,7 @@ ScanProblem = Literal[
     "entry_pattern_missed",
     "entry_pattern_unmatched",
     "calibration_unmatched",
+    "clock_failed",
 ]
 """Why a source's files were dropped, kept or renamed, or a row names no entry.
 
@@ -104,6 +105,7 @@ which reports no ``entry_pattern_missed``. Its message counts and names the same
 ``calibration_unmatched``: a camera of a stored camera calibration is not among
 the media of its recording. A media scan compares them after it has written its
 rows. The comparison leaves rows and files unchanged.
+``clock_failed``: the media of an entry is indexed and its clocks are not built.
 """
 
 

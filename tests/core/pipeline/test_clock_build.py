@@ -37,6 +37,7 @@ from mosaic.core.session_clock import CameraClock, pair_frames
 from tests.helpers import (
     add_videos,
     clock_dataset,
+    clock_files,
     continuous_views,
     declare_media_clock,
     edit_derivative_row,
@@ -281,6 +282,58 @@ def test_a_declared_counter_offset_pairs_and_is_recorded(tmp_path: Path) -> None
     assert (rows["A"].frame_number_offset, rows["B"].frame_number_offset) == ("79", "0")
     assert _paired(ds, "A", "B") == [(index, index) for index in range(10)]
     assert _payload(ds, rows["A"])["frame_number"].tolist() == ahead
+
+
+def test_a_drop_keeps_every_row_of_an_entry_that_was_built_again(
+    tmp_path: Path,
+) -> None:
+    ds = store_pair(tmp_path)
+    _ = ds.build_clocks()
+    read = read_clock_rows(ds)
+    store = stores_dir(tmp_path) / "rec.A"
+    write_store_chunk(store, 2, frame_times(5, start=1.0), list(range(10, 15)))
+    _ = ds.index_media([stores_dir(tmp_path)])
+    _ = ds.build_clocks()
+    built = clock_files(ds)
+
+    dropped = clock_build.drop_clock_rows(ds, read)
+
+    assert dropped == ()
+    assert clock_files(ds) == built
+
+
+def test_an_offset_map_that_names_a_camera_the_entry_lacks_is_noted(
+    tmp_path: Path,
+) -> None:
+    ds = store_pair(tmp_path)
+    clock = {"kind": "timestamps", "offset_s": {"A": 0.0, "C": 1.0}}
+    declare_media_clock(ds, stores_dir(tmp_path), clock)
+
+    report = ds.build_clocks()
+
+    assert not report.failed
+    assert sorted(_rows(ds)) == ["A", "B"]
+    (note,) = report.notes[REC]
+    for named in ("camera 'B'", "'stores'", "'C'"):
+        assert named in note
+
+
+@pytest.mark.parametrize(
+    "offsets",
+    [{"A": 0.0}, {"A": 0.0, "B": 0.0, "C": 1.0}],
+    ids=["a_camera_is_not_named", "a_camera_of_another_entry_is_named"],
+)
+def test_an_offset_map_without_both_an_omission_and_a_stray_key_is_not_noted(
+    tmp_path: Path, offsets: dict[str, float]
+) -> None:
+    ds = store_pair(tmp_path)
+    declare_media_clock(
+        ds, stores_dir(tmp_path), {"kind": "timestamps", "offset_s": offsets}
+    )
+
+    report = ds.build_clocks()
+
+    assert not report.notes
 
 
 def test_a_map_that_omits_a_camera_fails_the_entry(tmp_path: Path) -> None:
@@ -1121,8 +1174,7 @@ def test_a_grown_store_fails_until_it_is_indexed_again(tmp_path: Path) -> None:
     declare_media_clock(ds, stores)
     assert "mosaic scan" in _failure(ds.build_clocks())
 
-    _ = ds.scan_media()
-    assert ds.build_clocks(only_stale=True).built == (REC,)
+    assert ds.scan_media().clocks.built == (REC,)
     row = _rows(ds)["A"]
     assert row.n_frames == 15
     assert _payload(ds, row)["frame"].tolist() == list(range(15))

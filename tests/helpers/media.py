@@ -132,6 +132,54 @@ def write_h264_mp4(
     )
 
 
+def write_mjpeg_avi(path: Path, *, frames: int = 20, fps: float = 10.0) -> None:
+    """A Motion JPEG avi, whose analysis read needs a transcode for its codec."""
+    _encode_test_source(path, frames=frames, fps=fps, args=("-c:v", "mjpeg"))
+
+
+def write_variable_rate_mp4(path: Path, *, frames: int = 21, fps: float = 10.0) -> None:
+    """An H.264 mp4 whose frames are 1.4 and 0.6 periods apart in turn.
+
+    An odd number of *frames* keeps the mean rate at *fps*.
+    """
+    jitter = f"setpts=(N+if(eq(mod(N\\,2)\\,1)\\,0.4\\,0))/{fps}/TB"
+    _encode_test_source(
+        path,
+        frames=frames,
+        fps=fps,
+        args=("-vf", jitter, "-fps_mode", "passthrough", "-enc_time_base", "1/1000")
+        + (*_CAMERA_ARGS, "-bf", "0"),
+    )
+
+
+def _encode_test_source(
+    path: Path, *, frames: int, fps: float, args: tuple[str, ...]
+) -> None:
+    """Encode ffmpeg's test picture, *frames* frames at *fps*, as *args* say."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    source = f"testsrc=size=64x48:rate={fps}"
+    _ = subprocess.run(
+        [
+            "ffmpeg",
+            "-nostdin",
+            "-v",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            source,
+            "-frames:v",
+            str(frames),
+            *args,
+            str(path),
+        ],
+        check=True,
+        capture_output=True,
+        timeout=CHILD_TIMEOUT_SECONDS,
+    )
+
+
 _CODE_GRID: Final = (4, 3)
 """Columns and rows of the cells a frame code is painted in, one bit per cell."""
 _CODE_BITS: Final = _CODE_GRID[0] * _CODE_GRID[1]

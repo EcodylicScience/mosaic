@@ -7,20 +7,42 @@ status 0: printed on stderr and returned for ``mosaic scan --json``.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+import errno
+import shutil
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
-from mosaic.core.dataset import Dataset, new_dataset_manifest
+from mosaic.core.dataset import Dataset, MediaScanResult, new_dataset_manifest
+from mosaic.core.entry import Entry
 from mosaic.core.manifest import (
     LabelsScanSource,
     MediaScanSource,
+    ScanSource,
     TracksScanSource,
 )
+from mosaic.core.pipeline.clock_build import (
+    ClockBuildReport,
+    ClockCamera,
+    build_entry_clocks,
+)
+from mosaic.core.pipeline.scan_claim import ScanClaim
 from mosaic.core.pipeline.tracks_raw_index import read_tracks_raw_index
 from mosaic.core.scan_findings import FindingLog, ScanFinding
-from tests.helpers import write_trex_npz
+from tests.helpers import (
+    clock_dataset,
+    clock_files,
+    clock_rows,
+    declare_source,
+    frame_times,
+    sourced_stores,
+    stores_dir,
+    write_clocked_store,
+    write_store_chunk,
+    write_trex_npz,
+)
 
 VideoWriter = Callable[..., None]
 
@@ -1330,3 +1352,165 @@ class TestADatasetWithoutCalibrations:
 
         assert dataset.scan_media().findings == ()
         assert not dataset.get_root("cameras").exists()
+
+
+def _clock_findings(scanned: MediaScanResult) -> list[tuple[str, str]]:
+    return [
+        (finding.source, finding.message)
+        for finding in scanned.findings
+        if finding.problem == "clock_failed"
+    ]
+
+
+def _unreadable_source(monkeypatch: pytest.MonkeyPatch, source_id: str) -> None:
+    claim = Dataset.source_claim
+
+    def failing(self: Dataset, source: ScanSource) -> ScanClaim:
+        if source.id == source_id:
+            raise OSError(errno.ESTALE, "Stale file handle")
+        return claim(self, source)
+
+    monkeypatch.setattr(Dataset, "source_claim", failing)
+
+
+def _decreasing_store(folder: Path, serial: str) -> None:
+    _ = write_clocked_store(
+        folder, serial, frame_times(10), [0, 1, 2, 3, 4, 3, 6, 7, 8, 9]
+    )
+
+
+class TestAFailedClockIsReported:
+    def test_the_media_is_indexed_and_the_entry_has_no_clock(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        dataset = sourced_stores(tmp_path, a="A")
+        second = (tmp_path / "b").resolve()
+        _decreasing_store(second, "B")
+        declare_source(dataset, second)
+
+        scanned = dataset.scan_media()
+
+        ((source, message),) = _clock_findings(scanned)
+        assert source == "b"
+        assert "'rec'" in message
+        assert "camera 'B'" in message
+        assert "keeps its former clocks" not in message
+        assert len(dataset.read_media_index()) == 2
+        assert clock_rows(dataset) == {}
+        assert list(scanned.clocks.failed) == [("", "rec")]
+        assert scanned.clocks.dropped == ()
+        assert message in capsys.readouterr().err
+
+    def test_an_entry_without_a_clock_source_is_no_finding(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        dataset = sourced_stores(tmp_path, a="A", b="B")
+        undeclared: dict[Entry, tuple[str, ...]] = {("", "rec"): ("v",)}
+
+        def build(
+            ds: Dataset,
+            entries: Mapping[Entry, Sequence[ClockCamera]],
+            *,
+            only_stale: bool,
+            refused: Mapping[Entry, Exception],
+            claims: Mapping[str, ScanClaim] | None,
+        ) -> ClockBuildReport:
+            report = build_entry_clocks(
+                ds, entries, only_stale=only_stale, refused=refused, claims=claims
+            )
+            return replace(report, undeclared=undeclared)
+
+        monkeypatch.setattr("mosaic.core.dataset.build_entry_clocks", build)
+
+        scanned = dataset.scan_media()
+
+        assert scanned.clocks.undeclared == undeclared
+        assert scanned.findings == ()
+
+    def test_a_source_that_the_scan_left_out_is_named(self, tmp_path: Path) -> None:
+        dataset = clock_dataset(tmp_path)
+        first, second = (tmp_path / "a").resolve(), (tmp_path / "b").resolve()
+        _decreasing_store(first, "A")
+        _ = write_clocked_store(second, "B", frame_times(10))
+        declare_source(dataset, first)
+        declare_source(dataset, second)
+        _ = dataset.scan_media()
+
+        scanned = dataset.scan_media(only=["b"])
+
+        assert [source for source, _ in _clock_findings(scanned)] == ["a"]
+        assert len(dataset.read_media_index()) == 2
+
+    def test_a_camera_that_no_source_claims_names_the_scanned_one(
+        self, tmp_path: Path
+    ) -> None:
+        dataset = clock_dataset(tmp_path)
+        _decreasing_store(stores_dir(tmp_path), "A")
+        _ = write_clocked_store(stores_dir(tmp_path), "C", frame_times(10))
+        _ = dataset.index_media([stores_dir(tmp_path)])
+        second = (tmp_path / "b").resolve()
+        _ = write_clocked_store(second, "B", frame_times(10))
+        declare_source(dataset, second)
+
+        scanned = dataset.scan_media()
+
+        assert [source for source, _ in _clock_findings(scanned)] == ["b"]
+
+        shutil.rmtree(second / "rec.B")
+        gone = dataset.scan_media()
+
+        assert [source for source, _ in _clock_findings(gone)] == [""]
+        assert len(dataset.read_media_index()) == 2
+
+    def test_an_unreadable_earlier_source_keeps_the_clocks(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        dataset = sourced_stores(tmp_path, a="A", b="B")
+        _ = dataset.scan_media()
+        written = clock_files(dataset)
+        write_store_chunk(
+            (tmp_path / "b") / "rec.B",
+            2,
+            frame_times(5, start=1.0),
+            list(range(10, 15)),
+        )
+        _unreadable_source(monkeypatch, "a")
+
+        scanned = dataset.scan_media(only=["b"])
+
+        ((source, message),) = _clock_findings(scanned)
+        assert source == "a"
+        assert "keeps its former clocks" in message
+        assert clock_files(dataset) == written
+        assert sorted(row["frame_count"] for row in dataset.read_media_index()) == [
+            "10",
+            "15",
+        ]
+
+    def test_a_kept_entry_keeps_the_row_of_a_camera_that_left(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        dataset = sourced_stores(tmp_path, a="A", b="B")
+        _ = dataset.scan_media()
+        written = clock_files(dataset)
+        shutil.rmtree((tmp_path / "b") / "rec.B")
+        _unreadable_source(monkeypatch, "a")
+
+        scanned = dataset.scan_media(only=["b"])
+
+        assert [source for source, _ in _clock_findings(scanned)] == ["a"]
+        assert len(dataset.read_media_index()) == 1
+        assert clock_files(dataset) == written
+        assert scanned.clocks.dropped == ()
+
+    def test_a_missing_path_leaves_a_current_entry(self, tmp_path: Path) -> None:
+        dataset = sourced_stores(tmp_path, a="A", b="B")
+        _ = dataset.scan_media()
+        written = clock_files(dataset)
+        _ = (tmp_path / "a").rename(tmp_path / "unmounted")
+
+        scanned = dataset.scan_media()
+
+        assert problems(scanned.findings) == ["path_missing"]
+        assert scanned.clocks.unchanged == (("", "rec"),)
+        assert clock_files(dataset) == written

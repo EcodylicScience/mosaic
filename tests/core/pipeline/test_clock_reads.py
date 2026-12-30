@@ -157,6 +157,24 @@ def test_a_row_of_an_unknown_value_is_refused(tmp_path: Path, column: str) -> No
     assert _command(ds) in str(error)
 
 
+def test_a_row_of_other_builder_rules_is_refused_until_a_build(tmp_path: Path) -> None:
+    ds = _built(store_pair(tmp_path))
+    current = _rows(ds)["A"].builder_version
+    _edit_clock_index(ds, "A", builder_version="0")
+
+    refusal = _refused(ds)
+
+    assert refusal.camera == "A"
+    message = str(refusal)
+    assert "version '0'" in message
+    assert f"version {current!r}" in message
+    assert _command(ds) in message
+
+    _ = _built(ds)
+
+    assert list(_read(ds).clocks) == ["A", "B"]
+
+
 # --- Refusals ---
 
 

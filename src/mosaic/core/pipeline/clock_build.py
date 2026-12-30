@@ -93,6 +93,7 @@ __all__ = [
     "clock_media",
     "clock_source_cell",
     "declared_clock",
+    "drop_clock_rows",
     "indexed_facts",
     "recorded_cell",
 ]
@@ -1178,10 +1179,33 @@ class _EntryBuild:
                 self.undeclared.append(camera.camera)
                 continue
             planned[camera.camera] = plan
-            note = _declaration_note(plan)
-            if note is not None:
-                self.notes.append(note)
+            for note in (_declaration_note(plan), self._offset_note(plan)):
+                if note is not None:
+                    self.notes.append(note)
         return planned
+
+    def _offset_note(self, plan: _Plan) -> str | None:
+        """Say that an ``offset_s`` may name the plan's camera by another name.
+
+        One declaration covers entries with different cameras, so a map that omits a
+        camera, or names one that the entry lacks, is not noted. A map that does both
+        can hold the camera's offset under an earlier name.
+        """
+        clock, source = plan.clock, plan.source
+        if clock is None or source is None or clock.offset_s is None:
+            return None
+        if plan.offset_s is not None:
+            return None
+        held = {camera.camera for camera in self._cameras}
+        strays = sorted(set(clock.offset_s) - held)
+        if not strays:
+            return None
+        named = ", ".join(repr(stray) for stray in strays)
+        return (
+            f"camera {plan.camera.camera!r}: the offset_s of the media source "
+            f"{source.id!r} omits this camera and names {named}, which the entry "
+            "has no camera of. No offset is added to this camera."
+        )
 
     def _kept(self, error: ClockBuildError) -> _Kept:
         kept = " The entry keeps its former clocks." if self._former else ""
@@ -1220,28 +1244,36 @@ def _write_payloads(ds: Dataset, entry: Entry, built: _Built) -> list[ClockRow]:
 
 
 def _publish_rows(
-    ds: Dataset, rows: Sequence[ClockRow], replaced: Collection[Entry]
-) -> frozenset[str]:
-    """Write *rows* in place of the camera rows of the *replaced* entries.
+    ds: Dataset,
+    rows: Sequence[ClockRow],
+    replaced: Callable[[Sequence[Mapping[str, str]]], Collection[Entry]],
+) -> tuple[frozenset[str], frozenset[Entry]]:
+    """Write *rows* in place of the camera rows of the entries that *replaced* names.
 
-    A row of a linked-data stream is left as it is.
+    *replaced* is given the rows that the index has under the lock. A row of a
+    linked-data stream is left as it is.
 
     Returns:
-        The payload path of every row that the index then has.
+        The payload path of every row that the index then has, and the entries
+        that *replaced* named.
     """
     index = clock_index(clock_index_path(ds))
 
-    def build(base: pd.DataFrame) -> IndexBuild[frozenset[str]]:
+    def build(
+        base: pd.DataFrame,
+    ) -> IndexBuild[tuple[frozenset[str], frozenset[Entry]]]:
         records = index_records(base)
+        entries = frozenset(replaced(records))
         kept = [
             bool(record["stream"])
-            or (record["group"], record["sequence"]) not in replaced
+            or (record["group"], record["sequence"]) not in entries
             for record in records
         ]
         left = base[pd.Series(kept, index=base.index, dtype=bool)]
         frame = index.appended(left, rows_frame(rows)) if rows else left
         named = frozenset(record["abs_path"] for record in index_records(frame))
-        return IndexBuild(frame, named)
+        changed = bool(rows) or not all(kept)
+        return IndexBuild(frame if changed else None, (named, entries))
 
     return write_index_file(index.path, build, dataset_dir=ds.base_dir)
 
@@ -1297,8 +1329,57 @@ def _publish(
     if not written and not gone:
         return
     rows = [row for entry_rows in written.values() for row in entry_rows]
-    named = _publish_rows(ds, rows, frozenset(replaced))
+    named, _ = _publish_rows(ds, rows, lambda _: replaced)
     _remove_unnamed(ds, replaced, gone, named)
+
+
+def _camera_rows(ds: Dataset) -> dict[Entry, dict[str, ClockRow]]:
+    """The clock rows of the cameras of each entry, by camera."""
+    rows: dict[Entry, dict[str, ClockRow]] = {}
+    for row in read_clock_rows(ds):
+        if not row.stream:
+            rows.setdefault((row.group, row.sequence), {})[row.camera] = row
+    return rows
+
+
+def drop_clock_rows(ds: Dataset, rows: Sequence[ClockRow]) -> tuple[Entry, ...]:
+    """Drop the camera *rows*, and their payloads, of entries without any media row.
+
+    An entry goes whole or not at all. One with a row that *rows* does not hold as
+    it is now was built since they were read, and keeps every row.
+
+    Args:
+        ds: The dataset.
+        rows: Every camera row of each entry to drop, as read before the media index.
+
+    Returns:
+        The entries that were dropped, sorted.
+    """
+    if not rows:
+        return ()
+    read = {(r.group, r.sequence, r.camera, r.source, r.digest) for r in rows}
+    entries = {(row.group, row.sequence) for row in rows}
+
+    def unchanged(records: Sequence[Mapping[str, str]]) -> set[Entry]:
+        built = {
+            (record["group"], record["sequence"])
+            for record in records
+            if not record["stream"]
+            and (
+                record["group"],
+                record["sequence"],
+                record["camera"],
+                record["source"],
+                record["digest"],
+            )
+            not in read
+        }
+        return entries - built
+
+    named, dropped = _publish_rows(ds, (), unchanged)
+    gone = [row for row in rows if (row.group, row.sequence) in dropped]
+    _remove_unnamed(ds, dropped, gone, named)
+    return tuple(sorted(dropped))
 
 
 def build_entry_clocks(
@@ -1330,10 +1411,7 @@ def build_entry_clocks(
             "of an index and does not write it. Build them outside the attempt."
         )
         raise DirectIndexWriteRefused(message)
-    former: dict[Entry, dict[str, ClockRow]] = {}
-    for row in read_clock_rows(ds):
-        if not row.stream:
-            former.setdefault((row.group, row.sequence), {})[row.camera] = row
+    former = _camera_rows(ds)
     sources = _ClockSources(ds, claims)
     used: dict[str, bool] = {}
     unchanged: list[Entry] = []

@@ -385,6 +385,12 @@ division. A sequence still recording is held back, and a division that
 cannot be written is refused. Both are listed on stderr, or under
 ``held_back`` and ``refused`` with ``--json``.
 
+A media scan builds the clocks of the entries of several cameras that it
+indexed or changed. An entry whose clocks cannot be built is a finding.
+``--json`` lists what became of the clocks under ``clocks``. Without it one
+line counts the entries, and each note and unused clock declaration is a line
+on stderr.
+
 A source whose path is missing, a listed file that a rule skips and a group
 pattern that matches no file are warned of on stderr, and listed under
 ``findings`` with ``--json``, each naming its source. The rows of a source

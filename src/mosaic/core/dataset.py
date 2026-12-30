@@ -16,7 +16,7 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
 from contextlib import AbstractContextManager, contextmanager, nullcontext
 import dataclasses
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import (
     TYPE_CHECKING,
@@ -251,7 +251,12 @@ from .scan_findings import (
 from .pipeline.artifact_kinds import ArtifactKind, LinkedKind
 from .pipeline.index_stamp import IndexStamp, file_stamp
 from .pipeline.refusal import Refusal
-from .pipeline.clock_index import ClockCameraReading, clock_camera_reading
+from .pipeline.clock_index import (
+    CLOCKS_ROOT,
+    ClockCameraReading,
+    clock_camera_reading,
+    read_clock_rows,
+)
 from .pipeline.clock_build import (
     ClockBuildReport,
     ClockCamera,
@@ -259,6 +264,7 @@ from .pipeline.clock_build import (
     ClockMedia,
     build_entry_clocks,
     clock_media,
+    drop_clock_rows,
     indexed_facts,
 )
 from .pipeline.entry_cameras import (
@@ -2154,6 +2160,7 @@ class _MemberPlacement:
         self._route = route
         self._members = tuple(members)
         self._clips: dict[str, tuple[MediaFacts, ...] | str | None] = {}
+        self._untranscoded: set[str] = set()
         self._extents: dict[str, dict[str, tuple[int, int]]] | None = None
 
     def place(self, sequence: str, own: Sequence[MediaFacts]) -> int | UnplacedSequence:
@@ -2236,6 +2243,8 @@ class _MemberPlacement:
                     self._clips[member] = tuple(self._route(member, sorted_rows).facts)
                 except MediaProbeError as error:
                     self._clips[member] = f"has clips that cannot be read ({error})"
+                    if isinstance(error, AnalysisDerivativeMissingError):
+                        self._untranscoded.add(member)
         return self._clips[member]
 
     def _frame_order_disagreement(self, sequence: str) -> str | None:
@@ -2302,11 +2311,16 @@ class _MemberPlacement:
 
     def _unplaced(self, sequence: str, earlier: str, why: str) -> str:
         """Say why *sequence* cannot be placed: the member *earlier* before it *why*."""
+        # A transcode is named by *why*, and it is the only step to take.
+        advice = (
+            ""
+            if earlier in self._untranscoded
+            else " Index that sequence's media, or remove it from the group."
+        )
         return (
             f"({self._group!r}, {sequence!r}) starts after the frames of the "
             f"sequences before it in the divided recording {self._group!r}, and "
-            f"the sequence {earlier!r} before it {why}. Index that sequence's "
-            "media, or remove it from the group."
+            f"the sequence {earlier!r} before it {why}.{advice}"
         )
 
 
@@ -2411,11 +2425,14 @@ class MediaScanResult:
         divisions: The plan of each recording that a dividing source divided.
         findings: What the scan dropped or could not place, such as a source
             whose path is missing.
+        clocks: What the scan did with the clocks of the entries that it indexed
+            or changed.
     """
 
     path: Path
     divisions: tuple[DivisionPlan, ...] = ()
     findings: tuple[ScanFinding, ...] = ()
+    clocks: ClockBuildReport = field(default_factory=ClockBuildReport)
 
     @property
     def held_back(self) -> tuple[HeldBack, ...]:
@@ -2426,6 +2443,62 @@ class MediaScanResult:
     def refused(self) -> tuple[RefusedSpan, ...]:
         """The divisions and stores that :attr:`divisions` refuse, each with its reason."""
         return refused_of(self.divisions)
+
+
+def _holds_two_cameras(rows: Iterable[Mapping[str, str]]) -> bool:
+    """Whether the media *rows* name two cameras of one entry.
+
+    A nameless entry is named by its file, as
+    :meth:`Dataset._scoped_media_rows` labels it.
+    """
+    cameras: dict[Entry, str] = {}
+    for row in rows:
+        group, sequence = row.get("group", ""), row.get("sequence", "")
+        if is_nameless_entry(group, sequence):
+            sequence = Path(row.get("abs_path", "")).stem
+        camera = row.get("camera", "")
+        if cameras.setdefault((group, sequence), camera) != camera:
+            return True
+    return False
+
+
+def _report_clock_failures(
+    report: ClockBuildReport,
+    blocks: Sequence[_ScopedMediaRows],
+    sources: Mapping[str, str],
+    logs: Sequence[FindingLog],
+) -> None:
+    """Add one ``clock_failed`` finding per entry that *report* lists as failed.
+
+    A failure that no source claims is that of the first scanned source that found
+    a file of the entry, and of no source where none did.
+
+    Args:
+        report: What the scan did with the clocks.
+        blocks: The media rows of the index, by entry and camera.
+        sources: The id of the source that found each file, by stored path.
+        logs: The findings of each scanned source, in declared order.
+    """
+    by_source = {log.source: log for log in logs}
+    paths: dict[Entry, list[object]] = {}
+    for block in blocks:
+        named = (block.group, block.sequence_label)
+        paths.setdefault(named, []).extend(block.rows["abs_path"])
+    for entry, failure in sorted(report.failed.items()):
+        source = failure.source
+        if source is None:
+            found = {sources.get(str(path)) for path in paths.get(entry, ())}
+            source = next((name for name in by_source if name in found), "")
+        group, sequence = entry
+        named = f"{group}:{sequence}" if group else sequence
+        by_source.get(source, logs[0]).add(
+            ScanFinding(
+                kind="media",
+                source=source,
+                problem="clock_failed",
+                message=f"the clocks of {named!r} were not built. {failure.message}",
+            )
+        )
 
 
 @dataclass(frozen=True)
@@ -5787,6 +5860,16 @@ class Dataset:
         another video. Outputs also keep a video that a pattern named when its source
         has no pattern any more. Without outputs *reassign* derives it as any other.
 
+        After the write the scan builds the clocks (:meth:`build_clocks`, stale
+        ones only) of the entries of two or more cameras that it indexed or
+        changed, and of every listed entry, touched or not, with a clock of a
+        camera that the media index no longer lists. Such an entry is built again
+        or keeps all its former clocks, which a reader refuses. The scan drops
+        the clocks of an entry without any media row. An entry whose clocks
+        cannot be built is a ``clock_failed`` finding, and the media stays
+        indexed. A scan into another *index_filename* builds and drops no clock,
+        as does a scan of a dataset without a ``clocks`` root.
+
         Args:
             only: Restrict to these source ids. The declaration is not changed.
             reassign: Let the scan re-derive identity for rows a caller assigned and
@@ -5799,7 +5882,8 @@ class Dataset:
                 that is still recording, which is otherwise held back.
 
         Returns:
-            The index path written, and the plan of each recording divided.
+            The index path written, the plan of each recording divided, and what
+            became of the clocks.
 
         Raises:
             KeyError: If *only* names a source that is not declared.
@@ -5821,6 +5905,7 @@ class Dataset:
         from .media.camera_findings import media_findings
 
         claim = ScanClaim()
+        claims: dict[str, ScanClaim] = {}
         rows: list[dict[str, object]] = []
         names: dict[MediaRowKey, StoreNames] = {}
         sources: dict[str, str] = {}
@@ -5835,7 +5920,8 @@ class Dataset:
         for source in selected:
             if not isinstance(source, MediaScanSource):
                 continue
-            claim = claim | self.scan_claim(source)
+            owned = self.scan_claim(source)
+            claim = claim | owned
             log = FindingLog("media", source.id)
             logs.append(log)
             missing = missing_path_finding(
@@ -5844,6 +5930,7 @@ class Dataset:
             if missing is not None:
                 log.add(missing)
                 continue
+            claims[source.id] = owned
             searches.append((source, log, self._search_paths(source, log)))
         walks, pattern = self._name_media(
             [(source, search) for source, _, search in searches],
@@ -5900,9 +5987,84 @@ class Dataset:
         self._label_divided_recordings(divided)
         for finding in unmatched_calibration_findings(self):
             logs[0].add(finding)
+        clocks = ClockBuildReport()
+        if index_filename == "index.csv" and self.has_root(CLOCKS_ROOT):
+            after = _read_media_index(path)
+            clocks = self._build_scanned_clocks(committed, after, rows, claims)
+            if clocks.failed:
+                blocks = self._scoped_media_blocks()
+                _report_clock_failures(clocks, blocks, sources, logs)
         return MediaScanResult(
-            path=path, divisions=divided.plans, findings=merged_findings(logs)
+            path=path,
+            divisions=divided.plans,
+            findings=merged_findings(logs),
+            clocks=clocks,
         )
+
+    def _scoped_media_blocks(self) -> list[_ScopedMediaRows]:
+        """One block of the originals index per entry and camera."""
+        return self._scoped_media_rows(self._load_media_index(), None)
+
+    def _build_scanned_clocks(
+        self,
+        before: Sequence[Mapping[str, str]],
+        after: Sequence[Mapping[str, str]],
+        scanned: Sequence[Mapping[str, object]],
+        claims: Mapping[str, ScanClaim],
+    ) -> ClockBuildReport:
+        """Build and drop the clocks that a media scan calls for.
+
+        An entry that the scan touched is built where it has two or more cameras.
+        Every entry that the media index lists and that has a clock row of an
+        unlisted camera is built too, touched or not, because its other rows were
+        computed with that camera. Only an entry without any media row loses its
+        rows without a build.
+
+        The clock rows are read before the media index, and only a row of that read
+        is dropped, so that the clocks a concurrent scan builds stay.
+
+        Args:
+            before: The media rows before the scan.
+            after: The media rows that the scan left.
+            scanned: The rows of the files that the scan found.
+            claims: The claim of each source that the scan searched.
+        """
+        former = [row for row in read_clock_rows(self) if not row.stream]
+        if not former and not _holds_two_cameras(after):
+            return ClockBuildReport()
+        found = {read_link_cell(row, "abs_path") for row in scanned}
+        held = {tuple(sorted(row.items())) for row in before}
+        left = {tuple(sorted(row.items())) for row in after}
+        touched = entries_of_rows(
+            [
+                *(row for row in before if tuple(sorted(row.items())) not in left),
+                *(
+                    row
+                    for row in after
+                    if row.get("abs_path", "") in found
+                    or tuple(sorted(row.items())) not in held
+                ),
+            ]
+        )
+        listed: dict[Entry, set[str]] = {}
+        targets: set[Entry] = set()
+        for block in self._scoped_media_blocks():
+            named = (block.group, block.sequence_label)
+            listed.setdefault(named, set()).add(block.camera)
+            if block.entry in touched:
+                targets.add(named)
+        wanted = {entry for entry in targets if len(listed[entry]) > 1}
+        wanted.update(
+            (row.group, row.sequence)
+            for row in former
+            if (row.group, row.sequence) in listed
+            and row.camera not in listed[row.group, row.sequence]
+        )
+        report = self._build_clocks(wanted, only_stale=True, claims=claims)
+        gone = drop_clock_rows(
+            self, [row for row in former if (row.group, row.sequence) not in listed]
+        )
+        return replace(report, dropped=tuple(sorted({*report.dropped, *gone})))
 
     def scan_tracks(
         self,
@@ -13152,6 +13314,16 @@ class Dataset:
             DirectIndexWriteRefused: If a batch attempt runs the build.
         """
         wanted = set(multi_camera_entries(self) if entries is None else entries)
+        return self._build_clocks(wanted, only_stale=only_stale, claims=None)
+
+    def _build_clocks(
+        self,
+        wanted: set[Entry],
+        *,
+        only_stale: bool,
+        claims: Mapping[str, ScanClaim] | None,
+    ) -> ClockBuildReport:
+        """:meth:`build_clocks` of *wanted*, with the source *claims* already built."""
         if not wanted:
             return ClockBuildReport()
         df = self._load_media_index()
@@ -13181,7 +13353,9 @@ class Dataset:
         refused = {entry: shared[entry] for entry in gone if entry in shared}
         for entry in gone - refused.keys():
             cameras[entry] = []
-        return build_entry_clocks(self, cameras, only_stale=only_stale, refused=refused)
+        return build_entry_clocks(
+            self, cameras, only_stale=only_stale, refused=refused, claims=claims
+        )
 
     def _clock_camera(
         self,

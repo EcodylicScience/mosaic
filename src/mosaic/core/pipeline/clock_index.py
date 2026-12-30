@@ -624,7 +624,7 @@ def clocks_compositions(ds: Dataset, entries: Iterable[Entry]) -> dict[Entry, st
 def _refuse_stale(
     ds: Dataset, entry: Entry, camera: ClockCamera, row: ClockRow
 ) -> None:
-    """Refuse the clock of *camera* whose media or declaration are not *row*'s.
+    """Refuse the clock of *camera* whose rules, media or declaration are not *row*'s.
 
     The declaration is that of the source that the row names. No source is asked
     which files it claims.
@@ -633,6 +633,7 @@ def _refuse_stale(
         ClockMissing: If the clock is stale.
     """
     from mosaic.core.pipeline.clock_build import (
+        CLOCK_BUILDER_VERSION,
         changed_media,
         clock_source_cell,
         declared_clock,
@@ -641,6 +642,13 @@ def _refuse_stale(
 
     name = camera.camera
     remedy = f"Run `{_build_command(ds, entry)}`."
+    if row.builder_version != CLOCK_BUILDER_VERSION:
+        reason = (
+            f"the clock of camera {name!r} was built by the clock rules of version "
+            f"{row.builder_version!r}, and the installed rules are of version "
+            f"{CLOCK_BUILDER_VERSION!r}"
+        )
+        raise _missing(entry, name, reason, remedy)
     recorded = recorded_cell(row)
     named = recorded.get("scan_source")
     source = next(
@@ -914,9 +922,9 @@ def read_entry_clocks(
 
     Raises:
         ClockMissing: Without *errors*, if an entry has no clock, a camera with a
-            store has none, or a clock is stale: its media, its first frame or
-            its declaration changed, or its payload is absent, cannot be
-            read or differs.
+            store has none, or a clock is stale: the version of the clock rules,
+            its media, its first frame or its declaration changed, or its payload
+            is absent, cannot be read or differs.
         ValueError: If the clocks index holds a damaged number cell.
     """
     reads = cached_clock_rows(ds)

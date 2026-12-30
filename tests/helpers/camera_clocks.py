@@ -20,6 +20,7 @@ from mosaic_media import CHROME_149, MediaFacts, derive
 from mosaic.core.dataset import Dataset
 from mosaic.core.manifest import MediaClock, MediaScanSource
 from mosaic.core.media.facts_columns import facts_to_row, row_to_facts
+from mosaic.core.pipeline.clock_index import ClockRow, read_clock_rows
 from mosaic.media_probe_config import media_thresholds
 from tests.helpers.datasets import make_dataset
 from tests.helpers.media import (
@@ -109,8 +110,80 @@ def write_clocked_store(
     return store
 
 
+def unsynchronize(store: Path) -> None:
+    """Take the sync uuid out of *store*, which then names no recording with others."""
+    metadata = store / "metadata.yaml"
+    kept = [
+        line
+        for line in metadata.read_text().splitlines()
+        if not line.startswith("synchronizationuuid")
+    ]
+    _ = metadata.write_text("\n".join(kept) + "\n")
+
+
 def stores_dir(tmp_path: Path) -> Path:
     return (tmp_path / "stores").resolve()
+
+
+def declare_source(
+    ds: Dataset,
+    path: Path,
+    *,
+    clock: Mapping[str, object] | None = None,
+    entry_pattern: str | None = None,
+    camera_sets: tuple[tuple[str, ...], ...] = (),
+) -> None:
+    """Declare *path* a media source named by its folder, in place of an earlier one."""
+    if any(source.id == path.name for source in ds.scan_sources("media")):
+        _ = ds.remove_scan_source("media", path.name)
+    ds.add_scan_source(
+        MediaScanSource(
+            id=path.name,
+            path=str(path),
+            entry_pattern=entry_pattern,
+            camera_sets=camera_sets,
+            clock=None if clock is None else MediaClock.model_validate(clock),
+        )
+    )
+
+
+def sourced_stores(tmp_path: Path, **folders: str) -> Dataset:
+    """A dataset of one synchronized store of ten frames per source, not yet scanned.
+
+    Each keyword names a source folder and gives the serial of its store. The
+    sources are declared in the order of the keywords.
+    """
+    ds = clock_dataset(tmp_path)
+    for folder, serial in folders.items():
+        path = (tmp_path / folder).resolve()
+        _ = write_clocked_store(path, serial, frame_times(10))
+        declare_source(ds, path)
+    return ds
+
+
+def scanned_pair(tmp_path: Path) -> Dataset:
+    """A scanned dataset of two synchronized stores ``A`` and ``B`` of one source."""
+    ds = clock_dataset(tmp_path)
+    for serial in "AB":
+        _ = write_clocked_store(stores_dir(tmp_path), serial, frame_times(10))
+    declare_source(ds, stores_dir(tmp_path))
+    _ = ds.scan_media()
+    return ds
+
+
+def clock_rows(ds: Dataset) -> dict[tuple[str, str], ClockRow]:
+    """Each clock row, by its sequence and camera."""
+    return {(row.sequence, row.camera): row for row in read_clock_rows(ds)}
+
+
+def clock_files(ds: Dataset) -> dict[str, tuple[bytes, int]]:
+    """The bytes and the modification time of every file of the clocks root."""
+    root = ds.get_root("clocks")
+    return {
+        path.relative_to(root).as_posix(): (path.read_bytes(), path.stat().st_mtime_ns)
+        for path in root.rglob("*")
+        if path.is_file() and not path.name.startswith(".")
+    }
 
 
 def declare_media_clock(
