@@ -73,6 +73,7 @@ from mosaic.core.strict_model import StrictModel
 from mosaic.user_paths import user_path
 
 from ._utils import FeatureMeta, ResolvedScope
+from .definitions.fit_run import refuse_unusable_reference_runs
 from .definitions.scope import definition_scope
 from .definitions.store import is_definition_slug
 from .index import feature_run_file, feature_run_rows, has_feature_index
@@ -719,6 +720,7 @@ def _build(ds: Dataset, planned: PlannedStep, plan: Plan, n_threads: int) -> _Re
             dataclasses.replace(spec, params={**spec.params, "n_threads": n_threads})
         )
     _ = resolve_references(ds, feature)
+    refuse_unusable_reference_runs(ds, feature)
     asked = asked_of(planned, plan)
     # An empty list stays empty: an unset selector would cover every entry.
     selector = Scope(entries=sorted(asked))

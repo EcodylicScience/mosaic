@@ -2070,6 +2070,29 @@ def add_tracks_variant(
         )
 
 
+def empty_tracks_table(dataset: Dataset, run_id: str, sequence: str) -> None:
+    """Write the table of *sequence* in the variant *run_id* again, with no rows."""
+    from mosaic.core.pipeline.tracks_identity import tracks_variant_root
+
+    path = (
+        tracks_variant_root(dataset.get_root("tracks"), run_id) / f"{sequence}.parquet"
+    )
+    pd.read_parquet(path).iloc[0:0].to_parquet(path)
+    write_tracks_row(
+        dataset,
+        run_id=run_id,
+        group="",
+        sequence=sequence,
+        out_path=path,
+        producer=run_id.split(".")[0],
+        std_format="mosaic_v1",
+        n_rows=0,
+        consumed_source_roots=("tracks_raw",),
+        carries_tracklets=None,
+        camera="",
+    )
+
+
 def add_moving_tracks(
     dataset: Dataset,
     run_id: str,

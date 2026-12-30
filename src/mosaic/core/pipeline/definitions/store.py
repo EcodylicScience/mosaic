@@ -60,6 +60,8 @@ __all__ = [
     "DefinitionNotFound",
     "DefinitionNotLoaded",
     "DefinitionRecord",
+    "DefinitionReferenceMissing",
+    "DefinitionReferenceMissingReason",
     "DefinitionToolkitModelMissing",
     "FeatureDefinitionsNotAllowed",
     "HelperRow",
@@ -447,6 +449,55 @@ class DefinitionModelRefused(_Coded, ClassifiedError):
             "run_id": self.run_id,
             "reason": self.reason,
         }
+
+
+type DefinitionReferenceMissingReason = Literal["unpinned", "missing", "no_output"]
+"""Why a run reference leads to no table: an unset run id, an absent run or no output."""
+
+
+class DefinitionReferenceMissing(_Coded, ClassifiedError):
+    """A run reference of a definition that leads to no table to read.
+
+    ``field`` is the params field, since a definition may declare several.
+    ``unpinned`` is a reference without a run id, and ``candidates`` lists the runs
+    it could name. ``missing`` is an absent run. ``no_output`` is a run that wrote
+    no output, such as one whose every entry failed.
+    """
+
+    error_kind: ClassVar[ErrorKind] = "not_found"
+    code: ClassVar[str] = "definition_reference_missing"
+
+    def __init__(
+        self,
+        name: str,
+        field: str,
+        feature: str,
+        run_id: str | None,
+        reason: DefinitionReferenceMissingReason,
+        message: str,
+        *,
+        candidates: Sequence[str] = (),
+    ) -> None:
+        super().__init__(message)
+        self.name: str = name
+        self.field: str = field
+        self.feature: str = feature
+        self.run_id: str | None = run_id
+        self.reason: DefinitionReferenceMissingReason = reason
+        self.candidates: tuple[str, ...] = tuple(candidates)
+
+    def error_detail(self) -> dict[str, JsonValue]:
+        """Return the definition, the field, the reference, the reason and candidates."""
+        detail: dict[str, JsonValue] = {
+            "name": self.name,
+            "field": self.field,
+            "feature": self.feature,
+            "run_id": self.run_id,
+            "reason": self.reason,
+        }
+        if self.reason == "unpinned":
+            detail["candidates"] = list(self.candidates)
+        return detail
 
 
 class DefinitionToolkitModelMissing(_Coded, ClassifiedError):

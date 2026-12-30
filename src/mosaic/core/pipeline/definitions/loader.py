@@ -64,7 +64,7 @@ from mosaic.core.pipeline.definitions.store import (
 if TYPE_CHECKING:
     from mosaic.core.json_value import JsonValue
     from mosaic.core.pipeline.types.feature import Feature
-    from mosaic.core.pipeline.types.results import DefinitionModel
+    from mosaic.core.pipeline.types.results import DefinitionModel, Result
 
 __all__ = [
     "DEFINITION_MARK",
@@ -72,6 +72,7 @@ __all__ = [
     "DefinitionFinder",
     "applied_definition",
     "definition_ref_of",
+    "definition_run_references",
     "forget_helper_modules",
     "forget_registry_refusals",
     "handed_spec",
@@ -612,6 +613,32 @@ def definition_ref_of(cls: type) -> DefinitionRef | None:
     """
     ref: object = getattr(cls, DEFINITION_MARK, None)
     return ref if isinstance(ref, DefinitionRef) else None
+
+
+def definition_run_references(feature: Feature) -> dict[str, Result[str]]:
+    """The params fields of a definition's instance that name another run.
+
+    The fields come in the order of the class. Unset fields are left out. So are
+    ``model`` and every
+    :class:`~mosaic.core.pipeline.types.results.DefinitionModel`, which name a
+    fit. A value with an empty feature name counts as set. A built-in feature has
+    none.
+    """
+    from mosaic.core.pipeline.types.results import DefinitionModel, Result
+
+    if definition_ref_of(type(feature)) is None:
+        return {}
+    references: dict[str, Result[str]] = {}
+    params = feature.params
+    for field_name in type(params).model_fields:
+        value: object = getattr(params, field_name)
+        if (
+            field_name != MODEL_FIELD
+            and isinstance(value, Result)
+            and not isinstance(value, DefinitionModel)
+        ):
+            references[field_name] = value
+    return references
 
 
 def applied_definition(

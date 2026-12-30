@@ -10,19 +10,28 @@ import pytest
 from mosaic.core.dataset import Dataset
 from mosaic.core.pipeline.definitions.define import define_feature
 from mosaic.core.pipeline.definitions.scope import current_scope, definition_scope
-from mosaic.core.pipeline.definitions.store import FeatureDefinitionsNotAllowed
+from mosaic.core.pipeline.definitions.store import (
+    DefinitionReferenceMissing,
+    FeatureDefinitionsNotAllowed,
+)
 from mosaic.core.pipeline.graph import Recipe, plan_pipeline, submit_request
-from mosaic.core.pipeline.graph.input_size import step_input_size
+from mosaic.core.pipeline.graph.input_size import step_entry_sizes, step_input_size
+from mosaic.core.pipeline.graph.resolve import build_feature
 from mosaic.core.pipeline.input_size import manifest_input_sizes
 from mosaic.core.pipeline.manifest import build_manifest
 from mosaic.core.pipeline.types import Inputs
 from mosaic.core.scope import Scope
 from tests.helpers import (
     MINIMAL_NAME,
+    IN_BOUT_NAME,
+    IN_BOUT_SOURCE,
     MINIMAL_SOURCE,
+    Bout,
     add_track_sequences,
     defined_dataset,
     make_dataset,
+    tree_snapshot,
+    write_events,
 )
 
 SLUG: Final = f"def:{MINIMAL_NAME}"
@@ -106,3 +115,39 @@ def test_sizing_inside_a_disabled_scope_keeps_it_disabled(
 
     assert sized.value.error_reason() == "feature_definitions_not_allowed"
     assert sized.value.slug == SLUG
+
+
+def test_sizing_refuses_an_unpinned_reference_with_the_runs_it_could_name(
+    tmp_path: Path,
+) -> None:
+    ds = defined_dataset(tmp_path, {IN_BOUT_NAME: IN_BOUT_SOURCE})
+    events = write_events(ds, {"s1": [Bout(0, 2, 5)], "s2": [Bout(0, 10, 12)]})
+    recipe = Recipe.model_validate(
+        {
+            "schema_version": 1,
+            "steps": [
+                {
+                    "id": "d",
+                    "type": "feature",
+                    "feature": f"def:{IN_BOUT_NAME}",
+                    "inputs": ["tracks"],
+                    "params": {
+                        "bouts": {"feature": events.feature, "run_id": events.run_id}
+                    },
+                }
+            ],
+        }
+    )
+    planned = plan_pipeline(ds, recipe).step("d")
+    with definition_scope(ds, load=True):
+        unpinned = build_feature(
+            f"def:{IN_BOUT_NAME}", None, {"bouts": {"feature": events.feature}}
+        )
+    before = tree_snapshot(ds.get_root("features"))
+
+    with pytest.raises(DefinitionReferenceMissing) as caught:
+        _ = step_entry_sizes(ds, planned, ENTRIES, feature=unpinned)
+
+    assert caught.value.reason == "unpinned"
+    assert caught.value.candidates == (events.run_id,)
+    assert tree_snapshot(ds.get_root("features")) == before

@@ -26,6 +26,7 @@ from mosaic.core.pipeline.entry_cameras import (
     CameraUnknown,
     camera_read,
 )
+from mosaic.core.pipeline.definitions.store import DefinitionReferenceMissing
 from mosaic.core.pipeline.error_kind import ClassifiedError
 from mosaic.core.pipeline.fit_scope import LinkedFitDrifted
 from mosaic.core.pipeline.graph.step_preflight import CoverageShortfall
@@ -65,6 +66,29 @@ def test_a_tool_unavailable_survives_pickle_with_its_tool_cause_and_reason() -> 
     )
     assert str(restored) == "no interpreter was found"
     assert restored.error_json("fit") == error.error_json("fit")
+
+
+def test_a_missing_reference_survives_pickle_with_its_field_and_candidates() -> None:
+    error = DefinitionReferenceMissing(
+        "in-bout",
+        "bouts",
+        "def.bouts__from__tracks",
+        None,
+        "unpinned",
+        "name a run",
+        candidates=("r1", "r2"),
+    )
+
+    restored = _round_trip(error)
+
+    assert type(restored) is DefinitionReferenceMissing
+    assert (restored.field, restored.reason, restored.candidates) == (
+        "bouts",
+        "unpinned",
+        ("r1", "r2"),
+    )
+    assert str(restored) == "name a run"
+    assert restored.error_detail() == error.error_detail()
 
 
 def test_a_link_unreachable_refusal_survives_pickle_with_its_links() -> None:

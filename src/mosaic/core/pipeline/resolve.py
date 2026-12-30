@@ -27,6 +27,10 @@ stays pure and callable with no dataset, which is what lets the golden corpus pi
 literal identifiers and what lets the control plane predict a ``run_id`` before
 spawning work.
 
+**A definition's references are never pinned here.** Its ``model`` and each
+params field typed ``Result | None`` name one run by its id, and the pass refuses
+them without one.
+
 **It mutates the references in place.** ``Result`` and its subclasses are
 ``StrictModel`` -- ``extra="forbid"`` and nothing else, so no ``frozen`` and no
 ``validate_assignment`` -- and in-place mutation of a reference is already the
@@ -74,7 +78,7 @@ from typing import TYPE_CHECKING
 
 from ._views import feature_references, unnamed_view
 from .applied_model import refuse_applied_model
-from .definitions.fit_run import refuse_unpinned_model
+from .definitions.fit_run import refuse_unpinned_model, refuse_unpinned_reference
 from .track_universe import current_run_id
 from .types import Feature, Result
 from .types.feature import PinsFromDataset
@@ -124,9 +128,11 @@ def resolve_references(
     A definition's ``model`` that names no run is refused first and never
     pinned. Fit and apply runs share one storage, and the latest run would be a
     guess (:func:`~mosaic.core.pipeline.definitions.fit_run.refuse_unpinned_model`).
-    So is a model reference of a built-in that leads to a run holding no model,
-    such as a run that applied one, and one that names no run while the storage
-    holds more than one fit
+    So is a run reference of a definition without a run id
+    (:func:`~mosaic.core.pipeline.definitions.fit_run.refuse_unpinned_reference`),
+    whatever *unchecked_models* names. So is a model reference of a built-in that
+    leads to a run holding no model, such as a run that applied one, and one that
+    names no run while the storage holds more than one fit
     (:func:`~mosaic.core.pipeline.applied_model.refuse_applied_model`).
 
     Args:
@@ -150,11 +156,13 @@ def resolve_references(
         DefinitionModelRefused: A definition's ``model`` names no run of another
             storage than the definition's own, or a built-in's model reference
             names a run that applied a model.
-        LinkUnreachableError: A definition's ``model`` names no run, no dataset
-            read holds a fit of its version, and a link providing features is
-            unreachable.
+        DefinitionReferenceMissing: A run reference of a definition has no run id.
+        LinkUnreachableError: A definition's ``model`` or run reference names no
+            run, no dataset read holds a run that it could name, and a link
+            providing features is unreachable.
     """
     refuse_unpinned_model(ds, feature)
+    refuse_unpinned_reference(ds, feature)
     refuse_applied_model(ds, feature, unchecked=unchecked_models)
     unnamed = unnamed_view(feature)
     if unnamed is not None:

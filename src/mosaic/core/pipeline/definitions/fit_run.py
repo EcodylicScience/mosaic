@@ -1,15 +1,20 @@
-"""The fit runs that a definition's ``model`` may name, and the refusals of a reference.
+"""The runs that a definition may name, and the refusals of a reference.
 
 A definition that declares ``fits = True`` and is given a ``model`` applies one
 fit of the same version over the same inputs, named by its run id. Fit and apply
 runs share the definition's storage. A reference without a run id is therefore
 refused, and the refusal names the fits it could name.
 
-Every read goes through the lookup of ``ds.lookup_order("features")``: a fit that
+A params field typed ``Result | None`` names a run of another feature, whose
+output table the definition reads. It is refused without a run id, and also when
+no dataset read holds the run or an output of it. A run that settled with no rows
+by rule is accepted.
+
+Every read goes through the lookup of ``ds.lookup_order("features")``: a run that
 a linked dataset holds is a candidate, written ``<run_id> (link <link id>)``.
 Without a candidate, an unreachable link that provides features raises
-:class:`~mosaic.core.dataset.LinkUnreachableError`, because fitting again would
-compute the fit that the offline link may hold.
+:class:`~mosaic.core.dataset.LinkUnreachableError`, because the offline link may
+hold the run.
 """
 
 from __future__ import annotations
@@ -21,20 +26,28 @@ from typing import TYPE_CHECKING, Final, Literal
 from mosaic.core.dataset import Dataset
 from mosaic.core.pipeline.definitions.loader import (
     applied_definition,
+    definition_ref_of,
+    definition_run_references,
 )
 from mosaic.core.pipeline.definitions.store import (
     MODEL_FIELD,
     DefinitionModelMissing,
     DefinitionModelRefused,
+    DefinitionReferenceMissing,
 )
 from mosaic.core.pipeline.fit_scope import FIT_SCOPE_NAME
-from mosaic.core.pipeline.index import feature_index_path, feature_run_file
+from mosaic.core.pipeline.index import (
+    DriftReads,
+    feature_index_path,
+    feature_rows,
+    feature_run_file,
+)
 from mosaic.core.pipeline.inventory.params import read_linked_run_params
 from mosaic.core.pipeline.storage_names import derive_storage_name
 
 if TYPE_CHECKING:
     from mosaic.core.pipeline.types.feature import Feature
-    from mosaic.core.pipeline.types.results import DefinitionModel
+    from mosaic.core.pipeline.types.results import DefinitionModel, Result
 
 __all__ = [
     "FitCandidate",
@@ -45,7 +58,11 @@ __all__ = [
     "other_feature_text",
     "other_version_text",
     "refuse_unpinned_model",
+    "refuse_unpinned_reference",
     "refuse_unusable_fit_run",
+    "refuse_unusable_reference_run",
+    "refuse_unusable_reference_runs",
+    "unpinned_reference_text",
     "unpinned_text",
 ]
 
@@ -56,6 +73,9 @@ type FitRunReason = Literal[
 
 _FITTING_AGAIN: Final = "Fitting now would compute again a fit it may hold."
 """What a refusal names as the cost of answering while a link is unreachable."""
+
+_WITHOUT_TABLE: Final = "Answering now could treat as absent a table it may hold."
+"""The same, for a reference to another run."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -74,9 +94,12 @@ class FitCandidate:
     @property
     def label(self) -> str:
         """The run id, followed by its link when a linked dataset holds the run."""
-        return (
-            self.run_id if not self.link_id else f"{self.run_id} (link {self.link_id})"
-        )
+        return _linked_label(self.run_id, self.link_id)
+
+
+def _linked_label(run_id: str, link_id: str) -> str:
+    """*run_id*, followed by *link_id* when a linked dataset holds the run."""
+    return run_id if not link_id else f"{run_id} (link {link_id})"
 
 
 def fit_run_candidates(
@@ -338,3 +361,164 @@ def _other_feature(
         "other_feature",
         other_feature_text(name, feature, storage),
     )
+
+
+def refuse_unpinned_reference(ds: Dataset, feature: Feature) -> None:
+    """Refuse the first run reference of a definition that has no run id.
+
+    It returns without a read for a built-in feature and for a definition whose
+    references are all pinned.
+
+    Args:
+        ds: The dataset reading.
+        feature: The feature about to be resolved.
+
+    Raises:
+        DefinitionReferenceMissing: A reference names no run (``unpinned``), with
+            the runs of its storage that it could name as candidates.
+        LinkUnreachableError: No dataset read holds a run that the reference
+            could name, and a link that provides features is unreachable.
+    """
+    definition = definition_ref_of(type(feature))
+    if definition is None:
+        return
+    name = definition.name
+    for field, reference in definition_run_references(feature).items():
+        if reference.run_id is not None:
+            continue
+        storage = reference.feature
+        holders: dict[str, str] = {}
+        run_ids: list[str] = []
+        # An empty name is not listed: its directory is the features root.
+        if storage:
+            offline = ds.fresh_unreachable_links("features")
+            holders = linked_run_holders(ds, storage)
+            run_ids = _readable_runs(ds, storage, sorted(holders))
+            if not run_ids:
+                ds.refuse_while_unreachable(
+                    "features",
+                    offline,
+                    f"whether {storage} has a run that def:{name} can read",
+                    _WITHOUT_TABLE,
+                )
+        labels = [_linked_label(run_id, holders[run_id]) for run_id in run_ids]
+        raise DefinitionReferenceMissing(
+            name,
+            field,
+            storage,
+            None,
+            "unpinned",
+            unpinned_reference_text(name, field, storage, labels),
+            candidates=run_ids,
+        )
+
+
+def refuse_unusable_reference_runs(ds: Dataset, feature: Feature) -> None:
+    """Refuse a definition's first run reference that names no run to read.
+
+    It applies :func:`refuse_unusable_reference_run` to each reference of
+    *feature* (:func:`~.loader.definition_run_references`).
+    """
+    definition = definition_ref_of(type(feature))
+    if definition is None:
+        return
+    for field, reference in definition_run_references(feature).items():
+        refuse_unusable_reference_run(ds, reference, name=definition.name, field=field)
+
+
+def refuse_unusable_reference_run(
+    ds: Dataset, reference: Result[str], *, name: str, field: str
+) -> None:
+    """Refuse a pinned run reference that leads to no table.
+
+    A run is accepted when a dataset of ``ds.lookup_order("features")`` has an
+    index row of it, whether or not the row's file is there, or when it settled
+    with no rows by rule. A reference without a run id is
+    :func:`refuse_unpinned_reference`'s, and returns here.
+
+    Args:
+        ds: The dataset reading.
+        reference: The reference.
+        name: The reading definition's name.
+        field: The params field that holds the reference.
+
+    Raises:
+        DefinitionReferenceMissing: No dataset read holds the run (``missing``),
+            or the run wrote no output (``no_output``).
+        LinkUnreachableError: No dataset read shows an output of the run, and a
+            link that provides features is unreachable.
+    """
+    run_id = reference.run_id
+    if run_id is None:
+        return
+    storage = reference.feature
+    if not storage:
+        message = (
+            f"def:{name}'s {field!r} names run {run_id} of no feature. Give the "
+            "storage name of the run beside its run_id"
+        )
+        raise DefinitionReferenceMissing(
+            name, field, storage, run_id, "missing", message
+        )
+    offline = ds.fresh_unreachable_links("features")
+    if _readable_runs(ds, storage, [run_id]):
+        return
+    params = read_linked_run_params(ds, storage, run_id).params
+    ds.refuse_while_unreachable(
+        "features",
+        offline,
+        f"whether run {run_id} of {storage} has an output",
+        _WITHOUT_TABLE,
+    )
+    opening = f"def:{name}'s {field!r} names run {run_id} of {storage}"
+    if params is None:
+        message = f"{opening}, which does not exist. Run {storage} first"
+        raise DefinitionReferenceMissing(
+            name, field, storage, run_id, "missing", message
+        )
+    message = f"{opening}, which wrote no output. Name a run that computed an entry"
+    raise DefinitionReferenceMissing(name, field, storage, run_id, "no_output", message)
+
+
+def _readable_runs(ds: Dataset, storage: str, run_ids: Sequence[str]) -> list[str]:
+    """The runs of *run_ids* that a reference to *storage* may name, in order.
+
+    Such a run has an index row in a dataset of the lookup order, or settled with
+    no rows by rule.
+    """
+    indexed = {str(run_id) for run_id in feature_rows(ds, storage)["run_id"]}
+    reads = DriftReads(ds)
+    return [
+        run_id
+        for run_id in run_ids
+        if run_id in indexed or reads.wrote_no_row_by_rule(storage, run_id)
+    ]
+
+
+def unpinned_reference_text(
+    name: str, field: str, feature: str, candidates: Sequence[str] | None
+) -> str:
+    """The sentence for a run reference that has no run id.
+
+    Args:
+        name: The reading definition's name.
+        field: The params field that holds the reference.
+        feature: The storage the reference names, ``""`` for none.
+        candidates: The runs the reference could name, as written to the user.
+            ``None`` when the runs are unknown because no dataset was read.
+    """
+    spelling = 'reference the step that computes it as {"step": ...}'
+    if not feature:
+        return (
+            f"def:{name}'s {field!r} names no run. Give the feature and run_id of "
+            f"one, or {spelling}"
+        )
+    opening = (
+        f"def:{name}'s {field!r} names no run of {feature}. A reference reads one "
+        "run, named by its run id"
+    )
+    if candidates is None:
+        return f"{opening}: give run_id, or {spelling}"
+    if not candidates:
+        return f"{opening}, and no run of it has an output: run {feature} first"
+    return f"{opening}: give run_id, one of {', '.join(candidates)}, or {spelling}"

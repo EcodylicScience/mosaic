@@ -47,8 +47,6 @@ from mosaic.core.pipeline.run import (
     run_feature,
 )
 from mosaic.core.pipeline.run_matrix import load_run_matrix
-from mosaic.core.pipeline.tracks_identity import tracks_variant_root
-from mosaic.core.pipeline.tracks_index import write_tracks_row
 from mosaic.core.pipeline.types import (
     DependencyLookup,
     Inputs,
@@ -67,6 +65,7 @@ from tests.helpers import (
     add_tracks_variant,
     all_logged_events,
     copy_of,
+    empty_tracks_table,
     ended_entries_of,
     execution_id,
     in_a_batch,
@@ -242,27 +241,8 @@ def _dataset(tmp_path: Path, *, empty_tables: tuple[str, ...] = ()) -> Dataset:
     ds = make_dataset(tmp_path / "ds")
     add_tracks_variant(ds, VARIANT, *NAMES, std_format="mosaic_v1")
     for name in empty_tables:
-        _empty_table(ds, name)
+        empty_tracks_table(ds, VARIANT, name)
     return ds
-
-
-def _empty_table(ds: Dataset, name: str) -> None:
-    """Write the tracks table of *name* again, with no rows."""
-    path = tracks_variant_root(ds.get_root("tracks"), VARIANT) / f"{name}.parquet"
-    pd.read_parquet(path).iloc[0:0].to_parquet(path)
-    write_tracks_row(
-        ds,
-        run_id=VARIANT,
-        group="",
-        sequence=name,
-        out_path=path,
-        producer=VARIANT.split(".")[0],
-        std_format="mosaic_v1",
-        n_rows=0,
-        consumed_source_roots=("tracks_raw",),
-        carries_tracklets=None,
-        camera="",
-    )
 
 
 def _step(step_id: str, feature: str, *sources: str) -> dict[str, JsonValue]:

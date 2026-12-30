@@ -42,6 +42,7 @@ from mosaic.core.pipeline.definitions.store import (
     DefinitionNotFound,
     DefinitionNotLoaded,
     DefinitionRecord,
+    DefinitionReferenceMissing,
     DefinitionToolkitModelMissing,
     FeatureDefinitionsNotAllowed,
     VersionStem,
@@ -490,6 +491,41 @@ DIGEST = _digest("a")
                 "run_id": None,
                 "reason": "unpinned",
                 "candidates": [],
+            },
+        ),
+        (
+            DefinitionReferenceMissing(
+                "x",
+                "bouts",
+                "def.b__from__tracks",
+                None,
+                "unpinned",
+                "m",
+                candidates=("r1", "r2"),
+            ),
+            "not_found",
+            "definition_reference_missing",
+            {
+                "name": "x",
+                "field": "bouts",
+                "feature": "def.b__from__tracks",
+                "run_id": None,
+                "reason": "unpinned",
+                "candidates": ["r1", "r2"],
+            },
+        ),
+        (
+            DefinitionReferenceMissing(
+                "x", "bouts", "def.b__from__tracks", "r1", "no_output", "m"
+            ),
+            "not_found",
+            "definition_reference_missing",
+            {
+                "name": "x",
+                "field": "bouts",
+                "feature": "def.b__from__tracks",
+                "run_id": "r1",
+                "reason": "no_output",
             },
         ),
         (

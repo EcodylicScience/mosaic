@@ -76,7 +76,12 @@ from .column_contract import (
     writes_no_rows,
 )
 from .converted_table import SourceReadFailed
-from .definitions.fit_run import refuse_unpinned_model, refuse_unusable_fit_run
+from .definitions.fit_run import (
+    refuse_unpinned_model,
+    refuse_unpinned_reference,
+    refuse_unusable_fit_run,
+    refuse_unusable_reference_runs,
+)
 from .definitions.loader import applied_definition, definition_ref_of
 from .definitions.store import (
     DEFINITIONS_PACKAGE,
@@ -2713,20 +2718,24 @@ def _refuse_writes_into(feature: Feature, scratch: Path, run_id: str) -> None:
 def _refuse_unusable_model(
     ds: Dataset, feature: Feature, storage_feature_name: str
 ) -> None:
-    """Refuse a definition's ``model`` that leads to no usable fit.
+    """Refuse an unusable run reference or ``model`` of a definition.
 
-    Runs before the references are pinned and before the run root exists. A
-    refused apply leaves the features root unwritten. A feature that applies no
-    definition model returns without a read.
+    Covers each run reference and then the ``model``. Runs before the references
+    are pinned and before the run root exists. A refused run leaves the features
+    root unwritten. A built-in feature returns without a read.
 
     Raises:
+        DefinitionReferenceMissing: A run reference has no run id, or names a run
+            that no dataset holds or that wrote no output.
         DefinitionModelMissing: The model names no run, a run no dataset holds, or
             a fit that has not saved its state.
         DefinitionModelRefused: The model names another storage, an apply or a
             fit of another version.
         LinkUnreachableError: A link that provides features is unreachable and
-            may hold the fit named.
+            may hold the run or the fit named.
     """
+    refuse_unpinned_reference(ds, feature)
+    refuse_unusable_reference_runs(ds, feature)
     applied = applied_definition(feature)
     if applied is None:
         return
@@ -4002,7 +4011,7 @@ def _run_feature_impl(
     if refusal:
         raise ValueError(refusal)
 
-    # A definition's model is checked before any root of the run is written.
+    # A definition's references are checked before any root of the run is written.
     _refuse_unusable_model(ds, feature, storage_feature_name)
 
     # Pin every unpinned upstream *before* anything hashes or reads it. An

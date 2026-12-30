@@ -22,7 +22,9 @@ from mosaic.behavior.visualization_library.data_loading import load_tracks_and_l
 from mosaic.core.analysis import load_feature_sequence_index, list_feature_runs
 from mosaic.core.dataset import Dataset, LinkUnreachableError
 from mosaic.core.pipeline.definitions.define import define_feature
+from mosaic.core.pipeline.definitions.scope import definition_scope
 from mosaic.core.pipeline.definitions.store import (
+    DefinitionReferenceMissing,
     DefinitionModelMissing,
     DefinitionModelRefused,
 )
@@ -34,6 +36,7 @@ from mosaic.core.pipeline.graph import (
     plan_pipeline,
 )
 from mosaic.core.pipeline.graph.pins import refuse_unusable_pins
+from mosaic.core.pipeline.graph.resolve import build_feature
 from mosaic.core.pipeline.graph.score import run_group_scores
 from mosaic.core.pipeline.artifact_kinds import LINKED_KINDS, LinkedKind
 from mosaic.core.pipeline.fit_scope import (
@@ -97,6 +100,10 @@ from mosaic.core.pipeline.types.results import NNResult, Result, ResultColumn
 from mosaic.runlog import RunLogSnapshot, read_run, run_log_path
 
 from tests.helpers import (
+    IN_BOUT_NAME,
+    IN_BOUT_SOURCE,
+    Bout,
+    write_events,
     fit_result,
     APPLYING_NAME,
     APPLYING_STORAGE,
@@ -1455,3 +1462,59 @@ def test_a_copy_serves_the_sources_kmeans_apply_until_its_own_fit_shadows_it(
     assert model_cells(relinked, shadowed.result) == {"s1": own, "s2": own}
     assert _link_rows(relinked, shadowed.result) == {"s1": "", "s2": ""}
     assert tree_snapshot(source.base_dir) == before
+
+
+# --- a definition's run reference on a copy --------------------------------------
+
+_EVENTS: Final = "event-table__from__tracks"
+"""The storage of the runs of ``EventTable``."""
+
+
+def _events_copy(tmp_path: Path) -> tuple[Dataset, Result[str]]:
+    """A copy defining ``in-bout``, and a run of events that its source holds."""
+    source = defined_dataset(tmp_path / "source", {IN_BOUT_NAME: IN_BOUT_SOURCE})
+    events = write_events(source, {"s1": [Bout(0, 2, 5)], "s2": [Bout(0, 10, 12)]})
+    copy = copy_of(source, tmp_path / "copy")
+    _ = define_feature(copy, IN_BOUT_NAME, IN_BOUT_SOURCE)
+    return copy, events
+
+
+def _marking(ds: Dataset, bouts: dict[str, str | None]) -> Feature:
+    """An instance of ``in-bout`` whose ``bouts`` is *bouts*."""
+    with definition_scope(ds, load=True):
+        return build_feature(f"def:{IN_BOUT_NAME}", None, {"bouts": bouts})
+
+
+def test_a_reference_on_a_copy_reads_the_sources_run(tmp_path: Path) -> None:
+    with definitions_forgotten():
+        copy, events = _events_copy(tmp_path)
+
+        marked = run_feature(
+            copy,
+            _marking(copy, {"feature": _EVENTS, "run_id": events.run_id}),
+            track=False,
+        )
+
+        assert not marked.failed_entries
+        with pytest.raises(DefinitionReferenceMissing) as caught:
+            _ = resolve_references(copy, _marking(copy, {"feature": _EVENTS}))
+        assert caught.value.reason == "unpinned"
+        assert caught.value.candidates == (events.run_id,)
+        assert f"{events.run_id} (link source-" in str(caught.value)
+
+
+@pytest.mark.parametrize("pinned", [True, False], ids=["pinned", "unpinned"])
+def test_a_reference_with_the_source_unreachable_is_not_missing(
+    tmp_path: Path, pinned: bool
+) -> None:
+    with definitions_forgotten():
+        copy, events = _events_copy(tmp_path)
+        offline = take_link_offline(copy)
+        run_id = events.run_id if pinned else None
+        feature = _marking(offline, {"feature": _EVENTS, "run_id": run_id})
+        before = tree_snapshot(offline.get_root("features"))
+
+        with pytest.raises(LinkUnreachableError):
+            _ = run_feature(offline, feature, track=False)
+
+        assert tree_snapshot(offline.get_root("features")) == before
