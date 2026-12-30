@@ -121,13 +121,19 @@ class ManifestEntry:
     :func:`iter_manifest` can gate and slice without a ``Dataset`` -- it is handed
     a manifest and nothing else, and reaching back for the index per entry would
     put a read inside the iteration.
+
+    ``prev_entry`` and ``next_entry`` name the neighbors as ``(group, sequence)``.
+    A neighbor can be outside the run's scope, whose ``entry_map`` then cannot
+    resolve its key.
     """
 
     file_specs: FileSpecs = field(default_factory=list)
     prev_file_specs: FileSpecs | None = None
     prev_entry_key: str | None = None
+    prev_entry: Entry | None = None
     next_file_specs: FileSpecs | None = None
     next_entry_key: str | None = None
+    next_entry: Entry | None = None
     entry_key: str = ""
     group: str = ""
     sequence: str = ""
@@ -719,8 +725,10 @@ def build_manifest(
             file_specs=specs,
             prev_file_specs=prev_specs,
             prev_entry_key=prev_key,
+            prev_entry=prev_entry,
             next_file_specs=next_specs,
             next_entry_key=next_key,
+            next_entry=next_entry,
             entry_key=key,
             group=group,
             sequence=sequence,

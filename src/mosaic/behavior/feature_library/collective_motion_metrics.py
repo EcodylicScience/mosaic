@@ -325,7 +325,14 @@ class CollectiveMotionMetrics:
         are NaN and ``state`` is ``Undefined``, because a velocity heading is a
         per-id difference. Under orientation headings they are unchanged. An
         entry whose tracks carry tracklets, or whose answer is unknown, takes the
-        motion of each id between frames.
+        motion of each id between frames. Under ``overlap_frames`` the first frame
+        of such an entry after one without tracklets matches no id:
+        ``n_centroid_common`` is 0 there, and ``centroid_speed``,
+        ``centroid_heading`` and ``group_angvel`` are NaN. Under velocity headings
+        ``n_ids_heading`` is 0 as well, the order parameters are NaN and ``state``
+        is ``Undefined``. A row whose id was last seen in the entry without
+        tracklets is treated the same way in a later frame, and the frame's
+        measures use the ids that remain.
     """
 
     category = "summary"
@@ -338,7 +345,7 @@ class CollectiveMotionMetrics:
         "alpha shape",
     )
     name = "collective-motion-metrics"
-    version = "0.3"
+    version = "0.4"
     parallelizable = True
     scope_dependent = False
     relates: RelatesLevel = "arena-blind"
@@ -642,6 +649,9 @@ class CollectiveMotionMetrics:
         )
         order = df[order_col].to_numpy(dtype=float)
         same_id, dstep = step_masks(df[C.id_col].to_numpy(), order)
+        # An id of a row without tracklets names no animal of the next row, so the
+        # step from it is neither a heading nor a velocity.
+        same_id[1:] &= ~without_tracklets(df, self._tracklets)[:-1]
 
         angle = (
             df[C.orientation_col].to_numpy(dtype=float)

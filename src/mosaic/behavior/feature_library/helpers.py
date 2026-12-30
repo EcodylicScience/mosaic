@@ -610,7 +610,7 @@ def without_tracklets(
     """
     rows = len(table)
     columns = {COLUMNS.group_col, COLUMNS.seq_col}
-    if not by_entry or not columns <= set(table.columns):
+    if False not in by_entry.values() or not columns <= set(table.columns):
         return np.zeros(rows, dtype=bool)
     return np.fromiter(
         (

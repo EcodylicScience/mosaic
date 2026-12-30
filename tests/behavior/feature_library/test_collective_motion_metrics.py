@@ -707,6 +707,57 @@ def test_only_the_frames_of_an_entry_without_tracklets_change() -> None:
     assert _cell(out, 2, "centroid_speed") == pytest.approx(1.0)
 
 
+MATCHED_ID_COLUMNS: list[str] = ["centroid_speed", "centroid_heading", "group_angvel"]
+HEADING_COLUMNS: list[str] = [
+    "polarization",
+    "mean_heading",
+    "rotation",
+    "rotation_signed",
+]
+
+
+def _two_entries(angles: list[float] | None) -> pd.DataFrame:
+    """A turning square over the entries ``S0`` (frames 0-1) and ``S1`` (2-3)."""
+    parts: list[pd.DataFrame] = []
+    for frame in range(4):
+        part = _square(angles, frame=frame, seq="S0" if frame < 2 else "S1")
+        x, y = part["X"].to_numpy(dtype=float), part["Y"].to_numpy(dtype=float)
+        turn = 0.1 * frame
+        part["X"] = x * np.cos(turn) - y * np.sin(turn) + frame
+        part["Y"] = x * np.sin(turn) + y * np.cos(turn)
+        parts.append(part)
+    return pd.concat(parts, ignore_index=True)
+
+
+@pytest.mark.parametrize("angles", [None, [0.0] * 4], ids=["velocity", "orientation"])
+def test_no_id_is_matched_from_an_entry_without_tracklets(
+    angles: list[float] | None,
+) -> None:
+    """The first frame of ``S1`` differences the last of ``S0``, whose ids restart."""
+    df = _two_entries(angles)
+    plain = _apply(df).set_index("frame")
+    feature = CollectiveMotionMetrics()
+    feature.set_tracklets({("G", "S0"): False, ("G", "S1"): True})
+
+    out = feature.apply(df).set_index("frame")
+
+    changed = [*MATCHED_ID_COLUMNS, "n_centroid_common"]
+    blank = list(MATCHED_ID_COLUMNS)
+    if angles is None:
+        changed += [*HEADING_COLUMNS, "n_ids_heading", "state"]
+        blank += HEADING_COLUMNS
+        assert _cell(out, 2, "n_ids_heading") == 0
+        assert out.loc[2, "state"] == "Undefined"
+    assert plain.loc[[2], blank].notna().all(axis=None)
+    assert out.loc[[2], blank].isna().all(axis=None)
+    assert _cell(out, 2, "n_centroid_common") == 0
+    kept = [column for column in plain.columns if column not in changed]
+    pd.testing.assert_frame_equal(
+        out.loc[[2], kept], plain.loc[[2], kept], check_exact=True
+    )
+    pd.testing.assert_frame_equal(out.loc[[3]], plain.loc[[3]], check_exact=True)
+
+
 def test_the_count_columns_are_float_whatever_the_tracklets_map_holds() -> None:
     """Both counts are float64 on every entry, so one run id writes one dtype."""
     df = pd.concat(

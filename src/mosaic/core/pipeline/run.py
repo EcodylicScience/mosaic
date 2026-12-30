@@ -4278,9 +4278,19 @@ def _run_feature_impl(
 
     # Read once here, before any apply, so thread workers share one fixed map and
     # process workers are handed the same one. Empty when the run reads no tracks.
+    # An overlapped entry's table holds its neighbors' rows too, and a neighbor can
+    # be outside the scope.
     tracklets: dict[Entry, bool | None] = {}
     if isinstance(feature, SetsTracklets):
-        tracklets = tracklets_by_entry(ds, resolved.tracks_variants, resolved.entries)
+        read_entries = set(resolved.entries)
+        if overlap_frames > 0:
+            read_entries.update(
+                neighbor
+                for entry in manifest.values()
+                for neighbor in (entry.prev_entry, entry.next_entry)
+                if neighbor is not None
+            )
+        tracklets = tracklets_by_entry(ds, resolved.tracks_variants, read_entries)
     _hand_tracklets(feature, tracklets)
 
     # The camera of the tracks behind each entry, for a run whose feature reads a

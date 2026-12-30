@@ -293,7 +293,7 @@ class LocalOrderMetrics:
     category = "per-frame"
     keywords: ClassVar[tuple[str, ...]] = ("local polarization",)
     name = "local-order-metrics"
-    version = "0.2"
+    version = "0.3"
     parallelizable = True
     scope_dependent = False
     relates: RelatesLevel = "arena-blind"

@@ -8,6 +8,26 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
+## Unreleased: no id is matched from an overlap neighbor without tracklets
+
+`collective-motion-metrics` moves from version 0.3 to 0.4 and `local-order-metrics` from
+0.2 to 0.3. All of their run ids move, among them the golden lines
+`collective-motion-metrics/*` and `local-order-metrics/*`, and their stored runs are
+stale. Values change only under `overlap_frames`, in a continuous group where an entry
+whose tracks index row records `carries_tracklets` false comes before one whose ids
+follow animals.
+
+- Fixed: in the first frame of the later entry, `collective-motion-metrics` differenced
+  the positions of two different animals. No id is matched there now:
+  `n_centroid_common` is 0, and `centroid_speed`, `centroid_heading` and `group_angvel`
+  are NaN. Under velocity headings the order parameters are NaN too, `n_ids_heading` is
+  0 and `state` is `Undefined`. An id absent from that frame is treated the same way in
+  the frame where it returns.
+- Fixed: an entry without tracklets was not recognized when the run read it only as a
+  neighbor outside its scope. `run_feature` now hands `set_tracklets` the answers of the
+  neighbors that an overlapped run reads, beside those of its own entries. This affects
+  both features.
+
 ## Unreleased: resample-tracks and assign-arenas require their source tracks
 
 No run id or tracks variant of a run that names its source moves, and no op version,

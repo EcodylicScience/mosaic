@@ -330,7 +330,9 @@ class SetsTracklets(Protocol):
 
     ``run_feature`` calls it once per run, after ``set_scope`` and before any
     ``apply``, with each entry's ``carries_tracklets`` answer read from the rows
-    of the tracks variants the run reads (``tracklets_by_entry``). ``False``
+    of the tracks variants the run reads (``tracklets_by_entry``). Under
+    ``overlap_frames`` the map also covers the neighboring entries whose rows the
+    run reads, inside its scope or not. ``False``
     means the entry's ids restart each frame, and ``None`` that no row says. A
     run that reads no ``tracks`` input passes an empty map.
     A process worker calls it on the instance it builds, with the same map. The

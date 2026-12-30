@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Annotated, ClassVar
 
@@ -13,6 +13,10 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from mosaic.behavior.feature_library.collective_motion_metrics import (
+    CollectiveMotionMetrics,
+)
+from mosaic.behavior.feature_library.local_order_metrics import LocalOrderMetrics
 from mosaic.core.helpers import make_entry_key
 from mosaic.core.pipeline import entry_task as entry_task_module
 from mosaic.core.pipeline.graph import build_feature
@@ -39,6 +43,7 @@ from mosaic.core.pipeline.tracks_index import backfill_frame_extents
 from mosaic.core.pipeline.feature_levels import EmitsLevel
 from mosaic.core.pipeline.types import (
     DependencyLookup,
+    Feature,
     InputRequire,
     Inputs,
     InputStream,
@@ -1284,6 +1289,7 @@ class _TrackletsEcho(ParallelFeature):
     """Writes on each row what its entry's tracklets flag was handed as."""
 
     name = "test-tracklets-echo"
+    accepts_overlap = True
 
     def __init__(
         self, inputs: Inputs | None = None, params: dict[str, object] | None = None
@@ -1366,6 +1372,78 @@ def test_run_feature_passes_an_empty_map_over_a_feature_input(tmp_path: Path) ->
     assert feature.hook_calls == 1
     assert feature.tracklets == {}
     assert _echoed(ds, result) == {"s_false": "absent"}
+
+
+def _recording_of_three(tmp_path: Path) -> Dataset:
+    """The continuous group ``rec`` of ``a``, ``b`` and ``c``; the ids of ``a`` restart."""
+    ds = make_dataset(tmp_path / "ds")
+    for position, (sequence, flag) in enumerate(
+        (("a", False), ("b", True), ("c", True))
+    ):
+        add_tracks_table(
+            ds,
+            _TRACKLETS_VARIANT,
+            track_table("rec", sequence, n_rows=10, n_ids=4, start_frame=10 * position),
+            std_format="mosaic_v1",
+            carries_tracklets=flag,
+        )
+    ds.set_continuous_groups(["rec"])
+    return ds
+
+
+@pytest.mark.parametrize(
+    ("overlap", "expected"),
+    [
+        (0, {("rec", "b"): True}),
+        (3, {("rec", "a"): False, ("rec", "b"): True, ("rec", "c"): True}),
+    ],
+)
+def test_the_tracklets_map_covers_the_neighbors_an_overlapped_run_reads(
+    tmp_path: Path, overlap: int, expected: dict[tuple[str, str], bool]
+) -> None:
+    ds = _recording_of_three(tmp_path)
+    feature = _TrackletsEcho()
+
+    _ = run_feature(
+        ds, feature, scope=Scope(entries=[("rec", "b")]), overlap_frames=overlap
+    )
+
+    assert feature.tracklets == expected
+
+
+@pytest.mark.parametrize("mode", ["thread", "process"])
+@pytest.mark.parametrize(
+    ("build", "column"),
+    [
+        (
+            lambda: CollectiveMotionMetrics(params={"min_individuals": 1}),
+            "group_angvel",
+        ),
+        (lambda: LocalOrderMetrics(params={"radius": 1e6}), "heading_x"),
+    ],
+    ids=["collective-motion-metrics", "local-order-metrics"],
+)
+def test_a_neighbor_without_tracklets_outside_the_scope_is_recognized(
+    tmp_path: Path, build: Callable[[], Feature], column: str, mode: str
+) -> None:
+    """No id is matched from ``a`` into ``b`` when the run's scope is ``b`` alone."""
+    ds = _recording_of_three(tmp_path)
+
+    result = run_feature(
+        ds,
+        build(),
+        scope=Scope(entries=[("rec", "b")]),
+        overlap_frames=3,
+        parallel_workers=2,
+        parallel_mode=mode,
+    )
+
+    (path,) = result_run_root(ds, result).glob("*.parquet")
+    table = pd.read_parquet(path)
+    first = table["frame"] == 10
+    assert first.any()
+    assert table.loc[first, column].isna().all()
+    assert table.loc[~first, column].notna().all()
 
 
 # --- A tool the worker lacks ----------------------------------------------------

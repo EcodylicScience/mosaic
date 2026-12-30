@@ -244,7 +244,7 @@ Read a label kind of predictions onto the rows of one input.
 
 ### `local-order-metrics`
 
-Version `0.2` &middot; `mosaic.behavior.feature_library.local_order_metrics.LocalOrderMetrics` &middot; Track spaces `image_px`, `plane_cm`
+Version `0.3` &middot; `mosaic.behavior.feature_library.local_order_metrics.LocalOrderMetrics` &middot; Track spaces `image_px`, `plane_cm`
 
 Per-(frame, id) local order parameters (Tunstrom et al. 2013, Fig 7B/D).
 
@@ -888,7 +888,7 @@ Per-frame visibility between individuals, by 2-D ray casting.
 
 ### `collective-motion-metrics`
 
-Version `0.3` &middot; `mosaic.behavior.feature_library.collective_motion_metrics.CollectiveMotionMetrics` &middot; Track spaces `image_px`, `plane_cm`
+Version `0.4` &middot; `mosaic.behavior.feature_library.collective_motion_metrics.CollectiveMotionMetrics` &middot; Track spaces `image_px`, `plane_cm`
 
 Per-frame group-level collective-motion metrics (Tunstrom et al. 2013).
 
