@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import shutil
+import subprocess
+import sys
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Final
@@ -31,6 +33,7 @@ from mosaic.core.pipeline.definitions.store import (
 )
 from mosaic.core.pipeline.graph import Recipe, plan_pipeline, run_pipeline
 from mosaic.core.pipeline.graph.resolve import build_feature
+from mosaic.core.pipeline.index_commit import ROWS_BATCH_VARIABLE, forget_pending
 from mosaic.core.pipeline.index import (
     drifted_entries,
     feature_index,
@@ -78,10 +81,13 @@ from tests.helpers import (
     add_tracks_variant,
     applying_instance,
     assert_ran_in_mode,
+    child_environment,
     copy_of,
     defined_dataset,
     divided_recording,
     empty_tracks_table,
+    execution_id,
+    expect_entries,
     fit_over,
     imported_definitions,
     forget_imported_definitions,
@@ -1607,3 +1613,59 @@ def test_a_status_read_reports_a_row_the_reachable_link_no_longer_holds(
 
         assert loaded == ["g__s1"]
         assert _status_drift(copy, marked) == []
+
+
+# --- rows that workers leave for another process to commit ----------------------------
+
+
+def test_rows_that_two_attempts_leave_for_a_commit_keep_their_cell(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = _dataset(tmp_path)
+    add_track_sequences(ds, ("g", "s3"), ("g", "s4"))
+    events = write_events(ds, {**VALUES, "s3": VALUES["s1"], "s4": VALUES["s2"]})
+    feature = _in_bout(ds, bouts=_naming(events))
+    batch = "array-7"
+    attempts = [execution_id(1), execution_id(2)]
+    mode = run_modes(2)[2]
+    monkeypatch.setenv(ROWS_BATCH_VARIABLE, batch)
+    forget_pending()
+    ran: list[Result] = []
+    for attempt, sequences in zip(attempts, (("s1", "s2"), ("s3", "s4")), strict=True):
+        scope = Scope(entries=[("g", sequence) for sequence in sequences])
+        ran.append(
+            run_feature(
+                ds, feature, scope=scope, execution_id=attempt, **mode.run_kwargs()
+            )
+        )
+        assert_ran_in_mode(ds, mode, entries=2)
+        forget_pending()
+    monkeypatch.delenv(ROWS_BATCH_VARIABLE)
+    digests = _digests(ds, events)
+    expected = {sequence: f"bouts={digest}" for sequence, digest in digests.items()}
+    rows_files = (ds.base_dir / ".mosaic" / "rows" / batch).glob("*.jsonl")
+    recorded = "".join(path.read_text(encoding="utf-8") for path in rows_files)
+    assert all(cell in recorded for cell in expected.values())
+    assert not (ds.get_root("features") / IN_BOUT_STORAGE / "index.csv").exists()
+    _ = expect_entries(ds, [("g", sequence) for sequence in expected], batch=batch)
+
+    options = [word for attempt in attempts for word in ("--attempt", attempt)]
+    command = [
+        sys.executable,
+        "-c",
+        "from mosaic.cli import app; app()",
+        *("runs", "commit", "-m", str(ds.manifest_path), "--batch", batch),
+        *options,
+    ]
+    committed = subprocess.run(
+        command, env=child_environment({}), capture_output=True, text=True, check=False
+    )
+
+    assert committed.returncode == 0, committed.stderr
+    first, second = ran
+    assert first.run_id == second.run_id
+    assert _cells(ds, first) == expected
+    loaded = noting_loaded_entries(monkeypatch)
+    again = run_feature(ds, feature, track=False)
+    assert again.cache_hit
+    assert loaded == []

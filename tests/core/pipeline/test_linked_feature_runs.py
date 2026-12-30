@@ -103,6 +103,8 @@ from tests.helpers import (
     IN_BOUT_NAME,
     IN_BOUT_SOURCE,
     Bout,
+    noting_loaded_entries,
+    referring_unmoved,
     write_events,
     fit_result,
     APPLYING_NAME,
@@ -1501,6 +1503,32 @@ def test_a_reference_on_a_copy_reads_the_sources_run(tmp_path: Path) -> None:
         assert caught.value.reason == "unpinned"
         assert caught.value.candidates == (events.run_id,)
         assert f"{events.run_id} (link source-" in str(caught.value)
+
+
+def test_a_copy_follows_a_referred_table_that_changes_in_the_source(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with definitions_forgotten():
+        source = defined_dataset(tmp_path / "source", {IN_BOUT_NAME: IN_BOUT_SOURCE})
+        events = write_events(source, {"s1": [Bout(0, 2, 5)], "s2": [Bout(0, 10, 12)]})
+        copy = copy_of(source, tmp_path / "copy")
+        _ = define_feature(copy, IN_BOUT_NAME, IN_BOUT_SOURCE)
+        naming = {"feature": events.feature, "run_id": events.run_id}
+        marked = run_feature(copy, _marking(copy, naming), track=False)
+        loaded = noting_loaded_entries(monkeypatch)
+
+        with referring_unmoved(copy, marked):
+            changed = {"s1": [Bout(0, 3, 6)], "s2": [Bout(0, 10, 12)]}
+            assert write_events(source, changed).run_id == events.run_id
+            before = tree_snapshot(source.base_dir)
+            loaded.clear()
+            _ = run_feature(copy, _marking(copy, naming), track=False)
+
+        assert loaded == ["g__s1"]
+        assert tree_snapshot(source.base_dir) == before
+        root = feature_run_root(copy, marked.feature, str(marked.run_id))
+        table = pd.read_parquet(root / "g__s1.parquet")
+        assert list(table.loc[table["in_bout"], "frame"]) == [3, 4, 5]
 
 
 @pytest.mark.parametrize("pinned", [True, False], ids=["pinned", "unpinned"])

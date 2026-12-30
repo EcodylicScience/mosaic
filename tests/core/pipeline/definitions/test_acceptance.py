@@ -9,6 +9,10 @@ runs the second, and the first version's run stays readable, refittable and
 plannable by its digest. A toolkit model's default that a newer toolkit changes
 reaches a definition that declared ``PoseConfig()`` as it reaches a built-in, and
 leaves one that set ``pose_n`` where it was.
+
+A recipe step that names the run of another step runs after it, computes again
+the entries whose referred table that step computes again, and is refused when
+that step holds nothing.
 """
 
 from __future__ import annotations
@@ -20,6 +24,8 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Final
 
+import numpy as np
+import pandas as pd
 import pytest
 
 from mosaic.core.dataset import Dataset
@@ -44,12 +50,28 @@ from mosaic.core.pipeline.graph import (
     run_pipeline,
 )
 from mosaic.core.pipeline.graph.lanes import DEFAULT_LANE
-from mosaic.core.pipeline.index import feature_run_root
+from mosaic.core.pipeline.graph.request import submit_request
+from mosaic.core.pipeline.graph.resolve import build_feature
+from mosaic.core.pipeline.graph.step import execute_step
+from mosaic.core.pipeline.graph.step_preflight import StepRefused
+from mosaic.core.pipeline.index import (
+    feature_index,
+    feature_index_path,
+    feature_run_root,
+)
 from mosaic.core.pipeline.inventory.model import FeatureRunRef
+from mosaic.core.pipeline.parallelism import ParallelSettings
 from mosaic.core.pipeline.preview import preview_artifact
+from mosaic.core.pipeline.run import run_feature
 from mosaic.core.pipeline.types.data_config import PoseConfig
 from mosaic.core.pipeline.verify import verify_plan
 from tests.helpers import (
+    BOUTS_NAME,
+    BOUTS_SOURCE,
+    BOUTS_STORAGE,
+    IN_BOUT_NAME,
+    IN_BOUT_SOURCE,
+    IN_BOUT_STORAGE,
     GLOBAL_NAME,
     GLOBAL_SOURCE,
     POSE_NAME,
@@ -61,10 +83,17 @@ from tests.helpers import (
     SHARED_HELPER_SOURCE,
     SHARED_OFFSET_NAME,
     SHARED_OFFSET_SOURCE,
+    RunMode,
+    add_tracks_variant,
+    assert_ran_in_mode,
     defined_dataset,
     files_digest,
     forget_imported_definitions,
     imported_definitions,
+    make_dataset,
+    noting_loaded_entries,
+    reconvert_entry,
+    referring_unmoved,
     tree_snapshot,
 )
 
@@ -417,3 +446,131 @@ def test_a_sidecar_naming_a_removed_toolkit_model_is_refused(tmp_path: Path) -> 
         _ = plan_pipeline(dataset, _recipe(("d", f"def:{FIVE_NAME}")))
 
     assert refused.value.error_reason() == "definition_toolkit_model_missing"
+
+
+# --- a step that reads the table of a step ------------------------------------------
+
+_MARKING_STEPS: Final = [
+    {
+        "id": "in-bout",
+        "type": "feature",
+        "feature": f"def:{IN_BOUT_NAME}",
+        "inputs": ["tracks"],
+        "params": {"bouts": {"step": "bouts"}},
+    },
+    {
+        "id": "bouts",
+        "type": "feature",
+        "feature": f"def:{BOUTS_NAME}",
+        "inputs": ["tracks"],
+    },
+]
+"""The reading step comes first, and no input edge orders the two."""
+
+
+def _marking_recipe() -> Recipe:
+    return Recipe.model_validate(
+        {"schema_version": 1, "name": "marking", "steps": _MARKING_STEPS}
+    )
+
+
+def _sequence_cells(ds: Dataset, storage: str, column: str) -> dict[str, str]:
+    """The cell of *column* in each row of *storage*, by sequence."""
+    rows = feature_index(feature_index_path(ds, storage)).read()
+    return {str(row["sequence"]): str(row[column]) for _, row in rows.iterrows()}
+
+
+def test_a_recipe_marks_the_bouts_of_the_step_it_names_in_worker_processes(
+    tmp_path: Path,
+) -> None:
+    ds = defined_dataset(
+        tmp_path, {BOUTS_NAME: BOUTS_SOURCE, IN_BOUT_NAME: IN_BOUT_SOURCE}
+    )
+
+    run = run_pipeline(
+        ds, _marking_recipe(), parallel=ParallelSettings(workers=2, mode="process")
+    )
+
+    assert [outcome.step_id for outcome in run.outcomes] == ["bouts", "in-bout"]
+    assert_ran_in_mode(ds, RunMode("process", 2, "process"), entries=2)
+    bouts, marked = run.outcomes
+    assert marked.run_id is not None and bouts.run_id is not None
+    root = feature_run_root(ds, IN_BOUT_STORAGE, marked.run_id)
+    referred = feature_run_root(ds, BOUTS_STORAGE, bouts.run_id)
+    for name in ("g__s1.parquet", "g__s2.parquet"):
+        bouts_table = pd.read_parquet(referred / name)
+        (start,) = bouts_table["start"].to_numpy(dtype=np.int64)
+        (stop,) = bouts_table["stop"].to_numpy(dtype=np.int64)
+        table = pd.read_parquet(root / name)
+        frames = table.loc[table["in_bout"], "frame"].to_numpy(dtype=np.int64)
+        assert frames.tolist() == list(range(int(start), int(stop)))
+        assert 0 < len(frames) < len(table)
+
+
+def test_a_request_that_computes_the_referred_run_again_computes_the_step_below(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = make_dataset(tmp_path / "dataset")
+    variant = "convert-trex.0.2-4444444444"
+    add_tracks_variant(ds, variant, "s1", "s2", std_format="mosaic_v1")
+    _ = define_feature(ds, BOUTS_NAME, BOUTS_SOURCE)
+    _ = define_feature(ds, IN_BOUT_NAME, IN_BOUT_SOURCE)
+    with definition_scope(ds, load=True):
+        referred = build_feature(f"def:{BOUTS_NAME}", None, None)
+    bouts = run_feature(ds, referred, track=False)
+    # The change of the tracks is settled for the reading step first: it runs
+    # over the new positions while the referred table is still the old one.
+    reconvert_entry(ds, ("", "s1"), composition="again", scale=3.0)
+    with definition_scope(ds, load=True):
+        reading = build_feature(
+            f"def:{IN_BOUT_NAME}",
+            None,
+            {"bouts": {"feature": bouts.feature, "run_id": bouts.run_id}},
+        )
+    marked = run_feature(ds, reading, track=False)
+    assert run_feature(ds, reading, track=False).cache_hit
+    assert all(
+        _sequence_cells(ds, IN_BOUT_STORAGE, "consumed_tracks_composition").values()
+    )
+    before = _sequence_cells(ds, BOUTS_STORAGE, "output_digest")
+    loaded = noting_loaded_entries(monkeypatch)
+
+    with referring_unmoved(ds, marked):
+        run = run_pipeline(ds, _marking_recipe())
+
+        after = _sequence_cells(ds, BOUTS_STORAGE, "output_digest")
+        assert after["s1"] != before["s1"] and after["s2"] == before["s2"]
+        assert [outcome.run_id for outcome in run.outcomes] == [
+            bouts.run_id,
+            marked.run_id,
+        ]
+        # One load by each step.
+        assert loaded == ["s1", "s1"]
+        assert _sequence_cells(ds, IN_BOUT_STORAGE, "consumed_param_runs") == {
+            sequence: f"bouts={digest}" for sequence, digest in after.items()
+        }
+
+
+def test_a_step_that_names_a_step_which_holds_nothing_is_refused(
+    tmp_path: Path,
+) -> None:
+    ds = defined_dataset(
+        tmp_path, {BOUTS_NAME: BOUTS_SOURCE, IN_BOUT_NAME: IN_BOUT_SOURCE}
+    )
+    request = submit_request(ds, _marking_recipe()).request
+    bouts = execute_step(ds, request, "bouts")
+    assert bouts.run_id is not None
+    for table in feature_run_root(ds, BOUTS_STORAGE, bouts.run_id).glob("*.parquet"):
+        table.unlink()
+    index = feature_index_path(ds, BOUTS_STORAGE)
+    rows = pd.read_csv(index, dtype=str, keep_default_na=False)
+    rows.iloc[0:0].to_csv(index, index=False)
+
+    with pytest.raises(StepRefused, match="step 'bouts' holds nothing") as refused:
+        _ = execute_step(ds, request, "in-bout")
+
+    assert (refused.value.reason, refused.value.step_id) == (
+        "upstream_empty",
+        "in-bout",
+    )
+    assert not (ds.get_root("features") / IN_BOUT_STORAGE).exists()
