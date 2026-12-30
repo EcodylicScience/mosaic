@@ -137,6 +137,29 @@ def test_a_linked_fit_drift_is_a_refusal_that_survives_pickle() -> None:
     assert restored.error_json("fit") == error.error_json("fit")
 
 
+def test_the_linked_fit_refusal_of_an_undeclared_fit_survives_pickle() -> None:
+    drift = FitDrift(
+        link_id="library",
+        recorded=True,
+        moved=(("g", "a"),),
+        dropped=(),
+        refitted=(),
+    )
+    error = LinkedFitDrifted(
+        feature="def:bout-total", run_id="0.1-abc", drift=drift, declare_fits=True
+    )
+
+    restored = _round_trip(error)
+
+    assert type(restored) is LinkedFitDrifted
+    assert "fits = True" in str(restored) and "--refit" not in str(restored)
+    assert (str(restored), restored.reason, restored.detail) == (
+        str(error),
+        "linked_fit_drifted",
+        error.detail,
+    )
+
+
 def test_a_calibration_mismatch_survives_pickle_with_its_detail() -> None:
     error = CalibrationMismatch("sizes differ", {"camera": "left"})
 

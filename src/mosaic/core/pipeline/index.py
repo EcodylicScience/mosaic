@@ -2329,9 +2329,10 @@ class FitDrift:
     Attributes:
         link_id: The link of the dataset that holds the fit's record, and
             ``""`` for the reading dataset.
-        recorded: Whether the record holds the inputs of the fit. A fit saved
-            before it did holds none and does not read as drifted.
-        moved: The recorded entries whose cells moved, sorted.
+        recorded: Whether the record holds the inputs of the fit, their cells or
+            the referred tables of their entries. A fit saved before it did holds
+            none and does not read as drifted.
+        moved: The recorded entries whose cells or referred tables moved, sorted.
         dropped: The recorded entries the run's inputs no longer hold, sorted.
             Always empty for a run whose entry set is in its run id.
         refitted: The params fields whose fit records another state than the
@@ -2373,6 +2374,13 @@ def fit_drift(
     reads tags. A scope-dependent run resolves a new run id once an entry
     leaves, and the entry is left out of its comparison.
 
+    A fit of a definition that names other runs also records what their rows of
+    each of its entries held. Each is compared with
+    :meth:`DriftReads.param_runs_now` through
+    :func:`~.param_runs.param_runs_moved`, whether or not the run's inputs still
+    hold the entry, and a different one is moved and never dropped. Without
+    *run_params* the referred runs are unknown and this is not compared.
+
     Both sides are recorded values. The read writes nothing, takes no lock and
     imports no feature definition.
 
@@ -2381,8 +2389,8 @@ def fit_drift(
         storage: The run's feature storage.
         run_id: The run.
         run_params: The run's ``params.json``, which names its inputs, its fit
-            references and whether its scope is in its run id. ``None``
-            compares the fits read alone.
+            references, the runs its params name and whether its scope is in
+            its run id. ``None`` compares the fits read alone.
         reads: The index reads shared with other calls, or ``None`` to read
             them for this call alone. Strict reads raise for a record that
             cannot be read.
@@ -2447,9 +2455,16 @@ def fit_drift(
                 for before, after in channels
             ):
                 moved.add(entry)
+    if record.reference_inputs and run_params is not None:
+        named = run_params.run_references()
+        for item in record.reference_inputs:
+            entry = (item.group, item.sequence)
+            now_referred = shared.param_runs_now(named, entry)
+            if param_runs_moved(item.consumed_param_runs, now_referred):
+                moved.add(entry)
     return FitDrift(
         link_id=link_id,
-        recorded=record.inputs is not None,
+        recorded=record.inputs is not None or record.reference_inputs is not None,
         moved=tuple(sorted(moved)),
         dropped=tuple(sorted(dropped)),
         refitted=tuple(sorted(refitted)),

@@ -52,6 +52,7 @@ from mosaic.core.pipeline.param_runs import encode_param_runs, referred_value
 from mosaic.core.pipeline.storage_names import derive_storage_name
 
 if TYPE_CHECKING:
+    from mosaic.core.manifest import DatasetLink
     from mosaic.core.pipeline.types.feature import Feature
     from mosaic.core.pipeline.types.results import DefinitionModel, Result
 
@@ -68,6 +69,7 @@ __all__ = [
     "param_runs_cell",
     "read_run_references",
     "refuse_missing_reference_files",
+    "refuse_rows_behind_offline_links",
     "refuse_unpinned_model",
     "refuse_unpinned_reference",
     "refuse_unusable_fit_run",
@@ -522,6 +524,8 @@ class ReferenceRead:
         rows: The number of rows that name a table, with or without its file.
         values: What a cell records of each entry that the run has a row of,
             of any file type and with or without its file.
+        offline: The links providing features that could not be opened before
+            the rows were read. Each may hold a row that *values* lacks.
     """
 
     name: str
@@ -532,6 +536,7 @@ class ReferenceRead:
     missing: Mapping[Entry, Path]
     rows: int
     values: Mapping[Entry, str]
+    offline: tuple[DatasetLink, ...]
 
 
 def read_run_references(
@@ -584,16 +589,6 @@ def read_run_references(
             entry = (str(row["group"]), str(row["sequence"]))
             cells[entry] = (str(row["abs_path"]), str(row["link_id"]))
             values[entry] = referred_value(str(row["output_digest"]))
-        if offline:
-            for entry in sorted(set(entries) - cells.keys()):
-                if not owes_no_row(entry):
-                    ds.refuse_while_unreachable(
-                        "features",
-                        offline,
-                        f"whether run {run_id} of {storage}, which def:{name}'s "
-                        f"{field!r} names, has a row of {make_entry_key(*entry)}",
-                        "Computing now would treat it as an entry without a row.",
-                    )
         paths: dict[Entry, Path] = {}
         missing: dict[Entry, Path] = {}
         for entry, (cell, link_id) in cells.items():
@@ -607,12 +602,44 @@ def read_run_references(
                 else:
                     missing[entry] = path
         rows = len(paths) + len(missing)
+        read = ReferenceRead(
+            name, field, storage, run_id, paths, missing, rows, values, offline
+        )
+        refuse_rows_behind_offline_links(ds, {field: read}, entries, owes_no_row)
         if missing and not paths:
             raise missing_outputs_error(storage, run_id, list(missing.values()), rows)
-        reads[field] = ReferenceRead(
-            name, field, storage, run_id, paths, missing, rows, values
-        )
+        reads[field] = read
     return reads
+
+
+def refuse_rows_behind_offline_links(
+    ds: Dataset,
+    reads: Mapping[str, ReferenceRead],
+    entries: Sequence[Entry],
+    owes_no_row: Callable[[Entry], bool],
+) -> None:
+    """Refuse an entry without a referred row that an offline link may hold.
+
+    An entry that owes the run no row needs none.
+
+    Raises:
+        LinkUnreachableError: An entry of *entries* owes a row, has none in a
+            referred run, and a link providing features was unreachable when the
+            rows were read.
+    """
+    for read in reads.values():
+        if not read.offline:
+            continue
+        for entry in sorted(set(entries) - read.values.keys()):
+            if not owes_no_row(entry):
+                ds.refuse_while_unreachable(
+                    "features",
+                    read.offline,
+                    f"whether run {read.run_id} of {read.storage}, which "
+                    f"def:{read.name}'s {read.field!r} names, has a row of "
+                    f"{make_entry_key(*entry)}",
+                    "Computing now would treat it as an entry without a row.",
+                )
 
 
 def param_runs_cell(reads: Mapping[str, ReferenceRead], entry: Entry) -> str:

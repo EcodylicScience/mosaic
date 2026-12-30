@@ -71,6 +71,7 @@ __all__ = [
     "CannotFitAgain",
     "CannotFitAgainCause",
     "FitEntryInputs",
+    "FitReferenceInput",
     "FitScope",
     "FitSource",
     "FitSourceRef",
@@ -148,6 +149,22 @@ class FitEntryInputs:
 
 
 @dataclass(frozen=True, slots=True)
+class FitReferenceInput:
+    """What a fit read of the runs that its definition's params name, for one entry.
+
+    Attributes:
+        group: The entry's group.
+        sequence: The entry's sequence.
+        consumed_param_runs: The cell that a feature row records
+            (:mod:`~.param_runs`).
+    """
+
+    group: str
+    sequence: str
+    consumed_param_runs: str
+
+
+@dataclass(frozen=True, slots=True)
 class FitScope:
     """What a run's saved state was fitted over.
 
@@ -180,6 +197,12 @@ class FitScope:
     it, which differs from an empty tuple. ``execution_id`` is the attempt that
     fitted, and ``""`` when the record names none. Both are recorded and stay
     out of every run id.
+
+    ``reference_inputs`` holds, for each entry of a fit of a definition that
+    names other runs, what their rows of the entry held, sorted by group and
+    sequence. It is ``None`` for every other record. It is apart from
+    ``inputs``, because an entry listed there is compared on every channel and
+    counts as dropped once the inputs no longer hold it.
     """
 
     scope_dependent: bool
@@ -194,6 +217,7 @@ class FitScope:
     inputs: tuple[FitEntryInputs, ...] | None = None
     execution_id: str = ""
     labels_content: tuple[str, ...] | None = None
+    reference_inputs: tuple[FitReferenceInput, ...] | None = None
 
 
 RUN_BOOKKEEPING: Final = frozenset(
@@ -419,12 +443,36 @@ class LinkedFitDrifted(Refusal):
         drift: What changed under the fit.
     """
 
-    def __init__(self, *, feature: str, run_id: str, drift: FitDrift) -> None:
+    def __init__(
+        self,
+        *,
+        feature: str,
+        run_id: str,
+        drift: FitDrift,
+        declare_fits: bool = False,
+    ) -> None:
+        """Build the refusal.
+
+        Args:
+            feature: The feature's name.
+            run_id: The run.
+            drift: What changed under the fit.
+            declare_fits: Whether the feature is a definition that fits without
+                declaring ``fits``, which a refit on request leaves alone.
+        """
+        remedy = (
+            "declare fits = True in the definition, which makes a new version "
+            "that is fitted in this dataset. Computing the referred run again in "
+            "the linked dataset, and then the fit there, also works when the "
+            "tables become equal"
+            if declare_fits
+            else "run the step with --refit to fit it again into this dataset, or "
+            "fit it again in the linked dataset"
+        )
         message = (
             f"run {run_id} of {feature} was fitted in link {drift.link_id}, and the "
             f"inputs its fit read have changed here ({refit_summary(drift)}). A "
-            "linked dataset is never written: run the step with --refit to fit it "
-            "again into this dataset, or fit it again in the linked dataset"
+            f"linked dataset is never written: {remedy}"
         )
         super().__init__(
             message,
@@ -444,20 +492,24 @@ class LinkedFitDrifted(Refusal):
 
 
 def fit_inputs_digest(
-    inputs: Iterable[FitEntryInputs], states: Mapping[str, str]
+    inputs: Iterable[FitEntryInputs],
+    states: Mapping[str, str],
+    references: Iterable[FitReferenceInput] = (),
 ) -> str:
     """The digest of the inputs a fit reads: its entries' cells and the fits it reads.
 
-    Independent of the order of *inputs* and *states*. It is recorded nowhere
-    and enters no run id: a feature that resumes an interrupted fit compares it
-    with the digest the interrupted attempt was handed. An entry's recording
-    part enters its row only when it is not blank, so the digest of a fit that
-    records no part is the digest it had before parts were recorded, and a fit
-    resumes only over the parts it began with.
+    Independent of the order of *inputs*, *states* and *references*. It is
+    recorded nowhere and enters no run id: a feature that resumes an interrupted
+    fit compares it with the digest the interrupted attempt was handed. An
+    entry's recording part enters its row only when it is not blank, so the
+    digest of a fit that records no part is the digest it had before parts were
+    recorded, and a fit resumes only over the parts it began with. *references*
+    enter only when there are any.
 
     Args:
         inputs: The cells of each entry the fit reads.
         states: The fit-state digest of each fit the run reads, by field.
+        references: What the fit reads of the runs that the params name.
 
     Returns:
         The digest, ``MODEL_DIGEST_HEX`` hex characters.
@@ -473,7 +525,13 @@ def fit_inputs_digest(
         ]
         for item in inputs
     )
-    payload = json.dumps({"entries": entries, "states": sorted(states.items())})
+    body: dict[str, object] = {"entries": entries, "states": sorted(states.items())}
+    referred = sorted(
+        [item.group, item.sequence, item.consumed_param_runs] for item in references
+    )
+    if referred:
+        body["references"] = referred
+    payload = json.dumps(body)
     return hashlib.blake2b(
         payload.encode(), digest_size=MODEL_DIGEST_HEX // 2
     ).hexdigest()
@@ -703,8 +761,9 @@ def write_fit_scope(run_root: Path, scope: FitScope) -> None:
     *scope* comes from :func:`derive_fit_scope`. Its unknown sets are written as
     JSON ``null``. Its ``inputs`` are written under ``fit_inputs`` sorted by
     group and sequence, and left out when ``None``, each with its ``part`` only
-    when that is not blank. ``via`` is written sorted by field. The file does
-    not depend on the order of either.
+    when that is not blank. Its ``reference_inputs`` are written sorted by group
+    and sequence, and left out when ``None``. ``via`` is written sorted by
+    field. The file does not depend on the order of any of them.
     """
     payload: dict[str, object] = {
         "scope_dependent": scope.scope_dependent,
@@ -754,6 +813,18 @@ def write_fit_scope(run_root: Path, scope: FitScope) -> None:
                 )
             ]
         }
+    if scope.reference_inputs is not None:
+        payload["reference_inputs"] = [
+            {
+                "group": entry.group,
+                "sequence": entry.sequence,
+                "consumed_param_runs": entry.consumed_param_runs,
+            }
+            for entry in sorted(
+                scope.reference_inputs,
+                key=lambda entry: (entry.group, entry.sequence),
+            )
+        ]
     atomic_write(
         run_root / FIT_SCOPE_NAME,
         lambda p: p.write_text(json.dumps(payload, indent=2, sort_keys=True)),
@@ -874,7 +945,9 @@ def read_fit_scope(run_root: Path, *, strict: bool = False) -> FitScope | None:
     ``fit_inputs`` reads ``inputs=None``, without ``execution_id`` reads ``""``,
     and a ``via`` item without ``state_digest`` reads ``""``. A ``fit_inputs``
     that is not an object with an ``entries`` list reads the record as ``None``,
-    and an entry of it that is not an object is left out.
+    and an entry of it that is not an object is left out. A record without
+    ``reference_inputs`` reads ``reference_inputs=None``, and one whose list is
+    not a list of objects is read as a malformed ``fit_inputs`` is.
     Nothing is rewritten on disk.
 
     Args:
@@ -882,8 +955,9 @@ def read_fit_scope(run_root: Path, *, strict: bool = False) -> FitScope | None:
         strict: Raise for a record that cannot be read or parsed, is not a
             JSON object, holds a ``state_digest`` that is not a string, or
             holds a ``fit_inputs`` that is not an object with an ``entries``
-            list, or an entry of it that is not an object, instead of reading
-            it as ``None`` or leaving the entry out.
+            list, or an entry of it that is not an object, or a
+            ``reference_inputs`` that is not a list of objects, instead of
+            reading it as ``None`` or leaving the entry out.
 
     Raises:
         FitStateUnreadable: *strict* is set and the record is one of those.
@@ -933,6 +1007,27 @@ def read_fit_scope(run_root: Path, *, strict: bool = False) -> FitScope | None:
         inputs = tuple(
             sorted(entries_read, key=lambda item: (item.group, item.sequence))
         )
+    reference_inputs: tuple[FitReferenceInput, ...] | None = None
+    if "reference_inputs" in raw:
+        raw_references = raw["reference_inputs"]
+        if not _is_list(raw_references):
+            return _unreadable(
+                run_root, "its reference_inputs is not a list", strict=strict
+            )
+        references_read: list[FitReferenceInput] = []
+        for raw_item in raw_references:
+            referred = _reference_input(raw_item)
+            if referred is None:
+                _unreadable(
+                    run_root,
+                    "an entry of its reference_inputs is not an object",
+                    strict=strict,
+                )
+                continue
+            references_read.append(referred)
+        reference_inputs = tuple(
+            sorted(references_read, key=lambda item: (item.group, item.sequence))
+        )
     scope_dependent = bool(raw.get("scope_dependent", False))
     raw_source = raw.get("source")
     source: FitSource = "legacy"
@@ -961,6 +1056,7 @@ def read_fit_scope(run_root: Path, *, strict: bool = False) -> FitScope | None:
         state_digest=state_digest,
         inputs=inputs,
         execution_id=str(raw.get("execution_id", "")),
+        reference_inputs=reference_inputs,
     )
 
 
@@ -1006,6 +1102,17 @@ def _entry_inputs(value: object) -> FitEntryInputs | None:
             inputs=str(value.get("inputs", "")),
             part=str(value.get("part", "")),
         ),
+    )
+
+
+def _reference_input(value: object) -> FitReferenceInput | None:
+    """One ``reference_inputs`` entry, or ``None`` when it is not an object."""
+    if not _is_object(value):
+        return None
+    return FitReferenceInput(
+        group=str(value.get("group", "")),
+        sequence=str(value.get("sequence", "")),
+        consumed_param_runs=str(value.get("consumed_param_runs", "")),
     )
 
 

@@ -682,6 +682,46 @@ def test_the_record_holds_the_state_digest(scenario_dataset: Dataset) -> None:
     assert read_fit_state_digest(run_root) == "0123456789abcdef"
 
 
+def test_a_built_in_record_holds_no_referred_tables(
+    scenario_dataset: Dataset,
+) -> None:
+    run_root = feature_run_root(scenario_dataset, FIT_DIR, "0.1-abc")
+    run_root.mkdir(parents=True)
+
+    write_fit_scope(run_root, _scope_with_digest("0123456789abcdef"))
+
+    stored = json.loads((run_root / FIT_SCOPE_NAME).read_text())
+    assert sorted(stored) == [
+        "entries",
+        "execution_id",
+        "fitted_at",
+        "identity_scheme",
+        "labels_content",
+        "labels_variants",
+        "scope_dependent",
+        "source",
+        "state_digest",
+        "tracks_variants",
+        "via",
+    ]
+    fitted = read_fit_scope(run_root, strict=True)
+    assert fitted is not None
+    assert fitted.reference_inputs is None
+
+
+@pytest.mark.parametrize("value", [{"entries": []}, ["not an object"]])
+def test_malformed_referred_tables_make_a_record_unreadable(
+    tmp_path: Path, value: object
+) -> None:
+    _write_record(tmp_path, {"source": "stream", "reference_inputs": value})
+
+    with pytest.raises(FitStateUnreadable):
+        _ = read_fit_scope(tmp_path, strict=True)
+    lenient = read_fit_scope(tmp_path)
+
+    assert lenient is None or lenient.reference_inputs == ()
+
+
 def test_a_record_without_the_digest_reads_as_blank(tmp_path: Path) -> None:
     _write_record(
         tmp_path,

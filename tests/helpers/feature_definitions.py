@@ -44,7 +44,16 @@ definition name of the same constant (``MINIMAL_NAME`` for ``MINIMAL_SOURCE``):
   the frames whose ``X`` is over the param ``threshold``.
 - ``IN_BOUT_SOURCE``: a feature whose param ``bouts`` names a run of such a table,
   and which marks the frames of each animal that lie in one of its bouts.
+- ``BOUT_TOTAL_SOURCE``: a feature that fits the number of bout frames of the run
+  that its param ``bouts`` names, and that applies another fit through ``model``.
+  Each fit, and each digest of its inputs, adds a line to the canary file.
+  ``SCOPE_FREE_BOUT_TOTAL_SOURCE`` does not depend on its scope,
+  ``UNDECLARED_BOUT_TOTAL_SOURCE`` is that without ``fits``, and
+  ``PINNED_BOUT_TOTAL_SOURCE``, which does not depend on its scope either,
+  reports the training entries of its fit and reads their referred tables,
+  whatever its stream holds.
 
+``noting_loaded_entries`` lists the entries that later runs load.
 ``plan_refused`` plans a recipe the dataset cannot run, refusing and not.
 ``settled_bouts_dataset`` makes a run of ``BOUTS_SOURCE`` that settled with no
 rows.
@@ -74,6 +83,7 @@ from mosaic.core.pipeline.definitions.scope import (
     definition_scope,
 )
 from mosaic.core.pipeline.definitions.store import definition_digest
+from mosaic.core.pipeline.entry_task import EntryLoad, NeighborLoad
 from mosaic.core.pipeline.graph import (
     BoundRef,
     Plan,
@@ -82,6 +92,7 @@ from mosaic.core.pipeline.graph import (
     plan_pipeline,
 )
 from mosaic.core.pipeline.graph.resolve import StepSpec, build_feature
+from mosaic.core.pipeline.series_context import SeriesLoad
 from mosaic.core.pipeline.types import Feature, Result
 from tests.helpers.datasets import make_dataset
 from tests.helpers.tracks import (
@@ -92,6 +103,12 @@ from tests.helpers.tracks import (
 )
 
 __all__ = [
+    "noting_loaded_entries",
+    "UNDECLARED_BOUT_TOTAL_SOURCE",
+    "SCOPE_FREE_BOUT_TOTAL_SOURCE",
+    "PINNED_BOUT_TOTAL_SOURCE",
+    "BOUT_TOTAL_SOURCE",
+    "BOUT_TOTAL_NAME",
     "APPLYING_NAME",
     "APPLYING_SECOND_SOURCE",
     "APPLYING_SOURCE",
@@ -180,6 +197,8 @@ BOUTS_STORAGE: Final = f"def.{BOUTS_NAME}__from__tracks"
 IN_BOUT_NAME: Final = "in-bout"
 IN_BOUT_STORAGE: Final = f"def.{IN_BOUT_NAME}__from__tracks"
 """The storage of the runs of ``IN_BOUT_NAME`` over the tracks."""
+
+BOUT_TOTAL_NAME: Final = "bout-total"
 
 CANARY_VARIABLE: Final = "MOSAIC_TEST_DEFINITION_CANARY"
 """The environment variable naming the file that ``CANARY_SOURCE`` appends to."""
@@ -648,6 +667,140 @@ MISREADING_SOURCE: Final = _replaced(
     f'name = "{MISREADING_NAME}"',
 )
 
+BOUT_TOTAL_SOURCE: Final = f'''"""The frames of the referred bouts over the entries that a fit reads."""
+
+import os
+import pickle
+from pathlib import Path
+from typing import Annotated
+
+import pandas as pd
+
+from mosaic.core.params import Declared
+from mosaic.core.params import Params as ParamsBase
+from mosaic.core.pipeline.types import (
+    DefinitionModel,
+    DependencyLookup,
+    InputStream,
+    Result,
+    TrackInputs,
+)
+
+_STATE = "total.pkl"
+
+
+def _note(line: str) -> None:
+    canary = os.environ.get({CANARY_VARIABLE!r})
+    if canary:
+        with open(canary, "a", encoding="utf-8") as handle:
+            handle.write(line + "\\n")
+
+
+class BoutTotal:
+    """Writes on each row the bout frames that the fit counted."""
+
+    name = "{BOUT_TOTAL_NAME}"
+    version = "1"
+    parallelizable = False
+    scope_dependent = True
+    accepts_overlap = False
+    emits = "individual"
+    consumed_roots = ()
+    fits = True
+
+    class Inputs(TrackInputs):
+        pass
+
+    class Params(ParamsBase):
+        bouts: Annotated[Result | None, Declared("The bouts to count.")] = None
+        model: Annotated[
+            DefinitionModel | None, Declared("The fit to apply.")
+        ] = None
+
+    def __init__(self, inputs=None, params=None):
+        self.inputs = inputs if inputs is not None else self.Inputs(("tracks",))
+        self.params = self.Params.from_overrides(params)
+        self.total = 0
+
+    def load_state(
+        self,
+        run_root: Path,
+        artifact_paths: dict[str, Path],
+        dependency_lookups: dict[str, DependencyLookup],
+    ) -> bool:
+        self._bouts = dependency_lookups.get("bouts") or {{}}
+        path = artifact_paths.get("model", run_root) / _STATE
+        if not path.exists():
+            return False
+        with path.open("rb") as handle:
+            self.total = pickle.load(handle)
+        return True
+
+    def bind_fit_inputs(self, digest: str) -> None:
+        _note(f"inputs {{digest}}")
+
+    def fit(self, inputs: InputStream) -> None:
+        _note("fit")
+        self.total = 0
+        for _key, df in inputs():
+            entry = (str(df["group"].iloc[0]), str(df["sequence"].iloc[0]))
+            path = self._bouts.get(entry)
+            if path is not None:
+                bouts = pd.read_parquet(path)
+                self.total += int((bouts["stop"] - bouts["start"]).sum())
+
+    def save_state(self, run_root: Path) -> None:
+        with (run_root / _STATE).open("wb") as handle:
+            pickle.dump(self.total, handle)
+
+    def apply(self, df: pd.DataFrame) -> pd.DataFrame:
+        out = df[["frame", "time", "id", "group", "sequence"]].copy()
+        out["total"] = self.total
+        return out
+'''
+
+SCOPE_FREE_BOUT_TOTAL_SOURCE: Final = _replaced(
+    BOUT_TOTAL_SOURCE, "scope_dependent = True", "scope_dependent = False"
+)
+
+# Only a class that declares ``fits`` may hold a ``model``.
+UNDECLARED_BOUT_TOTAL_SOURCE: Final = reduce(
+    lambda source, edit: _replaced(source, *edit),
+    (
+        ("    fits = True\n", ""),
+        (
+            "        model: Annotated[\n"
+            '            DefinitionModel | None, Declared("The fit to apply.")\n'
+            "        ] = None\n",
+            "",
+        ),
+    ),
+    SCOPE_FREE_BOUT_TOTAL_SOURCE,
+)
+
+PINNED_BOUT_TOTAL_SOURCE: Final = reduce(
+    lambda source, edit: _replaced(source, *edit),
+    (
+        (
+            "    fits = True\n",
+            '    fits = True\n    fit_set_pinned_by = "bouts"\n',
+        ),
+        (
+            "        if not path.exists():\n            return False\n",
+            "        if not path.exists():\n"
+            '            self.fitted_entries = (("g", "s1"), ("g", "s2"))\n'
+            "            return False\n"
+            "        self.fitted_entries = None\n",
+        ),
+        (
+            "        for _key, df in inputs():\n"
+            '            entry = (str(df["group"].iloc[0]), str(df["sequence"].iloc[0]))\n',
+            "        for entry in self.fitted_entries or ():\n",
+        ),
+    ),
+    SCOPE_FREE_BOUT_TOTAL_SOURCE,
+)
+
 HELPED_MEAN_NAME: Final = "helped-mean-distance"
 MEAN_HELPER_NAME: Final = "means"
 
@@ -941,6 +1094,23 @@ def defined_dataset(
     for name, source in sources.items():
         _ = define_feature(dataset, name, source, (helpers or {}).get(name))
     return dataset
+
+
+def noting_loaded_entries(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The keys of the entries whose load the runs after this call describe."""
+    from mosaic.core.pipeline.run import EntryLoader
+
+    loaded: list[str] = []
+    entry_load = EntryLoader.entry_load
+
+    def noting(
+        loader: EntryLoader, key: str, series: SeriesLoad[NeighborLoad] | None = None
+    ) -> EntryLoad:
+        loaded.append(key)
+        return entry_load(loader, key, series)
+
+    monkeypatch.setattr(EntryLoader, "entry_load", noting)
+    return loaded
 
 
 def settled_bouts_dataset(tmp_path: Path) -> tuple[Dataset, Result]:

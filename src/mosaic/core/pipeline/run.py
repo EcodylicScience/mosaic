@@ -10,7 +10,7 @@ import time
 import warnings
 from contextlib import contextmanager, suppress
 from dataclasses import asdict, dataclass, field, replace
-from functools import cache
+from functools import cache, partial
 from collections.abc import (
     Callable,
     Collection,
@@ -81,6 +81,8 @@ from .definitions.fit_run import (
     missing_reference_file,
     param_runs_cell,
     read_run_references,
+    refuse_missing_reference_files,
+    refuse_rows_behind_offline_links,
     refuse_unpinned_model,
     refuse_unpinned_reference,
     refuse_unusable_fit_run,
@@ -208,6 +210,7 @@ from .series_context import (
 from .series_layout import SeriesLayout, SeriesSide, series_sides
 from .fit_scope import (
     FIT_SCOPE_NAME,
+    FitReferenceInput,
     CannotFitAgain,
     FitEntryInputs,
     LinkedFitDrifted,
@@ -753,6 +756,32 @@ def _fit_input_record(
         FitEntryInputs(group=group, sequence=sequence, cells=cells[(group, sequence)])
         for group, sequence in entries
         if (group, sequence) in held
+    )
+
+
+def _fit_reference_record(
+    references: Mapping[str, ReferenceRead],
+    reported: Sequence[Entry] | None,
+    resolved: ResolvedScope,
+) -> tuple[FitReferenceInput, ...] | None:
+    """What a fit about to run reads of the runs that its params name, by entry.
+
+    The entries are those that a fit pinned to its training set reports, and
+    otherwise the resolved scope. The cells are those of the reads that the fit
+    is handed.
+
+    Returns:
+        The entries sorted by group and sequence, or ``None`` for a run that
+        names no other run.
+    """
+    if not references:
+        return None
+    entries = sorted(resolved.entries) if reported is None else reported
+    return tuple(
+        FitReferenceInput(
+            group, sequence, param_runs_cell(references, (group, sequence))
+        )
+        for group, sequence in entries
     )
 
 
@@ -2665,7 +2694,9 @@ def _check_fit_inputs(
 
     Runs before the run root is made and writes nothing under any dataset when
     it refuses, and again under the claim of a fit. A feature for which
-    :func:`~.fit_scope.records_fit_inputs` is false returns without a read.
+    :func:`~.fit_scope.records_fit_inputs` is false and that names no other run
+    in its params returns without a read. A definition that fits without
+    declaring it is therefore fitted again after a referred table changed.
 
     Args:
         ds: The dataset the run belongs to.
@@ -2687,7 +2718,7 @@ def _check_fit_inputs(
             and a link that provides features is unreachable and may hold it.
         LinkedFitDrifted: The fit drifted and a linked dataset holds it.
     """
-    if not records_fit_inputs(feature):
+    if not records_fit_inputs(feature) and not definition_run_references(feature):
         return None
     reads = DriftReads(ds, strict=True)
     drift = fit_drift(
@@ -2706,7 +2737,12 @@ def _check_fit_inputs(
             "Fitting it again now would read none of what the link holds.",
         )
     if drift.link_id:
-        raise LinkedFitDrifted(feature=feature.name, run_id=run_id, drift=drift)
+        raise LinkedFitDrifted(
+            feature=feature.name,
+            run_id=run_id,
+            drift=drift,
+            declare_fits=not records_fit_inputs(feature),
+        )
     if announce:
         print(
             f"[feature:{feature.name}] fitting run {run_id} again, since the inputs "
@@ -4744,12 +4780,8 @@ def _run_feature_impl(
                         None if tags is None else tags[0],
                         labels,
                     )
-                    bind_fit_root(
-                        feature,
-                        run_root,
-                        inputs_digest=None
-                        if fit_inputs is None
-                        else fit_inputs_digest(fit_inputs, fit_states_now),
+                    reference_inputs = _fit_reference_record(
+                        references, reported_fit_entries(feature), resolved
                     )
                     # A fit pinned to its training set fitted again streams the
                     # entries its load reports, whatever the invocation asks for.
@@ -4773,6 +4805,41 @@ def _run_feature_impl(
                             frame_end,
                             time_window,
                         )
+                    if references:
+                        # A fit streams its manifest and records its entries,
+                        # which for a pinned fit need not be the same ones.
+                        needed = list(
+                            dict.fromkeys(
+                                [
+                                    *(
+                                        resolve_sequence_identity(
+                                            key, fit_resolved.entry_map
+                                        )
+                                        for key in fit_manifest
+                                    ),
+                                    *(
+                                        (item.group, item.sequence)
+                                        for item in reference_inputs or ()
+                                    ),
+                                ]
+                            )
+                        )
+                        owes = partial(
+                            owes_no_row, reads_before, feature, fit_resolved, run_root
+                        )
+                        refuse_rows_behind_offline_links(ds, references, needed, owes)
+                        refuse_missing_reference_files(references, needed, owes)
+                    # Bound after the refusals, so a feature that resumes a fit is
+                    # handed no digest for a fit that does not run.
+                    bind_fit_root(
+                        feature,
+                        run_root,
+                        inputs_digest=None
+                        if fit_inputs is None
+                        else fit_inputs_digest(
+                            fit_inputs, fit_states_now, reference_inputs or ()
+                        ),
+                    )
                     fit_detail = f"{len(fit_manifest)} entries"
                     if fit_again and drift is not None:
                         fit_detail += (
@@ -4853,7 +4920,12 @@ def _run_feature_impl(
                         execution_id=ctx.execution_id,
                     )
                     write_fit_scope(
-                        run_root, replace(fit_scope, state_digest=state_digest)
+                        run_root,
+                        replace(
+                            fit_scope,
+                            state_digest=state_digest,
+                            reference_inputs=reference_inputs,
+                        ),
                     )
                     fitted = True
             if fitted:

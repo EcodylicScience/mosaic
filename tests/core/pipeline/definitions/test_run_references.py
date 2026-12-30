@@ -29,7 +29,6 @@ from mosaic.core.pipeline.definitions.store import (
     DefinitionReferenceMissing,
     DefinitionReferenceMissingReason,
 )
-from mosaic.core.pipeline.entry_task import EntryLoad, NeighborLoad
 from mosaic.core.pipeline.graph import Recipe, plan_pipeline, run_pipeline
 from mosaic.core.pipeline.graph.resolve import build_feature
 from mosaic.core.pipeline.index import (
@@ -54,11 +53,9 @@ from mosaic.core.pipeline.pipeline import FeatureStep, Pipeline
 from mosaic.core.pipeline.resolve import resolve_references
 from mosaic.core.pipeline.run import (
     AllEntriesFailed,
-    EntryLoader,
     InputWritesNoColumns,
     run_feature,
 )
-from mosaic.core.pipeline.series_context import SeriesLoad
 from mosaic.core.pipeline.types import Feature, Result
 from mosaic.core.scope import Scope
 from mosaic.core.pipeline.verify import verify_plan
@@ -90,6 +87,7 @@ from tests.helpers import (
     forget_imported_definitions,
     latest_events,
     make_dataset,
+    noting_loaded_entries,
     referring_unmoved,
     replace_with_impostor,
     registered_features,
@@ -464,21 +462,6 @@ def _indexed_sequences(ds: Dataset, result: Result) -> list[str]:
     return sorted(str(sequence) for sequence in rows["sequence"])
 
 
-def _loaded_keys(monkeypatch: pytest.MonkeyPatch) -> list[str]:
-    """The keys of the entries whose load the runs after this call describe."""
-    loaded: list[str] = []
-    entry_load = EntryLoader.entry_load
-
-    def noting(
-        loader: EntryLoader, key: str, series: SeriesLoad[NeighborLoad] | None = None
-    ) -> EntryLoad:
-        loaded.append(key)
-        return entry_load(loader, key, series)
-
-    monkeypatch.setattr(EntryLoader, "entry_load", noting)
-    return loaded
-
-
 def test_the_frames_of_each_animals_bout_are_marked_without_the_stop_frame(
     tmp_path: Path,
 ) -> None:
@@ -573,7 +556,7 @@ def test_an_entry_without_its_referred_file_fails_alone(
     gone = _event_file(ds, events, "s1")
     gone.unlink()
     feature = _in_bout(ds, bouts=_naming(events))
-    loaded = _loaded_keys(monkeypatch)
+    loaded = noting_loaded_entries(monkeypatch)
 
     marked = run_feature(ds, feature, **mode.run_kwargs())
 
@@ -602,7 +585,7 @@ def test_a_restored_referred_file_computes_its_entry_alone(
     with pytest.raises(AllEntriesFailed):
         _ = run_feature(ds, feature, scope=Scope(entries=[("g", "s1")]), track=False)
     _ = gone.write_bytes(content)
-    loaded = _loaded_keys(monkeypatch)
+    loaded = noting_loaded_entries(monkeypatch)
     marked = run_feature(ds, feature, track=False)
 
     assert loaded == ["g__s1"]
@@ -1060,7 +1043,7 @@ def test_an_entry_whose_referred_table_changed_is_computed_alone(
     events = write_events(ds, VALUES)
     feature = _in_bout(ds, bouts=_naming(events))
     marked = run_feature(ds, feature, track=False)
-    loaded = _loaded_keys(monkeypatch)
+    loaded = noting_loaded_entries(monkeypatch)
 
     with referring_unmoved(ds, marked):
         assert write_events(ds, CHANGED).run_id == events.run_id
@@ -1085,7 +1068,7 @@ def test_an_entry_the_referred_run_gains_is_computed_again(
     events = write_events(ds, VALUES, entries=[("g", "s1")])
     feature = _in_bout(ds, bouts=_naming(events))
     marked = run_feature(ds, feature, track=False)
-    loaded = _loaded_keys(monkeypatch)
+    loaded = noting_loaded_entries(monkeypatch)
 
     with referring_unmoved(ds, marked):
         _ = write_events(ds, VALUES, entries=[("g", "s2")])
@@ -1106,7 +1089,7 @@ def test_a_referred_file_deleted_after_its_entry_was_computed_changes_nothing(
     marked = run_feature(ds, feature, track=False)
     before = _cells(ds, marked)
     _event_file(ds, events, "s1").unlink()
-    loaded = _loaded_keys(monkeypatch)
+    loaded = noting_loaded_entries(monkeypatch)
 
     again = run_feature(ds, feature, track=False)
 
@@ -1126,7 +1109,7 @@ def test_a_change_in_either_of_two_referred_runs_computes_the_entry_again(
     assert _cells(ds, marked)["s1"] == (
         f"bouts={_digests(ds, bouts)['s1']},zones={_digests(ds, zones)['s1']}"
     )
-    loaded = _loaded_keys(monkeypatch)
+    loaded = noting_loaded_entries(monkeypatch)
 
     with referring_unmoved(ds, marked):
         _ = write_events(ds, CHANGED, table=0)
@@ -1157,7 +1140,7 @@ def test_an_output_without_a_recorded_cell_is_computed_once(
         path = feature_index_path(ds, marked.feature)
         rows = pd.read_csv(path, dtype=str, keep_default_na=False)
         rows[rows["sequence"] != "s1"].to_csv(path, index=False)
-    loaded = _loaded_keys(monkeypatch)
+    loaded = noting_loaded_entries(monkeypatch)
     _ = capsys.readouterr()
 
     _ = run_feature(ds, feature, track=False)
@@ -1179,7 +1162,7 @@ def test_a_referred_digest_that_is_filled_later_computes_the_entry_once(
     feature = _in_bout(ds, bouts=_naming(events))
     marked = run_feature(ds, feature, track=False)
     assert _cells(ds, marked)["s1"] == "bouts=undigested"
-    loaded = _loaded_keys(monkeypatch)
+    loaded = noting_loaded_entries(monkeypatch)
 
     with referring_unmoved(ds, marked):
         _ = run_feature(ds, EventTable(VALUES), track=False)
@@ -1197,7 +1180,7 @@ def test_a_definition_whose_reference_is_unset_records_nothing_and_is_served(
     ds = _dataset(tmp_path, UNSET_SOURCE)
     feature = _in_bout(ds)
     marked = run_feature(ds, feature, track=False)
-    loaded = _loaded_keys(monkeypatch)
+    loaded = noting_loaded_entries(monkeypatch)
 
     _ = run_feature(ds, feature, track=False)
 
@@ -1246,7 +1229,7 @@ def test_a_linked_row_is_compared_with_the_referred_table_read_now(
     add_track_sequences(copy, ("g", "s1"), ("g", "s2"))
     _ = define_feature(copy, IN_BOUT_NAME, IN_BOUT_SOURCE)
     feature = _in_bout(copy, bouts=_naming(events))
-    loaded = _loaded_keys(monkeypatch)
+    loaded = noting_loaded_entries(monkeypatch)
     _ = run_feature(copy, feature, track=False)
     assert loaded == []
 
@@ -1400,7 +1383,7 @@ def test_a_plan_and_the_inventory_name_the_entry_whose_referred_table_changed(
     events = write_events(ds, VALUES)
     recipe = _in_bout_request(events)
     marked = run_feature(ds, _in_bout(ds, bouts=_naming(events)), track=False)
-    loaded = _loaded_keys(monkeypatch)
+    loaded = noting_loaded_entries(monkeypatch)
 
     with referring_unmoved(ds, marked):
         _ = write_events(ds, CHANGED)
@@ -1427,7 +1410,7 @@ def test_a_step_below_is_drifted_once_its_input_is_computed_again(
     marked = run_feature(ds, _in_bout(ds, bouts=_naming(events)), track=False)
     below_id = plan_pipeline(ds, recipe).step("below").run_id
     below = Result(feature=f"def.{BELOW_NAME}__from__{marked.feature}", run_id=below_id)
-    loaded = _loaded_keys(monkeypatch)
+    loaded = noting_loaded_entries(monkeypatch)
 
     with referring_unmoved(ds, marked), referring_unmoved(ds, below):
         _ = write_events(ds, CHANGED)
@@ -1450,7 +1433,7 @@ def test_a_status_read_shows_an_entry_with_a_deleted_referred_file_as_current(
     recipe = _in_bout_request(events)
     _ = run_pipeline(ds, recipe)
     _event_file(ds, events, "s1").unlink()
-    loaded = _loaded_keys(monkeypatch)
+    loaded = noting_loaded_entries(monkeypatch)
 
     assert _planned_drift(ds, recipe) == {"d": []}
     _ = run_pipeline(ds, recipe)
@@ -1547,7 +1530,7 @@ def test_a_status_read_shows_no_drift_while_an_offline_link_may_hold_a_row(
     _ = manifest.with_name("dataset.yaml.away").rename(manifest)
     back = Dataset(manifest_path=copy.manifest_path).load()
     assert _status_drift(back, marked) == []
-    loaded = _loaded_keys(monkeypatch)
+    loaded = noting_loaded_entries(monkeypatch)
     _ = run_feature(back, _in_bout(back, bouts=_naming(events)), track=False)
     assert loaded == []
 
@@ -1619,7 +1602,7 @@ def test_a_status_read_reports_a_row_the_reachable_link_no_longer_holds(
         assert _status_drift(copy, marked) == ["s1"]
         assert _inventory_drift(copy, marked) == ["s1"]
 
-        loaded = _loaded_keys(monkeypatch)
+        loaded = noting_loaded_entries(monkeypatch)
         _ = run_feature(copy, feature, track=False)
 
         assert loaded == ["g__s1"]

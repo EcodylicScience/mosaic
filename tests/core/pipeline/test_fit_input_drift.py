@@ -42,6 +42,7 @@ from mosaic.core.pipeline.fit_scope import (
     FIT_SCOPE_NAME,
     CannotFitAgain,
     FitEntryInputs,
+    FitReferenceInput,
     FitScope,
     FitSourceRef,
     FitStateUnreadable,
@@ -1462,6 +1463,18 @@ def test_a_part_moves_the_fit_inputs_digest() -> None:
     assert digest != BEFORE_PARTS_DIGEST
     assert digest != fit_inputs_digest(_digest_inputs("rec/s01"), _DIGEST_STATES)
     assert digest == fit_inputs_digest(_digest_inputs("rec/s00")[::-1], _DIGEST_STATES)
+
+
+def test_the_fit_inputs_digest_follows_each_referred_table() -> None:
+    entries = _digest_inputs()
+    referred = (FitReferenceInput("g", "a", "bouts=d1"),)
+
+    assert fit_inputs_digest(entries, _DIGEST_STATES, ()) == BEFORE_PARTS_DIGEST
+    digest = fit_inputs_digest(entries, _DIGEST_STATES, referred)
+    assert digest != BEFORE_PARTS_DIGEST
+    assert digest != fit_inputs_digest(
+        entries, _DIGEST_STATES, (FitReferenceInput("g", "a", "bouts=d2"),)
+    )
 
 
 def _written_entries(
