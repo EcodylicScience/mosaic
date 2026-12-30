@@ -20,17 +20,16 @@ from typer.testing import CliRunner
 
 from mosaic.agent.mcp.spec import SubmittedPipeline
 from mosaic.agent.mcp.summaries import summarize
+from mosaic.behavior.feature_library.speed_angvel import SpeedAngvel
+from mosaic.behavior.visualization_library.helpers import require_pixel_inputs
 from mosaic.cli import app
 from mosaic.cli._context import run_log_dir_for
 from mosaic.core.dataset import Dataset
 from mosaic.core.entry import Entry
 from mosaic.core.helpers import make_entry_key
-from mosaic.behavior.feature_library.speed_angvel import SpeedAngvel
-from mosaic.behavior.visualization_library.helpers import require_pixel_inputs
 from mosaic.core.pipeline._utils import ResolvedScope
 from mosaic.core.pipeline.graph import (
     BoundRef,
-    IdentityUnresolved,
     Recipe,
     Request,
     load_request,
@@ -49,12 +48,12 @@ from mosaic.core.pipeline.inventory import (
     reportable_universe,
 )
 from mosaic.core.pipeline.iteration import yield_sequences
-from mosaic.core.pipeline.ops import IdentityDeferred, run_op
 from mosaic.core.pipeline.manifest import (
     build_manifest,
     refuse_mixed_track_schemas,
     tracks_variants_for,
 )
+from mosaic.core.pipeline.ops import run_op
 from mosaic.core.pipeline.run import load_values, run_feature
 from mosaic.core.pipeline.run_commands import camera_run_clause
 from mosaic.core.pipeline.track_space import require_pixel_positions
@@ -64,6 +63,7 @@ from mosaic.core.pipeline.tracks_identity import (
 )
 from mosaic.core.pipeline.tracks_index import (
     AmbiguousTracksVariant,
+    UnknownCameraWarning,
     entry_tracks_row,
     read_frame_extents,
     read_tracks_index,
@@ -73,7 +73,6 @@ from mosaic.core.pipeline.tracks_index import (
     tracklets_by_entry,
     tracks_compositions,
     tracks_rows,
-    UnknownCameraWarning,
     unknown_camera_message,
     unpinned_candidates,
     unpinned_read,
@@ -85,7 +84,6 @@ from mosaic.core.pipeline.values import plan_values
 from mosaic.core.scope import Scope
 from mosaic.runlog import batch_commit_state, read_run
 from mosaic.tracking import register_ops
-from mosaic.tracking.ops.chained_tracks import chained_source_rows
 from tests.helpers import (
     add_recorded_variant,
     add_tracks_table,
@@ -96,6 +94,7 @@ from tests.helpers import (
     execution_id,
     expect_entries,
     in_a_batch,
+    index_boris_labels,
     invoke_json,
     invoke_ok,
     latest_events,
@@ -104,9 +103,9 @@ from tests.helpers import (
     run_speed,
     set_tracks_cell,
     speed_recipe,
-    wait_for,
     track_table,
     tree_snapshot,
+    wait_for,
     write_media_index,
 )
 
@@ -185,9 +184,6 @@ def _variants_of_readers(ds: Dataset) -> dict[str, list[str]]:
         "manifest": [_manifest_variant(ds)],
         "entry row": _resolved(row),
         "variant rows": _resolved(read_variant_rows(ds)),
-        "chained source": _resolved(
-            chained_source_rows(ds, None, None, producer="resample-tracks").rows
-        ),
     }
 
 
@@ -732,90 +728,14 @@ def test_driving_a_submitted_request_reports_each_entry_left_out(
     assert result.stderr.count("before per-camera tracking") == 1
 
 
-def _resample(ds: Dataset, *entries: Entry) -> str:
-    scope = Scope(entries=list(entries)) if entries else None
-    return run_op(ds, "resample-tracks", {"target_fps": 10.0}, scope=scope)
-
-
-def _unmatched(ds: Dataset) -> list[dict[str, object]]:
-    return latest_events(ds, "entries_unmatched")
-
-
-@pytest.mark.parametrize("asked", [(), (_MULTI, _SOLO)], ids=["all", "asked"])
-def test_a_resampling_run_reports_each_entry_it_leaves_out(
-    tmp_path: Path, asked: tuple[Entry, ...]
-) -> None:
-    ds = _dataset(tmp_path)
-    _ = _blank_multi_and_known_solo(ds)
-
-    with pytest.warns(UnknownCameraWarning, match=_REMEDY) as warned:
-        _ = _resample(ds, *asked)
-
-    assert len(warned) == 1
-    (event,) = _unmatched(ds)
-    assert event["count"] == 1
-    assert "g__multi" in str(event["entries"])
-    assert re.search(_REMEDY, str(event["message"]))
-
-
-@pytest.mark.filterwarnings("ignore:The tracks of")
-def test_an_op_command_counts_the_entries_it_leaves_out(tmp_path: Path) -> None:
-    ds = _dataset(tmp_path)
-    _ = _blank_multi_and_known_solo(ds)
-
-    payload = invoke_json(
-        [
-            "run",
-            "--kind",
-            "resample-tracks",
-            "-m",
-            str(ds.manifest_path),
-            "--params",
-            '{"target_fps": 10.0}',
-            "--json",
-        ]
-    )
-
-    assert payload["entries_unmatched"] == 1
-
-
-def test_an_arena_assignment_reports_each_entry_it_leaves_out(tmp_path: Path) -> None:
-    ds = _dataset(tmp_path)
-    _ = _blank_multi_and_known_solo(ds)
-
-    # The other entry declares no arena layout, so the run fails on it.
-    with (
-        pytest.warns(UnknownCameraWarning, match=_REMEDY),
-        pytest.raises(RuntimeError, match="g__solo"),
-    ):
-        _ = run_op(ds, "assign-arenas", {})
-
-    (event,) = _unmatched(ds)
-    assert event["count"] == 1
-
-
-@pytest.mark.parametrize(
-    ("kind", "params"),
-    [("resample-tracks", {"target_fps": 10.0}), ("assign-arenas", {})],
-)
-def test_a_chaining_run_over_left_out_entries_alone_gives_their_reason(
-    tmp_path: Path, kind: str, params: dict[str, object]
-) -> None:
-    ds = _dataset(tmp_path)
-    _ = _blank_multi_and_known_solo(ds)
-
-    with pytest.raises(IdentityDeferred, match=_REMEDY):
-        _ = run_op(ds, kind, params, scope=Scope(entries=[_MULTI]))
-
-
-def _resample_recipe(*before: dict[str, object], **params: object) -> Recipe:
+def _resample_recipe(source: str) -> Recipe:
     step = {
         "type": "op",
         "id": "resampled",
         "kind": "resample-tracks",
-        "params": {"target_fps": 10.0, **params},
+        "params": {"target_fps": 10.0, "source_tracks_run_id": source},
     }
-    return Recipe.model_validate({"steps": [*before, step]})
+    return Recipe.model_validate({"steps": [step]})
 
 
 _TRACKING_STEP: dict[str, object] = {
@@ -824,24 +744,6 @@ _TRACKING_STEP: dict[str, object] = {
     "kind": "trex",
     "params": {"camera": "left", "detect_type": "background_subtraction"},
 }
-
-
-@pytest.mark.parametrize("before", [(), (_TRACKING_STEP,)], ids=["alone", "tracked"])
-def test_a_planned_chaining_step_over_left_out_entries_stays_deferred(
-    tmp_path: Path, before: tuple[dict[str, object], ...]
-) -> None:
-    register_ops()
-    ds = _dataset(tmp_path)
-    _ = add_recorded_variant(
-        ds, "trex", _MULTI, std_format="mosaic_v1", carries_tracklets=True
-    )
-
-    plan = plan_pipeline(ds, _resample_recipe(*before), scope=Scope(entries=[_MULTI]))
-
-    assert plan.problems == ()
-    reason = plan.step("resampled").reason
-    assert isinstance(reason, IdentityUnresolved)
-    assert re.search(_REMEDY, reason.because)
 
 
 def test_a_plan_whose_steps_name_their_tracks_has_no_caution_for_a_covered_entry(
@@ -889,21 +791,31 @@ def test_a_plan_cautions_about_an_entry_that_its_scope_lacks(tmp_path: Path) -> 
         carries_tracklets=True,
     )
 
-    plan = plan_pipeline(ds, _resample_recipe(source_tracks_run_id=named))
+    plan = plan_pipeline(ds, _resample_recipe(named))
 
     assert _MULTI not in plan.scope
     assert plan.unknown_camera == {_MULTI: (blank,)}
     assert [c for c in plan_wire(plan).cautions if "per-camera" in c.message]
 
 
+@pytest.mark.filterwarnings("ignore:The tracks of")
 def test_a_plan_of_an_unpinned_op_cautions_about_a_covered_entry(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     register_ops()
-    ds = _dataset(tmp_path)
+    monkeypatch.setenv("MOSAIC_TRUST_PICKLED_FILES", "1")
+    ds = _dataset(tmp_path / "ds")
     blank = _blank_multi_and_known_solo(ds)
+    index_boris_labels(ds, tmp_path / "uploads")
+    step = {
+        "type": "op",
+        "id": "labels",
+        "kind": "convert-labels",
+        "params": {"kind": "behavior", "source_format": "boris_pandas_pickle"},
+    }
+    recipe = Recipe.model_validate({"steps": [step]})
 
-    plan = plan_pipeline(ds, _resample_recipe(), scope=Scope(entries=[_MULTI, _SOLO]))
+    plan = plan_pipeline(ds, recipe, scope=Scope(entries=[_MULTI, _SOLO]))
 
     assert plan.unknown_camera == {_MULTI: (blank,)}
 

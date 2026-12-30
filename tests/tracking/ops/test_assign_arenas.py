@@ -20,6 +20,7 @@ from mosaic.core.pipeline.arena_assignment import (
 )
 from mosaic.core.pipeline.file_digest import file_digest
 from mosaic.core.pipeline.graph import (
+    IdentityUnresolved,
     Recipe,
     execute_step,
     plan_pipeline,
@@ -35,6 +36,7 @@ from mosaic.core.pipeline.tracks_index import (
 )
 from mosaic.core.pipeline.writers import write_parquet_atomic
 from mosaic.core.scope import Scope
+from mosaic.tracking.ops.assign_arenas import AssignArenasOp, AssignArenasParams
 from tests.helpers import (
     record_variant_camera,
     MediaClip,
@@ -611,6 +613,29 @@ class TestRecipeDrift:
 
         assert plan_pipeline(dataset, recipe).step("arenas").drift_work == ()
         assert execute_step(dataset, again, "arenas").state == "cached"
+
+    def test_a_complete_step_waits_once_its_source_rows_are_gone(
+        self, dataset: Dataset
+    ) -> None:
+        """The run id covers the layouts of the source's entries."""
+        recipe = _arenas_recipe()
+        _ = execute_step(dataset, submit_request(dataset, recipe).request, "arenas")
+        variant = plan_pipeline(dataset, recipe).step("arenas").tracks_variant
+        _ = dataset.drop_entries(
+            scope=Scope(entries=[("rec", "s1"), ("rec", "s2")]), run_id=SOURCE
+        )
+
+        step = plan_pipeline(dataset, recipe).step("arenas")
+
+        assert step.run_id is None
+        assert isinstance(step.reason, IdentityUnresolved)
+        stale = AssignArenasOp().stale_entries(
+            dataset,
+            AssignArenasParams.model_validate(NAMED),
+            dataset.resolve_scope(None),
+            variant,
+        )
+        assert stale == frozenset()
 
     def test_a_variant_written_before_the_table_term_is_served_as_it_is(
         self, dataset: Dataset

@@ -75,7 +75,6 @@ class JoinedCameras:
             ``None`` is an unpinned read, or an identity that is not resolved. A
             step that has no one variant to read is left out.
         named: The camera that each step reading media names.
-        unpinned: The op steps that read the tracks naming no variant.
         served: The storage and the run of each bound or pinned step.
         targets: The entries of each step.
     """
@@ -85,7 +84,6 @@ class JoinedCameras:
     candidates: CameraCandidates
     variants: Mapping[str, str | None]
     named: Mapping[str, str]
-    unpinned: frozenset[str]
     served: Mapping[str, tuple[str, str]]
     targets: Mapping[str, frozenset[Entry]]
     _found: dict[tuple[str, Entry], frozenset[str]] = field(
@@ -195,9 +193,7 @@ class JoinedCameras:
         if source is not None:
             return self.of(source.step, entry)
         given = step.params.get(field_name)
-        if isinstance(given, str):
-            return self._read(entry, given)
-        return self._read(entry, None) if step.id in self.unpinned else frozenset()
+        return self._read(entry, given) if isinstance(given, str) else frozenset()
 
     def _read(self, entry: Entry, variant: str | None) -> frozenset[str]:
         """The camera of the table that a read naming *variant* takes of *entry*.

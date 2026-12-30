@@ -2,37 +2,39 @@
 
 ``resample-tracks``, ``assign-arenas`` and ``assign-identities`` chain: each reads
 a tracks variant and writes a new one whose identity carries the source variant
-as its ``upstream``. They resolve their source, refuse a scope spanning two
-variants, read what a written table was built from and refuse to leave a partial
-variant by the same rules, defined here once.
+as its ``upstream``. Their params name that variant. The rules they share are
+defined here once: what a written table was built from and the refusal to leave a
+partial variant. ``resample-tracks`` and ``assign-arenas`` also read their source
+rows here, and refuse a source that has none.
 """
 
 from __future__ import annotations
 
 import os
 import threading
-import warnings
 from collections import OrderedDict
 from collections.abc import Callable, Generator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, BinaryIO, Final, TypeVar
+from typing import TYPE_CHECKING, Annotated, BinaryIO, ClassVar, Final, TypeVar
 
 import pandas as pd
+from pydantic import BeforeValidator
+from pydantic_core import PydanticCustomError
 
 from mosaic.core.entry import Entry, make_entry_key
 from mosaic.core.helpers import text_cell
+from mosaic.core.narrowing import is_str_mapping
+from mosaic.core.params import Declared, Params, has_fields
+from mosaic.core.pipeline.error_kind import ClassifiedError, ErrorKind
 from mosaic.core.pipeline.file_digest import handle_digest
 from mosaic.core.pipeline.loading import UNMATCHED_SAMPLE
-from mosaic.core.pipeline.ops import IdentityDeferred
 from mosaic.core.pipeline.tracks_index import (
     chained_rows,
     read_first_frame,
     refuse_source_rows,
     tracks_rows,
-    UnknownCameraWarning,
-    unknown_camera_message,
 )
 
 if TYPE_CHECKING:
@@ -40,18 +42,18 @@ if TYPE_CHECKING:
     from mosaic.core.pipeline.job import JobContext
 
 __all__ = [
-    "SOURCE_TRACKS_RUN_ID_DESCRIPTION",
-    "ChainedSources",
     "OpenTable",
+    "SourceTracksRunId",
+    "SourceVariantNotFound",
     "WrittenTable",
     "chained_source_rows",
+    "check_source_rows",
     "digested_table",
     "folded_composition",
     "incomplete_variant_message",
-    "one_source_variant",
+    "omitted_source_as_null",
     "open_table",
     "refuse_incomplete_variant",
-    "report_left_out",
     "source_entries",
     "source_table_path",
     "stale_rows",
@@ -69,87 +71,125 @@ DIGEST_MEMO_SIZE: Final = 1 << 16
 
 Read = TypeVar("Read")
 
-SOURCE_TRACKS_RUN_ID_DESCRIPTION: Final = (
-    "Which tracks variant to read, e.g. 'trex.0.1-abc123def0'. Unset resolves "
-    "whichever variant the scope's entries hold, and refuses when they hold two."
+_SOURCE_DESCRIPTION: Final = (
+    "Which tracks variant to read, e.g. 'trex.0.1-abc123def0'. \"\" names the "
+    "tables without a variant id."
+)
+
+_SOURCE_NOT_NAMED: Final = (
+    "this op needs source_tracks_run_id, the tracks variant to read. "
+    "'mosaic inventory --kind tracks-variant' lists the variants, a recipe can "
+    'name the step that writes one with {"step": "<id>"}, and "" names the '
+    "tables without a variant id."
 )
 
 
-@dataclass(frozen=True, slots=True)
-class ChainedSources:
-    """What a chained op reads.
+def _require_named_source(value: object) -> object:
+    if value is None:
+        raise PydanticCustomError("source_tracks_run_id", _SOURCE_NOT_NAMED)
+    return value
 
-    Attributes:
-        rows: The source tables, one row per entry.
-        left_out: Each entry of the scope that an unpinned read leaves without a
-            row, with the variants of its rows of unknown camera. Empty when the
-            caller names a variant.
+
+SourceTracksRunId = Annotated[
+    str,
+    BeforeValidator(_require_named_source),
+    Declared(_SOURCE_DESCRIPTION, descriptive_name="Tracks variant to use"),
+]
+"""The required ``source_tracks_run_id`` field of a chained op's params."""
+
+
+def omitted_source_as_null(cls: type[Params], data: object) -> object:
+    """Return *data* with an omitted ``source_tracks_run_id`` given as ``None``.
+
+    An omitted source and a null one then give one message. A subclass of *cls*
+    without the field is left alone.
     """
-
-    rows: pd.DataFrame
-    left_out: dict[Entry, tuple[str, ...]]
-
-    def require_rows(self, kind: str, otherwise: str) -> pd.DataFrame:
-        """Return the rows, deferring the identity of *kind* when there is none.
-
-        Raises:
-            IdentityDeferred: There is no row. The reason is that of the entries
-                left out, or *otherwise* when none is.
-        """
-        if not self.rows.empty:
-            return self.rows
-        because = unknown_camera_message(self.left_out) if self.left_out else otherwise
-        raise IdentityDeferred(kind, because)
+    if has_fields(cls, "source_tracks_run_id") and is_str_mapping(data):
+        return {"source_tracks_run_id": None, **data}
+    return data
 
 
-def report_left_out(ctx: JobContext, sources: ChainedSources) -> None:
-    """Report to the run-log, and warn of, the entries that *sources* leaves out.
+class SourceVariantNotFound(ClassifiedError, LookupError):
+    """Reports a named source variant that has no tracks row in the scope."""
 
-    The warning is left to :meth:`ChainedSources.require_rows` when no entry is
-    left to read, since its error says the same.
-
-    Warns:
-        UnknownCameraWarning: Entries are left out of a run that reads others.
-    """
-    if not sources.left_out:
-        return
-    message = unknown_camera_message(sources.left_out)
-    ctx.entries_unmatched(
-        len(sources.left_out),
-        [
-            (make_entry_key(*entry), ())
-            for entry in list(sources.left_out)[:UNMATCHED_SAMPLE]
-        ],
-        message=message,
-    )
-    if not sources.rows.empty:
-        warnings.warn(message, UnknownCameraWarning, stacklevel=2)
+    error_kind: ClassVar[ErrorKind] = "not_found"
 
 
 def chained_source_rows(
     ds: Dataset,
-    source_tracks_run_id: str | None,
+    source_tracks_run_id: str,
     entries: list[Entry] | None,
     *,
-    producer: str,
-) -> ChainedSources:
-    """Return the source tables a chained op reads, one row per entry.
+    kind: str,
+) -> pd.DataFrame:
+    """Return the source tables that an op of *kind* reads, one row per entry.
 
-    The rows are those of :func:`~mosaic.core.pipeline.tracks_index.chained_rows`.
-    The entries that an unpinned read leaves out are returned beside them, and
-    the caller reports them.
+    The rows are those of :func:`~mosaic.core.pipeline.tracks_index.chained_rows`,
+    none when the variant has no row over *entries*.
 
     A row of storage ``source`` among them is refused with
     :class:`~mosaic.core.pipeline.converted_table.SourceTableRefused`.
     """
-    resolved, left_out = chained_rows(
-        ds, source_tracks_run_id, entries, producer=producer
-    )
-    if not resolved.empty:
+    rows = chained_rows(ds, source_tracks_run_id, entries)
+    if not rows.empty:
         # A chained op reads and digests the stored file. It refuses here, before
         # it names its run, writes or digests.
-        refuse_source_rows(ds, (row for _, row in resolved.iterrows()), producer)
-    return ChainedSources(resolved, left_out)
+        refuse_source_rows(ds, (row for _, row in rows.iterrows()), kind)
+    return rows
+
+
+def check_source_rows(
+    ctx: JobContext,
+    rows: pd.DataFrame,
+    *,
+    kind: str,
+    source: str,
+    entries: list[Entry] | None,
+) -> None:
+    """Refuse a run with no source row, and report named entries that have none.
+
+    Args:
+        ctx: The attempt, whose run-log takes the report.
+        rows: The source tables of the run, as :func:`chained_source_rows`
+            returns them.
+        kind: The op.
+        source: The source variant, ``""`` for the tables without a variant id.
+        entries: The entries that the scope names, or ``None`` for the whole
+            dataset, whose other entries can hold other variants.
+
+    Raises:
+        SourceVariantNotFound: *rows* is empty.
+    """
+    if rows.empty:
+        absent = (
+            f"the tracks variant {source} has no row in this scope"
+            if source
+            else "this scope has no tracks table without a variant id"
+        )
+        message = (
+            f"{kind}: {absent}. 'mosaic inventory' lists the tracks variants of "
+            "each entry."
+        )
+        raise SourceVariantNotFound(message)
+    if entries is None:
+        return
+    reported = sorted(set(entries) - set(source_entries(rows)))
+    if not reported:
+        return
+    table = (
+        f"table of the tracks variant {source}"
+        if source
+        else "tracks table without a variant id"
+    )
+    message = (
+        f"{kind}: some entries of this scope hold no {table}. "
+        "This run writes none for them."
+    )
+    ctx.entries_unmatched(
+        len(reported),
+        [(make_entry_key(*entry), ()) for entry in reported[:UNMATCHED_SAMPLE]],
+        message=message,
+    )
 
 
 def source_entries(rows: pd.DataFrame) -> list[Entry]:
@@ -170,27 +210,6 @@ def source_entries(rows: pd.DataFrame) -> list[Entry]:
 def source_table_path(ds: Dataset, row: pd.Series) -> Path:
     """Return the path of the source table that the tracks *row* records."""
     return Path(ds.resolve_path(text_cell(row.get("abs_path", ""))))
-
-
-def one_source_variant(rows: pd.DataFrame, kind: str) -> str:
-    """Return the single variant that *rows* were produced by.
-
-    A chained op's identity carries one ``upstream``, so a scope spanning two
-    variants would name two recipes by one identifier.
-
-    Raises:
-        ValueError: If *rows* hold more than one variant.
-    """
-    variants = sorted({text_cell(value) for value in rows["run_id"]})
-    if len(variants) > 1:
-        message = (
-            f"{kind} reads one tracks variant and this scope resolves "
-            f"{len(variants)} ({variants}). Its identity carries the variant it "
-            "chains from, so a run over two under one name would claim they were "
-            "one recipe. Name one with source_tracks_run_id=, or narrow the scope."
-        )
-        raise ValueError(message)
-    return variants[0]
 
 
 @dataclass(frozen=True, slots=True)

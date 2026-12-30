@@ -416,6 +416,27 @@ PREDICTIONS_VARIANT = "convert-labels-predictions_table.0.1-dddddddddd"
 """The labels variant :func:`add_predictions` files its tables under."""
 
 
+def index_boris_labels(ds: Dataset, uploads: Path, *, observation: str = "obs") -> None:
+    """Index a raw BORIS export of one bout of *observation*'s subject ``ant``.
+
+    The file is ``boris.pkl`` under *uploads*, which this creates, and its one
+    entry is ``("", "<observation>__ant")``.
+    """
+    uploads.mkdir()
+    pd.DataFrame(
+        {
+            "Observation id": [observation],
+            "Subject": ["ant"],
+            "Behavior": ["approach"],
+            "Behavior type": ["STATE"],
+            "Start (s)": [0.2],
+            "Stop (s)": [0.5],
+            "FPS": [10.0],
+        }
+    ).to_pickle(uploads / "boris.pkl")
+    ds.index_labels_raw([uploads], patterns=["*.pkl"], src_format="boris_pandas_pickle")
+
+
 def write_predictions(
     path: Path,
     events: Sequence[Event],

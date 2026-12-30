@@ -1277,6 +1277,7 @@ from tests.helpers.labels import (
     add_multi_label_labels,
     add_predictions,
     add_segments_only_labels,
+    index_boris_labels,
     labels_source_of,
     labels_terms_of,
     multi_label_payload,
@@ -1648,6 +1649,7 @@ from tests.helpers.unsourced_variants import (
     ChainedKind,
     chain_dataset,
     chained_test_params,
+    unsourced_variant_id,
     write_unsourced_variant,
 )
 
@@ -1980,6 +1982,7 @@ __all__ = [
     "LA_PAD",
     "LA_WINDOW",
     "LABELS_VARIANT",
+    "index_boris_labels",
     "LabeledFeature",
     "LabeledTracksRun",
     "MIXED",
@@ -2349,6 +2352,7 @@ __all__ = [
     "ChainedKind",
     "chain_dataset",
     "chained_test_params",
+    "unsourced_variant_id",
     "write_unsourced_variant",
     "labeled_run",
     "load_results_after_each_failed_write",

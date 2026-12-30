@@ -54,6 +54,7 @@ from tests.helpers import (
     add_tracks_table,
     dataset_of_cameras,
     emptied_steps,
+    index_boris_labels,
     problem_places,
     recipe_of,
     step_targets,
@@ -712,21 +713,23 @@ def test_a_camera_that_the_entry_does_not_list_is_one_problem(
 
 
 def test_an_op_that_would_read_another_camera_than_the_scope_names_is_a_problem(
-    two_cameras: Dataset,
+    two_cameras: Dataset, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setenv("MOSAIC_TRUST_PICKLED_FILES", "1")
     (variant,) = _tracked(two_cameras, S1, cameras="b").values()
-    resample: dict[str, JsonValue] = {
-        "id": "resample",
+    index_boris_labels(two_cameras, two_cameras.base_dir / "uploads", observation="s1")
+    labels: dict[str, JsonValue] = {
+        "id": "labels",
         "type": "op",
-        "kind": "resample-tracks",
-        "params": {"target_fps": 10},
+        "kind": "convert-labels",
+        "params": {"kind": "behavior", "source_format": "boris_pandas_pickle"},
     }
 
-    plan = plan_pipeline(two_cameras, recipe_of(resample), scope=ONLY_A, refuse=False)
+    plan = plan_pipeline(two_cameras, recipe_of(labels), scope=ONLY_A, refuse=False)
 
-    assert problem_places(plan) == [("resample", "params.source_tracks_run_id")]
+    assert problem_places(plan) == [("labels", "params.tracks_run_id")]
     assert variant in plan.problems[0].message
-    whole = plan_pipeline(two_cameras, recipe_of(resample))
+    whole = plan_pipeline(two_cameras, recipe_of(labels))
     assert whole.problems == ()
 
 
@@ -1293,14 +1296,11 @@ def test_the_camera_of_tracks_to_be_written_is_that_of_their_step(
     assert "below@a" not in {found.step for found in plan.problems}
 
 
-@pytest.mark.parametrize("named", [False, True], ids=["one-candidate", "literal"])
 def test_tracks_to_be_derived_are_of_the_camera_of_their_source(
-    two_cameras: Dataset, named: bool
+    two_cameras: Dataset,
 ) -> None:
     variants = _posed(two_cameras, S1, cameras="b")
-    source: dict[str, JsonValue] = (
-        {"source_tracks_run_id": variants["b"]} if named else {}
-    )
+    source: dict[str, JsonValue] = {"source_tracks_run_id": variants["b"]}
     below: dict[str, JsonValue] = {**BELOW, "tracks": {"step": "resampled"}}
     recipe = recipe_of(TREX_OF_A, ABOVE_OF_A, _resampled(source), below)
 

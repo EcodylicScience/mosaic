@@ -1342,47 +1342,21 @@ def rows_in_scope(df: pd.DataFrame, entries: Collection[Entry] | None) -> pd.Dat
 
 def chained_rows(
     ds: Dataset,
-    source_tracks_run_id: str | None,
+    source_tracks_run_id: str,
     entries: Collection[Entry] | None,
-    *,
-    producer: str,
-) -> tuple[pd.DataFrame, dict[Entry, tuple[str, ...]]]:
-    """The tracks rows that an op chaining from the tracks reads, one per entry.
+) -> pd.DataFrame:
+    """The rows of variant *source_tracks_run_id* over *entries*, one per entry.
 
-    Rows that *producer* wrote are excluded before the variant is resolved,
-    unless the caller names a variant. A chained op does not read its own
-    output: once a run has written its variant, an unpinned re-run would see
-    two variants per entry and refuse, and a run resumed after a partial
-    failure could not resolve its source. Excluding by producer also covers a
-    second run of the op under other params. Chaining the op onto its own
-    output is named with ``source_tracks_run_id``.
-
-    Returns:
-        The rows of the run over *entries*, and the entries that an unpinned read
-        leaves out, each with its variants.
-
-    Raises:
-        AmbiguousTracksVariant: No variant is named and an entry has two.
+    An op that chains from the tracks reads these. ``""`` names the unlabeled
+    tables.
     """
     index = tracks_rows(ds)
     if index.empty:
-        return index, {}
-    if source_tracks_run_id is None and "producer" in index.columns:
-        index = index[
-            [text_cell(value) != producer for value in index["producer"]]
-        ].reset_index(drop=True)
-    left_out: dict[Entry, tuple[str, ...]] = {}
-    if source_tracks_run_id is None:
-        index, unread = unpinned_read(ds, index)
-        left_out = {
-            entry: variants
-            for entry, variants in unread.items()
-            if entries is None or entry in entries
-        }
+        return index
     resolved = select_variant_rows(index, source_tracks_run_id)
-    if not resolved.empty:
-        resolved = rows_in_scope(resolved, entries)
-    return resolved, left_out
+    if resolved.empty:
+        return resolved
+    return rows_in_scope(resolved, entries)
 
 
 def variant_for_producer_run(df: pd.DataFrame, producer_run_id: str) -> str | None:

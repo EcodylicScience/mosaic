@@ -1640,11 +1640,17 @@ def test_a_converter_without_an_explicit_reference_is_not_guessed_at() -> None:
     assert [c.step for c in report.cautions if "pose" in c.message] == ["kin"]
 
 
-def _world_chain(*, source_format: str, source: bool = True) -> dict[str, JsonValue]:
-    """A 3-D convert, a resample and ``pair-world`` reading the resampled tracks."""
-    resample_params: dict[str, JsonValue] = {"target_fps": 10.0}
-    if source:
-        resample_params["source_tracks_run_id"] = {"step": "convert"}
+def _world_chain(
+    *, source_format: str, source: JsonValue = None
+) -> dict[str, JsonValue]:
+    """A 3-D convert, a resample and ``pair-world`` reading the resampled tracks.
+
+    The resample reads *source*, the conversion step when ``None``.
+    """
+    resample_params: dict[str, JsonValue] = {
+        "target_fps": 10.0,
+        "source_tracks_run_id": {"step": "convert"} if source is None else source,
+    }
     return {
         "schema_version": 1,
         "steps": [
@@ -1684,9 +1690,12 @@ def test_a_3d_convert_resampled_and_read_by_pair_world_draws_no_caution(
     assert report.cautions == ()
 
 
-def test_a_resample_that_names_no_source_does_not_pass_the_converter_through() -> None:
+def test_a_resample_of_a_variant_id_does_not_pass_the_converter_through() -> None:
     report = validation_report(
-        _world_chain(source_format="zebrafish_3d_workflow_csv", source=False)
+        _world_chain(
+            source_format="zebrafish_3d_workflow_csv",
+            source="convert-trex_npz.0.2-aaaaaaaaaa",
+        )
     )
 
     assert [c.step for c in report.cautions] == ["pairs"]

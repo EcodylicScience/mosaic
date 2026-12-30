@@ -45,7 +45,6 @@ from ..ops import resolve_op_scope
 from ..series_context import reads_recording_series
 from ..source_cells import TrackStorage
 from ..tracks_index import (
-    AmbiguousTracksVariant,
     chained_rows,
     conversion_is_done,
     frame_extents_of,
@@ -481,7 +480,7 @@ def _op_problem(
     if not opens and field not in planned.spec.params:
         return None
     named = planned.spec.params.get(field)
-    variant = named if isinstance(named, str) and named else None
+    variant = named if isinstance(named, str) else None
     where = f"params.{field}"
     read, kept = _op_reads(ds, op_cls, op, params, planned)
 
@@ -503,14 +502,10 @@ def _op_problem(
     labels = isinstance(params, ConvertLabelsParams)
     if planned.is_complete and (labels or not opens):
         return None
-    try:
-        if isinstance(params, ConvertLabelsParams):
-            rows = _label_rows(ds, index, read, variant)
-        else:
-            rows = variant_rows(ds, index, variant, read, producer=step.kind)
-    except AmbiguousTracksVariant:
-        # The step's identity reports it.
-        return None
+    if isinstance(params, ConvertLabelsParams):
+        rows = _label_rows(ds, index, read, variant)
+    else:
+        rows = variant_rows(ds, index, variant, read)
     refused = [
         row
         for row in rows
@@ -566,8 +561,6 @@ def variant_rows(
     index: pd.DataFrame,
     variant: str | None,
     entries: Collection[Entry] | None,
-    *,
-    producer: str = "",
 ) -> list[dict[str, str]]:
     """The rows that a read of *variant* over *entries* takes.
 
@@ -575,16 +568,14 @@ def variant_rows(
     its rows is taken.
     """
     if variant is not None:
-        rows, _ = chained_rows(ds, variant, entries, producer=producer)
-        return index_records(rows)
+        return index_records(chained_rows(ds, variant, entries))
     if index.empty:
         return []
     frame, _ = unpinned_read(ds, index)
     return [
         row
         for row in index_records(frame)
-        if row.get("producer") != producer
-        and (entries is None or (row["group"], row["sequence"]) in entries)
+        if entries is None or (row["group"], row["sequence"]) in entries
     ]
 
 

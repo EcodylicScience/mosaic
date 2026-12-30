@@ -404,14 +404,6 @@ OP_CASES: tuple[OpCase, ...] = (
     OpCase(case_id="prepare-embedding-data/default", params=_PREPARE_EMBEDDING_PARAMS),
     OpCase(case_id="assign-identities/default", params=_ASSIGN_IDENTITIES_PARAMS),
     OpCase(
-        case_id="resample-tracks/30fps",
-        params=_op_params("resample-tracks", target_fps=30.0),
-    ),
-    OpCase(
-        case_id="resample-tracks/30fps-prefiltered",
-        params=_op_params("resample-tracks", target_fps=30.0, prefilter=40.0),
-    ),
-    OpCase(
         case_id="retire-recipes/minimal",
         params=_op_params(
             "retire-recipes", retirement={"planned_at": "2026-01-01T00:00:00+00:00"}
@@ -679,64 +671,6 @@ def _infer_variant_on_media() -> str:
     )
 
 
-def _resample_variant() -> str:
-    """A re-gridded variant: the resampling params, plus the source it chains from.
-
-    The only production caller of ``tracks_run_id``'s ``upstream`` term, so this
-    is what pins that the term is *added* rather than folded into the payload.
-    The two are not interchangeable: an ``upstream`` inside the payload would
-    make one resampling recipe unrecognisable as itself across two sources, and a
-    corpus built from a hand-written payload would not notice the difference.
-    """
-    from mosaic.core.pipeline.tracks_identity import chained_variant_payload
-    from mosaic.tracking.ops.resample import ResampleTracksOp
-
-    return tracks_run_id(
-        ResampleTracksOp.kind,
-        ResampleTracksOp.version,
-        chained_variant_payload(
-            ResampleTracksOp.Params(target_fps=30.0).identity_dump()
-        ),
-        upstream="convert-trex_npz.0.2-aaaaaaaaaa",
-    )
-
-
-def _resample_variant_other_upstream() -> str:
-    """The same recipe over a different source, which must be a different variant.
-
-    Asserted as a distinct golden entry rather than as an inequality, so the pair
-    also pins *which* of the two moves if the term is ever dropped.
-    """
-    from mosaic.core.pipeline.tracks_identity import chained_variant_payload
-    from mosaic.tracking.ops.resample import ResampleTracksOp
-
-    return tracks_run_id(
-        ResampleTracksOp.kind,
-        ResampleTracksOp.version,
-        chained_variant_payload(
-            ResampleTracksOp.Params(target_fps=30.0).identity_dump()
-        ),
-        upstream="trex.0.4-bbbbbbbbbb",
-    )
-
-
-def _assign_arenas_variant() -> str:
-    """An arena-assigned variant: the op's params, plus the source it chains from.
-
-    The layouts are not in it. Each row records its layout's digest in its
-    composition, so a changed layout recomputes under the same variant.
-    """
-    from mosaic.core.pipeline.tracks_identity import chained_variant_payload
-    from mosaic.tracking.ops.assign_arenas import AssignArenasOp
-
-    return tracks_run_id(
-        AssignArenasOp.kind,
-        AssignArenasOp.version,
-        chained_variant_payload(AssignArenasOp.Params().identity_dump()),
-        upstream="convert-trex_npz.0.2-aaaaaaaaaa",
-    )
-
-
 _NAMED_SOURCES: dict[str, str] = {
     "converted": "convert-trex_npz.0.2-aaaaaaaaaa",
     "tracked": "trex.0.4-bbbbbbbbbb",
@@ -745,7 +679,7 @@ _NAMED_SOURCES: dict[str, str] = {
 """The sources that the ``*-named-*`` cases name, ``""`` the unlabeled tables."""
 
 
-def _resample_named_run_id(source: str) -> str:
+def _resample_named_run_id(source: str, prefilter: float | None = None) -> str:
     """The run id of a resampling that names *source* and reads it."""
     from mosaic.tracking.ops.resample import (
         ResampleTracksOp,
@@ -753,7 +687,9 @@ def _resample_named_run_id(source: str) -> str:
         resample_tracks_run_id,
     )
 
-    params = ResampleTracksParams(target_fps=30.0, source_tracks_run_id=source)
+    params = ResampleTracksParams(
+        target_fps=30.0, source_tracks_run_id=source, prefilter=prefilter
+    )
     return resample_tracks_run_id(
         ResampleTracksOp.kind, ResampleTracksOp.version, params, source
     )
@@ -1645,9 +1581,6 @@ FUNCTION_CASES: dict[str, Callable[[], str]] = {
     "tracks/litpose-variant": _litpose_variant,
     "tracks/ultralytics-variant": _ultralytics_variant,
     "tracks/infer-variant": _infer_variant,
-    "tracks/resample-variant": _resample_variant,
-    "tracks/resample-variant-other-upstream": _resample_variant_other_upstream,
-    "tracks/assign-arenas-variant": _assign_arenas_variant,
     "labels/clocked-on-no-tracks-variant": _labels_clocked_on_no_tracks_variant,
     "labels/clocked-on-tracks-variant": _labels_clocked_on_tracks_variant,
     "labels/clocked-on-unlabeled-tracks-variant": _labels_clocked_on_unlabeled_tracks_variant,
@@ -1733,6 +1666,9 @@ FUNCTION_CASES: dict[str, Callable[[], str]] = {
     "score-predictions/pool": _score_predictions_pool,
     "rebuild-lmt-events/run-id": _rebuild_lmt_events_run_id,
     "assign-arenas/run-id": _assign_arenas_run_id,
+    "resample-tracks/run-id-named-prefiltered": partial(
+        _resample_named_run_id, _NAMED_SOURCES["converted"], 40.0
+    ),
     **_named_source_cases(),
 }
 

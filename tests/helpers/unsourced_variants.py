@@ -73,6 +73,33 @@ def chained_test_params(kind: ChainedKind) -> dict[str, object]:
     return {"target_fps": 15.0} if kind == "resample-tracks" else {}
 
 
+def unsourced_variant_id(
+    kind: ChainedKind, source: str, params: Mapping[str, object]
+) -> str:
+    """The variant that a run of *kind* over *source* with an unset source named.
+
+    Args:
+        kind: The chained op.
+        source: The variant the op read, ``""`` for unlabeled tables.
+        params: The op's params, without ``source_tracks_run_id``.
+    """
+    register_ops()
+    return tracks_run_id(
+        kind,
+        OPS[kind].version,
+        chained_variant_payload(_unsourced_identity(kind, source, params)),
+        upstream=source,
+    )
+
+
+def _unsourced_identity(
+    kind: ChainedKind, source: str, params: Mapping[str, object]
+) -> dict[str, object]:
+    """The identity params of a run of *kind* that named no source."""
+    named = OPS[kind].Params.model_validate({**params, "source_tracks_run_id": source})
+    return {**named.identity_dump(), "source_tracks_run_id": None}
+
+
 def write_unsourced_variant(
     ds: Dataset, kind: ChainedKind, source: str, params: Mapping[str, object]
 ) -> str:
@@ -92,19 +119,15 @@ def write_unsourced_variant(
     """
     register_ops()
     op = OPS[kind]
-    named_params = op.Params.model_validate(
-        {**params, "source_tracks_run_id": source}
-    ).identity_dump()
     named_run_id = run_op(
         ds, kind, {**params, "source_tracks_run_id": source}, track=False
     )
-    unsourced = {**named_params, "source_tracks_run_id": None}
-    named, variant = (
-        tracks_run_id(
-            kind, op.version, chained_variant_payload(identity), upstream=source
-        )
-        for identity in (named_params, unsourced)
+    unsourced = _unsourced_identity(kind, source, params)
+    named_params = {**unsourced, "source_tracks_run_id": source}
+    named = tracks_run_id(
+        kind, op.version, chained_variant_payload(named_params), upstream=source
     )
+    variant = unsourced_variant_id(kind, source, params)
 
     index = read_tracks_index(ds)
     written = index[index["run_id"] == named]

@@ -465,10 +465,11 @@ that it has not finished.
   entry which that step covers and which holds no tracks of the camera.
 - Tables that an op derives per camera, such as those of `resample-tracks`, are not camera
   variants, and a step reads them through a `tracks` reference.
-- `tracks_camera_problems` reports a step, or an op that `_op_reads_unpinned` names, that
-  would read the table of another camera than its own or than the scope names, and a
-  camera that the scope names of an entry with tracks of other cameras alone. A table of
-  no known camera is read under any scope. A bound, pinned or unread step is exempt
+- `tracks_camera_problems` reports a step, or a `convert-labels` step that
+  `_op_reads_unpinned` names, that would read the table of another camera than its own or
+  than the scope names, and a camera that the scope names of an entry with tracks of
+  other cameras alone. A table of no known camera is read under any scope. A bound,
+  pinned or unread step is exempt
   (`test_pipeline_camera_candidates.py`).
 - `resolve_feature_identity` (`core/pipeline/run.py`) decides a step's `run_id` for the
   planner and the live `Pipeline` alike (`test_the_live_pipeline_and_the_planner_agree`).
@@ -515,8 +516,8 @@ that it has not finished.
   plan has resolved their variants, in `plan_pipeline` (when `refuse` is set) and in
   `_plan` for the starting step: it reads each resolved variant over the step's target,
   and refuses a variant of two families, the one reading that stays refused. Under
-  `refuse=False` the ambiguity stays a `Problem` at `tracks` or
-  `params.source_tracks_run_id`, so a step recording its run keeps it
+  `refuse=False` the ambiguity stays a `Problem` at `tracks`, so a step recording its
+  run keeps it
   (`_ambiguous_tracks_problem`, `test_pipeline_step.py`).
 - `source_table_problems` (`source_refusals.py`) runs in `plan_pipeline` once the walk
   ends and reports what a row of storage `source` cannot serve: at `params.store`, a
@@ -534,9 +535,11 @@ that it has not finished.
   judged. A done label conversion reads no table, and a done chained op opens its files
   again. A conversion step with `store: "table"` exempts the rows it makes again for the
   steps below it alone. It reads no raw file, only the indexes, the params and, for a
-  label conversion, the label files. A chained op raises `SourceTableRefused` from
+  label conversion, the label files. `assign-arenas` raises `SourceTableRefused` from
   `plan_identity`, which leaves the step unresolved and without a problem of its own, so
-  this check words it. A new op that opens a table file by its path overrides
+  this check words it. `resample-tracks` and `assign-identities` name their run from
+  their params alone and read no row there, so such a step has its ids beside the
+  problem of this check. A new op that opens a table file by its path overrides
   `opens_tracks_files` (`test_tracks_reads_through_reference.py`,
   `test_pipeline_plan_source_refusals.py`).
 - `source_costs` (`source_reads.py`) runs after `source_table_problems` and fills

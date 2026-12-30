@@ -10,8 +10,8 @@ an op that copies its source's columns passes them on.
 The description follows only references the recipe states: a feature's
 ``tracks``, and the field of a copying op that its ``tracks_reference`` declares.
 A feature that names none reads whichever variant each entry holds at run time,
-and an op with no source chooses one then, so neither is guessed at and each
-reads the tracks as the registered schemas describe them.
+and an op whose source is a variant id and not a step ends the chain. Neither is
+guessed at, and each reads the tracks as the registered schemas describe them.
 """
 
 from __future__ import annotations

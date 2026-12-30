@@ -22,7 +22,6 @@ from mosaic.core.dataset import Dataset
 from mosaic.core.entry import Entry
 from mosaic.core.json_value import JsonValue
 from mosaic.core.label_converter import TracksPlacementRefused
-from mosaic.core.pipeline.graph import plan as plan_module
 from mosaic.core.pipeline.graph import (
     Plan,
     PlannedStep,
@@ -32,6 +31,7 @@ from mosaic.core.pipeline.graph import (
     read_recipe,
     run_pipeline,
 )
+from mosaic.core.pipeline.graph import plan as plan_module
 from mosaic.core.pipeline.graph.wire import Problem
 from mosaic.core.pipeline.ops import run_op
 from mosaic.core.pipeline.plan_reads import PlanReads
@@ -49,6 +49,7 @@ from tests.helpers import (
     converted_read_dataset,
     copy_of,
     count_index_reads_by_path,
+    index_boris_labels,
     listing_count,
     make_dataset,
     mark_as_source,
@@ -93,9 +94,7 @@ def _convert(src_format: str = COMPANION, **params: JsonValue) -> dict[str, Json
 
 
 def _resample(source: JsonValue) -> dict[str, JsonValue]:
-    params: dict[str, JsonValue] = {"target_fps": 5.0}
-    if source is not None:
-        params["source_tracks_run_id"] = source
+    params: dict[str, JsonValue] = {"target_fps": 5.0, "source_tracks_run_id": source}
     return {"id": "resample", "type": "op", "kind": "resample-tracks", "params": params}
 
 
@@ -386,19 +385,20 @@ def test_a_refusal_over_stored_tables_does_not_say_that_none_is_kept(
     )
 
 
-@pytest.mark.parametrize("source", ["named", "unpinned"])
 def test_a_step_that_opens_the_tables_of_source_rows_is_a_problem(
-    tmp_path: Path, source: str
+    tmp_path: Path,
 ) -> None:
     ds = converted_read_dataset(tmp_path / "ds", SEQUENCES)
     variant = _variant(ds)
     as_source_rows(ds, [("g", "s1")])
-    recipe = _recipe(_resample(variant if source == "named" else None))
+    recipe = _recipe(_resample(variant))
     before = tree_snapshot(ds.base_dir)
 
     plan = _planned(ds, recipe)
 
     (message,) = _messages(plan, "resample", "params.source_tracks_run_id")
+    assert [found.message for found in plan.problems] == [message]
+    assert plan.step("resample").run_id
     assert "resample" in message
     assert "'g:s1'" in message
     assert "'g:s2'" not in message
@@ -407,6 +407,23 @@ def test_a_step_that_opens_the_tables_of_source_rows_is_a_problem(
     assert not _refusals(_planned(ds, recipe, Scope(sequences=["s2"])))
     with pytest.raises(RecipeRefused):
         _ = plan_pipeline(ds, recipe)
+
+
+def test_a_complete_resampling_over_source_rows_keeps_its_id_and_is_a_problem(
+    tmp_path: Path,
+) -> None:
+    ds = converted_read_dataset(tmp_path / "ds", SEQUENCES)
+    recipe = _recipe(_resample(_variant(ds)))
+    _ = _ran(ds, recipe)
+    run_id = plan_pipeline(ds, recipe).step("resample").run_id
+    as_source_rows(ds, [("g", "s1")])
+
+    plan = _planned(ds, recipe)
+
+    assert plan.step("resample").run_id == run_id
+    (message,) = _messages(plan, "resample", "params.source_tracks_run_id")
+    assert [found.message for found in plan.problems] == [message]
+    assert "'g:s1'" in message
 
 
 def test_an_arena_assignment_over_source_rows_is_a_problem(tmp_path: Path) -> None:
@@ -478,15 +495,13 @@ def test_identities_read_the_entries_of_their_references(tmp_path: Path) -> None
 
 
 @pytest.mark.parametrize("state", ["fresh", "stored"])
-@pytest.mark.parametrize("source", ["referenced", "unpinned"])
 def test_a_step_reading_a_conversion_without_tables_is_refused_whatever_the_rows_say(
-    tmp_path: Path, state: str, source: str
+    tmp_path: Path, state: str
 ) -> None:
     ds = _scanned(tmp_path / "ds")
     if state == "stored":
         assert ds.convert_all_tracks().ok
-    reference: JsonValue = {"step": "convert"} if source == "referenced" else None
-    recipe = _recipe(_convert(store="source"), _resample(reference))
+    recipe = _recipe(_convert(store="source"), _resample({"step": "convert"}))
 
     plan = _planned(ds, recipe)
 
@@ -540,20 +555,7 @@ def _labels_dataset(root: Path, marked: tuple[str, str]) -> tuple[Dataset, str]:
     ds = converted_read_dataset(root / "ds", ("obs__ant", "other"), group="")
     variant = _variant(ds)
     as_source_rows(ds, [marked])
-    uploads = root / "uploads"
-    uploads.mkdir()
-    pd.DataFrame(
-        {
-            "Observation id": ["obs"],
-            "Subject": ["ant"],
-            "Behavior": ["approach"],
-            "Behavior type": ["STATE"],
-            "Start (s)": [0.2],
-            "Stop (s)": [0.5],
-            "FPS": [10.0],
-        }
-    ).to_pickle(uploads / "boris.pkl")
-    ds.index_labels_raw([uploads], patterns=["*.pkl"], src_format="boris_pandas_pickle")
+    index_boris_labels(ds, root / "uploads")
     return ds, variant
 
 
@@ -568,6 +570,53 @@ def _labels(params: Mapping[str, JsonValue]) -> dict[str, JsonValue]:
             **params,
         },
     }
+
+
+def _two_formats(root: Path) -> Dataset:
+    """Entry ``other`` of one format and ``obs__ant`` of a merging one, converted,
+    with a raw label file of ``obs__ant``."""
+    ds = make_dataset(root.resolve() / "ds")
+    for sequence, src_format in (
+        ("other", COMPANION),
+        ("obs__ant", _MergingConverter.src_format),
+    ):
+        folder = ds.base_dir / sequence
+        _ = write_read_file(folder / f"{sequence}.rt")
+        _ = ds.index_tracks_raw(
+            [folder],
+            patterns=["*.rt"],
+            src_format=src_format,
+            group_from_path=lambda _path: "",
+        )
+    assert ds.convert_all_tracks(merge_per_sequence=False).ok
+    index_boris_labels(ds, root / "uploads")
+    return ds
+
+
+@pytest.mark.parametrize("second", ["source", "table"])
+def test_every_conversion_that_a_step_may_read_is_judged(
+    tmp_path: Path, second: str
+) -> None:
+    ds = _two_formats(tmp_path)
+    recipe = _recipe(
+        {**_convert(store="source"), "id": "first"},
+        {
+            **_convert(
+                _MergingConverter.src_format, store=second, merge_per_sequence=False
+            ),
+            "id": "second",
+        },
+        _labels({}),
+    )
+    plan = _planned(ds, recipe)
+
+    messages = _messages(plan, "labels", "params.tracks_run_id")
+    if second == "table":
+        assert not messages
+        return
+    (message,) = messages
+    assert "step 'second'" in message and "'obs__ant'" in message
+    assert "'other'" not in message
 
 
 @pytest.mark.parametrize("pinned", [True, False], ids=["pinned", "unset"])
@@ -857,13 +906,12 @@ def test_a_labels_step_converts_again_what_only_a_linked_dataset_holds(
         _ = run_pipeline(copy, recipe)
 
 
-@pytest.mark.parametrize("source", ["unpinned", "literal", "reference"])
+@pytest.mark.parametrize("source", ["literal", "reference"])
 def test_a_conversion_without_tables_refuses_no_step_that_reads_other_entries(
     tmp_path: Path, source: str
 ) -> None:
     ds = converted_read_dataset(tmp_path / "ds", SEQUENCES)
     named: dict[str, JsonValue] = {
-        "unpinned": None,
         "literal": _variant(ds),
         "reference": {"step": "convert"},
     }
@@ -884,57 +932,12 @@ def test_a_raw_file_that_names_no_sequence_keeps_the_refusal_of_every_reader(
 ) -> None:
     ds = _listed(tmp_path / "ds", "s1", "s2")
     assert ds.convert_all_tracks().ok
-    recipe = _recipe(_convert(LISTED, store="source"), _resample(None))
+    recipe = _recipe(_convert(LISTED, store="source"), _resample({"step": "convert"}))
 
     plan = _planned(ds, recipe, step_scopes={"resample": Scope(sequences=["s2"])})
 
     (message,) = _messages(plan, "resample", "params.source_tracks_run_id")
     assert "the entries that step 'convert' converts" in message
-
-
-def _two_formats(root: Path) -> Dataset:
-    """Entry ``g:s1`` of one format and ``g:s2`` of a merging one, unconverted."""
-    ds = make_dataset(root.resolve())
-    for sequence, src_format in (
-        ("s1", COMPANION),
-        ("s2", _MergingConverter.src_format),
-    ):
-        folder = ds.base_dir / sequence
-        _ = write_read_file(folder / f"{sequence}.rt")
-        _ = ds.index_tracks_raw(
-            [folder],
-            patterns=["*.rt"],
-            src_format=src_format,
-            group_from_path=lambda _path: "g",
-        )
-    assert ds.convert_all_tracks(merge_per_sequence=False).ok
-    return ds
-
-
-@pytest.mark.parametrize("second", ["source", "table"])
-def test_every_conversion_that_a_step_may_read_is_judged(
-    tmp_path: Path, second: str
-) -> None:
-    ds = _two_formats(tmp_path / "ds")
-    recipe = _recipe(
-        {**_convert(store="source"), "id": "first"},
-        {
-            **_convert(
-                _MergingConverter.src_format, store=second, merge_per_sequence=False
-            ),
-            "id": "second",
-        },
-        _resample(None),
-    )
-    plan = _planned(ds, recipe, step_scopes={"resample": Scope(sequences=["s2"])})
-
-    messages = _messages(plan, "resample", "params.source_tracks_run_id")
-    if second == "table":
-        assert not messages
-        return
-    (message,) = messages
-    assert "step 'second'" in message and "'g:s2'" in message
-    assert "'g:s1'" not in message
 
 
 def test_labels_read_none_of_the_entries_a_conversion_converts(

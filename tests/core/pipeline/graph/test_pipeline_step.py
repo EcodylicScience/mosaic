@@ -1343,11 +1343,7 @@ def test_a_resample_then_read_recipe_runs_and_resubmits(
     assert execute_step(tracked, again.request, "speed").run_id == speed.run_id
 
 
-def test_a_chained_op_with_no_source_is_a_problem_on_an_ambiguous_entry(
-    tracked: Dataset,
-) -> None:
-    """An op that reads tracks needs a variant named as much as a feature does."""
-    add_tracks_variant(tracked, OTHER_VARIANT, "seq_a", std_format="mosaic_v1")
+def test_a_plan_refuses_a_chained_op_without_a_source(tracked: Dataset) -> None:
     recipe = Recipe.model_validate(
         {
             "schema_version": 1,
@@ -1362,14 +1358,12 @@ def test_a_chained_op_with_no_source_is_a_problem_on_an_ambiguous_entry(
         }
     )
 
-    plan = plan_pipeline(tracked, recipe, refuse=False)
+    with pytest.raises(RecipeInvalid) as refused:
+        _ = plan_pipeline(tracked, recipe, refuse=False)
 
-    [problem] = plan.problems
-    assert (problem.step, problem.where) == (
-        "regrid",
-        "params.source_tracks_run_id",
-    )
-    assert plan.step("regrid").run_id is None
+    assert [(found.step, found.where) for found in refused.value.problems] == [
+        ("regrid", "params.source_tracks_run_id")
+    ]
 
 
 def test_a_pinned_feature_and_its_reader_run_on_a_multi_variant_dataset(

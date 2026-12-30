@@ -24,6 +24,8 @@ from mosaic.core.pipeline.graph import (
     run_pipeline,
     validation_report,
 )
+from mosaic.core.pipeline.graph.step_preflight import CoverageShortfall
+from mosaic.core.pipeline.tracks_index import read_tracks_index
 from mosaic.tracking import register_ops
 from tests.helpers import (
     TREX_STEP,
@@ -225,3 +227,60 @@ def test_a_recipe_through_arenas_and_a_resampling_runs_to_its_feature(
     assert after.step("resample").spec.params["source_tracks_run_id"] == (
         after.step("arenas").tracks_variant
     )
+
+
+@pytest.mark.tracker
+def test_a_plan_gives_a_resampling_and_the_step_below_it_their_ids_before_tracks_exist(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The first plan of the whole chain gives the ids that the run gives."""
+    _ = install_fake_trex(monkeypatch)
+    dataset = make_dataset(tmp_path / "media")
+    write_media_index(dataset, ["vid1"], uids={"vid1": "uuid-1"})
+    chain = recipe_of(
+        TREX_STEP,
+        _op(
+            "resample",
+            "resample-tracks",
+            {"target_fps": 15, "source_tracks_run_id": {"step": "trex"}},
+        ),
+        {
+            "id": "speed",
+            "type": "feature",
+            "feature": "speed-angvel",
+            "inputs": ["tracks"],
+            "tracks": {"step": "resample"},
+        },
+    )
+    before = plan_pipeline(dataset, chain)
+
+    done = run_pipeline(dataset, chain)
+
+    assert [outcome.state for outcome in done.outcomes] == ["ran", "ran", "ran"]
+    planned = [step.run_id for step in before.steps]
+    assert all(planned)
+    assert [outcome.run_id for outcome in done.outcomes] == planned
+
+
+@pytest.mark.tracker
+def test_a_resampling_below_a_tracker_with_conversion_off_does_not_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _ = install_fake_trex(monkeypatch)
+    dataset = make_dataset(tmp_path / "media")
+    write_media_index(dataset, ["vid1"], uids={"vid1": "uuid-1"})
+    params = {**_minimal("trex"), "convert_to_tracks": False}
+    recipe = recipe_of(
+        _op("producer", "trex", params),
+        _op(
+            "resample",
+            "resample-tracks",
+            {"target_fps": 15, "source_tracks_run_id": {"step": "producer"}},
+        ),
+    )
+
+    with pytest.raises(CoverageShortfall, match="step 'producer'"):
+        _ = run_pipeline(dataset, recipe)
+
+    index = read_tracks_index(dataset)
+    assert index.empty or "resample-tracks" not in set(index["producer"])

@@ -385,15 +385,12 @@ class Op(Generic[P]):
     declaration ``compute_run_id`` demands. The discriminator is whether the
     identity addresses an artifact whose address is resolved from the dataset
     under the scope, rather than being a function of the params alone.
-    ``resample-tracks`` meets it: its identity carries the tracks variant it
-    chains from, resolved by filtering the tracks index with the scope, and
-    the variant directory it writes is named for that. What that resolution
-    finds is whatever the index holds when it runs, so a scope resolving
-    today can refuse tomorrow, once a second producer has written another
-    labelled variant for the same entries. The declaration is the
-    conservative record that such an identity is not a pure function of the
-    recipe. A ``False`` written on an op whose identity does move mints one
-    identifier for two different computations.
+    ``assign-arenas`` meets it: its run identifier covers the arena layouts of
+    the entries in scope that the source variant holds. What that resolution
+    finds is whatever the tracks index and the layouts hold when it runs. The
+    declaration is the conservative record that such an identity is not a pure
+    function of the recipe. A ``False`` written on an op whose identity does
+    move mints one identifier for two different computations.
     """
 
     entries_from_sources: ClassVar[bool] = False

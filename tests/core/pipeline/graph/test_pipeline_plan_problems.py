@@ -56,6 +56,7 @@ from tests.helpers import (
     calms21_dataset,
     copy_of,
     guppies_recipe,
+    index_boris_labels,
     make_dataset,
     run_speed,
     take_link_offline,
@@ -529,6 +530,33 @@ def test_a_predictions_table_step_whose_files_match_no_row_is_a_problem(
     assert "labels_raw/other/*" in problem.message
     plan = plan_pipeline(dataset, _predictions_conversion("labels_raw/predictions/*"))
     assert plan.step("predictions").run_id
+
+
+def test_a_convert_labels_step_over_an_entry_of_two_variants_is_a_problem(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The labels are placed on one variant, which the step does not name."""
+    monkeypatch.setenv("MOSAIC_TRUST_PICKLED_FILES", "1")
+    dataset = make_dataset(tmp_path / "ds")
+    other = "convert-trex.0.2-2222222222"
+    for variant in (VARIANT, other):
+        add_tracks_variant(dataset, variant, "obs__ant")
+    index_boris_labels(dataset, tmp_path / "uploads")
+    step: dict[str, JsonValue] = {
+        "id": "labels",
+        "type": "op",
+        "kind": "convert-labels",
+        "params": {"source_format": "boris_pandas_pickle"},
+    }
+
+    plan = plan_pipeline(dataset, read_recipe({"steps": [step]}), refuse=False)
+
+    (problem,) = plan.problems
+    assert (problem.step, problem.where) == ("labels", "params.tracks_run_id")
+    assert "holds 2 variants" in problem.message
+    assert VARIANT in problem.message
+    assert other in problem.message
+    assert plan.step("labels").run_id is None
 
 
 # --- a step that follows ids over tracks without tracklets --------------------------

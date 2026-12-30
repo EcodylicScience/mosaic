@@ -21,14 +21,15 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Annotated, Final, override
+from typing import TYPE_CHECKING, Final, override
 
 import pandas as pd
+from pydantic import model_validator
 
 from mosaic.core.arenas import ArenaKey
 from mosaic.core.entry import Entry
 from mosaic.core.helpers import make_entry_key, text_cell
-from mosaic.core.params import Declared, Params
+from mosaic.core.params import Params
 from mosaic.core.pipeline.arena_index import (
     ArenaIndexError,
     DeclaredLayout,
@@ -40,7 +41,7 @@ from mosaic.core.pipeline.arena_index import (
 )
 from mosaic.core.pipeline.job import JobContext
 from mosaic.core.pipeline.op_identity import op_run_id
-from mosaic.core.pipeline.ops import Op, OpIdentity, register_op
+from mosaic.core.pipeline.ops import IdentityDeferred, Op, OpIdentity, register_op
 from mosaic.core.pipeline.track_space import require_pixel_positions
 from mosaic.core.pipeline.tracks_identity import (
     chained_variant_payload,
@@ -57,16 +58,16 @@ from mosaic.core.pipeline.tracks_index import (
     write_tracks_row,
 )
 from mosaic.tracking.ops.chained_tracks import (
-    SOURCE_TRACKS_RUN_ID_DESCRIPTION,
+    SourceTracksRunId,
     WrittenTable,
     chained_source_rows,
+    check_source_rows,
     source_entries,
     digested_table,
     folded_composition,
-    one_source_variant,
+    omitted_source_as_null,
     open_table,
     refuse_incomplete_variant,
-    report_left_out,
     source_table_path,
     stale_rows,
     table_current,
@@ -94,12 +95,12 @@ class AssignArenasParams(Params):
     (``Dataset.set_arena_layout``) and recorded on each row the op writes.
     """
 
-    source_tracks_run_id: Annotated[
-        str | None,
-        Declared(
-            SOURCE_TRACKS_RUN_ID_DESCRIPTION, descriptive_name="Tracks variant to use"
-        ),
-    ] = None
+    source_tracks_run_id: SourceTracksRunId
+
+    @model_validator(mode="before")
+    @classmethod
+    def _source_is_named(cls, data: object) -> object:
+        return omitted_source_as_null(cls, data)
 
 
 def assign_arenas_run_id(
@@ -236,27 +237,27 @@ class AssignArenasOp(Op[AssignArenasParams]):
     ) -> OpIdentity:
         """Name this run and the variant it writes.
 
-        Deferred when the source is not on disk, because the identity covers
-        the variant it chains from.
+        Deferred while the source has no row in scope, because the run identifier
+        covers the layouts of the entries that the source holds.
         """
-        rows = chained_source_rows(
-            ds, params.source_tracks_run_id, scope.op_entries, producer=self.kind
-        ).require_rows(
-            self.kind,
-            "the tracks variant it assigns has no rows in this scope yet, "
-            "and this run's identity carries the variant it chains from",
-        )
-        upstream = one_source_variant(rows, self.kind)
+        source = params.source_tracks_run_id
+        rows = chained_source_rows(ds, source, scope.op_entries, kind=self.kind)
+        if rows.empty:
+            because = (
+                "the tracks variant it assigns has no rows in this scope yet, "
+                "and this run's identity covers the layouts of its entries"
+            )
+            raise IdentityDeferred(self.kind, because)
         _, digests = _layout_digests(ds, rows)
         return OpIdentity(
             run_id=assign_arenas_run_id(
-                self.kind, self.version, params, upstream, digests
+                self.kind, self.version, params, source, digests
             ),
             tracks_variant=tracks_run_id(
                 self.kind,
                 self.version,
                 chained_variant_payload(params.identity_dump()),
-                upstream=upstream,
+                upstream=source,
             ),
         )
 
@@ -273,8 +274,8 @@ class AssignArenasOp(Op[AssignArenasParams]):
         name.
         """
         rows = chained_source_rows(
-            ds, params.source_tracks_run_id, scope.op_entries, producer=self.kind
-        ).rows
+            ds, params.source_tracks_run_id, scope.op_entries, kind=self.kind
+        )
         try:
             layouts, _ = _layout_digests(ds, rows)
         except ArenaIndexError:
@@ -308,11 +309,16 @@ class AssignArenasOp(Op[AssignArenasParams]):
         )
         from mosaic.core.schema import LEGACY_SCHEMA, ensure_table_schema
 
-        sources = chained_source_rows(
-            ds, params.source_tracks_run_id, scope.op_entries, producer=self.kind
+        rows = chained_source_rows(
+            ds, params.source_tracks_run_id, scope.op_entries, kind=self.kind
         )
-        report_left_out(ctx, sources)
-        rows = sources.rows
+        check_source_rows(
+            ctx,
+            rows,
+            kind=self.kind,
+            source=params.source_tracks_run_id,
+            entries=scope.op_entries,
+        )
         identity = self.plan_identity(ds, params, scope)
         ctx.set_run_id(identity.run_id)
         ctx.set_total(int(len(rows)))

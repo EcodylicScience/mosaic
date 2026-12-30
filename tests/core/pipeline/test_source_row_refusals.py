@@ -128,7 +128,7 @@ def _resample_case(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     as_source_rows(ds, [MARKED])
     _forbid_reads(monkeypatch)
 
-    _refused(ds, lambda: op.plan_identity(ds, params, scope), MARKED)
+    assert op.plan_identity(ds, params, scope).run_id.startswith(f"{op.kind}.")
     _refused(ds, lambda: op.stale_entries(ds, params, scope, "any"), MARKED)
     _refused(ds, lambda: run_op(ds, op.kind, params), MARKED)
 

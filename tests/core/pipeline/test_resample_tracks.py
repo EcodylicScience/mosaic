@@ -33,7 +33,7 @@ from mosaic.core.pipeline.graph import (
     submit_request,
 )
 from mosaic.core.pipeline.graph.resolve import StepBuildError, build_op_params
-from mosaic.core.pipeline.ops import IdentityDeferred, run_op
+from mosaic.core.pipeline.ops import run_op
 from mosaic.core.pipeline.run_log import read_runs, run_log_dir
 from mosaic.core.pipeline.file_digest import file_digest
 from mosaic.core.pipeline.resample_tracks import resample_entry_table
@@ -46,7 +46,12 @@ from mosaic.core.pipeline.tracks_identity import (
 from mosaic.core.pipeline.tracks_index import read_tracks_index, write_tracks_row
 from mosaic.core.pipeline.writers import write_parquet_atomic
 from mosaic.core.scope import Scope
-from mosaic.tracking.ops.resample import ResampleTracksOp, ResampleTracksParams
+from mosaic.tracking.ops.chained_tracks import SourceVariantNotFound
+from mosaic.tracking.ops.resample import (
+    ResampleTracksOp,
+    ResampleTracksParams,
+    resample_tracks_run_id,
+)
 
 from tests.helpers import (
     rename_over_late,
@@ -895,60 +900,91 @@ def test_the_variant_chains_from_the_source_it_read(tmp_path: Path) -> None:
     assert variants[0] != variants[1]
 
 
-def test_two_source_variants_in_scope_are_refused(tmp_path: Path) -> None:
-    """Its identity carries one upstream, so it cannot span two."""
+def test_the_identifiers_come_from_the_params_alone(tmp_path: Path) -> None:
+    """A source that an earlier step is still to write has its identifiers."""
     ds = make_dataset(tmp_path / "ds")
-    _seed_variant(ds, ("s1",), 34.679)
-    root = tracks_variant_root(ds.get_root("tracks"), OTHER_VARIANT)
-    frame = _table(30.0, n=100, sequence="s2")
-    out_path = root / "s2.parquet"
-    _ = write_parquet_atomic(frame, out_path)
-    write_tracks_row(
-        ds,
-        run_id=OTHER_VARIANT,
-        group="",
-        sequence="s2",
-        out_path=out_path,
-        producer="trex",
-        std_format="trex_v2",
-        n_rows=len(frame),
-        consumed_source_roots=("tracks_raw",),
-        carries_tracklets=None,
-        camera="",
+    params = ResampleTracksParams.model_validate(AT_30_FPS)
+
+    identity = ResampleTracksOp().plan_identity(ds, params, ResolvedScope())
+
+    assert identity.run_id == resample_tracks_run_id(
+        "resample-tracks", ResampleTracksOp.version, params, SOURCE_VARIANT
     )
+    assert identity.tracks_variant == tracks_run_id(
+        "resample-tracks",
+        ResampleTracksOp.version,
+        chained_variant_payload(params.identity_dump()),
+        upstream=SOURCE_VARIANT,
+    )
+    with pytest.raises(SourceVariantNotFound, match=SOURCE_VARIANT):
+        _ = run_op(ds, "resample-tracks", AT_30_FPS, track=False)
 
-    with pytest.raises(ValueError, match="reads one tracks variant"):
-        _ = ResampleTracksOp().plan_identity(
-            ds, ResampleTracksParams(target_fps=30.0), ResolvedScope()
-        )
+
+def _identifiers(ds: Dataset, scope: Scope | None = None) -> tuple[str, str]:
+    """Run the 30 fps re-grid, and return its run id and the variant it wrote."""
+    run_id = run_op(ds, "resample-tracks", AT_30_FPS, track=False, scope=scope)
+    index = read_tracks_index(ds)
+    (variant,) = set(index[index["producer_run_id"] == run_id]["run_id"])
+    return run_id, str(variant)
 
 
-def test_an_empty_scope_defers_its_identity_rather_than_guessing(
-    tmp_path: Path,
+@pytest.mark.parametrize("other", ["s1", "s3"], ids=["inside", "outside"])
+def test_the_identifiers_do_not_depend_on_the_entries_in_scope(
+    tmp_path: Path, other: str
 ) -> None:
-    """A graph step whose source is an earlier step has nothing to name yet."""
     ds = make_dataset(tmp_path / "ds")
-    with pytest.raises(IdentityDeferred):
-        _ = ResampleTracksOp().plan_identity(
-            ds,
-            ResampleTracksParams(target_fps=30.0, source_tracks_run_id=SOURCE_VARIANT),
-            ResolvedScope(),
-        )
+    _seed_variant(ds, ("s1", "s2"), 34.679)
+    both = Scope(entries=[("", "s1"), ("", "s2")])
+    first = _identifiers(ds, Scope(entries=[("", "s1")]))
+
+    assert _identifiers(ds, both) == first
+    add_tracks_table(ds, OTHER_VARIANT, _table(34.679, sequence=other))
+    assert _identifiers(ds, both) == first
+    assert _identifiers(ds) == first
 
 
-def test_rerunning_is_a_no_op_and_keeps_the_identifier(tmp_path: Path) -> None:
-    """A resampler does not read its own output.
-
-    Without that exclusion the second run resolves two variants per entry and
-    refuses, which would make the op runnable exactly once per dataset -- and
-    would leave a run that failed part way through unable to resume, because its
-    own partial output is what it would trip over.
-    """
+def test_runs_over_disjoint_scopes_write_one_variant(tmp_path: Path) -> None:
     ds = make_dataset(tmp_path / "ds")
     _seed_variant(ds, ("s1", "s2"), 34.679)
 
-    first = run_op(ds, "resample-tracks", {"target_fps": 30.0}, track=False)
-    second = run_op(ds, "resample-tracks", {"target_fps": 30.0}, track=False)
+    first = _identifiers(ds, Scope(entries=[("", "s1")]))
+    second = _identifiers(ds, Scope(entries=[("", "s2")]))
+
+    assert first == second
+    index = read_tracks_index(ds)
+    written = index[index["run_id"] == first[1]]
+    assert sorted(written["sequence"]) == ["s1", "s2"]
+
+
+def test_a_complete_step_stays_complete_once_its_source_rows_are_gone(
+    tmp_path: Path,
+) -> None:
+    ds = make_dataset(tmp_path / "ds")
+    _seed_variant(ds, ("s1", "s2"), 34.679)
+    recipe = _resample_recipe()
+    _ = execute_step(ds, submit_request(ds, recipe).request, "grid")
+    variant = plan_pipeline(ds, recipe).step("grid").tracks_variant
+    _ = ds.drop_entries(
+        scope=Scope(entries=[("", "s1"), ("", "s2")]), run_id=SOURCE_VARIANT
+    )
+
+    step = plan_pipeline(ds, recipe).step("grid")
+
+    assert step.is_complete
+    assert step.tracks_variant == variant
+    params = ResampleTracksParams.model_validate(AT_30_FPS)
+    assert (
+        ResampleTracksOp().stale_entries(ds, params, ds.resolve_scope(None), variant)
+        == frozenset()
+    )
+
+
+def test_rerunning_is_a_no_op_and_keeps_the_identifier(tmp_path: Path) -> None:
+    ds = make_dataset(tmp_path / "ds")
+    _seed_variant(ds, ("s1", "s2"), 34.679)
+
+    first = run_op(ds, "resample-tracks", AT_30_FPS, track=False)
+    second = run_op(ds, "resample-tracks", AT_30_FPS, track=False)
 
     assert first == second
     assert len(read_tracks_index(ds)) == 4
@@ -1041,6 +1077,8 @@ def test_a_direct_run_after_a_source_table_changed_makes_that_table_again(
     produced = produced[produced["producer"] == "resample-tracks"].set_index("sequence")
     redone = ds.resolve_path(str(produced.loc["s2", "abs_path"]))
     before = pd.read_parquet(redone)["X"].to_numpy()
+    kept = ds.resolve_path(str(produced.loc["s1", "abs_path"]))
+    kept_at = kept.stat().st_mtime_ns
 
     _rewrite_source(ds, "s2")
     _ = run_op(
@@ -1051,6 +1089,7 @@ def test_a_direct_run_after_a_source_table_changed_makes_that_table_again(
     )
 
     assert not np.array_equal(pd.read_parquet(redone)["X"].to_numpy(), before)
+    assert kept.stat().st_mtime_ns == kept_at
 
 
 def test_a_source_replaced_before_the_read_is_neither_read_nor_recorded(

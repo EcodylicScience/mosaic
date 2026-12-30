@@ -1290,20 +1290,16 @@ class _Resolution:
     """The entry of two labeled variants the step's labels met, when it met one."""
 
 
-_UNPINNED_TRACKS_OPS: Final = frozenset(
-    {"assign-arenas", "convert-labels", "resample-tracks"}
-)
-"""The ops that read the tracks of an entry's cameras when they name no variant."""
-
-
 def _op_reads_unpinned(planned: PlannedStep) -> bool:
-    """Whether the op step *planned* reads the tracks naming no variant."""
-    if planned.runs not in _UNPINNED_TRACKS_OPS:
+    """Whether the op step *planned* reads the tracks naming no variant.
+
+    Only a label conversion does, when its converter places the labels on the
+    tracks and its params name no variant.
+    """
+    if planned.runs != ConvertLabelsOp.kind:
         return False
     if planned.spec.params.get(tracks_reference_field(planned.runs)) is not None:
         return False
-    if planned.runs != "convert-labels":
-        return True
     params = build_step_op_params(planned.spec)
     return isinstance(params, ConvertLabelsParams) and (
         ConvertLabelsOp().opens_tracks_files(params)
@@ -1962,11 +1958,6 @@ def plan_pipeline(
                 if step_id not in expansion.unsettled
             },
             named=named_cameras(graph, catalog),
-            unpinned=frozenset(
-                step.id
-                for step in graph.steps
-                if isinstance(step, OpStepSpec) and _op_reads_unpinned(planned[step.id])
-            ),
             served={
                 step_id: (found.storage_name, found.run_id)
                 for step_id, found in planned.items()
@@ -4851,8 +4842,8 @@ def _resolve_op_step(
     """One op step's identity, asked of the op rather than reconstructed.
 
     An op step covers its whole scope or none of it, so its entries are settled
-    before its identity is -- which is what ``resample-tracks`` needs, its
-    identifier carrying the tracks variant its scope resolves.
+    before its identity is -- which is what ``assign-arenas`` needs, its run
+    identifier covering the arena layouts of the entries in its scope.
     """
     op_cls = op_class_for_kind(step.kind)
     if op_cls is None:  # pragma: no cover - validation resolves every kind first
@@ -4910,25 +4901,6 @@ def _resolve_op_step(
                 parallelizable=op_cls.parallelizable,
                 reason=IdentityUnresolved(step=step.id, because=exc.because),
             )
-        )
-    except AmbiguousTracksVariant as ambiguous:
-        problem = _ambiguous_tracks_problem(
-            step.id,
-            "params.source_tracks_run_id",
-            ambiguous,
-            "Name one with source_tracks_run_id",
-        )
-        return _Resolution(
-            step=PlannedStep(
-                step_id=step.id,
-                kind="op",
-                runs=step.kind,
-                spec=spec,
-                run_id=None,
-                parallelizable=op_cls.parallelizable,
-                reason=IdentityUnresolved(step=step.id, because=problem.message),
-            ),
-            problems=(problem,),
         )
     except SourceTableRefused as refused:
         # The step reports it from the rows it reads, unless a conversion above

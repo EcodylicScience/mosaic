@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pytest
 
+from mosaic.core.arenas import ArenaLayout
 from mosaic.core.dataset import Dataset
 from mosaic.core.entry import Entry
 from mosaic.core.params import Params
@@ -169,7 +170,7 @@ class TestTheDeclarationsAreWhatWeIntend:
 
     def test_the_scope_dependent_ops(self) -> None:
         dependent = {kind for kind, op in OPS.items() if op.scope_dependent}
-        assert dependent == {"resample-tracks", "assign-arenas", "rebuild-lmt-events"}
+        assert dependent == {"assign-arenas", "rebuild-lmt-events"}
 
     def test_the_arity_constrained_ops(self) -> None:
         assert OPS["transcode"].scope_takes == "at-least-one"
@@ -280,6 +281,7 @@ GATED_OPS = frozenset(
         "prepare-embedding-data",
         "prepare-training-data",
         "preprocess",
+        "resample-tracks",
         "retire-recipes",
         "score-predictions",
         "select-frames",
@@ -372,7 +374,7 @@ class TestNoScopeReachesTheHashedPayload:
     """What a run covers and whether it recomputes never name the run.
 
     The direct leak, over **every** registered op, where the dataset gate below
-    covers twenty-six. Every op takes both as arguments and declares no
+    covers twenty-seven. Every op takes both as arguments and declares no
     such field, and that is why this passes for all thirty. It
     stays as the gate an op reintroducing one meets. The field would be
     ``HASH_EXCLUDE`` or the payload would name it, and a payload naming either
@@ -393,15 +395,16 @@ class TestNoScopeReachesTheHashedPayload:
 class TestADeclaredIndependenceHoldsAgainstTheDataset:
     """``scope_dependent = False`` names one run whatever the scope covers.
 
-    The indirect leak, which the payload check cannot see. ``resample-tracks``
-    has that shape. Its scope filters the tracks index and the surviving variant
-    enters every identifier, while its params payload holds no scope at all.
+    The indirect leak, which the payload check cannot see. ``assign-arenas``
+    has that shape. Its scope selects the layouts it reads and their digests
+    enter its run identifier, while its params payload holds no scope at all.
 
-    Partial today, and prospective. Twenty-seven ops declare independence,
-    twenty-six of them are gated here, and this dataset lets twelve answer:
+    Partial today, and prospective. Twenty-eight ops declare independence,
+    twenty-seven of them are gated here, and this dataset lets thirteen answer:
     ``extract-frames``, ``trex``, ``export-joined``, ``convert-tracks``,
     ``convert-labels``, ``select-frames``, ``prepare-embedding-data``,
-    ``assign-identities`` and ``retire-recipes``, pure functions of their params,
+    ``assign-identities``, ``resample-tracks`` and ``retire-recipes``, pure
+    functions of their params,
     ``predict-frames``, whose identity reads nothing from disk for one model
     reference, and ``transcode`` and ``preprocess``, whose identity is their
     recipe and which read the dataset only for refusals that answer the same way
@@ -450,35 +453,42 @@ class TestADeclaredIndependenceHoldsAgainstTheDataset:
 
 
 class TestTheIndirectPathIsMeasured:
-    """``resample-tracks`` reaches its identity from the scope off-payload.
+    """``assign-arenas`` reaches its run id from the scope off-payload.
 
-    Its params hold no scope term the payload check can see. The scope filters
-    the tracks index, and the one variant that survives enters both the run
-    identifier and the tracks variant. Both are asserted here.
+    Its params hold no scope term the payload check can see. The scope selects
+    the layouts that the run reads, and their digests enter the run identifier.
+    The tracks variant names the recipe and does not move.
 
     The parametrized gate above cannot reach this shape, because a dataset with
     no tracks defers the identity before the scope is read. This measures it
-    against a dataset holding two variants, and ties the declaration to the
+    against a dataset holding two layouts, and ties the declaration to the
     measurement.
     """
 
-    def test_two_scopes_over_two_variants_name_two_runs(self, tmp_path: Path) -> None:
-        dataset = make_dataset(tmp_path / "resample")
-        add_tracks_variant(dataset, "trex.0.1-aaaaaaaaaa", "one")
-        add_tracks_variant(dataset, "trex.0.1-bbbbbbbbbb", "two")
-        op = OPS["resample-tracks"]
+    def test_two_scopes_over_two_layouts_name_two_runs_of_one_variant(
+        self, tmp_path: Path
+    ) -> None:
+        dataset = make_dataset(tmp_path / "arenas")
+        add_tracks_variant(
+            dataset, "trex.0.1-aaaaaaaaaa", "one", "two", std_format="mosaic_v1"
+        )
+        for sequence, split in (("one", 50), ("two", 60)):
+            layout = ArenaLayout.grid(xs=(0, split), ys=(0, 50), capacity=None)
+            _ = dataset.set_arena_layout(layout, group="", sequence=sequence)
+        op = OPS["assign-arenas"]
+        params = op.Params.model_validate(
+            {"source_tracks_run_id": "trex.0.1-aaaaaaaaaa"}
+        )
 
         def identity_over(sequence: str) -> OpIdentity:
             entries: list[Entry] = [("", sequence)]
             return op().plan_identity(
-                dataset,
-                op.Params.model_validate({"target_fps": 30.0}),
-                dataset.resolve_scope(_selector(entries)),
+                dataset, params, dataset.resolve_scope(_selector(entries))
             )
 
         first, second = identity_over("one"), identity_over("two")
         assert first.run_id != second.run_id
-        assert first.tracks_variant != second.tracks_variant
+        assert first.tracks_variant == second.tracks_variant
         # The one line tying a measured behavior to a declared value. The pinned
         # sets above compare a declaration with a declaration.
         assert op.scope_dependent
@@ -490,12 +500,12 @@ class TestPublished:
     def test_list_ops_carries_both_declarations(self) -> None:
         rows = {row["kind"]: row for row in list_ops()}
         assert rows["resample-tracks"]["scope_takes"] == "any"
-        assert rows["resample-tracks"]["scope_dependent"] is True
+        assert rows["resample-tracks"]["scope_dependent"] is False
         assert rows["train-pose"]["scope_takes"] == "none"
         assert rows["train-pose"]["scope_dependent"] is False
 
     def test_describe_op_carries_both_declarations(self) -> None:
-        assert describe_op("resample-tracks")["scope_dependent"] is True
+        assert describe_op("resample-tracks")["scope_dependent"] is False
         described = describe_op("export-store")
         assert described["scope_takes"] == "exactly-one"
         assert described["scope_dependent"] is False
@@ -588,7 +598,8 @@ class TestPublished:
         catalog = declaration_catalog()
         assert catalog.entries["transcode"].scope_takes == "at-least-one"
         assert catalog.entries["transcode"].scope_dependent is False
-        assert catalog.entries["resample-tracks"].scope_dependent is True
+        assert catalog.entries["resample-tracks"].scope_dependent is False
+        assert catalog.entries["assign-arenas"].scope_dependent is True
         assert catalog.entries["export-store"].scope_camera == "narrows"
 
     def test_a_feature_declaration_takes_neither(self) -> None:

@@ -31,7 +31,7 @@ Name each tracks row's arena and keep each id in one arena.
 
 | Parameter | Name | Type | Default | Constraints | Description |
 | --- | --- | --- | --- | --- | --- |
-| `source_tracks_run_id` | Tracks variant to use | `string` \| `None` | `null` |  | Which tracks variant to read, e.g. 'trex.0.1-abc123def0'. Unset resolves whichever variant the scope's entries hold, and refuses when they hold two. |
+| `source_tracks_run_id` | Tracks variant to use | `string` | _required_ |  | Which tracks variant to read, e.g. 'trex.0.1-abc123def0'. "" names the tables without a variant id. |
 
 #### `assign-identities`
 
@@ -213,7 +213,7 @@ Place a dataset's tracks tables on one uniform frame rate.
 | Parameter | Name | Type | Default | Constraints | Description |
 | --- | --- | --- | --- | --- | --- |
 | `target_fps` | Target frame rate | `number` | _required_ | > `0.0` | The uniform frame rate every table is re-gridded onto, which is what makes one constant expressed in frames mean one duration dataset-wide. [fps] |
-| `source_tracks_run_id` | Tracks variant to use | `string` \| `None` | `null` |  | Which tracks variant to read, e.g. 'trex.0.1-abc123def0'. Unset resolves whichever variant the scope's entries hold, and refuses when they hold two. |
+| `source_tracks_run_id` | Tracks variant to use | `string` | _required_ |  | Which tracks variant to read, e.g. 'trex.0.1-abc123def0'. "" names the tables without a variant id. |
 | `prefilter` | Maximum plausible speed | `number` \| `None` | `null` |  | Speed above which a native sample is rejected before interpolating, taken as its displacement from the predecessor divided by the time between the two. A rejected mis-detection is dropped instead of blended into its neighbors. Displacement is measured in 3D on a table with a Z column, and in the length the table's schema fixes (pixels, centimeters or meters). Unset interpolates the samples as they are. [units/s] |
 
 #### `score-predictions`

@@ -29,7 +29,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, override
 
 import pandas as pd
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from mosaic.core.entry import Entry
 from mosaic.core.helpers import make_entry_key, text_cell
@@ -70,14 +70,14 @@ from mosaic.core.params import (
     Params,
 )
 from mosaic.tracking.ops.chained_tracks import (
-    SOURCE_TRACKS_RUN_ID_DESCRIPTION,
+    SourceTracksRunId,
     WrittenTable,
     chained_source_rows,
+    check_source_rows,
     digested_table,
-    one_source_variant,
+    omitted_source_as_null,
     open_table,
     refuse_incomplete_variant,
-    report_left_out,
     source_entries,
     source_table_path,
     stale_rows,
@@ -133,13 +133,12 @@ class ResampleTracksParams(Params):
     discovery schema a client draws a form from, each one naming a knob this op
     cannot act on.
 
-    Two defaults carry an argument the field's own prose has no room for.
-    ``source_tracks_run_id`` unset applies the rule ``select_variant_rows``
-    applies everywhere else: a chained producer with two possible upstreams has
-    no defensible default, so it refuses rather than picking. ``prefilter``
-    unset is the default because the blend attenuates an outlier in the output
-    by exactly the factor it attenuates it in a downstream detector -- whatever
-    a bad-frame gate then misses contributes less than that gate's own
+    ``source_tracks_run_id`` has no default: which variant is re-gridded is part
+    of what the run is, so the caller names it.
+
+    ``prefilter`` unset is the default because the blend attenuates an outlier in
+    the output by exactly the factor it attenuates it in a downstream detector --
+    whatever a bad-frame gate then misses contributes less than that gate's own
     threshold.
     """
 
@@ -150,12 +149,7 @@ class ResampleTracksParams(Params):
             _TARGET_FPS_DESCRIPTION, unit="fps", descriptive_name="Target frame rate"
         ),
     ]
-    source_tracks_run_id: Annotated[
-        str | None,
-        Declared(
-            SOURCE_TRACKS_RUN_ID_DESCRIPTION, descriptive_name="Tracks variant to use"
-        ),
-    ] = None
+    source_tracks_run_id: SourceTracksRunId
     prefilter: Annotated[
         float | None,
         Field(gt=0.0, allow_inf_nan=False),
@@ -165,6 +159,11 @@ class ResampleTracksParams(Params):
             descriptive_name="Maximum plausible speed",
         ),
     ] = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _source_is_named(cls, data: object) -> object:
+        return omitted_source_as_null(cls, data)
 
 
 def _built_from(row: pd.Series, digest: str) -> WrittenTable:
@@ -192,7 +191,7 @@ class ResampleTracksOp(Op[ResampleTracksParams]):
     writes_tracks = True
     scope_takes = "any"
     scope_camera = "refuses"
-    scope_dependent = True
+    scope_dependent = False
     compares_written_tables = True
     parallelizable = True
     Params = ResampleTracksParams
@@ -217,25 +216,19 @@ class ResampleTracksOp(Op[ResampleTracksParams]):
     ) -> OpIdentity:
         """What this run and the variant it writes will be called.
 
-        Deferred rather than guessed when the source is not on disk: this op's
-        identity covers the variant it chains from, and a graph step whose input
-        is an earlier step's conversion has nothing to name yet.
+        The params give both, the source variant among them. The method reads no
+        row. A run therefore has its identifiers before an earlier step writes its
+        source.
         """
-        rows = chained_source_rows(
-            ds, params.source_tracks_run_id, scope.op_entries, producer=self.kind
-        ).require_rows(
-            self.kind,
-            "the tracks variant it re-grids has no rows in this scope yet, "
-            "and this run's identity carries the variant it chains from",
-        )
-        upstream = one_source_variant(rows, self.kind)
+        _ = (ds, scope, require_data)
+        source = params.source_tracks_run_id
         return OpIdentity(
-            run_id=resample_tracks_run_id(self.kind, self.version, params, upstream),
+            run_id=resample_tracks_run_id(self.kind, self.version, params, source),
             tracks_variant=tracks_run_id(
                 self.kind,
                 self.version,
                 chained_variant_payload(params.identity_dump()),
-                upstream=upstream,
+                upstream=source,
             ),
         )
 
@@ -248,8 +241,8 @@ class ResampleTracksOp(Op[ResampleTracksParams]):
     ) -> frozenset[Entry]:
         """Name the written tables whose source table was rewritten."""
         rows = chained_source_rows(
-            ds, params.source_tracks_run_id, scope.op_entries, producer=self.kind
-        ).rows
+            ds, params.source_tracks_run_id, scope.op_entries, kind=self.kind
+        )
         return stale_rows(
             ds,
             variant,
@@ -265,11 +258,16 @@ class ResampleTracksOp(Op[ResampleTracksParams]):
         overwrite: bool,
         ctx: JobContext,
     ) -> str:
-        sources = chained_source_rows(
-            ds, params.source_tracks_run_id, scope.op_entries, producer=self.kind
+        rows = chained_source_rows(
+            ds, params.source_tracks_run_id, scope.op_entries, kind=self.kind
         )
-        report_left_out(ctx, sources)
-        rows = sources.rows
+        check_source_rows(
+            ctx,
+            rows,
+            kind=self.kind,
+            source=params.source_tracks_run_id,
+            entries=scope.op_entries,
+        )
         identity = self.plan_identity(ds, params, scope)
         ctx.set_run_id(identity.run_id)
         ctx.set_total(int(len(rows)))

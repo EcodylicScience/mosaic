@@ -286,8 +286,9 @@ class RunLogSnapshot(TypedDict):
     ``rows_unmatched`` events: each entry whose merge dropped rows at one input
     position or more. ``entries_unmatched`` is the ``count`` of the attempt's last
     ``entries_unmatched`` event: the entries that an intersection of the inputs
-    left out of the run, and those whose tracks are of unknown camera, for which
-    the event carries a ``message`` saying why. Both reset at each ``started`` event and, like
+    left out of the run, those whose tracks are of unknown camera, and those that
+    hold no table of the source variant an op names. For the last two the event
+    carries a ``message`` saying why. Both reset at each ``started`` event and, like
     ``entries_time_irregular``, do not bear on the attempt's success. A reader
     that predates the events folds the log as before.
 
@@ -1790,7 +1791,10 @@ class JsonlRunLog:
         *,
         message: str = "",
     ) -> None:
-        """Record that the inputs' intersection left *count* entries out of the run.
+        """Record that the run leaves *count* entries out before any entry runs.
+
+        The inputs' intersection leaves an entry out, and so does a source variant
+        an op names when the entry holds no table of it.
 
         *entries* names some of them, at most five as the caller lists them, each
         with the positions of the inputs that lack it. *message* says why where the

@@ -192,11 +192,10 @@ def chained_variant_payload(
 ) -> dict[str, object]:
     """What determines a table that an op computed from another tracks variant.
 
-    Its op params and nothing else. The other half of what determines it, the
-    variant it was computed from, is the ``upstream`` term :func:`tracks_run_id`
-    adds separately, so one recipe is recognized as the same recipe applied to
-    two sources. ``resample-tracks``, ``assign-arenas`` and ``assign-identities``
-    mint through it.
+    Its op params and nothing else. The variant it was computed from is among them,
+    as ``source_tracks_run_id``, and is also the ``upstream`` term that
+    :func:`tracks_run_id` adds. The two always agree. ``resample-tracks``,
+    ``assign-arenas`` and ``assign-identities`` mint through it.
 
     A named wrapper for the reason the other three give: the golden corpus pins
     the wrapper, so a later change to how a chained variant is addressed fails
@@ -210,10 +209,9 @@ CHAINED_OPS: Final = frozenset(
 )
 """The op kinds whose tracks variant :func:`chained_variant_payload` names.
 
-Each of them reads the variant that its ``source_tracks_run_id`` param names, or
-the one that its scope resolves to when the param is unset, and passes it to
-:func:`tracks_run_id` as ``upstream``. The ops live outside ``core``, so their
-kinds are listed here.
+Each of them reads the variant that its ``source_tracks_run_id`` param names and
+passes it to :func:`tracks_run_id` as ``upstream``. The ops live outside ``core``,
+so their kinds are listed here.
 """
 
 
