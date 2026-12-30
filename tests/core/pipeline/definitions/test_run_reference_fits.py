@@ -629,3 +629,44 @@ def test_a_drifted_fit_of_a_linked_dataset_names_the_remedy_that_works(
         declared = _run(copy, events)
         assert declared.run_id != fitted.run_id
         assert _totals(copy, declared) == {9}
+
+
+# --- a refit that a request asks for -----------------------------------------
+
+
+@pytest.mark.parametrize("ran", [False, True], ids=["never-run", "run"])
+def test_a_refit_of_a_definition_that_declares_no_fit_names_the_remedy(
+    tmp_path: Path, canary: Path, ran: bool
+) -> None:
+    ds = _dataset(tmp_path, UNDECLARED_BOUT_TOTAL_SOURCE)
+    recipe = _recipe(write_events(ds, VALUES))
+    if ran:
+        _ = run_pipeline(ds, recipe)
+
+    (problem,) = plan_pipeline(ds, recipe, refit=["d"], refuse=False).problems
+
+    assert (problem.step, problem.where) == ("d", "refit")
+    assert problem.message == (
+        f"{SLUG} declares neither fits = True nor scope_dependent = True, so it "
+        "cannot be fitted again. If it fits, declare fits = True in the definition "
+        "and define it again"
+    )
+
+
+def test_a_refit_of_a_definition_that_applies_a_model_says_that_it_applies_it(
+    tmp_path: Path, canary: Path
+) -> None:
+    ds = _dataset(tmp_path, BOUT_TOTAL_SOURCE)
+    events = write_events(ds, VALUES)
+    fitted = _run(ds, events)
+    recipe = _recipe(events).model_dump(mode="json", exclude_unset=True)
+    recipe["steps"][0]["params"]["model"] = _naming(fitted)
+
+    (problem,) = plan_pipeline(
+        ds, Recipe.model_validate(recipe), refit=["d"], refuse=False
+    ).problems
+
+    assert problem.message == (
+        f"{SLUG} fits nothing here, as a step given a model applies it, and cannot "
+        "be fitted again"
+    )

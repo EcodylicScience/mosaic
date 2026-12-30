@@ -3930,6 +3930,14 @@ def _refit_problems(
                     f"{step.feature} reads several cameras and fits no model, and "
                     f"cannot be fitted again"
                 )
+            # A definition that declares no fit can still have a fit method, which
+            # no model keeps it from running.
+            elif is_definition_slug(step.feature) and not catalog[step.feature].fits:
+                message = (
+                    f"{step.feature} declares neither fits = True nor "
+                    f"scope_dependent = True, so it cannot be fitted again. If it "
+                    f"fits, declare fits = True in the definition and define it again"
+                )
             else:
                 message = (
                     f"{step.feature} fits nothing here, as a step given a model "
