@@ -2237,6 +2237,7 @@ $ mosaic sources add [OPTIONS]
 * `--recording-name <str>`: Media only, with --divide-frames: the recording's name, in place of <camera_serial>_<directory name>.
 * `--entry-pattern <str>`: Media only: regex searched in a video's path relative to the source, with '/' separators. Its group 'sequence', and optionally 'group' and 'camera', name the video's entry.
 * `--camera-set <str>`: Media only: comma-separated serials of cameras that record together (repeatable, one set each).
+* `--clock <path>`: Media only: a JSON file that declares how the cameras' frames are timed, with 'kind' (frame_number, frame_number_offset, timestamps or rate_offset) and optionally 'offset_s', 'frame_number_offset', 'reader' and 'clock_id'.
 * `--json`: Emit JSON.
 * `--help`: Show this message and exit.
 

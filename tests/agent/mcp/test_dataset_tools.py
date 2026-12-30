@@ -40,7 +40,7 @@ from mosaic.core.dataset import Dataset, open_dataset
 from mosaic.core.dataset_summary import DatasetSummary
 from mosaic.core.entry import Entry
 from mosaic.core.json_value import JsonValue
-from mosaic.core.manifest import MediaScanSource, TracksScanSource
+from mosaic.core.manifest import MediaClock, MediaScanSource, TracksScanSource
 from mosaic.core.pipeline.cancel import read_request
 from mosaic.core.pipeline.error_envelope import ErrorEnvelope
 from mosaic.core.pipeline.graph import submit_request
@@ -435,6 +435,61 @@ def test_a_media_field_on_a_tracks_source_names_the_field(
 
     assert refused.reason == "invalid_source"
     assert f"{field} does not apply to a tracks source" in refused.message
+
+
+def test_a_clock_is_kept_on_the_added_source(backend: LocalBackend) -> None:
+    uuid = _created(backend).dataset
+    clock = {"kind": "rate_offset", "offset_s": {"": 0.5}}
+
+    added = _call(
+        backend,
+        DatasetChange,
+        action="add_source",
+        dataset=uuid,
+        path="calms",
+        kind="media",
+        clock=clock,
+        confirm=True,
+    )
+
+    [source] = open_dataset(Path(added.manifest)).manifest.sources.media
+    assert source.clock == MediaClock(kind="rate_offset", offset_s={"": 0.5})
+
+
+@pytest.mark.parametrize(
+    ("extra", "fragment"),
+    [
+        (
+            {"kind": "media", "clock": {"kind": "timestamps", "offsets": {}}},
+            "clock.offsets",
+        ),
+        ({"kind": "media", "clock": {"kind": "affine"}}, "clock.kind"),
+        (
+            {**CALMS21, "clock": {"kind": "timestamps"}},
+            "clock does not apply to a tracks source",
+        ),
+    ],
+)
+def test_a_refused_clock_names_the_field_and_writes_nothing(
+    backend: LocalBackend, extra: dict[str, object], fragment: str
+) -> None:
+    created = _created(backend)
+    manifest = Path(created.manifest)
+    before = manifest.read_bytes()
+
+    refused = _call(
+        backend,
+        ErrorEnvelope,
+        action="add_source",
+        dataset=created.dataset,
+        path="calms",
+        confirm=True,
+        **extra,
+    )
+
+    assert refused.reason == "invalid_source"
+    assert fragment in refused.message
+    assert manifest.read_bytes() == before
 
 
 def test_tags_are_defined_by_their_value_set_and_removed(backend: LocalBackend) -> None:

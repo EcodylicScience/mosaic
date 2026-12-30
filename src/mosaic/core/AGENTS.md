@@ -112,9 +112,9 @@ importing `mosaic.tracking` registers none.
 
 - `manifest.py` defines the format as pydantic models. A read migrates an older version
   in memory and writes nothing, and a newer version raises `ManifestVersionError`. The
-  `MANIFEST_VERSION` docstring says when to bump it. A manifest is written at 10 when a
-  media source declares an `entry_pattern` or `camera_sets`, ahead of all others
-  (`TestCameraSources`), at 8 only when a tracks or labels source declares a
+  `MANIFEST_VERSION` docstring says when to bump it. A manifest is written at 11 when a
+  media source declares a `clock`, ahead of all others (`TestMediaClock`), at 10 when a
+  media source declares an `entry_pattern` or `camera_sets` (`TestCameraSources`), at 8 only when a tracks or labels source declares a
   `group_path_pattern` with more than one capture group, at 7 only when one declares a
   `sequence_path_pattern`, at 6 only
   when it declares a link (`links`), at 5 only when a tracks or labels source declares a

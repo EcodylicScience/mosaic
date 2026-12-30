@@ -5,16 +5,20 @@ from loose fields: a kind, a path, an id, a file list, globs and the options of
 one kind. :func:`scan_source_from_fields` turns them into the manifest's model
 with the same refusals for both, so the two cannot drift.
 
-Imports :mod:`mosaic.core.manifest` and the standard library only.
+Imports :mod:`mosaic.core.manifest`, :mod:`mosaic.core.strict_model`, pydantic and
+the standard library only.
 """
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import PurePath
 from typing import TYPE_CHECKING
 
-from .strict_model import terse
+from pydantic import ValidationError
+
+from .strict_model import located, terse
 from .manifest import (
     AnyScanSource,
     LabelsScanSource,
@@ -56,6 +60,7 @@ class SourceFields:
             (``MediaDivision.name``).
         entry_pattern: Media only.
         camera_sets: Media only.
+        clock: Media only: the fields of a ``MediaClock``.
     """
 
     kind: SourceKind
@@ -81,6 +86,7 @@ class SourceFields:
     recording_name: str | None = None
     entry_pattern: str | None = None
     camera_sets: tuple[tuple[str, ...], ...] | None = None
+    clock: Mapping[str, object] | None = None
 
 
 def scan_source_from_fields(fields: SourceFields) -> AnyScanSource:
@@ -142,6 +148,7 @@ def scan_source_from_fields(fields: SourceFields) -> AnyScanSource:
                 "recording_name": fields.recording_name,
                 "entry_pattern": fields.entry_pattern,
                 "camera_sets": fields.camera_sets,
+                "clock": fields.clock,
             },
         )
     identifier = fields.id or PurePath(fields.path).name or "source"
@@ -162,6 +169,7 @@ def scan_source_from_fields(fields: SourceFields) -> AnyScanSource:
                         division=_division(fields),
                         entry_pattern=fields.entry_pattern,
                         camera_sets=fields.camera_sets,
+                        clock=fields.clock,
                     ),
                 }
             )
@@ -208,7 +216,20 @@ def scan_source_from_fields(fields: SourceFields) -> AnyScanSource:
     except SourceFieldsInvalid:
         raise
     except ValueError as error:
-        raise SourceFieldsInvalid(terse(error)) from error
+        raise SourceFieldsInvalid(_reason(error)) from error
+
+
+def _reason(error: ValueError) -> str:
+    """Why the source model refused the fields.
+
+    A refusal within ``clock`` names the key that it is about, which the message
+    of a single value does not.
+    """
+    if isinstance(error, ValidationError) and any(
+        failure["loc"][:1] == ("clock",) for failure in error.errors()
+    ):
+        return located(error)
+    return terse(error)
 
 
 def _present(**values: object) -> dict[str, object]:

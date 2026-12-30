@@ -16,7 +16,7 @@ from typer.testing import CliRunner
 
 from mosaic.cli import app
 from mosaic.core.dataset import Dataset, new_dataset_manifest
-from mosaic.core.manifest import MediaScanSource, TracksScanSource
+from mosaic.core.manifest import MediaClock, MediaScanSource, TracksScanSource
 from tests.helpers import (
     assert_tree_unchanged,
     copy_of,
@@ -234,6 +234,85 @@ class TestSources:
             camera_sets=(("21000001", "21000002"), ("cam-a", "cam-b")),
             added_at=source.added_at,
         )
+
+    def test_a_source_takes_a_clock_from_a_json_file(self, tmp_path: Path) -> None:
+        manifest = make_dataset(tmp_path)
+        clock = {"kind": "rate_offset", "offset_s": {"": 0.5, "cam-a": -1.0}}
+        declared = tmp_path / "clock.json"
+        _ = declared.write_text(json.dumps(clock), encoding="utf-8")
+
+        result = runner.invoke(
+            app,
+            ["sources", "add", "-m", str(manifest), "--kind", "media",
+             "--path", "/mnt/videos", "--clock", str(declared)],
+        )  # fmt: skip
+        assert result.exit_code == 0, result.output
+
+        (source,) = Dataset(manifest_path=manifest).load().manifest.sources.media
+        assert source.clock == MediaClock(
+            kind="rate_offset", offset_s={"": 0.5, "cam-a": -1.0}
+        )
+
+    @pytest.mark.parametrize(
+        ("content", "fragment"),
+        [
+            (b"{", "--clock"),
+            (b"[1]", "--clock"),
+            (b"null", "--clock"),
+            (b"\xff", "--clock"),
+            (None, "--clock"),
+            (b'{"kind": "affine"}', "failed: --clock: kind: Input should be"),
+            (b'{"kind": "rate_offset"}', "failed: --clock: offset_s is required"),
+            (
+                b'{"kind": "timestamps", "offset_s": {"layout": "x"}}',
+                "failed: --clock: offset_s.layout: Input should be",
+            ),
+            (
+                b'{"kind": "timestamps", "series": 1, "layout": 2}',
+                "--clock: series: Extra inputs are not permitted; "
+                "--clock: layout: Extra inputs are not permitted",
+            ),
+            (
+                b'{"kind": "timestamps", "offset_s": {"a": NaN}}',
+                "finite number",
+            ),
+        ],
+    )
+    def test_a_clock_file_that_declares_no_clock_writes_nothing(
+        self, tmp_path: Path, content: bytes | None, fragment: str
+    ) -> None:
+        manifest = make_dataset(tmp_path)
+        declared = tmp_path / "clock.json"
+        if content is not None:
+            _ = declared.write_bytes(content)
+        before = manifest.read_bytes()
+
+        result = runner.invoke(
+            app,
+            ["sources", "add", "-m", str(manifest), "--kind", "media",
+             "--path", "/mnt/videos", "--clock", str(declared)],
+        )  # fmt: skip
+
+        assert result.exit_code == 1, result.output
+        assert isinstance(result.exception, SystemExit), result.exception
+        assert fragment in result.output
+        assert manifest.read_bytes() == before
+
+    def test_a_clock_on_a_tracks_source_names_the_flag(self, tmp_path: Path) -> None:
+        manifest = make_dataset(tmp_path)
+        declared = tmp_path / "clock.json"
+        _ = declared.write_text('{"kind": "timestamps"}', encoding="utf-8")
+        before = manifest.read_bytes()
+
+        result = runner.invoke(
+            app,
+            ["sources", "add", "-m", str(manifest), "--kind", "tracks",
+             "--path", "/mnt/tracks", "--clock", str(declared)],
+        )  # fmt: skip
+
+        assert result.exit_code == 1, result.output
+        assert "--clock does not apply to a tracks source" in result.output
+        assert manifest.read_bytes() == before
 
     def test_an_entry_pattern_with_a_comma_arrives_whole(self, tmp_path: Path) -> None:
         manifest = make_dataset(tmp_path)

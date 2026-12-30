@@ -29,16 +29,18 @@ import datetime
 import json
 import re
 import uuid as uuid_module
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from pathlib import Path, PurePosixPath
 from types import MappingProxyType
-from typing import ClassVar, Final, Literal, Self
+from typing import Annotated, ClassVar, Final, Literal, Self, TypeGuard
 
 import yaml
 from pydantic import (
     BaseModel,
+    BeforeValidator,
     ConfigDict,
     Field,
+    FiniteFloat,
     PositiveInt,
     SerializerFunctionWrapHandler,
     ValidationError,
@@ -51,7 +53,7 @@ from pydantic import (
 from mosaic.core.json_object import JSON_OBJECT
 from mosaic.core.json_value import JsonValue
 from mosaic.core.media.store_division import RecordingIdentity, recording_name_problem
-from mosaic.core.strict_model import StrictModel
+from mosaic.core.strict_model import StrictModel, located
 from mosaic.core.pipeline._utils import atomic_write
 from mosaic.core.pipeline.artifact_kinds import (
     LINKED_KINDS as LINKED_KINDS,  # re-exported for API/tests
@@ -71,6 +73,7 @@ from mosaic.core.typed_attribute import (
 
 __all__ = [
     "CAMERA_SOURCES_MANIFEST_VERSION",
+    "CLOCK_MANIFEST_VERSION",
     "DIVISION_MANIFEST_VERSION",
     "GROUP_PATH_MANIFEST_VERSION",
     "LINKS_MANIFEST_VERSION",
@@ -95,6 +98,7 @@ __all__ = [
     "LabelsScanSource",
     "ManifestVersionError",
     "UNUSABLE_LINK_ERRORS",
+    "MediaClock",
     "MediaDivision",
     "MediaLayout",
     "MediaScanSource",
@@ -132,7 +136,10 @@ __all__ = [
 CAMERA_SOURCES_MANIFEST_VERSION: Final = 10
 """The version that a media source which names entries or cameras raises a dataset to."""
 
-MANIFEST_VERSION: Final = CAMERA_SOURCES_MANIFEST_VERSION
+CLOCK_MANIFEST_VERSION: Final = 11
+"""The version that a media source which declares a clock raises a dataset to."""
+
+MANIFEST_VERSION: Final = CLOCK_MANIFEST_VERSION
 """The newest manifest format this code reads and writes.
 
 Bumped only for a change that older code would misread. Reading tolerates any
@@ -184,6 +191,11 @@ unknown keys, so older code would meet one as a schema error naming a field.
 Only a dataset with a media source that declares either is raised to 10
 (:func:`written_manifest_version`). It stays at 10 once no source declares one,
 because a save keeps a version from 9 up (``Dataset.save``).
+
+11 added ``clock`` to a media source. Sources forbid unknown keys, so older code
+would meet it as a schema error naming the field. Only a dataset with a media
+source that declares it is raised to 11 (:func:`written_manifest_version`). It
+stays at 11 once no source declares one, for the same reason.
 """
 
 SOURCE_TRACKS_MANIFEST_VERSION: Final = 9
@@ -632,6 +644,78 @@ class MediaDivision(StrictModel):
         return value
 
 
+def _refuse_boolean(value: object) -> object:
+    """Refuse a boolean, which would otherwise count as 0 or 1."""
+    if isinstance(value, bool):
+        msg = "a boolean is not a number"
+        raise ValueError(msg)
+    return value
+
+
+class MediaClock(StrictModel):
+    """How the frames of a media source's cameras are timed.
+
+    The keys of both maps are cameras as the media index names them, and ``""``
+    is a camera without a name.
+
+    Attributes:
+        kind: What gives each frame its time: the frame counter, the counter
+            less a declared offset, per-frame times, or the frame rate.
+        offset_s: The seconds added to the source time of each camera. Required
+            for ``rate_offset``.
+        frame_number_offset: The number subtracted from the counter of each
+            camera. Required for ``frame_number_offset`` and refused for every
+            other kind.
+        reader: The reader of the companion file that times a plain video, for
+            ``frame_number`` and ``timestamps`` only.
+        clock_id: The name of the clock of every camera the source indexes, in
+            place of each camera's default.
+    """
+
+    model_config: ClassVar[ConfigDict] = ConfigDict(extra="forbid", frozen=True)
+
+    kind: Literal["frame_number", "frame_number_offset", "timestamps", "rate_offset"]
+    offset_s: (
+        dict[str, Annotated[FiniteFloat, BeforeValidator(_refuse_boolean)]] | None
+    ) = None
+    frame_number_offset: (
+        dict[str, Annotated[int, BeforeValidator(_refuse_boolean)]] | None
+    ) = None
+    reader: Literal["frametimes_npy"] | None = None
+    clock_id: str | None = None
+
+    @field_validator("clock_id")
+    @classmethod
+    def _clock_id_is_a_name(cls, value: str | None) -> str | None:
+        if value is not None and (not value or value != value.strip()):
+            msg = f"clock_id {value!r} is blank or padded"
+            raise ValueError(msg)
+        return value
+
+    @model_validator(mode="after")
+    def _the_fields_belong_to_the_kind(self) -> Self:
+        if self.kind == "rate_offset" and self.offset_s is None:
+            msg = "offset_s is required for kind 'rate_offset'"
+            raise ValueError(msg)
+        offsets_counters = self.kind == "frame_number_offset"
+        if offsets_counters and self.frame_number_offset is None:
+            msg = "frame_number_offset is required for kind 'frame_number_offset'"
+            raise ValueError(msg)
+        if not offsets_counters and self.frame_number_offset is not None:
+            msg = (
+                "frame_number_offset applies only to kind 'frame_number_offset', "
+                f"not {self.kind!r}"
+            )
+            raise ValueError(msg)
+        if self.reader is not None and self.kind not in ("frame_number", "timestamps"):
+            msg = (
+                "reader applies only to kind 'frame_number' or 'timestamps', "
+                f"not {self.kind!r}"
+            )
+            raise ValueError(msg)
+        return self
+
+
 class MediaScanSource(ScanSource):
     """A source feeding ``media_raw``.
 
@@ -649,6 +733,8 @@ class MediaScanSource(ScanSource):
         camera_sets: Sets of camera serials that record together, each of at
             least two serials. A source names a serial in one set only, and two
             sources that name a serial declare the same set for it.
+        clock: How the frames of the source's cameras are timed, ``None`` to
+            declare nothing.
     """
 
     kind: Literal["media"] = "media"
@@ -658,6 +744,7 @@ class MediaScanSource(ScanSource):
     division: MediaDivision | None = None
     entry_pattern: str | None = None
     camera_sets: tuple[tuple[str, ...], ...] = ()
+    clock: MediaClock | None = None
 
     def _inapplicable_fields(self) -> frozenset[str]:
         """The knobs of :class:`ScanSource`, and each optional one while unset."""
@@ -665,6 +752,7 @@ class MediaScanSource(ScanSource):
             "division": self.division is not None,
             "entry_pattern": self.entry_pattern is not None,
             "camera_sets": bool(self.camera_sets),
+            "clock": self.clock is not None,
         }
         unset = frozenset(name for name, is_set in declared.items() if not is_set)
         return super()._inapplicable_fields() | unset
@@ -1532,7 +1620,8 @@ def parse_manifest(path: Path) -> dict[str, JsonValue]:
 
     Raises:
         OSError: If the file cannot be read.
-        ValueError: If the file is not JSON or YAML, or is not a mapping.
+        ValueError: If the file is not JSON or YAML, is not a mapping, or holds a
+            key or a value that JSON cannot represent.
         yaml.YAMLError: If a YAML file does not parse.
     """
     text = path.read_text(encoding="utf-8")
@@ -1553,8 +1642,55 @@ def parse_manifest(path: Path) -> dict[str, JsonValue]:
     try:
         return JSON_OBJECT.validate_python(parsed)
     except ValidationError as exc:
-        msg = f"manifest {path} is a {type(parsed).__name__}, not a mapping"
+        if not _is_mapping(parsed):
+            msg = f"manifest {path} is a {type(parsed).__name__}, not a mapping"
+            raise ValueError(msg) from exc
+        # The failures of a recursive union name every member of it at every
+        # level, so the document is searched for what JSON cannot hold.
+        reasons = "; ".join(_outside_json(parsed, (), set())) or located(exc)
+        msg = f"manifest {path}: {reasons}"
         raise ValueError(msg) from exc
+
+
+def _is_mapping(value: object) -> TypeGuard[dict[object, object]]:
+    return isinstance(value, dict)
+
+
+def _is_container(
+    value: object,
+) -> TypeGuard[dict[object, object] | list[object] | tuple[object, ...]]:
+    return isinstance(value, (dict, list, tuple))
+
+
+def _outside_json(
+    value: object, location: tuple[str, ...], above: set[int]
+) -> Iterator[str]:
+    """Each key and value within *value* that JSON cannot represent, with its place.
+
+    Args:
+        value: A value of a parsed document.
+        location: The keys and positions that lead to it.
+        above: The ids of the containers that hold it, so a YAML alias to one of
+            them is followed once.
+    """
+    place = f"{'.'.join(location)}: " if location else ""
+    if value is None or isinstance(value, (str, int, float)):
+        return
+    if not _is_container(value):
+        yield f"{place}a {type(value).__name__} is not a JSON value; quote it"
+        return
+    if id(value) in above:
+        return
+    above.add(id(value))
+    if _is_mapping(value):
+        for key, item in value.items():
+            if not isinstance(key, str):
+                yield f"{place}the key {key!r} is not a string; quote it"
+            yield from _outside_json(item, (*location, str(key)), above)
+    else:
+        for index, item in enumerate(value):
+            yield from _outside_json(item, (*location, str(index)), above)
+    above.discard(id(value))
 
 
 def is_mosaic_manifest(data: Mapping[str, JsonValue]) -> bool:
@@ -1736,7 +1872,7 @@ def manifest_header(version: int = UNDIVIDED_MANIFEST_VERSION) -> str:
 #          finds into sequences of whole chunks, `frames` long. A media source
 #          with `entry_pattern:` names each video's entry from its path below the
 #          source, and `camera_sets:` lists the serials of cameras that record
-#          together.
+#          together. `clock:` says how the frames of the cameras are timed.
 # notes    Free text that travels with the dataset.
 # tags     Typed dataset attributes: the same type / type_constraints / value
 #          shape as the sequence and individual tags in mosaic-api. These
@@ -1806,6 +1942,8 @@ def _source_payload(source: AnyScanSource) -> dict[str, JsonValue]:
             payload["entry_pattern"] = source.entry_pattern
         if source.camera_sets:
             payload["camera_sets"] = [list(serials) for serials in source.camera_sets]
+        if source.clock is not None:
+            payload["clock"] = _clock_payload(source.clock)
     else:
         payload["src_format"] = source.src_format
         if source.multi_sequences_per_file:
@@ -1831,6 +1969,20 @@ def _division_payload(division: MediaDivision) -> dict[str, JsonValue]:
     }
     if division.name is not None:
         payload["name"] = division.name
+    return payload
+
+
+def _clock_payload(clock: MediaClock) -> dict[str, JsonValue]:
+    """One declaration as written: what it sets, each map sorted by camera."""
+    payload: dict[str, JsonValue] = {"kind": clock.kind}
+    if clock.offset_s is not None:
+        payload["offset_s"] = dict(sorted(clock.offset_s.items()))
+    if clock.frame_number_offset is not None:
+        payload["frame_number_offset"] = dict(sorted(clock.frame_number_offset.items()))
+    if clock.reader is not None:
+        payload["reader"] = clock.reader
+    if clock.clock_id is not None:
+        payload["clock_id"] = clock.clock_id
     return payload
 
 
@@ -1876,8 +2028,10 @@ def _several_capture_group_sources(manifest: DatasetManifest) -> list[RawScanSou
 def written_manifest_version(manifest: DatasetManifest) -> int:
     """Return the version that *manifest* is written at.
 
-    It is :data:`CAMERA_SOURCES_MANIFEST_VERSION` when a media source declares an
-    ``entry_pattern`` or ``camera_sets``, ahead of all others,
+    It is :data:`CLOCK_MANIFEST_VERSION` when a media source declares a
+    ``clock``, ahead of all others,
+    :data:`CAMERA_SOURCES_MANIFEST_VERSION` when a media source declares an
+    ``entry_pattern`` or ``camera_sets``,
     :data:`SEVERAL_FOLDER_GROUP_MANIFEST_VERSION` when a tracks or labels
     source declares a ``group_path_pattern`` with more than one capture group,
     :data:`SEQUENCE_PATH_MANIFEST_VERSION` when a tracks or labels source
@@ -1899,6 +2053,10 @@ def written_manifest_version(manifest: DatasetManifest) -> int:
         and (source.entry_pattern is not None or bool(source.camera_sets))
         for source in manifest.sources.of_kind("media")
     )
+    declares_clock = any(
+        isinstance(source, MediaScanSource) and source.clock is not None
+        for source in manifest.sources.of_kind("media")
+    )
     path_grouped = any(
         isinstance(source, RawScanSource) and source.group_path_pattern is not None
         for kind in ("tracks", "labels")
@@ -1911,7 +2069,9 @@ def written_manifest_version(manifest: DatasetManifest) -> int:
         for source in manifest.sources.of_kind(kind)
     )
     needed = (
-        CAMERA_SOURCES_MANIFEST_VERSION
+        CLOCK_MANIFEST_VERSION
+        if declares_clock
+        else CAMERA_SOURCES_MANIFEST_VERSION
         if names_cameras
         else SEVERAL_FOLDER_GROUP_MANIFEST_VERSION
         if several_folder_grouped

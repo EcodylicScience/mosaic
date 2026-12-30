@@ -14,6 +14,8 @@ from multiprocessing.synchronize import Barrier
 from pathlib import Path
 from typing import get_args
 
+import re
+
 import pytest
 import yaml
 from pydantic import ValidationError
@@ -22,6 +24,7 @@ from mosaic.core.dataset import open_dataset
 from mosaic.core.json_value import JsonValue
 from mosaic.core.manifest import (
     CAMERA_SOURCES_MANIFEST_VERSION,
+    CLOCK_MANIFEST_VERSION,
     MANAGED_BY_KEY,
     DIVISION_MANIFEST_VERSION,
     GROUP_PATH_MANIFEST_VERSION,
@@ -1504,6 +1507,7 @@ class TestSourceTracks:
 
 _ENTRY_PATTERN = r"^(?P<group>[^/]+)/(?P<sequence>[^/]+)/(?P<camera>[^/]+)\.mp4$"
 _CAMERA_SETS = (("21000001", "21000002"), ("cam-a", "cam-b", "cam-c"))
+_CLOCK: dict[str, JsonValue] = {"kind": "timestamps"}
 
 
 def _media_manifest(**fields: object) -> DatasetManifest:
@@ -1514,8 +1518,8 @@ def _media_manifest(**fields: object) -> DatasetManifest:
 class TestCameraSources:
     """``entry_pattern`` and ``camera_sets`` of a media source, and their version."""
 
-    def test_the_constant_is_the_newest_version(self) -> None:
-        assert CAMERA_SOURCES_MANIFEST_VERSION == MANIFEST_VERSION == 10
+    def test_the_constant_is_below_the_newest_version(self) -> None:
+        assert CAMERA_SOURCES_MANIFEST_VERSION < MANIFEST_VERSION
 
     def test_a_source_with_both_fields_round_trips(self, tmp_path: Path) -> None:
         path = tmp_path / "dataset.yaml"
@@ -1707,6 +1711,188 @@ class TestCameraSources:
 
         with pytest.raises(ValidationError, match="valid string"):
             _ = read_manifest(path)
+
+    @pytest.mark.parametrize(
+        ("kind", "field"),
+        [
+            ("rate_offset", "offset_s"),
+            ("frame_number_offset", "frame_number_offset"),
+        ],
+    )
+    def test_an_unquoted_serial_as_a_clock_key_is_named(
+        self, tmp_path: Path, kind: str, field: str
+    ) -> None:
+        path = tmp_path / "dataset.yaml"
+        _ = path.write_text(
+            f"manifest_version: {CLOCK_MANIFEST_VERSION}\n"
+            "name: d\n"
+            "sources:\n"
+            "  media:\n"
+            "  - id: m\n"
+            "    path: /m\n"
+            "    clock:\n"
+            f"      kind: {kind}\n"
+            f"      {field}: {{21000001: 5}}\n",
+            encoding="utf-8",
+        )
+
+        with pytest.raises(ValueError) as refused:
+            _ = read_manifest(path)
+
+        assert str(refused.value) == (
+            f"manifest {path}: sources.media.0.clock.{field}: "
+            "the key 21000001 is not a string; quote it"
+        )
+
+    @pytest.mark.parametrize(
+        ("text", "reason"),
+        [
+            ("1: a\n", "the key 1 is not a string; quote it"),
+            ("meta: {a: [{true: 1}]}\n", "meta.a.0: the key True is not a string"),
+            ("created_at: 2020-01-01\n", "created_at: a date is not a JSON value"),
+            ("[1, 2]\n", "is a list, not a mapping"),
+        ],
+    )
+    def test_a_document_that_json_cannot_hold_says_why(
+        self, tmp_path: Path, text: str, reason: str
+    ) -> None:
+        path = tmp_path / "dataset.yaml"
+        _ = path.write_text(text, encoding="utf-8")
+
+        with pytest.raises(ValueError, match=re.escape(reason)):
+            _ = read_manifest(path)
+
+
+class TestMediaClock:
+    """The ``clock`` declaration of a media source."""
+
+    @pytest.mark.parametrize(
+        "clock",
+        [
+            {"kind": "frame_number"},
+            {"kind": "frame_number", "reader": "frametimes_npy"},
+            {
+                "kind": "frame_number_offset",
+                "frame_number_offset": {"21000001": 79, "21000002": 0},
+            },
+            {"kind": "timestamps", "clock_id": "rig"},
+            {
+                "kind": "timestamps",
+                "reader": "frametimes_npy",
+                "offset_s": {"21000001": 0.25},
+            },
+            {"kind": "rate_offset", "offset_s": {"21000001": 0.0, "": -1.5}},
+        ],
+    )
+    @pytest.mark.parametrize("files", [(), ("a.mp4",)])
+    def test_each_kind_survives_a_write_and_a_read(
+        self, tmp_path: Path, clock: dict[str, JsonValue], files: tuple[str, ...]
+    ) -> None:
+        path = tmp_path / "dataset.yaml"
+        manifest = _media_manifest(clock=clock, files=files)
+
+        write_manifest(path, manifest)
+
+        assert yaml.safe_load(path.read_text())["sources"]["media"][0]["clock"] == clock
+        assert read_manifest(path).sources.media == manifest.sources.media
+
+    def test_each_map_is_written_sorted_by_camera(self) -> None:
+        manifest = _media_manifest(
+            clock={
+                "kind": "frame_number_offset",
+                "frame_number_offset": {"b": 1, "a": 2, "": 3},
+                "offset_s": {"b": 1.0, "a": 2.0, "": 3.0},
+            }
+        )
+
+        written = yaml.safe_load(manifest_text(manifest))
+
+        clock = written["sources"]["media"][0]["clock"]
+        assert list(clock["offset_s"]) == ["", "a", "b"]
+        assert list(clock["frame_number_offset"]) == ["", "a", "b"]
+
+    def test_the_constant_is_the_newest_version(self) -> None:
+        assert CLOCK_MANIFEST_VERSION == MANIFEST_VERSION
+
+    def test_a_source_without_a_clock_stays_below_the_version(self) -> None:
+        manifest = _media_manifest()
+
+        assert written_manifest_version(manifest) == UNDIVIDED_MANIFEST_VERSION
+        assert "clock" not in manifest.sources.media[0].model_dump()
+
+    @pytest.mark.parametrize(
+        "fields",
+        [{"entry_pattern": _ENTRY_PATTERN}, {"camera_sets": _CAMERA_SETS}],
+    )
+    def test_a_camera_source_without_a_clock_keeps_its_version(
+        self, fields: dict[str, object]
+    ) -> None:
+        without = _media_manifest(**fields)
+        declaring = _media_manifest(**fields, clock=_CLOCK)
+
+        assert written_manifest_version(without) == CAMERA_SOURCES_MANIFEST_VERSION
+        assert written_manifest_version(declaring) == CLOCK_MANIFEST_VERSION
+
+    def test_it_outranks_every_older_reason_for_a_version(self) -> None:
+        manifest = DatasetManifest(
+            links=(DatasetLink(id="src", path="../source"),),
+            sources=ScanSources(
+                media=(
+                    MediaScanSource.model_validate(
+                        {"id": "named", "path": "/n", "camera_sets": _CAMERA_SETS}
+                    ),
+                    MediaScanSource.model_validate(
+                        {
+                            "id": "m",
+                            "path": "/m",
+                            "division": {"frames": 600},
+                            "clock": _CLOCK,
+                        }
+                    ),
+                ),
+                tracks=(
+                    TracksScanSource(
+                        id="t",
+                        path="/t",
+                        group_path_pattern=r"^([^/]+)/([^/]+)/",
+                        sequence_path_pattern=r"/(day[^/]+)/",
+                    ),
+                ),
+            ),
+        )
+
+        assert written_manifest_version(manifest) == CLOCK_MANIFEST_VERSION
+
+    def test_code_without_it_refuses_the_file(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import mosaic.core.manifest as manifest_module
+
+        path = tmp_path / "dataset.yaml"
+        write_manifest(path, _media_manifest(clock=_CLOCK))
+        monkeypatch.setattr(
+            manifest_module, "MANIFEST_VERSION", CLOCK_MANIFEST_VERSION - 1
+        )
+        with pytest.raises(
+            ManifestVersionError,
+            match=f"declares version {CLOCK_MANIFEST_VERSION}",
+        ):
+            _ = read_manifest(path)
+
+    def test_the_version_stays_after_the_clock_is_removed(self, tmp_path: Path) -> None:
+        dataset = make_dataset(tmp_path / "d")
+        path = dataset.manifest_path
+        dataset.add_scan_source(
+            MediaScanSource.model_validate({"id": "m", "path": "/m", "clock": _CLOCK})
+        )
+        assert _version_on_disk(path) == CLOCK_MANIFEST_VERSION
+
+        _ = dataset.remove_scan_source("media", "m")
+
+        assert read_manifest(path).sources.media == ()
+        assert _version_on_disk(path) == CLOCK_MANIFEST_VERSION
+        dataset.save()
+        assert _version_on_disk(path) == CLOCK_MANIFEST_VERSION
 
 
 @pytest.mark.parametrize(

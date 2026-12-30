@@ -10,6 +10,7 @@ import pytest
 from mosaic.core.dataset import open_dataset
 from mosaic.core.manifest import (
     LabelsScanSource,
+    MediaClock,
     MediaDivision,
     MediaScanSource,
     TracksScanSource,
@@ -86,9 +87,122 @@ def test_a_media_source_takes_an_entry_pattern_and_camera_sets() -> None:
     )
 
 
+def test_a_media_source_takes_a_clock() -> None:
+    source = scan_source_from_fields(
+        SourceFields(
+            kind="media",
+            path="/data/videos",
+            clock={"kind": "rate_offset", "offset_s": {"": 0.5}},
+        )
+    )
+
+    assert source == MediaScanSource(
+        id="videos",
+        path="/data/videos",
+        clock=MediaClock(kind="rate_offset", offset_s={"": 0.5}),
+    )
+
+
+def test_a_clock_offset_takes_a_whole_float_and_a_numeric_string() -> None:
+    source = scan_source_from_fields(
+        SourceFields(
+            kind="media",
+            path="/v",
+            clock={
+                "kind": "frame_number_offset",
+                "frame_number_offset": {"a": 79.0, "b": "3"},
+                "offset_s": {"a": "0.5"},
+            },
+        )
+    )
+
+    assert isinstance(source, MediaScanSource)
+    assert source.clock == MediaClock(
+        kind="frame_number_offset",
+        frame_number_offset={"a": 79, "b": 3},
+        offset_s={"a": 0.5},
+    )
+
+
+@pytest.mark.parametrize(
+    ("clock", "fragment"),
+    [
+        ({}, r"clock\.kind: Field required"),
+        ({"kind": "affine"}, r"clock\.kind: Input should be"),
+        ({"kind": "rate_offset"}, "offset_s is required"),
+        ({"kind": "frame_number_offset"}, "frame_number_offset is required"),
+        (
+            {"kind": "timestamps", "frame_number_offset": {"a": 1}},
+            "frame_number_offset applies only to",
+        ),
+        (
+            {"kind": "rate_offset", "offset_s": {}, "reader": "frametimes_npy"},
+            "reader applies only to",
+        ),
+        (
+            {
+                "kind": "frame_number_offset",
+                "frame_number_offset": {"a": 1},
+                "reader": "frametimes_npy",
+            },
+            "reader applies only to",
+        ),
+        (
+            {"kind": "timestamps", "offset_s": {"a": float("inf")}},
+            r"clock\.offset_s\.a: Input should be a finite number",
+        ),
+        (
+            {"kind": "timestamps", "offset_s": {"a": float("nan")}},
+            r"clock\.offset_s\.a: Input should be a finite number",
+        ),
+        (
+            {"kind": "frame_number_offset", "frame_number_offset": {"a": 0.5}},
+            r"clock\.frame_number_offset\.a: Input should be a valid integer",
+        ),
+        (
+            {"kind": "timestamps", "offset_s": {"a": True}},
+            r"clock\.offset_s\.a: a boolean is not a number",
+        ),
+        (
+            {"kind": "frame_number_offset", "frame_number_offset": {"b": False}},
+            r"clock\.frame_number_offset\.b: a boolean is not a number",
+        ),
+        ({"kind": "timestamps", "reader": "csv"}, r"clock\.reader: Input should be"),
+        ({"kind": "timestamps", "clock_id": ""}, r"clock\.clock_id: .*blank or padded"),
+        (
+            {"kind": "timestamps", "clock_id": "  "},
+            r"clock\.clock_id: .*blank or padded",
+        ),
+        (
+            {"kind": "timestamps", "clock_id": " rig "},
+            r"clock\.clock_id: .*blank or padded",
+        ),
+        (
+            {"kind": "timestamps", "offsets": {}},
+            r"clock\.offsets: Extra inputs are not permitted",
+        ),
+    ],
+)
+def test_a_clock_that_does_not_hold_together_is_refused_naming_the_field(
+    clock: dict[str, object], fragment: str
+) -> None:
+    fields = SourceFields(kind="media", path="/v", clock=clock)
+
+    with pytest.raises(SourceFieldsInvalid, match=fragment):
+        _ = scan_source_from_fields(fields)
+
+
 @pytest.mark.parametrize(
     ("fields", "fragment"),
     [
+        (
+            SourceFields(kind="tracks", path="/t", clock={"kind": "timestamps"}),
+            "clock does not apply to a tracks source",
+        ),
+        (
+            SourceFields(kind="labels", path="/l", clock={"kind": "timestamps"}),
+            "clock does not apply to a labels source",
+        ),
         (
             SourceFields(kind="media", path="/v", patterns=("*.mp4",)),
             "patterns does not apply to a media source",

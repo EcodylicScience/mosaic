@@ -204,7 +204,7 @@ __all__ = [
 SHARED_TOOL_LIMIT: Final = 16
 """The most tools the shared set may declare. Each tool costs a model context."""
 
-MAX_SCHEMA_BYTES: Final = 9139
+MAX_SCHEMA_BYTES: Final = 9469
 """The most bytes of compact JSON that one tool's input or output schema takes."""
 
 MAX_PAGE_SIZE: Final = 150
@@ -1461,6 +1461,14 @@ class ManageDatasetInput(ToolInput):
     camera_sets: list[list[str]] | None = Field(
         default=None,
         description="add_source, media: serial sets of cameras recording together.",
+    )
+    clock: dict[str, JsonValue] | None = Field(
+        default=None,
+        description=(
+            "add_source, media: how the cameras' frames are timed, of kind "
+            "frame_number, frame_number_offset, timestamps or rate_offset; see "
+            "https://ecodylicscience.github.io/mosaic/dataset/#camera-clocks."
+        ),
     )
     include_partial: bool = Field(
         default=False,

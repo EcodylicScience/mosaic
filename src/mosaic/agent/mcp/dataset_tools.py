@@ -207,6 +207,7 @@ def source_fields_of(args: ManageDatasetInput, path: Path) -> SourceFields:
             if args.camera_sets is None
             else tuple(tuple(serials) for serials in args.camera_sets)
         ),
+        clock=args.clock,
     )
 
 

@@ -8,6 +8,7 @@ rescan was only reproducible if the operator retyped them identically.
 
 from __future__ import annotations
 
+import json
 import re
 
 from pathlib import Path
@@ -17,6 +18,8 @@ import typer
 
 from mosaic.cli._context import load_dataset
 from mosaic.cli._io import emit_json, fail
+from mosaic.core.json_object import JSON_OBJECT
+from mosaic.core.json_value import JsonValue
 from mosaic.core.media.store_division import RecordingIdentity
 from mosaic.core.strict_model import terse
 from mosaic.user_paths import user_path
@@ -50,7 +53,7 @@ _FIELD_FLAGS = re.compile(
     r"(?<![\w-])(?<!a )(multi_sequences_per_file|exclude_patterns|group_path_pattern"
     r"|sequence_path_pattern|group_pattern|group_from|match_mode|src_format"
     r"|extensions|patterns|layout|series|divide_frames|recording_name"
-    r"|entry_pattern)(?![\w-])"
+    r"|entry_pattern|clock)(?![\w-])"
 )
 """A source field named in a refusal, to spell as the flag that sets it.
 
@@ -62,14 +65,27 @@ _QUOTED = re.compile(r"""(?<!\w)('(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*")""")
 """A value quoted in a refusal by its ``repr``. An apostrophe opens none."""
 
 
+_CLOCK_LOCATION = re.compile(r"(?:^|(?<=; ))clock(?:\.|: )")
+"""The start of a refusal of a key within ``clock``, which the file of ``--clock`` holds."""
+
+
 def _flagged(message: str) -> str:
     """*message* with each field it names spelled as the flag that sets it.
 
-    Text in quotes is a value that the caller gave, and stays as it is.
+    Text in quotes is a value that the caller gave, and stays as it is. So does
+    all that follows the first key within ``clock``: the source model checks
+    ``clock`` last, and its keys and cameras are those of the file.
     """
     parts = _QUOTED.split(message)
     # The split alternates between the text around the quotes and the quotes.
-    parts[::2] = [_flagged_text(part) for part in parts[::2]]
+    for index in range(0, len(parts), 2):
+        within = _CLOCK_LOCATION.search(parts[index])
+        if within is None:
+            parts[index] = _flagged_text(parts[index])
+            continue
+        before = "".join(parts[:index]) + _flagged_text(parts[index][: within.start()])
+        rest = parts[index][within.start() :] + "".join(parts[index + 1 :])
+        return before + _CLOCK_LOCATION.sub("--clock: ", rest)
     return "".join(parts)
 
 
@@ -96,6 +112,16 @@ def _check_kind(kind: str) -> SourceKindArg:
     if kind == "labels":
         return "labels"
     fail(f"--kind must be media, tracks or labels, got {kind!r}")
+
+
+def _clock_fields(path: Path) -> dict[str, JsonValue]:
+    """The JSON object in the file of ``--clock``."""
+    try:
+        return JSON_OBJECT.validate_python(json.loads(path.read_bytes()))
+    except OSError as error:
+        fail(f"sources add failed: --clock {path}: {error.strerror}")
+    except ValueError as error:
+        fail(f"sources add failed: --clock {path} is not a JSON object: {terse(error)}")
 
 
 @sources_app.command("list")
@@ -324,6 +350,18 @@ def add_source(
             ),
         ),
     ] = None,
+    clock: Annotated[
+        Path | None,
+        typer.Option(
+            "--clock",
+            help=(
+                "Media only: a JSON file that declares how the cameras' frames "
+                "are timed, with 'kind' (frame_number, frame_number_offset, "
+                "timestamps or rate_offset) and optionally 'offset_s', "
+                "'frame_number_offset', 'reader' and 'clock_id'."
+            ),
+        ),
+    ] = None,
     as_json: Annotated[bool, typer.Option("--json", help="Emit JSON.")] = False,
 ) -> None:
     """Declare a source. A source may point outside the dataset, unlike a root."""
@@ -374,6 +412,7 @@ def add_source(
         camera_sets=(
             None if camera_set is None else tuple(_csv(one) for one in camera_set)
         ),
+        clock=None if clock is None else _clock_fields(user_path(clock)),
     )
     try:
         source = scan_source_from_fields(fields)
