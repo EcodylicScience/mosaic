@@ -77,6 +77,9 @@ from .column_contract import (
 )
 from .converted_table import SourceReadFailed
 from .definitions.fit_run import (
+    ReferenceRead,
+    missing_reference_file,
+    read_run_references,
     refuse_unpinned_model,
     refuse_unpinned_reference,
     refuse_unusable_fit_run,
@@ -355,6 +358,31 @@ def build_feature_meta(group: str, sequence: str, run_root: Path) -> FeatureMeta
         group=group,
         sequence=sequence,
         out_path=build_output_path(group, sequence, run_root),
+    )
+
+
+def owes_no_row(
+    reads: DriftReads,
+    feature: Feature,
+    resolved: ResolvedScope,
+    run_root: Path,
+    entry: Entry,
+) -> bool:
+    """Whether *entry* owes a run of *feature* no row and no output.
+
+    It owes none when *run_root* holds no output of it and each input of the run
+    holds no rows of it, as far as is known.
+    """
+    sources: list[InputSource] = list(resolved.feature_inputs)
+    if "tracks" in feature.inputs.root:
+        sources.append("tracks")
+    return not build_output_path(
+        *entry, run_root
+    ).exists() and reads.inputs_hold_no_rows(
+        sources,
+        set(resolved.tracks_variants),
+        entry,
+        stacked=stacks_inputs(feature),
     )
 
 
@@ -775,6 +803,7 @@ def _resolve_dependencies(
     tags: ResolvedTagTable | None = None,
     *,
     entries: Iterable[Entry],
+    references: Mapping[str, ReferenceRead],
 ) -> tuple[dict[str, Path], dict[str, DependencyLookup]]:
     """Resolve upstream dependencies from params fields and feature inputs.
 
@@ -793,6 +822,10 @@ def _resolve_dependencies(
     also gets the ``"_tags"`` lookup, which maps each of them to the file of
     *tags*. The table is the revision the caller resolved for the run's identity,
     so this reads no series index and cannot meet a revision written since.
+
+    *references* holds what :func:`~.definitions.fit_run.read_run_references`
+    read of each run that a definition names. Its field gets the paths of that
+    read, also when there are none.
 
     Each pinned fit of :func:`~.fit_scope.fit_references` resolves through
     :func:`~mosaic.core.pipeline.index.fit_state_root`: a ``DefinitionModel`` to
@@ -828,8 +861,11 @@ def _resolve_dependencies(
             artifact_paths[reference.field] = path
     pinned_fields = {reference.field for reference in pinned_fits}
 
+    for field_name, read in references.items():
+        dependency_lookups[field_name] = dict(read.paths)
+
     for field_name in type(params).model_fields:
-        if field_name in pinned_fields:
+        if field_name in pinned_fields or field_name in references:
             continue
         value = getattr(params, field_name)
 
@@ -3502,7 +3538,8 @@ class _PhaseOutcome:
 
     Attributes:
         cache_hit: Whether every entry was served from a valid output on disk.
-        computed: How many entries were computed.
+        computed: How many entries the phase set out to compute, those refused
+            before their input was read among them.
     """
 
     cache_hit: bool
@@ -4183,6 +4220,22 @@ def _run_feature_impl(
     # start and before the run root is made or any entry runs.
     _report_labels_left_out(ctx, labels)
 
+    # The tables that a definition's references name, read once, before the run
+    # root is made. A refusal here writes nothing.
+    reads_before = DriftReads(ds)
+    references = read_run_references(
+        ds,
+        feature,
+        [resolve_sequence_identity(key, entry_map) for key in manifest],
+        lambda entry: owes_no_row(
+            reads_before,
+            feature,
+            resolved,
+            feature_run_root(ds, storage_feature_name, run_id),
+            entry,
+        ),
+    )
+
     # The inputs the fit recorded, compared before the run root is made, and a
     # refusal writes nothing. A fit whose inputs changed is fitted again. A refit
     # asked for reads no record, which fits again an unreadable one or a drifted
@@ -4385,6 +4438,7 @@ def _run_feature_impl(
         labels,
         tags[0] if tags is not None else None,
         entries=resolved.entries,
+        references=references,
     )
 
     # Resolve pair filter
@@ -5341,6 +5395,19 @@ def _run_feature_impl(
                 if skip_keys
                 else entries
             )
+            # An entry whose referred file is gone fails before any of its input is
+            # read. It still counts as attempted.
+            attempted = len(compute_manifest)
+            refused: dict[str, FileNotFoundError] = {}
+            for key in compute_manifest:
+                entry = resolve_sequence_identity(key, entry_map)
+                error = missing_reference_file(references, entry)
+                if error is not None and not _settled(entry):
+                    refused[key] = error
+            if refused:
+                compute_manifest = {
+                    k: v for k, v in compute_manifest.items() if k not in refused
+                }
             # Each entry's input rows, read from its footers once.
             input_rows: dict[str, int] = {}
 
@@ -5986,6 +6053,8 @@ def _run_feature_impl(
             # + on disk, so a later identical run resumes from the entries whose
             # output parquet is already present (the cache-hit pre-pass above).
             try:
+                for key, error in refused.items():
+                    _entry_failed(*resolve_sequence_identity(key, entry_map), error)
                 # The cross join is the one shape the run loads in its own process
                 # and hands to the task as a table. Every other entry's task loads
                 # its own input, a widening or pair-filtered one included, and under
@@ -6068,7 +6137,7 @@ def _run_feature_impl(
             finally:
                 _close_phase(state, active)
 
-            return _PhaseOutcome(cache_hit=cache_hit, computed=len(compute_manifest))
+            return _PhaseOutcome(cache_hit=cache_hit, computed=attempted)
 
         # The entry keys that wrote nothing because an input holds no rows for them.
         without_rows: set[str] = set()
@@ -6076,19 +6145,9 @@ def _run_feature_impl(
         # Asked of the inputs the run resolved, not of its ``params.json``, which an
         # attempt in a batch has recorded and not yet written.
         reads = DriftReads(ds)
-        sources: list[InputSource] = list(resolved.feature_inputs)
-        if "tracks" in feature.inputs.root:
-            sources.append("tracks")
 
         def _settled(entry: Entry) -> bool:
-            return not build_output_path(
-                *entry, run_root
-            ).exists() and reads.inputs_hold_no_rows(
-                sources,
-                set(resolved.tracks_variants),
-                entry,
-                stacked=stacks_inputs(feature),
-            )
+            return owes_no_row(reads, feature, resolved, run_root, entry)
 
         applied: list[_PhaseOutcome] = []
         for index, (phase_settings, phase_entries) in enumerate(phase_plan):

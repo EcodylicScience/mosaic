@@ -73,10 +73,20 @@ from mosaic.core.strict_model import StrictModel
 from mosaic.user_paths import user_path
 
 from ._utils import FeatureMeta, ResolvedScope
-from .definitions.fit_run import refuse_unusable_reference_runs
+from .definitions.fit_run import (
+    read_run_references,
+    refuse_missing_reference_files,
+    refuse_unusable_reference_runs,
+)
 from .definitions.scope import definition_scope
 from .definitions.store import is_definition_slug
-from .index import feature_run_file, feature_run_rows, has_feature_index
+from .index import (
+    DriftReads,
+    feature_run_file,
+    feature_run_root,
+    feature_run_rows,
+    has_feature_index,
+)
 from .entry_task import apply_series, load_entry_table, stream_recording_part
 from .input_join import InputJoin
 from .inventory.params import read_linked_run_params
@@ -111,6 +121,7 @@ from .run import (
     compute_run_id,
     entries_by_part,
     fit_input_stream,
+    owes_no_row,
     probe_part,
 )
 from .resolve import resolve_references
@@ -768,12 +779,24 @@ def _build(ds: Dataset, planned: PlannedStep, plan: Plan, n_threads: int) -> _Re
         )
     if spec.overlap_frames > 0:
         verify_overlap_supported(manifest, spec.overlap_frames)
+    entry_map = resolved.entry_map
+    entries = [resolve_sequence_identity(key, entry_map) for key in manifest]
+
+    run_root = feature_run_root(ds, planned.storage_name, run_id)
+    reads = DriftReads(ds)
+
+    def _owes_no_row(entry: tuple[str, str]) -> bool:
+        return owes_no_row(reads, feature, resolved, run_root, entry)
+
+    references = read_run_references(ds, feature, entries, _owes_no_row)
+    refuse_missing_reference_files(references, entries, _owes_no_row)
     artifact_paths, dependency_lookups = _resolve_dependencies(
         ds,
         feature,
         labels,
         tags[0] if tags is not None else None,
         entries=resolved.entries,
+        references=references,
     )
     filter_factory = _make_filter_factory(
         ds,

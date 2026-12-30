@@ -8,7 +8,8 @@ refused, and the refusal names the fits it could name.
 A params field typed ``Result | None`` names a run of another feature, whose
 output table the definition reads. It is refused without a run id, and also when
 no dataset read holds the run or an output of it. A run that settled with no rows
-by rule is accepted.
+by rule is accepted. :func:`read_run_references` reads the tables of an accepted
+run for each entry.
 
 Every read goes through the lookup of ``ds.lookup_order("features")``: a run that
 a linked dataset holds is a candidate, written ``<run_id> (link <link id>)``.
@@ -19,11 +20,13 @@ hold the run.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 from typing import TYPE_CHECKING, Final, Literal
 
 from mosaic.core.dataset import Dataset
+from mosaic.core.entry import Entry, make_entry_key
 from mosaic.core.pipeline.definitions.loader import (
     applied_definition,
     definition_ref_of,
@@ -41,6 +44,8 @@ from mosaic.core.pipeline.index import (
     feature_index_path,
     feature_rows,
     feature_run_file,
+    feature_run_root,
+    missing_outputs_error,
 )
 from mosaic.core.pipeline.inventory.params import read_linked_run_params
 from mosaic.core.pipeline.storage_names import derive_storage_name
@@ -52,11 +57,15 @@ if TYPE_CHECKING:
 __all__ = [
     "FitCandidate",
     "FitRunReason",
+    "ReferenceRead",
     "fit_run_candidates",
     "is_apply_text",
     "linked_run_holders",
+    "missing_reference_file",
     "other_feature_text",
     "other_version_text",
+    "read_run_references",
+    "refuse_missing_reference_files",
     "refuse_unpinned_model",
     "refuse_unpinned_reference",
     "refuse_unusable_fit_run",
@@ -493,6 +502,153 @@ def _readable_runs(ds: Dataset, storage: str, run_ids: Sequence[str]) -> list[st
         for run_id in run_ids
         if run_id in indexed or reads.wrote_no_row_by_rule(storage, run_id)
     ]
+
+
+@dataclass(frozen=True, slots=True)
+class ReferenceRead:
+    """What the lookup of one run reference of a definition read.
+
+    Attributes:
+        name: The reading definition's name.
+        field: The params field that holds the reference.
+        storage: The storage of the referred run.
+        run_id: The referred run.
+        paths: The table of each entry whose file is there.
+        missing: The file that is not there, of each entry whose row names a
+            table. A row with a blank path is one of them, under the path at
+            which the run stores the entry.
+        rows: The number of rows that name a table, with or without its file.
+    """
+
+    name: str
+    field: str
+    storage: str
+    run_id: str
+    paths: Mapping[Entry, Path]
+    missing: Mapping[Entry, Path]
+    rows: int
+
+
+def read_run_references(
+    ds: Dataset,
+    feature: Feature,
+    entries: Sequence[Entry],
+    owes_no_row: Callable[[Entry], bool],
+) -> dict[str, ReferenceRead]:
+    """Read the rows of each run reference of a definition, once.
+
+    A run that settled with no rows by rule has none, so its map is empty. The
+    links are tried before the rows are read, so that an entry without a row
+    is not taken as absent while an offline link may hold it.
+
+    Args:
+        ds: The dataset reading.
+        feature: The feature, whose references are pinned and lead to a run.
+        entries: The entries of the run's manifest.
+        owes_no_row: Whether an entry owes the run no row and no output. Such
+            an entry needs no referred row.
+
+    Returns:
+        The read of each set reference, by field. Empty for a built-in feature.
+
+    Raises:
+        LinkUnreachableError: An entry that owes a row has none in a referred
+            run, and a link that provides features is unreachable.
+        FileNotFoundError: A referred run names tables and no file of them is
+            there.
+    """
+    definition = definition_ref_of(type(feature))
+    references = definition_run_references(feature)
+    if definition is None or not references:
+        return {}
+    name = definition.name
+    offline = ds.fresh_unreachable_links("features")
+    datasets = {
+        linked.link_id: linked.dataset for linked in ds.lookup_order("features")
+    }
+    reads: dict[str, ReferenceRead] = {}
+    for field, reference in references.items():
+        storage, run_id = reference.feature, reference.run_id
+        # An unpinned reference is refused before (refuse_unpinned_reference).
+        if run_id is None:
+            continue
+        indexed = feature_rows(ds, storage, run_id=run_id)
+        cells = {
+            (str(row["group"]), str(row["sequence"])): (
+                str(row["abs_path"]),
+                str(row["link_id"]),
+            )
+            for _, row in indexed.iterrows()
+        }
+        if offline:
+            for entry in sorted(set(entries) - cells.keys()):
+                if not owes_no_row(entry):
+                    ds.refuse_while_unreachable(
+                        "features",
+                        offline,
+                        f"whether run {run_id} of {storage}, which def:{name}'s "
+                        f"{field!r} names, has a row of {make_entry_key(*entry)}",
+                        "Computing now would treat it as an entry without a row.",
+                    )
+        paths: dict[Entry, Path] = {}
+        missing: dict[Entry, Path] = {}
+        for entry, (cell, link_id) in cells.items():
+            if not cell:
+                run_root = feature_run_root(datasets[link_id], storage, run_id)
+                missing[entry] = run_root / f"{make_entry_key(*entry)}.parquet"
+            elif cell.endswith(".parquet"):
+                path = ds.resolve_path(cell)
+                if path.exists():
+                    paths[entry] = path
+                else:
+                    missing[entry] = path
+        rows = len(paths) + len(missing)
+        if missing and not paths:
+            raise missing_outputs_error(storage, run_id, list(missing.values()), rows)
+        reads[field] = ReferenceRead(name, field, storage, run_id, paths, missing, rows)
+    return reads
+
+
+def missing_reference_file(
+    reads: Mapping[str, ReferenceRead], entry: Entry
+) -> FileNotFoundError | None:
+    """The error of *entry* when a referred file of it is missing, else ``None``."""
+    for read in reads.values():
+        path = read.missing.get(entry)
+        if path is not None:
+            return FileNotFoundError(
+                f"def:{read.name}'s {read.field!r} names run {read.run_id} of "
+                f"{read.storage}, whose table of {make_entry_key(*entry)} is "
+                f"missing: {path}"
+            )
+    return None
+
+
+def refuse_missing_reference_files(
+    reads: Mapping[str, ReferenceRead],
+    entries: Sequence[Entry],
+    owes_no_row: Callable[[Entry], bool],
+) -> None:
+    """Refuse to fit while an entry of *entries* lacks a referred file.
+
+    An entry that owes the run no row needs none.
+
+    Raises:
+        FileNotFoundError: As :func:`~.index.missing_outputs_error` words it.
+    """
+    for read in reads.values():
+        needed = [
+            entry
+            for entry in entries
+            if entry in read.missing and not owes_no_row(entry)
+        ]
+        if needed:
+            first = [read.missing[entry] for entry in needed]
+            listed = set(first)
+            rest = [path for path in read.missing.values() if path not in listed]
+            raise missing_outputs_error(
+                read.storage, read.run_id, [*first, *rest], read.rows
+            )
 
 
 def unpinned_reference_text(

@@ -10,7 +10,10 @@ from typing import Final
 import pandas as pd
 import pytest
 
-from mosaic.core.dataset import Dataset
+from mosaic.behavior.feature_library.nearestneighbor import NearestNeighbor
+from mosaic.core.dataset import Dataset, LinkUnreachableError
+from mosaic.core.helpers import make_entry_key
+from mosaic.core.manifest import DatasetLink
 from mosaic.core.params import Params
 from mosaic.core.pipeline.column_contract import ParamIs
 from mosaic.core.pipeline.definitions.define import (
@@ -24,9 +27,14 @@ from mosaic.core.pipeline.definitions.store import (
     DefinitionReferenceMissing,
     DefinitionReferenceMissingReason,
 )
+from mosaic.core.pipeline.entry_task import EntryLoad, NeighborLoad
 from mosaic.core.pipeline.graph import Recipe, plan_pipeline, run_pipeline
 from mosaic.core.pipeline.graph.resolve import build_feature
-from mosaic.core.pipeline.index import feature_index, feature_index_path
+from mosaic.core.pipeline.index import (
+    feature_index,
+    feature_index_path,
+    feature_run_root,
+)
 from mosaic.core.pipeline.manifest import (
     reads_as_holding_no_entry,
     runs_without_rows,
@@ -35,10 +43,13 @@ from mosaic.core.pipeline.pipeline import FeatureStep, Pipeline
 from mosaic.core.pipeline.resolve import resolve_references
 from mosaic.core.pipeline.run import (
     AllEntriesFailed,
+    EntryLoader,
     InputWritesNoColumns,
     run_feature,
 )
+from mosaic.core.pipeline.series_context import SeriesLoad
 from mosaic.core.pipeline.types import Feature, Result
+from mosaic.core.scope import Scope
 from mosaic.core.pipeline.verify import verify_plan
 from tests.helpers import (
     APPLYING_NAME,
@@ -54,11 +65,22 @@ from tests.helpers import (
     IN_BOUT_STORAGE,
     Bout,
     EventTable,
+    RunMode,
+    add_track_sequences,
+    add_tracks_variant,
     applying_instance,
+    assert_ran_in_mode,
+    copy_of,
     defined_dataset,
+    divided_recording,
+    empty_tracks_table,
     fit_over,
+    latest_events,
+    make_dataset,
     registered_features,
+    run_modes,
     settled_bouts_dataset,
+    take_link_offline,
     tree_snapshot,
     write_events,
 )
@@ -400,3 +422,590 @@ def test_an_unpinned_result_of_another_feature_takes_the_newest_run(
     (resolution,) = resolve_references(ds, SourceReader({"feature": EVENTS}))
 
     assert (resolution.where, resolution.run_id) == ("params.source", newest.run_id)
+
+
+# --- the tables a definition is handed ------------------------------------------------
+
+
+def _marked(ds: Dataset, result: Result, sequence: str) -> pd.DataFrame:
+    """The output of *result*, a run of ``in-bout``, for the entry *sequence*."""
+    run_root = feature_run_root(ds, result.feature, str(result.run_id))
+    return pd.read_parquet(run_root / f"g__{sequence}.parquet")
+
+
+def _frames_marked(table: pd.DataFrame, animal: int = 0) -> list[int]:
+    rows = table[table["in_bout"] & (table["id"] == animal)]
+    return sorted(int(frame) for frame in rows["frame"])
+
+
+def _event_file(ds: Dataset, events: Result, sequence: str) -> Path:
+    run_root = feature_run_root(ds, events.feature, str(events.run_id))
+    return run_root / f"g__{sequence}.parquet"
+
+
+def _indexed_sequences(ds: Dataset, result: Result) -> list[str]:
+    index = feature_index(feature_index_path(ds, result.feature)).read()
+    rows = index[index["run_id"] == result.run_id]
+    return sorted(str(sequence) for sequence in rows["sequence"])
+
+
+def _loaded_keys(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The keys of the entries whose load the runs after this call describe."""
+    loaded: list[str] = []
+    entry_load = EntryLoader.entry_load
+
+    def noting(
+        loader: EntryLoader, key: str, series: SeriesLoad[NeighborLoad] | None = None
+    ) -> EntryLoad:
+        loaded.append(key)
+        return entry_load(loader, key, series)
+
+    monkeypatch.setattr(EntryLoader, "entry_load", noting)
+    return loaded
+
+
+def test_the_frames_of_each_animals_bout_are_marked_without_the_stop_frame(
+    tmp_path: Path,
+) -> None:
+    ds = _dataset(tmp_path)
+    add_track_sequences(ds, ("g", "s1"), ("g", "s2"), n_ids=2)
+    events = write_events(
+        ds,
+        {
+            "s1": [Bout(0, 2, 5), Bout(1, 7, 9)],
+            "s2": [Bout(0, 10, 12), Bout(1, 3, 4)],
+        },
+    )
+
+    marked = run_feature(ds, _in_bout(ds, bouts=_naming(events)), track=False)
+
+    first, second = _marked(ds, marked, "s1"), _marked(ds, marked, "s2")
+    assert _frames_marked(first, 0) == [2, 3, 4]
+    assert _frames_marked(first, 1) == [7, 8]
+    assert _frames_marked(second, 0) == [10, 11]
+    assert _frames_marked(second, 1) == [3]
+
+
+def test_an_unset_reference_gives_no_key(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    ds = _dataset(tmp_path)
+
+    with pytest.raises(AllEntriesFailed):
+        _ = run_feature(ds, _in_bout(ds), track=False)
+
+    assert f"{IN_BOUT_NAME} needs the params field bouts" in capsys.readouterr().err
+
+
+def test_an_entry_without_a_referred_row_has_no_path(tmp_path: Path) -> None:
+    ds = _dataset(tmp_path)
+    events = write_events(ds, VALUES, entries=[("g", "s1")])
+
+    marked = run_feature(ds, _in_bout(ds, bouts=_naming(events)), track=False)
+
+    assert not marked.failed_entries
+    assert _frames_marked(_marked(ds, marked, "s1")) == [2, 3, 4]
+    assert _frames_marked(_marked(ds, marked, "s2")) == []
+
+
+def test_a_referred_run_that_settled_with_no_rows_gives_an_empty_map(
+    tmp_path: Path,
+) -> None:
+    ds, events = settled_bouts_dataset(tmp_path)
+    variant = "convert-trex.0.2-2222222222"
+    add_tracks_variant(ds, variant, "s1", "s2", std_format="mosaic_v1")
+
+    marked = run_feature(
+        ds,
+        _in_bout(ds, bouts=_naming(events)),
+        tracks_run_id=variant,
+        track=False,
+    )
+
+    assert not marked.failed_entries
+    for sequence in ("s1", "s2"):
+        run_root = feature_run_root(ds, marked.feature, str(marked.run_id))
+        table = pd.read_parquet(run_root / f"{sequence}.parquet")
+        assert len(table) and not table["in_bout"].any()
+
+
+def test_a_referred_nearest_neighbor_run_arrives_as_a_table(tmp_path: Path) -> None:
+    counting = IN_BOUT_SOURCE.replace(
+        "        for bout in pd.read_parquet(path).itertuples():",
+        '        out["referred_rows"] = len(pd.read_parquet(path))\n'
+        "        for bout in ():",
+        1,
+    )
+    ds = _dataset(tmp_path, counting)
+    add_track_sequences(ds, ("g", "s1"), ("g", "s2"), n_ids=2)
+    neighbors = run_feature(ds, NearestNeighbor(), track=False)
+
+    marked = run_feature(ds, _in_bout(ds, bouts=_naming(neighbors)), track=False)
+
+    referred = pd.read_parquet(_event_file(ds, neighbors, "s1"))
+    assert list(_marked(ds, marked, "s1")["referred_rows"].unique()) == [len(referred)]
+
+
+# --- a referred file that is gone -----------------------------------------------------
+
+
+@pytest.mark.parametrize("mode", run_modes(2), ids=lambda mode: mode.name)
+def test_an_entry_without_its_referred_file_fails_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: RunMode
+) -> None:
+    ds = _dataset(tmp_path)
+    events = write_events(ds, VALUES)
+    gone = _event_file(ds, events, "s1")
+    gone.unlink()
+    feature = _in_bout(ds, bouts=_naming(events))
+    loaded = _loaded_keys(monkeypatch)
+
+    marked = run_feature(ds, feature, **mode.run_kwargs())
+
+    assert_ran_in_mode(ds, mode)
+    assert marked.failed_entries == ("g__s1",)
+    (event,) = latest_events(ds, "entry_error")
+    error = str(event["error"])
+    assert "FileNotFoundError" in error
+    assert str(gone) in error and "'bouts'" in error and str(events.run_id) in error
+    assert _indexed_sequences(ds, marked) == ["s2"]
+    assert _frames_marked(_marked(ds, marked, "s2")) == [10, 11]
+    assert loaded == ["g__s2"]
+
+
+def test_a_restored_referred_file_computes_its_entry_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = _dataset(tmp_path)
+    events = write_events(ds, VALUES)
+    gone = _event_file(ds, events, "s1")
+    content = gone.read_bytes()
+    gone.unlink()
+    feature = _in_bout(ds, bouts=_naming(events))
+    _ = run_feature(ds, feature, track=False)
+
+    with pytest.raises(AllEntriesFailed):
+        _ = run_feature(ds, feature, scope=Scope(entries=[("g", "s1")]), track=False)
+    _ = gone.write_bytes(content)
+    loaded = _loaded_keys(monkeypatch)
+    marked = run_feature(ds, feature, track=False)
+
+    assert loaded == ["g__s1"]
+    assert not marked.failed_entries
+    assert _indexed_sequences(ds, marked) == ["s1", "s2"]
+
+
+def test_every_referred_file_gone_stops_the_run(tmp_path: Path) -> None:
+    ds = _dataset(tmp_path)
+    events = write_events(ds, VALUES)
+    for sequence in ("s1", "s2"):
+        _event_file(ds, events, sequence).unlink()
+    feature = _in_bout(ds, bouts=_naming(events))
+    before = _features(ds)
+
+    with pytest.raises(FileNotFoundError, match="all 2 of 2 output file"):
+        _ = run_feature(ds, feature, track=False)
+
+    assert _features(ds) == before
+
+
+def test_a_referred_row_without_a_path_fails_its_entry(tmp_path: Path) -> None:
+    ds = _dataset(tmp_path)
+    events = write_events(ds, VALUES)
+    index_path = feature_index_path(ds, EVENTS)
+    rows = pd.read_csv(index_path, dtype=str, keep_default_na=False)
+    rows.loc[rows["sequence"] == "s1", "abs_path"] = ""
+    rows.to_csv(index_path, index=False)
+
+    marked = run_feature(ds, _in_bout(ds, bouts=_naming(events)))
+
+    assert marked.failed_entries == ("g__s1",)
+    (event,) = latest_events(ds, "entry_error")
+    assert str(_event_file(ds, events, "s1")) in str(event["error"])
+
+
+def _emptied_entry(
+    tmp_path: Path, sources: Mapping[str, str]
+) -> tuple[Dataset, Result]:
+    """A referred run over two entries, then ``s1`` without tracks rows or file."""
+    ds = make_dataset(tmp_path / "dataset")
+    variant = "convert-trex.0.2-1111111111"
+    add_tracks_variant(ds, variant, "s1", "s2", std_format="mosaic_v1")
+    for name, source in sources.items():
+        _ = define_feature(ds, name, source)
+    events = write_events(ds, VALUES)
+    empty_tracks_table(ds, variant, "s1")
+    run_root = feature_run_root(ds, events.feature, str(events.run_id))
+    (run_root / "s1.parquet").unlink()
+    return ds, events
+
+
+def test_an_entry_that_owes_no_row_needs_no_referred_file(tmp_path: Path) -> None:
+    ds, events = _emptied_entry(tmp_path, {IN_BOUT_NAME: IN_BOUT_SOURCE})
+
+    marked = run_feature(ds, _in_bout(ds, bouts=_naming(events)), track=False)
+
+    assert not marked.failed_entries
+
+
+def _fitting_recipe(events: Result) -> Recipe:
+    return Recipe.model_validate(
+        {
+            "schema_version": 1,
+            "steps": [
+                {
+                    "id": "d",
+                    "type": "feature",
+                    "feature": f"def:{GLOBAL_NAME}",
+                    "inputs": ["tracks"],
+                    "params": {"bouts": _naming(events)},
+                }
+            ],
+        }
+    )
+
+
+def test_verify_needs_no_referred_file_of_an_entry_that_owes_no_row(
+    tmp_path: Path,
+) -> None:
+    ds, events = _emptied_entry(tmp_path, {GLOBAL_NAME: FITTING_SOURCE})
+    recipe = _fitting_recipe(events)
+    _ = run_pipeline(ds, recipe)
+
+    (verdict,) = verify_plan(ds, plan_pipeline(ds, recipe)).steps
+
+    assert verdict.status == "ok", verdict.reason
+
+
+def test_verify_refuses_a_fit_whose_referred_file_is_gone(tmp_path: Path) -> None:
+    ds = defined_dataset(tmp_path, {GLOBAL_NAME: FITTING_SOURCE})
+    events = write_events(ds, VALUES)
+    recipe = _fitting_recipe(events)
+    _ = run_pipeline(ds, recipe)
+    plan = plan_pipeline(ds, recipe)
+    _event_file(ds, events, "s1").unlink()
+    before = tree_snapshot(ds.base_dir)
+
+    (verdict,) = verify_plan(ds, plan).steps
+
+    assert verdict.status == "error"
+    assert "1 of 2 output file(s) are missing" in str(verdict.reason)
+    assert tree_snapshot(ds.base_dir) == before
+
+
+class _BuiltInReader(SourceReader):
+    name = "test-built-in-reader"
+
+    def apply(self, df: pd.DataFrame) -> pd.DataFrame:
+        return df[["frame", "id", "group", "sequence"]].copy()
+
+
+def test_a_built_in_prints_a_missing_referred_file_and_computes_the_entry(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    ds = _dataset(tmp_path)
+    events = write_events(ds, VALUES)
+    _event_file(ds, events, "s1").unlink()
+
+    result = run_feature(ds, _BuiltInReader(_naming(events)), track=False)
+
+    assert not result.failed_entries
+    assert "1 of 2 output(s) missing; skipping." in capsys.readouterr().err
+
+
+# --- a row that an offline link may hold ----------------------------------------------
+
+NEVER_NAME: Final = "never-bout"
+NEVER_SOURCE: Final = IN_BOUT_SOURCE.replace(
+    f'name = "{IN_BOUT_NAME}"', f'name = "{NEVER_NAME}"', 1
+)
+
+
+def _linked_copy(
+    tmp_path: Path, *, source_entries: list[tuple[str, str]]
+) -> tuple[Dataset, Result]:
+    """A copy that links a source providing features, with its own tracks.
+
+    The referred run has *source_entries* in the source and ``s2`` in the copy.
+    """
+    source = make_dataset(tmp_path / "source", name="source")
+    add_track_sequences(source, ("g", "s1"), ("g", "s2"))
+    if source_entries:
+        _ = write_events(source, VALUES, entries=source_entries)
+    source.save()
+    copy = copy_of(source, tmp_path / "copy", provides=("features",))
+    add_track_sequences(copy, ("g", "s1"), ("g", "s2"))
+    for name, text in (
+        (IN_BOUT_NAME, IN_BOUT_SOURCE),
+        (NEVER_NAME, NEVER_SOURCE),
+        (GLOBAL_NAME, FITTING_SOURCE),
+    ):
+        _ = define_feature(copy, name, text)
+    return copy, write_events(copy, VALUES, entries=[("g", "s2")])
+
+
+def test_an_offline_link_that_may_hold_a_row_refuses_the_run(tmp_path: Path) -> None:
+    copy, events = _linked_copy(tmp_path, source_entries=[("g", "s1")])
+    feature = _in_bout(copy, bouts=_naming(events))
+    marked = run_feature(copy, feature, track=False)
+    assert _frames_marked(_marked(copy, marked, "s1")) == [2, 3, 4]
+    recipe = _fitting_recipe(events)
+    _ = run_pipeline(copy, recipe)
+    plan = plan_pipeline(copy, recipe)
+    offline = take_link_offline(copy)
+    with definition_scope(offline, load=True):
+        never = build_feature(f"def:{NEVER_NAME}", None, {"bouts": _naming(events)})
+    before = _feature_bytes(offline)
+
+    for overwrite in (False, True):
+        with pytest.raises(LinkUnreachableError) as caught:
+            _ = run_feature(
+                offline,
+                _in_bout(offline, bouts=_naming(events)),
+                overwrite=overwrite,
+                track=False,
+            )
+    with pytest.raises(LinkUnreachableError):
+        _ = run_feature(offline, never, track=False)
+    (verdict,) = verify_plan(offline, plan).steps
+
+    message = str(caught.value)
+    assert "'bouts'" in message and str(events.run_id) in message
+    assert "g__s1" in message
+    assert "would treat it as an entry without a row" in message
+    assert verdict.status == "error"
+    assert "would treat it as an entry without a row" in str(verdict.reason)
+    assert _feature_bytes(offline) == before
+    assert not (
+        offline.get_root("features") / f"def.{NEVER_NAME}__from__tracks"
+    ).exists()
+
+
+def _feature_bytes(ds: Dataset) -> dict[str, bytes]:
+    root = ds.get_root("features")
+    return {
+        path.relative_to(root).as_posix(): path.read_bytes()
+        for path in root.rglob("*")
+        if path.is_file()
+    }
+
+
+def test_an_entry_no_dataset_has_a_row_of_is_computed_while_the_links_open(
+    tmp_path: Path,
+) -> None:
+    copy, events = _linked_copy(tmp_path, source_entries=[])
+
+    marked = run_feature(copy, _in_bout(copy, bouts=_naming(events)), track=False)
+
+    assert not marked.failed_entries
+    assert _frames_marked(_marked(copy, marked, "s1")) == []
+    assert _frames_marked(_marked(copy, marked, "s2")) == [10, 11]
+
+
+def test_a_computed_step_is_refused_by_a_run_and_served_by_a_request(
+    tmp_path: Path,
+) -> None:
+    copy, events = _linked_copy(tmp_path, source_entries=[])
+    recipe = _in_bout_request(events)
+    _ = run_pipeline(copy, recipe)
+    offline = take_link_offline(copy)
+    before = _parquet_bytes(offline)
+
+    with pytest.raises(LinkUnreachableError):
+        _ = run_feature(offline, _in_bout(offline, bouts=_naming(events)), track=False)
+    _ = run_pipeline(offline, recipe)
+
+    assert _parquet_bytes(offline) == before
+
+
+def _in_bout_request(events: Result) -> Recipe:
+    return Recipe.model_validate(
+        {
+            "schema_version": 1,
+            "steps": [
+                {
+                    "id": "d",
+                    "type": "feature",
+                    "feature": SLUG,
+                    "inputs": ["tracks"],
+                    "params": {"bouts": _naming(events)},
+                }
+            ],
+        }
+    )
+
+
+def _parquet_bytes(ds: Dataset) -> dict[str, bytes]:
+    return {
+        name: content
+        for name, content in _feature_bytes(ds).items()
+        if name.endswith(".parquet")
+    }
+
+
+def _with_offline_link(ds: Dataset, tmp_path: Path) -> Dataset:
+    """*ds* with a link that provides features and cannot be opened."""
+    source = make_dataset(tmp_path / "source", name="source")
+    source.save()
+    link = DatasetLink(
+        id=f"source-{source.uuid}",
+        path=str(source.base_dir),
+        uuid=source.uuid or "",
+        provides=("features",),
+    )
+    _ = ds.add_link(link, save=False)
+    ds.save()
+    return take_link_offline(ds)
+
+
+def test_a_settled_referred_run_is_refused_while_a_link_is_offline(
+    tmp_path: Path,
+) -> None:
+    ds, events = settled_bouts_dataset(tmp_path)
+    variant = "convert-trex.0.2-2222222222"
+    add_tracks_variant(ds, variant, "s1", "s2", std_format="mosaic_v1")
+    offline = _with_offline_link(ds, tmp_path)
+
+    with pytest.raises(LinkUnreachableError, match="without a row"):
+        _ = run_feature(
+            offline,
+            _in_bout(offline, bouts=_naming(events)),
+            tracks_run_id=variant,
+            track=False,
+        )
+
+
+def _empty_entry_without_a_row(
+    tmp_path: Path, sources: Mapping[str, str]
+) -> tuple[Dataset, Result]:
+    """A referred run over ``s2`` alone, and ``s1`` without tracks rows."""
+    ds = make_dataset(tmp_path / "dataset")
+    variant = "convert-trex.0.2-1111111111"
+    add_tracks_variant(ds, variant, "s1", "s2", std_format="mosaic_v1")
+    for name, source in sources.items():
+        _ = define_feature(ds, name, source)
+    events = write_events(ds, VALUES, entries=[("", "s2")])
+    empty_tracks_table(ds, variant, "s1")
+    return ds, events
+
+
+def test_an_entry_that_owes_no_row_is_no_cause_to_refuse_a_run(
+    tmp_path: Path,
+) -> None:
+    ds, events = _empty_entry_without_a_row(tmp_path, {IN_BOUT_NAME: IN_BOUT_SOURCE})
+    offline = _with_offline_link(ds, tmp_path)
+
+    marked = run_feature(offline, _in_bout(offline, bouts=_naming(events)), track=False)
+
+    assert not marked.failed_entries
+
+
+def test_an_entry_that_owes_no_row_is_no_cause_to_refuse_a_verification(
+    tmp_path: Path,
+) -> None:
+    ds, events = _empty_entry_without_a_row(tmp_path, {GLOBAL_NAME: FITTING_SOURCE})
+    recipe = _fitting_recipe(events)
+    _ = run_pipeline(ds, recipe)
+    plan = plan_pipeline(ds, recipe)
+
+    (verdict,) = verify_plan(_with_offline_link(ds, tmp_path), plan).steps
+
+    assert verdict.status == "ok", verdict.reason
+
+
+def test_a_settled_referred_run_over_empty_entries_is_read_while_a_link_is_offline(
+    tmp_path: Path,
+) -> None:
+    ds, events = settled_bouts_dataset(tmp_path)
+    offline = _with_offline_link(ds, tmp_path)
+
+    marked = run_feature(offline, _in_bout(offline, bouts=_naming(events)), track=False)
+
+    assert not marked.failed_entries
+
+
+def test_a_linked_row_without_a_path_names_the_file_in_its_dataset(
+    tmp_path: Path,
+) -> None:
+    copy, events = _linked_copy(tmp_path, source_entries=[("g", "s1")])
+    (link,) = copy.manifest.links
+    source = Dataset(manifest_path=copy.resolve_link_path(link) / "dataset.yaml").load()
+    index_path = feature_index_path(source, EVENTS)
+    rows = pd.read_csv(index_path, dtype=str, keep_default_na=False)
+    rows["abs_path"] = ""
+    rows.to_csv(index_path, index=False)
+
+    marked = run_feature(copy, _in_bout(copy, bouts=_naming(events)))
+
+    assert marked.failed_entries == ("g__s1",)
+    (event,) = latest_events(copy, "entry_error")
+    assert str(_event_file(source, events, "s1")) in str(event["error"])
+
+
+# --- a series read across a recording -------------------------------------------------
+
+SERIES_SOURCE: Final = (
+    IN_BOUT_SOURCE.replace(
+        "from mosaic.core.pipeline.types import Result\n",
+        "from typing import Literal\n"
+        "from mosaic.core.pipeline.types import Result, SeriesContext, SeriesWindow\n",
+        1,
+    ).replace(
+        "        bouts: Annotated[",
+        "        series: Annotated[Literal['entry', 'recording'], "
+        "Declared('Series.')] = 'entry'\n"
+        "        until: Annotated[bool, Declared('Until a break.')] = False\n"
+        "        bouts: Annotated[",
+        1,
+    )
+    + """
+    def series_context(self, core):
+        if self.params.series == "entry":
+            return None
+        if self.params.until:
+            return SeriesContext(until_break=True, breaks_on=("X",))
+        return SeriesContext(width=2)
+
+    def apply_window(self, df, window):
+        own = df[df["frame"].between(window.entry_first, window.entry_last)]
+        return pd.concat(
+            [
+                self.apply(part.reset_index(drop=True))
+                for _, part in own.groupby("sequence")
+            ],
+            ignore_index=True,
+        )
+"""
+)
+"""``IN_BOUT_SOURCE`` reading its series across a recording."""
+
+
+@pytest.mark.parametrize("until", [False, True], ids=["width", "until-break"])
+@pytest.mark.parametrize("gone", [0, 1])
+def test_a_refused_entry_leaves_the_other_outputs_of_a_series_as_in_a_full_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, until: bool, gone: int
+) -> None:
+    recording = divided_recording(tmp_path / "d", monkeypatch, members=3, total_rows=30)
+    ds = recording.ds
+    _ = define_feature(ds, IN_BOUT_NAME, SERIES_SOURCE)
+    events = write_events(
+        ds, {sequence: [Bout(0, 0, 100)] for sequence in recording.sequences}
+    )
+    feature = _in_bout(ds, bouts=_naming(events), series="recording", until=until)
+    key = make_entry_key(*recording.entry(gone))
+    referred = feature_run_root(ds, events.feature, str(events.run_id))
+    path = referred / f"{key}.parquet"
+    content = path.read_bytes()
+    path.unlink()
+
+    marked = run_feature(ds, feature, track=False)
+
+    assert marked.failed_entries == (key,)
+    out = feature_run_root(ds, marked.feature, str(marked.run_id))
+    partial = {each.name: pd.read_parquet(each) for each in out.glob("*.parquet")}
+    assert len(partial) == 2
+    _ = path.write_bytes(content)
+    again = run_feature(ds, feature, overwrite=True, track=False)
+    assert not again.failed_entries
+    for name, table in partial.items():
+        pd.testing.assert_frame_equal(table, pd.read_parquet(out / name))

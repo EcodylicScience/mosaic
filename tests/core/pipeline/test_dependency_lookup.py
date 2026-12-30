@@ -18,6 +18,7 @@ from mosaic.behavior.feature_library.multi_head_classifier import (
     resolve_behaviors,
     series_targets,
 )
+from mosaic.core.pipeline.index import missing_outputs_error
 from mosaic.core.pipeline.types import DependencyLookup, path_lookup
 from mosaic.core.revision_labels import RevisionLabels
 from tests.helpers import (
@@ -112,3 +113,12 @@ def test_the_multi_head_behaviors_and_targets_of_an_entry_read_as_its_file(
             converted, rows, behaviors=behaviors, remap=None, mask=None
         ).tolist()
     )
+
+
+@pytest.mark.parametrize(
+    ("missing", "count"), [(1, "1 of 2"), (2, "all 2 of 2")], ids=["some", "all"]
+)
+def test_missing_outputs_are_counted(tmp_path: Path, missing: int, count: str) -> None:
+    error = missing_outputs_error("f", "r", [tmp_path / "a.parquet"] * missing, 2)
+
+    assert f": {count} output file(s) are missing" in str(error)

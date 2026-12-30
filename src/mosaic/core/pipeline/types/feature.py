@@ -24,6 +24,11 @@ type DependencyLookup = dict[tuple[str, str], LabelInput]
 
 A result lookup and a converted label file answer a ``Path``. A label source that
 reads a behavior revision answers a :class:`~mosaic.core.revision_labels.RevisionLabels`.
+
+A definition's params field that names a run gets a lookup of that run's tables.
+``apply`` reads the referred table of the entry it computes and of no other, and
+``fit`` those of the entries in its stream. A change of another entry's table is
+not noticed.
 """
 
 

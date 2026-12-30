@@ -129,11 +129,11 @@ def _empty_by_params(ds: Dataset, storage: str, params: RunParams | None) -> boo
 def missing_outputs_error(
     feature_name: str, run_id: str, missing: list[Path], total: int
 ) -> FileNotFoundError:
-    """Build an actionable error for a feature run whose outputs all resolve missing.
+    """Build an actionable error for a feature run whose output files are missing.
 
-    Raised when *every* output file for a run is unreachable after
-    ``Dataset.resolve_path`` — the classic "dataset moved / synced with
-    non-portable absolute paths" signal. Preferred over a raw
+    Raised when output files for a run are unreachable after
+    ``Dataset.resolve_path``. Every file missing is the classic "dataset moved /
+    synced with non-portable absolute paths" signal. Preferred over a raw
     ``FileNotFoundError`` (loud + fixable) and over silently skipping every
     entry (which would compute a downstream feature over an empty manifest).
 
@@ -144,8 +144,9 @@ def missing_outputs_error(
         total: Total number of output rows examined for the run.
     """
     first = missing[0]
+    every = "all " if len(missing) == total else ""
     return FileNotFoundError(
-        f"Feature {feature_name!r} run {run_id!r}: all {len(missing)} of "
+        f"Feature {feature_name!r} run {run_id!r}: {every}{len(missing)} of "
         f"{total} output file(s) are missing, first: {first}. The index likely "
         f"points at another machine's paths (dataset moved, or synced with "
         f"non-portable absolute paths). Repair a moved/synced dataset with "

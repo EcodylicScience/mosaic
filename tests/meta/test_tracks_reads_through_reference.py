@@ -529,6 +529,10 @@ ALLOWED: Final[tuple[Group, ...]] = (
                 "named_files_exist: read_distinct",
                 "named_files_exist: read_footer",
             ),
+            *_in(
+                "core/pipeline/definitions/fit_run.py",
+                "read_run_references: exists",
+            ),
             *_in("core/pipeline/graph/score.py", "run_group_scores: read_parquet"),
             *_in("core/pipeline/graph/step.py", "_holds_rows: output_n_rows"),
             *_in(
