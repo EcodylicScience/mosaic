@@ -150,6 +150,21 @@ class ManifestEntry:
 Manifest = dict[str, ManifestEntry]
 
 
+def entries_read(manifest: Manifest) -> dict[str, Entry]:
+    """Return the group and sequence of each key that a run over *manifest* reads.
+
+    The keys are those of its entries and of their neighbors. A neighbor can lie
+    outside the scope, whose ``entry_map`` then lacks it.
+    """
+    found: dict[str, Entry] = {}
+    for key, entry in manifest.items():
+        found[key] = (entry.group, entry.sequence)
+        for neighbor in (entry.prev_entry, entry.next_entry):
+            if neighbor is not None:
+                found[make_entry_key(*neighbor)] = neighbor
+    return found
+
+
 @dataclass(frozen=True, slots=True)
 class ResolvedInput:
     """What one input of a feature resolved to.

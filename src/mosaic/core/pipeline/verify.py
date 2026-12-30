@@ -775,7 +775,7 @@ def _build(ds: Dataset, planned: PlannedStep, plan: Plan, n_threads: int) -> _Re
     )
     filter_factory = _make_filter_factory(
         ds,
-        resolved,
+        manifest,
         _resolve_pair_filter(feature.params),
         spec.filter_start_frame,
         spec.filter_end_frame,

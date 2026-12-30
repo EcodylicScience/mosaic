@@ -781,7 +781,7 @@ Focus parameters: `smooth_window`, `max_step_s`.
 
 ### `temporal-stack`
 
-Version `0.8` &middot; `mosaic.behavior.feature_library.temporal_stacking.TemporalStackingFeature` &middot; Track spaces `body_lengths`, `image_px`, `plane_cm`, `world_m`
+Version `0.9` &middot; `mosaic.behavior.feature_library.temporal_stacking.TemporalStackingFeature` &middot; Track spaces `body_lengths`, `image_px`, `plane_cm`, `world_m`
 
 Build temporal context windows over the series of each individual or pair.
 

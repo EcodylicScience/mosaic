@@ -168,6 +168,7 @@ from .manifest import (
     ManifestEntry,
     OverlapUnsupported,
     build_manifest,
+    entries_read,
     iter_manifest,
     print_progress,
     skip_rows_missing,
@@ -1220,13 +1221,16 @@ def process_worker_base(build: FeatureBuild) -> WorkerBase:
 
 def _make_filter_factory(
     ds: Dataset,
-    scope: ResolvedScope,
+    manifest: Manifest,
     pair_filter_spec: NNResult | None,
     frame_start: int | None,
     frame_end: int | None,
     time_window: TimeWindow = TimeWindow(),
 ) -> FilterFactory | None:
     """Build a filter factory for iter_manifest.
+
+    The factory takes the key of an entry of *manifest* or of one of its
+    neighbors, which can lie outside the run's scope.
 
     Returns None when no filtering is needed (no pair filter, no frame range, no
     time window).
@@ -1235,7 +1239,7 @@ def _make_filter_factory(
     if pair_filter_spec is None and not has_frame_filter and not time_window.is_set:
         return None
 
-    entry_map = scope.entry_map if pair_filter_spec is not None else {}
+    entry_map = entries_read(manifest) if pair_filter_spec is not None else {}
 
     def factory(entry_key: str) -> list[Callable[[pd.DataFrame], pd.DataFrame]]:
         filters: list[Callable[[pd.DataFrame], pd.DataFrame]] = []
@@ -3167,16 +3171,14 @@ class EntryLoader:
         )
 
     def _neighbor_load(
-        self, neighbor_key: str | None, file_specs: FileSpecs | None
+        self, neighbor: Entry | None, file_specs: FileSpecs | None
     ) -> NeighborLoad | None:
         """The load of a neighboring entry's input, ``None`` for no such entry."""
-        if neighbor_key is None or file_specs is None:
+        if neighbor is None or file_specs is None:
             return None
         return NeighborLoad(
             file_specs=tuple(file_specs),
-            pair_filter=self.pair_filter(
-                *resolve_sequence_identity(neighbor_key, self.entry_map)
-            ),
+            pair_filter=self.pair_filter(*neighbor),
         )
 
     def _overlap_of(self, entry: ManifestEntry) -> Overlap | None:
@@ -3185,8 +3187,8 @@ class EntryLoader:
             return None
         return Overlap(
             frames=self.overlap_frames,
-            previous=self._neighbor_load(entry.prev_entry_key, entry.prev_file_specs),
-            following=self._neighbor_load(entry.next_entry_key, entry.next_file_specs),
+            previous=self._neighbor_load(entry.prev_entry, entry.prev_file_specs),
+            following=self._neighbor_load(entry.next_entry, entry.next_file_specs),
         )
 
     def _footers_of(
@@ -4344,7 +4346,7 @@ def _run_feature_impl(
 
     # Build filter factory (shared by fit and apply phases)
     filter_factory = _make_filter_factory(
-        ds, resolved, pair_filter_spec, frame_start, frame_end, time_window
+        ds, manifest, pair_filter_spec, frame_start, frame_end, time_window
     )
 
     # Wire the Job Contract into the feature: trainers (FERAL/kpms/...) that
@@ -4607,7 +4609,7 @@ def _run_feature_impl(
                         )
                         fit_filters = _make_filter_factory(
                             ds,
-                            fit_resolved,
+                            fit_manifest,
                             pair_filter_spec,
                             frame_start,
                             frame_end,
@@ -6599,7 +6601,7 @@ def load_values(
     )
     filter_factory = _make_filter_factory(
         ds,
-        resolved_scope,
+        manifest,
         pair_filter,
         filter_start_frame,
         filter_end_frame,

@@ -254,7 +254,8 @@ class TemporalStackingFeature:
     # 0.7: ``label_id``, ``chunk_id`` and ``interaction_id``, label and counter
     # columns, are neither stacked nor carried (``BOOKKEEPING_COLS``).
     # 0.8: each individual of a table with ``id`` is stacked alone.
-    version = "0.8"
+    # 0.9: a pair filter covers an overlap neighbor that is not an entry of the run.
+    version = "0.9"
     parallelizable = True
     scope_dependent = False
     relates: RelatesLevel = "arena-aware"

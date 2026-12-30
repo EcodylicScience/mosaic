@@ -35,8 +35,13 @@ from mosaic.core.pipeline import loading, parquet_reader
 from mosaic.core.pipeline._utils import FeatureMeta
 from mosaic.core.pipeline.entry_pool import EntryPool
 from mosaic.core.pipeline.entry_task import EntryLoad, EntryTask
-from mosaic.core.pipeline.run import run_feature
+from mosaic.core.pipeline.manifest import build_manifest, iter_manifest
+from mosaic.core.pipeline.run import (
+    _make_filter_factory,  # pyright: ignore[reportPrivateUsage]
+    run_feature,
+)
 from mosaic.core.pipeline.types import NNResult, Result
+from mosaic.core.scope import Scope
 from tests.helpers import (
     EMPTY_SEQUENCE,
     ROWS,
@@ -274,6 +279,45 @@ def test_an_overlapped_pair_filtered_run_filters_each_entry_and_its_neighbors(
         frames = ROWS + 1
         assert set(output["n_frames"]) == {frames}
         assert set(output["n_pair_rows"]) == {frames * _KEPT_PER_FRAME}
+
+
+@pytest.mark.parametrize("mode", _MODES, ids=lambda mode: mode.name)
+def test_a_neighbor_outside_the_scope_is_filtered_by_its_own_table(
+    tmp_path: Path, mode: RunMode
+) -> None:
+    """A run over one entry writes for it what a run over the whole group writes."""
+    ds, pairs, _, neighbors = pair_run_results(tmp_path, "s1", "s2", continuous=True)
+
+    result = run_feature(
+        ds,
+        FilteredEchoWithOverlap(
+            FilteredEchoWithOverlap.Inputs((pairs,)), {"pair_filter": neighbors}
+        ),
+        **mode.run_kwargs(),
+        overlap_frames=1,
+        scope=Scope(entries=[("g", "s2")]),
+    )
+
+    (output,) = result_outputs(ds, result).values()
+    frames = ROWS + 1
+    assert set(output["n_frames"]) == {frames}
+    assert set(output["n_pair_rows"]) == {frames * _KEPT_PER_FRAME}
+
+
+def test_a_filter_factory_filters_a_neighbor_outside_the_scope(tmp_path: Path) -> None:
+    """``iter_manifest`` reads neighbors through the factory, as verification does."""
+    ds, pairs, _, neighbors = pair_run_results(tmp_path, "s1", "s2", continuous=True)
+    manifest, _ = build_manifest(
+        ds,
+        FilteredEchoWithOverlap.Inputs((pairs,)),
+        Scope(entries=[("g", "s2")]),
+    )
+    factory = _make_filter_factory(ds, manifest, neighbors, None, None)
+
+    ((_, table, _),) = iter_manifest(manifest, filter_factory=factory, overlap_frames=1)
+
+    assert table["frame"].nunique() == ROWS + 1
+    assert len(table) == (ROWS + 1) * _KEPT_PER_FRAME
 
 
 def _record_lookup_threads(monkeypatch: pytest.MonkeyPatch) -> list[str]:

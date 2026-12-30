@@ -8,6 +8,20 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
+## Unreleased: a pair filter covers every overlap neighbor a run reads
+
+`temporal-stack` moves from version 0.8 to 0.9. All of its run ids move, among them the
+golden lines `temporal-stack/*`, and its stored runs are stale. Values change only in
+runs with `pair_filter` and `overlap_frames` that read a neighbor which is not one of
+the run's own entries: the scope leaves it out, or one of several inputs has no table
+for it. Any other feature that takes both options, such as one of a plugin, changes in
+the same runs under its old run id: run it again with `overwrite`.
+
+- Fixed: such a run read the frames of that neighbor with every pair instead of the
+  nearest-neighbor pairs, so one run id stood for two results. The neighbor's rows are
+  now filtered by its own nearest-neighbor table, as in a run that has it as an entry.
+  `mosaic pipeline verify` read the neighbor the same way and is fixed too.
+
 ## Unreleased: no id is matched from an overlap neighbor without tracklets
 
 `collective-motion-metrics` moves from version 0.3 to 0.4 and `local-order-metrics` from

@@ -790,6 +790,7 @@ def test_the_run_hands_its_footer_memo_no_source_row(tmp_path: Path) -> None:
     manifest[first] = replace(
         manifest[first],
         prev_entry_key=second,
+        prev_entry=(manifest[second].group, manifest[second].sequence),
         prev_file_specs=manifest[second].file_specs,
     )
     loader = _entry_loader(ds, manifest, resolved, memo)
