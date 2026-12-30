@@ -8,6 +8,19 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
+## Unreleased: reconcile follows a run that applies a definition's fit
+
+No run id, feature version or golden line moves. The change reaches a run of a feature
+definition that applies a fit given as its `model`.
+
+- Fixed: `mosaic reconcile` computed an id for such a run that covered its entries,
+  which no run does. A dry run reported a healthy run as `unresolvable_pre_provenance`.
+  After the fit that it names got a new id, `mosaic reconcile --apply` moved the run to
+  an id that no run gives, so the run was computed again.
+
+A run that an earlier `mosaic reconcile --apply` already moved to such an id is not
+repaired.
+
 ## Unreleased: recipe step scopes, and none for a pinned step
 
 No recipe digest, run id, feature version, op version or file format of an existing recipe

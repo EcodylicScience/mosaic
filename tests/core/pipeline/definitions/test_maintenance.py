@@ -60,6 +60,7 @@ from mosaic.core.pipeline.graph.step import execute_step
 from mosaic.core.pipeline.index import feature_run_root
 from mosaic.core.pipeline.job import CancelToken
 from mosaic.core.pipeline.run import run_feature
+from mosaic.core.pipeline.types import Result
 from mosaic.core.pipeline.verify import verify_plan
 from mosaic.core.scope import Scope
 from tests.helpers import (
@@ -80,6 +81,7 @@ from tests.helpers import (
     TABLED_STORAGE,
     TABLED_TABLE,
     add_track_sequences,
+    applying_instance,
     defined_dataset,
     files_digest,
     fit_over,
@@ -92,6 +94,7 @@ from tests.helpers import (
     record_open_attempt,
     run_id_of,
     run_speed,
+    shift_feature_run,
     speed_recipe_stepping,
     tree_snapshot,
     verify_saves_without,
@@ -858,3 +861,120 @@ def test_retirement_keeps_the_fit_a_kept_apply_names_and_removes_its_sibling(
         runs.sibling: "superseded",
     }
     assert not imported_definitions()
+
+
+# --- reconcile of a run that applies a fit -----------------------------------------
+
+
+def _verdicts(dataset: Dataset) -> dict[str, tuple[str, str]]:
+    """The verdict and the new id a dry-run reconcile reports for each feature run."""
+    report = dataset.reconcile(only=("features",))
+    return {
+        finding.old_address: (finding.verdict, finding.new_address)
+        for finding in report.findings
+    }
+
+
+def test_reconcile_reports_a_fit_and_its_apply_as_healthy(tmp_path: Path) -> None:
+    runs = _FitAndApply(tmp_path, recorded=False)
+    before = tree_snapshot(runs.dataset.base_dir)
+
+    verdicts = _verdicts(runs.dataset)
+
+    assert verdicts == {
+        run_id: ("ok", run_id) for run_id in (runs.fit, runs.sibling, runs.apply)
+    }
+    assert tree_snapshot(runs.dataset.base_dir) == before
+
+
+def _apply(dataset: Dataset, fit: str) -> Result:
+    """Run ``def:centered-distance`` applying the fit run *fit* by ``model``."""
+    model = {"feature": APPLYING_STORAGE, "run_id": fit}
+    return run_feature(dataset, applying_instance(dataset, model))
+
+
+@pytest.mark.parametrize("missed", [False, True], ids=["one-pass", "missed-pass"])
+def test_reconcile_moves_an_apply_with_the_fit_it_names(
+    tmp_path: Path, missed: bool
+) -> None:
+    """The apply gets the id that a run with the renamed fit gets.
+
+    An apply that the first pass cannot read is moved by a second one.
+    """
+    ds = defined_dataset(tmp_path, {APPLYING_NAME: APPLYING_SOURCE})
+    fit = fit_over(ds, f"def:{APPLYING_NAME}", ("g", "s1"))
+    shifted = shift_feature_run(ds, APPLYING_STORAGE, fit)
+    applied = _apply(ds, shifted.old_id).run_id
+    assert applied is not None
+    params = feature_run_root(ds, APPLYING_STORAGE, applied) / "params.json"
+
+    if missed:
+        _ = params.rename(tmp_path / "aside.json")
+    report = ds.reconcile(apply=True, only=("features",))
+    if missed:
+        _ = (tmp_path / "aside.json").rename(params)
+        report = ds.reconcile(apply=True, only=("features",))
+
+    (moved,) = (each for each in report.findings if each.old_address == applied)
+    assert moved.verdict == "identity_shift_relocatable", moved.reason
+    again = _apply(ds, fit)
+    assert (again.run_id, again.cache_hit) == (moved.new_address, True)
+
+
+def _scaler_recipe() -> Recipe:
+    """A built-in ``global-scaler`` fit and a second step that applies it by ``model``."""
+    speed = {"step": "speed"}
+    return Recipe.model_validate(
+        {
+            "schema_version": 1,
+            "name": "scaled",
+            "steps": [
+                {
+                    "id": "speed",
+                    "type": "feature",
+                    "feature": "speed-angvel",
+                    "inputs": ["tracks"],
+                },
+                {
+                    "id": "templates",
+                    "type": "feature",
+                    "feature": "extract-templates",
+                    "inputs": [speed],
+                    "params": {"n_templates": 8},
+                },
+                {
+                    "id": "scaler",
+                    "type": "feature",
+                    "feature": "global-scaler",
+                    "inputs": [speed],
+                    "params": {"templates": {"step": "templates"}},
+                },
+                {
+                    "id": "applied",
+                    "type": "feature",
+                    "feature": "global-scaler",
+                    "inputs": [speed],
+                    "params": {"model": {"step": "scaler"}},
+                },
+            ],
+        }
+    )
+
+
+def test_reconcile_keeps_the_ids_of_runs_that_apply_no_definition_fit(
+    tmp_path: Path,
+) -> None:
+    """A fitting definition, one without a fit and a built-in given a ``model``."""
+    ds = defined_dataset(
+        tmp_path, {MINIMAL_NAME: MINIMAL_SOURCE, APPLYING_NAME: APPLYING_SOURCE}
+    )
+    fit = fit_over(ds, f"def:{APPLYING_NAME}", ("g", "s1"))
+    plain = _run_of(MINIMAL_NAME, MINIMAL_SOURCE, ds)
+    done = run_pipeline(ds, _scaler_recipe())
+    ran = [fit, plain, run_id_of(done, "scaler"), run_id_of(done, "applied")]
+
+    verdicts = _verdicts(ds)
+
+    assert {run_id: verdicts[run_id] for run_id in ran} == {
+        run_id: ("ok", run_id) for run_id in ran
+    }

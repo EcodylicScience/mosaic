@@ -644,6 +644,8 @@ class FeatureReconciler:
         if is_definition_slug(slug) and recorded is None:
             return None, f"the run of {slug!r} records no definition", ()
         lookup = slug if recorded is None else recorded.slug
+        from mosaic.core.pipeline.definitions.loader import narrow_to_apply
+
         try:
             with definition_scope(self._ds, load=False):
                 cls = _feature_class(lookup)
@@ -654,6 +656,8 @@ class FeatureReconciler:
                     return None, f"feature {slug!r} has no Inputs model", ()
                 inputs_obj = inputs_cls.model_validate(params.inputs)
                 feature = cls(inputs_obj, params.params)  # pyright: ignore[reportCallIssue]
+                # As a run does: the id of an apply covers no entries.
+                narrow_to_apply(feature)
         except ClassifiedError as exc:
             return None, f"feature {slug!r} cannot be read: {exc}", ()
         except (ValidationError, ValueError, TypeError) as exc:
