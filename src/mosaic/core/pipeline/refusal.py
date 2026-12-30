@@ -124,8 +124,9 @@ of the recipe (``pin_unknown_step``), a step that does not fit over its scope
 ``apply_`` reasons refuse a ``Request.applies_request_id``: a named request the
 dataset does not hold or that does not read (``apply_request_missing``), one
 that has not finished (``apply_request_unfinished``), a locked step that differs
-from the named request's recipe or that it lacks (``apply_step_changed``), and a
-tracks variant other than the one the named request read
+from the named request's recipe or that it lacks, or one over every camera of a
+step whose cameras are not those that the named request recorded
+(``apply_step_changed``), and a tracks variant other than the one the named request read
 (``apply_tracks_changed``). ``tool_unavailable`` is a step whose worker lacks the
 tool that the step runs: its ``tool`` detail names the tool, and its ``cause`` is
 ``license`` when the tool's license is not accepted there and ``environment``

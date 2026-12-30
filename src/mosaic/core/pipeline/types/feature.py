@@ -107,6 +107,7 @@ class Feature(Protocol):
     - ``pin_from_dataset(ds)``: see :class:`PinsFromDataset`.
     - ``series_context(core)`` and ``apply_window(df, window)``: see
       :class:`ReadsSeriesContext`.
+    - ``apply_views(views)``: see :class:`AppliesViews`.
     - ``set_scope(resolved)``: passes the run's chosen tracks variant to a
       feature that resolves tracks itself.
     - ``set_tracklets(by_entry)``: see :class:`SetsTracklets`.
@@ -575,6 +576,22 @@ class SeriesWindow:
     window_last: int
     first_at_part_end: bool
     last_at_part_end: bool
+
+
+@runtime_checkable
+class AppliesViews(Protocol):
+    """Declares the hook of a feature that reads several cameras of an entry.
+
+    Such a feature has one :class:`~.views.CameraViews` field in its params and
+    takes no ``inputs``. Its class declares ``Inputs`` that accept an empty list,
+    from which a worker process builds it. For each entry ``run_feature`` calls
+    ``apply_views`` in place of ``apply``, with the table of each camera by the
+    camera's name. An entry that lacks a camera's table is recorded as
+    ``view_missing``. Such a feature fits no model, so its ``load_state`` returns
+    ``True``.
+    """
+
+    def apply_views(self, views: Mapping[str, pd.DataFrame]) -> pd.DataFrame: ...
 
 
 @runtime_checkable

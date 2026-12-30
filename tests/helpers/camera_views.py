@@ -2,7 +2,10 @@
 
 No registered feature has a ``CameraViews`` field, so the tests of a recipe, a
 plan and a run over views register these. :class:`ViewsFeature` hands
-``apply_views`` the table of each camera and returns them one below the other.
+``apply_views`` the table of each camera and returns them one below the other,
+each with its camera in ``camera``. :class:`ViewsReader` is the same feature
+without ``apply_views``, and :class:`ParallelViewsFeature` one that a worker
+process can run.
 :class:`ViewsOp` writes tracks, so a step can read it through ``tracks``.
 """
 
@@ -15,6 +18,7 @@ from typing import ClassVar
 
 import pandas as pd
 
+from mosaic.core import params as params_module
 from mosaic.core.dataset import Dataset
 from mosaic.core.params import Params
 from mosaic.core.pipeline._utils import ResolvedScope, hash_params
@@ -39,12 +43,12 @@ class ViewsParams(Params):
     views: CameraViews
 
 
-class _ViewsInputs(Inputs[TrackInput]):
+class ViewsInputs(Inputs[TrackInput]):
     _require: ClassVar[InputRequire] = "any"
 
 
-class ViewsFeature:
-    """A per-entry feature over several cameras."""
+class ViewsReader:
+    """A per-entry feature with a ``CameraViews`` field and no ``apply_views``."""
 
     name = VIEWS_FEATURE
     version = "0.1"
@@ -53,16 +57,16 @@ class ViewsFeature:
     accepts_overlap = False
     emits: EmitsLevel = "individual"
     consumed_roots: tuple[str, ...] = ()
-    Inputs = _ViewsInputs
-    Params = ViewsParams
+    Inputs = ViewsInputs
+    Params: type[params_module.Params] = ViewsParams
 
     def __init__(
         self,
-        inputs: _ViewsInputs | None = None,
+        inputs: ViewsInputs | None = None,
         params: dict[str, object] | None = None,
     ) -> None:
-        self.inputs = inputs if inputs is not None else _ViewsInputs(())
-        self.params = ViewsParams.from_overrides(params)
+        self.inputs = inputs if inputs is not None else ViewsInputs(())
+        self.params = self.Params.from_overrides(params)
 
     def load_state(
         self,
@@ -81,8 +85,20 @@ class ViewsFeature:
     def apply(self, df: pd.DataFrame) -> pd.DataFrame:
         return df
 
+
+class ViewsFeature(ViewsReader):
+    """A per-entry feature over several cameras."""
+
     def apply_views(self, views: Mapping[str, pd.DataFrame]) -> pd.DataFrame:
-        return pd.concat([views[camera] for camera in sorted(views)])
+        return pd.concat(
+            [views[camera].assign(camera=camera) for camera in sorted(views)]
+        )
+
+
+class ParallelViewsFeature(ViewsFeature):
+    """A :class:`ViewsFeature` whose entries a worker pool can compute."""
+
+    parallelizable = True
 
 
 class ViewsOp(Op[ViewsParams]):

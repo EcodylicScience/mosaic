@@ -3,7 +3,9 @@
 An apply (``Request.applies_request_id``) names a finished request of the same
 dataset and reuses its fit over other entries. Every step that fits, and every
 step one reads, is **locked**: it must be the step the named request ran, or
-the apply would read a fit learned from other inputs. Each locked step that
+the apply would read a fit learned from other inputs. A locked step over
+``"cameras": "all"`` is written alike for any set of cameras, so its cameras
+are compared with those that the named request recorded. Each locked step that
 fits over its scope is pinned to the run its attempt recorded, and the apply
 reads the tracks variant the named request read.
 """
@@ -16,10 +18,12 @@ from typing import TYPE_CHECKING
 from mosaic.runlog import read_run, run_log_dir
 
 from ..refusal import StepRefused
+from .cameras import cameras_as_text, view_references
+from .model import params_step_refs
 from .request import load_recipe_for_request
 from .resolve import fitting_steps
 from .rollup import request_rollup, request_verdict
-from .step_ids import id_is_named
+from .step_ids import id_is_named, split_step_id
 from .store import RequestUnreadable, load_request
 from .topo import ancestors_of, topological_order
 
@@ -29,10 +33,11 @@ if TYPE_CHECKING:
     from mosaic.core.dataset import Dataset
     from mosaic.core.json_value import JsonValue
 
+    from .cameras import CameraExpansion
     from .compatibility import DeclarationCatalog
     from .model import Recipe, Request, Step
 
-__all__ = ["AppliedFit", "derive_applied_fit"]
+__all__ = ["AppliedFit", "derive_applied_fit", "refuse_other_cameras"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -125,6 +130,80 @@ def derive_applied_fit(
         locked=locked,
         tracks_run_id=named.tracks_run_id,
     )
+
+
+def refuse_other_cameras(
+    ds: Dataset,
+    recipe: Recipe,
+    expansion: CameraExpansion,
+    applies_request_id: str,
+    locked: tuple[str, ...],
+) -> None:
+    """Refuse an apply whose fit learned from other cameras than it reads.
+
+    A locked step whose reference is written ``"cameras": "all"`` reads every
+    camera that the step it names expands over, which the data says. The fit of
+    the named request learned from the cameras that the request recorded an
+    execution id for, under the step named. A step whose reference cannot run
+    (:attr:`~.cameras.CameraExpansion.refused_views`), or that is not planned,
+    is left to the plan's problem.
+
+    Args:
+        ds: The dataset holding the named request.
+        recipe: The recipe the apply runs.
+        expansion: The steps that the plan of the apply walks.
+        applies_request_id: The request whose fit the apply reuses.
+        locked: The locked steps of the apply.
+
+    Raises:
+        StepRefused: ``apply_step_changed``, named for the step, when its cameras
+            are not those of the named request, or the named request records
+            fewer than two for the step it names. ``apply_request_missing`` for a
+            request the dataset does not hold or that does not read.
+    """
+    planned = {step.id: step for step in expansion.recipe.steps}
+    over_all = [
+        (step.id, field_name, reference.step)
+        for step in recipe.steps
+        if step.id in locked
+        and step.id in planned
+        and step.id not in expansion.refused_views
+        for field_name, reference in view_references(step).items()
+        if reference.cameras == "all"
+    ]
+    if not over_all:
+        return
+    named = _named_request(ds, applies_request_id)
+    recorded = [split_step_id(name) for name in named.step_executions]
+    for step_id, field_name, read in over_all:
+        fitted = sorted(
+            {camera for base, camera in recorded if camera and base == read}
+        )
+        rewritten = params_step_refs(planned[step_id].params)[field_name].cameras
+        cameras = sorted(rewritten or ())
+        if len(fitted) >= 2 and fitted == cameras:
+            continue
+        found = (
+            f"recorded {cameras_as_text(fitted)} of step {read!r} for that fit"
+            if len(fitted) >= 2
+            else f"recorded fewer than two cameras of step {read!r}, so it cannot "
+            f"say what that fit read"
+        )
+        listed: list[JsonValue] = [*cameras]
+        before: list[JsonValue] = [*fitted]
+        raise StepRefused(
+            "apply_step_changed",
+            step_id,
+            f"step {step_id!r} fits or feeds a fit and reads every camera of step "
+            f"{read!r}, here {cameras_as_text(cameras)}, and request "
+            f"{applies_request_id!r} {found}. Plan over entries of the same "
+            f"cameras, or submit without applies_request_id to fit again.",
+            {
+                "applies_request_id": applies_request_id,
+                "cameras": listed,
+                "fit_cameras": before,
+            },
+        )
 
 
 def _named_request(ds: Dataset, request_id: str) -> Request:

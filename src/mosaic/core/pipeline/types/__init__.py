@@ -47,6 +47,7 @@ if TYPE_CHECKING:
         resolve_order_col as resolve_order_col,
     )
     from mosaic.core.pipeline.types.feature import (
+        AppliesViews as AppliesViews,
         ClosesResources as ClosesResources,
         DependencyLookup as DependencyLookup,
         Feature as Feature,
@@ -115,6 +116,7 @@ _MODULE_OF: Final[dict[str, str]] = {
     "Columns": "mosaic.core.pipeline.types.data_config",
     "PoseConfig": "mosaic.core.pipeline.types.data_config",
     "resolve_order_col": "mosaic.core.pipeline.types.data_config",
+    "AppliesViews": "mosaic.core.pipeline.types.feature",
     "ClosesResources": "mosaic.core.pipeline.types.feature",
     "DependencyLookup": "mosaic.core.pipeline.types.feature",
     "Feature": "mosaic.core.pipeline.types.feature",
@@ -154,6 +156,7 @@ def __getattr__(name: str) -> object:
 
 
 __all__ = [
+    "AppliesViews",
     "ArtifactSpec",
     "BOOKKEEPING_COLS",
     "BodyLengthResult",

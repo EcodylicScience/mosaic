@@ -37,6 +37,7 @@ from mosaic.core.timebase import IrregularNotice, collect_irregular_notices
 
 from ._loaders import LoadSpec
 from ._utils import FeatureMeta
+from ._views import ViewMissing
 from .admission import WorkerMeasure
 from .arena_guard import refuse_arena_blind
 from .column_contract import check_input_columns
@@ -53,6 +54,7 @@ from .loading import (
     entry_bounds_filters,
     load_entry_data,
     load_neighbor,
+    load_parquet_dataframe,
     nn_pair_filter,
     with_neighbors,
 )
@@ -80,7 +82,13 @@ from .series_context import (
     stream_part,
     walk_width,
 )
-from .types import COLUMNS, ReadsSeriesContext, SeriesContext, SeriesWindow
+from .types import (
+    COLUMNS,
+    AppliesViews,
+    ReadsSeriesContext,
+    SeriesContext,
+    SeriesWindow,
+)
 from .writers import (
     FeatureOutput,
     is_entry_output_error,
@@ -115,10 +123,12 @@ __all__ = [
 ]
 
 
-def apply_noting_irregular_time[T](
-    apply: Callable[[pd.DataFrame], T], df: pd.DataFrame
+def apply_noting_irregular_time[A, T](
+    apply: Callable[[A], T], table: A
 ) -> tuple[T, tuple[IrregularNotice, ...]]:
-    """Run *apply* on *df* and return what it returned with the notices it raised.
+    """Run *apply* on *table* and return what it returned with the notices it raised.
+
+    *table* is what *apply* takes: one table, or the table of each camera.
 
     A method that reads its rows as evenly spaced warns when a table steps
     unevenly (:func:`~mosaic.core.timebase.warn_if_irregular`). The notices are
@@ -126,7 +136,7 @@ def apply_noting_irregular_time[T](
     the output so the calling process records them in the run-log.
     """
     with collect_irregular_notices() as notices:
-        output = apply(df)
+        output = apply(table)
     return output, tuple(notices)
 
 
@@ -221,6 +231,13 @@ class EntryLoad:
             reads around the entry, ``None`` for a feature that does not read
             its series across a recording. Each member is loaded whole with the
             entry's merge, projection and filters.
+        views: The cameras of a feature over views, in sorted order, those that
+            hold no table of the entry included, ``None`` for any other feature.
+            A table of *file_specs* belongs to the next camera whose position is
+            not in *missing_inputs*, and each is loaded on its own.
+        views_over_runs: Whether each view is a feature run. An entry whose
+            tables all have no rows then writes nothing, and over tracks
+            variants it lacks every view.
     """
 
     entry_key: str
@@ -236,6 +253,8 @@ class EntryLoad:
     join: InputJoin | None = None
     missing_inputs: tuple[int, ...] = ()
     series: SeriesLoad[NeighborLoad] | None = None
+    views: tuple[str, ...] | None = None
+    views_over_runs: bool = False
 
 
 @dataclass(frozen=True, eq=False)
@@ -726,12 +745,100 @@ def stream_recording_part(
     )
 
 
+def _unwritten_report(unmatched: tuple[UnmatchedRows, ...]) -> EntryReport:
+    """The report of an entry whose load gave no rows, which writes no output."""
+    return EntryReport(
+        written=False,
+        rows=0,
+        output_bytes=0,
+        input_bytes=0,
+        notices=(),
+        seconds_after_apply=0.0,
+        unmatched=unmatched,
+    )
+
+
+def _load_views(
+    load: EntryLoad, cameras: tuple[str, ...]
+) -> dict[str, pd.DataFrame] | None:
+    """The table of each camera of the entry, ``None`` for an entry of no rows.
+
+    Each table is read on its own, under the memo of the footers that the run
+    parsed. A camera whose table has no rows lacks the entry.
+
+    Raises:
+        ViewMissing: A camera holds no rows of the entry, or over tracks variants
+            every camera's table has none.
+    """
+    absent = [cameras[position] for position in load.missing_inputs]
+    if absent:
+        raise ViewMissing(load.entry_key, absent)
+    if not load.file_specs:
+        return None
+    tables: dict[str, pd.DataFrame] = {}
+    with memoized_footers(ParquetFooterMemo.from_records(load.footers)):
+        for camera, (table, spec) in zip(cameras, load.file_specs, strict=True):
+            loaded = load_parquet_dataframe(table, spec, projection=load.projection)
+            if loaded is not None:
+                tables[camera] = loaded
+    if not tables and load.views_over_runs:
+        return None
+    empty = [camera for camera in cameras if camera not in tables]
+    if empty:
+        raise ViewMissing(load.entry_key, empty)
+    return tables
+
+
+def _apply_views(
+    feature: Feature,
+    key: str,
+    load: EntryLoad,
+    cameras: tuple[str, ...],
+    arena_count: int | None,
+) -> (
+    tuple[FeatureOutput, tuple[IrregularNotice, ...], int] | EntryReport | EntryFailure
+):
+    """Load the table of each camera of an entry, check each and apply to them.
+
+    Returns:
+        What ``apply_views`` returned, its notices and the memory of the tables.
+        The report of an entry of no rows, or the failure of the load.
+
+    Raises:
+        ViewMissing: As :func:`_load_views`.
+        Exception: As :func:`run_entry` raises it for a table that cannot be read
+            when converted, and for the column check, the arena refusal and
+            ``apply_views``.
+    """
+    if not isinstance(feature, AppliesViews):
+        message = f"{feature.name} has no apply_views to read its cameras with"
+        raise TypeError(message)
+    try:
+        tables = _load_views(load, cameras)
+    except (EntryRowsMissing, SourceReadFailed):
+        raise
+    except Exception as error:
+        return EntryFailure.capture(key, error, portable=False)
+    if tables is None:
+        return _unwritten_report(())
+    for table in tables.values():
+        check_entry_table(feature, table, arena_count)
+    input_bytes = sum(
+        int(table.memory_usage(index=True).sum()) for table in tables.values()
+    )
+    output, notices = apply_noting_irregular_time(feature.apply_views, tables)
+    return output, notices, input_bytes
+
+
 def run_entry(
     feature: Feature,
     task: EntryTask,
     after_apply: Callable[[], None] | None,
 ) -> EntryReport | EntryFailure:
     """Compute one entry and write its output.
+
+    A load of views reads the table of each camera on its own and calls
+    ``apply_views`` in place of ``apply``.
 
     A task that holds a table uses it as it is. A task that holds a load reads,
     merges and filters the entry's input first, and under overlap adds the frames
@@ -766,7 +873,9 @@ def run_entry(
     Raises:
         EntryRowsMissing: An input holds no rows for the entry while the merge needs
             them, as a widening load that finds no pair rows in input 0
-            (:class:`~mosaic.core.pipeline.loading.PairRowsMissing`).
+            (:class:`~mosaic.core.pipeline.loading.PairRowsMissing`), or a camera of
+            the views holds none
+            (:class:`~mosaic.core.pipeline._views.ViewMissing`).
         SourceReadFailed: A table of the entry or of a neighbor is converted when
             it is read, and cannot be.
         MissingInputColumns: The input lacks a column the feature requires.
@@ -781,36 +890,37 @@ def run_entry(
     reach: SeriesReach | None = None
     unmatched: list[UnmatchedRows] = []
     series = task.source.series if isinstance(task.source, EntryLoad) else None
-    if isinstance(task.source, EntryLoad):
-        try:
-            loaded = load_entry_table(task.source, unmatched)
-        except (EntryRowsMissing, SourceReadFailed):
-            raise
-        except Exception as error:
-            return EntryFailure.capture(task.key, error, portable=False)
-        if loaded is None:
-            return EntryReport(
-                written=False,
-                rows=0,
-                output_bytes=0,
-                input_bytes=0,
-                notices=(),
-                seconds_after_apply=0.0,
-                unmatched=tuple(unmatched),
-            )
-        table, selector = loaded
-        input_bytes = int(table.memory_usage(index=True).sum())
-    else:
-        table = task.source
-        input_bytes = 0
-    check_entry_table(feature, table, task.arena_count)
-    if isinstance(task.source, EntryLoad) and series is not None:
-        source = task.source
-        (output, selector, reach), notices = apply_noting_irregular_time(
-            lambda core: apply_series(feature, source, series, core), table
+    table: pd.DataFrame | None = None
+    if isinstance(task.source, EntryLoad) and task.source.views is not None:
+        views = _apply_views(
+            feature, task.key, task.source, task.source.views, task.arena_count
         )
+        if isinstance(views, EntryReport | EntryFailure):
+            return views
+        output, notices, input_bytes = views
     else:
-        output, notices = apply_noting_irregular_time(feature.apply, table)
+        if isinstance(task.source, EntryLoad):
+            try:
+                loaded = load_entry_table(task.source, unmatched)
+            except (EntryRowsMissing, SourceReadFailed):
+                raise
+            except Exception as error:
+                return EntryFailure.capture(task.key, error, portable=False)
+            if loaded is None:
+                return _unwritten_report(tuple(unmatched))
+            table, selector = loaded
+            input_bytes = int(table.memory_usage(index=True).sum())
+        else:
+            table = task.source
+            input_bytes = 0
+        check_entry_table(feature, table, task.arena_count)
+        if isinstance(task.source, EntryLoad) and series is not None:
+            source = task.source
+            (output, selector, reach), notices = apply_noting_irregular_time(
+                lambda core: apply_series(feature, source, series, core), table
+            )
+        else:
+            output, notices = apply_noting_irregular_time(feature.apply, table)
     applied = time.monotonic()
     if after_apply is not None:
         after_apply()

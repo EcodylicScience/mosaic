@@ -87,6 +87,7 @@ from .loading import (
     EntryRowsMissing,
     expands_individuals,
     input_projection,
+    named_pair_filter,
     resolve_sequence_identity,
     stacks_inputs,
 )
@@ -104,7 +105,6 @@ from .run import (
     EntryLoader,
     _make_filter_factory,  # pyright: ignore[reportPrivateUsage]
     _resolve_dependencies,  # pyright: ignore[reportPrivateUsage]
-    _resolve_pair_filter,  # pyright: ignore[reportPrivateUsage]
     bind_fit_root,
     build_output_path,
     compute_run_id,
@@ -776,7 +776,7 @@ def _build(ds: Dataset, planned: PlannedStep, plan: Plan, n_threads: int) -> _Re
     filter_factory = _make_filter_factory(
         ds,
         manifest,
-        _resolve_pair_filter(feature.params),
+        named_pair_filter(feature.params),
         spec.filter_start_frame,
         spec.filter_end_frame,
         time_window,
@@ -1197,7 +1197,7 @@ def _series_stream(
         resolved=rebuilt.resolved,
         entry_map=entry_map,
         dataset=ds,
-        pair_filter_spec=_resolve_pair_filter(feature.params),
+        pair_filter_spec=named_pair_filter(feature.params),
         widens_individuals=rebuilt.widens_individuals,
         overlap_frames=None,
         frame_start=spec.filter_start_frame,

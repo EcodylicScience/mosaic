@@ -1211,7 +1211,9 @@ The rules are in https://ecodylicscience.github.io/mosaic/concepts/tracks/.
   finish, or name one that has), `apply_step_changed` (a step that fits or feeds a fit
   differs from the named recipe in its feature, inputs, `tracks`, params or `run`; params
   compare as written, so a key restated at its default counts as a change; restore the
-  step, or submit without the field to fit again)
+  step, or submit without the field to fit again. A locked step that reads
+  `"cameras": "all"` is also refused so when the entries have other cameras than those the
+  named request recorded: plan over entries of the same cameras, or fit again)
   or `apply_tracks_changed` (leave `tracks_run_id` unset to read the fit's tracks). Do
   not pass `pins` beside it: the CLI exits 2 and the MCP tools refuse the arguments.
 - A step whose tool the machine running it lacks ends as `tool_unavailable`, with the

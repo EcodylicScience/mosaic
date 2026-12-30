@@ -81,6 +81,7 @@ from .types.data_config import (
 from .types.labels import GroundTruthLabelsSource, LabelsSource
 
 if TYPE_CHECKING:
+    from ..params import Params
     from ..dataset import Dataset
     from .table_reference import TableReference
     from .types import Feature
@@ -2367,6 +2368,14 @@ def nn_pair_mask(df: pd.DataFrame, nn_lookup: NeighborLookup) -> npt.NDArray[np.
     return (first_found & (first_neighbor == id2s)) | (
         second_found & (second_neighbor == id1s)
     )
+
+
+def named_pair_filter(params: Params) -> NNResult | None:
+    """The nearest-neighbor run that the ``pair_filter`` of *params* names, if any."""
+    value = getattr(params, "pair_filter", None)
+    if isinstance(value, NNResult) and value.feature:
+        return value
+    return None
 
 
 def nn_pair_filter(

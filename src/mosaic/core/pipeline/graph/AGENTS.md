@@ -291,7 +291,13 @@ that it has not finished.
   differs from the named request's recipe in any field but `id` and `after`, params
   compared as written (a key restated at its default is a change), pins each locked
   step that fits over its scope to the run its attempt recorded, and takes the named
-  request's tracks variant. `plan_pipeline` derives the fit only when given
+  request's tracks variant. A locked step whose reference is written `"cameras": "all"`
+  is equal in both recipes for any cameras, so `plan_pipeline` also compares the cameras
+  of its expansion with those that the named request's `step_executions` record for the
+  referenced step, and refuses other ones, or a record of fewer than two,
+  `apply_step_changed` (`refuse_other_cameras`). A submission makes that check, so a plan
+  of a submitted request neither makes it nor reads the named request.
+  `plan_pipeline` derives the fit only when given
   `applies_request_id` as an argument; given a request, it reads the recorded `pins`,
   `tracks_run_id` and `locked`, so a step's re-plan never reads the named request. `submit_request` derives once and records all four on the
   `Request` through `planning_request`. `pins` beside `applies_request_id` as arguments

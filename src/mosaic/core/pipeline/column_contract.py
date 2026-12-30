@@ -1312,8 +1312,17 @@ def check_input_columns(
         if not need.unknown and not need.met_by(numbers if need.payload else present)
     ]
     if missing:
-        inputs = [
-            item if isinstance(item, str) else item.feature
-            for item in feature.inputs.root
-        ]
+        # Imported here, because _views imports the loader, which imports this
+        # module.
+        from ._views import views_of
+
+        views = views_of(feature)
+        inputs = (
+            [
+                item if isinstance(item, str) else item.feature
+                for item in feature.inputs.root
+            ]
+            if views is None
+            else [f"views[{camera}]" for camera, _ in views.ordered()]
+        )
         raise MissingInputColumns(feature.name, missing, inputs)

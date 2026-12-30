@@ -72,7 +72,12 @@ from .loading import (
     load_neighbor,
     with_neighbors,
 )
-from .track_universe import carries_z, current_run_id, is_track_shaped
+from .track_universe import (
+    carries_z,
+    current_run_id,
+    is_track_shaped,
+    run_is_track_shaped,
+)
 from .tracks_index import (
     recorded_schema,
     FrameExtents,
@@ -83,6 +88,7 @@ from .tracks_index import (
     select_variant_rows,
     tracks_compositions,
     row_tables,
+    select_view_rows,
     tracks_index_path,
     tracks_rows,
     unpinned_candidates,
@@ -94,7 +100,9 @@ from .types import (
     InputsLike,
     LoadSpec,
     ParquetLoadSpec,
+    Result,
 )
+from .types.views import CameraViews
 from .pacing import PacedCollector
 from .parquet_reader import release_arrow_memory
 
@@ -144,7 +152,8 @@ class ManifestEntry:
     projection: ColumnProjection | None = None
     missing_inputs: tuple[int, ...] = ()
     """Under a declared merge, the positions of the later inputs that hold no
-    file for the entry. Empty without one."""
+    file for the entry, and over views the positions of the cameras that hold
+    none. Empty without either."""
 
 
 Manifest = dict[str, ManifestEntry]
@@ -427,6 +436,7 @@ def build_manifest(
     projection: ColumnProjection | None = None,
     join: InputJoin | None = None,
     series: bool = False,
+    views: CameraViews | None = None,
 ) -> tuple[Manifest, ResolvedScope]:
     """Build unified manifest for all input types.
 
@@ -511,6 +521,20 @@ def build_manifest(
     (:func:`~mosaic.core.pipeline.loading.input_projection`), and ``None``
     reads every column.
 
+    *views* are the cameras that a feature without inputs reads, and each is
+    resolved as an input is, in sorted camera order: a tracks variant, or a
+    feature run. The entries are their **union**, and an entry lists its tables
+    in camera order and the positions of the cameras that lack it in
+    ``ManifestEntry.missing_inputs``. ``ResolvedScope.tracks_variants`` holds
+    every view's variant, also one that resolved no table.
+    ``input_track_spaces`` has one item per camera, ``table_schemas`` and
+    ``tracks_schemas`` hold the entries whose tables record one equal schema,
+    and ``tracks_cameras`` none, since each entry is made from several cameras.
+    No neighbor and no series layout is computed. A variant's row that names
+    another camera than its key, or none, is refused
+    (:func:`~.tracks_index.select_view_rows`), and so are tables of mixed schema
+    families.
+
     A table that is converted when it is read is prepared for each file of the
     manifest and of the series members
     (:meth:`~mosaic.core.dataset.Dataset.prepared_tables`). One that cannot be
@@ -543,14 +567,31 @@ def build_manifest(
     per_input_sources: list[tuple[str, str] | None] = []
     # A tracks input's declared-root part is blank.
     per_input_roots: list[Mapping[Entry, str]] = []
-    for i, item in enumerate(inputs.root):
-        if item == "tracks":
-            input_result = _resolve_tracks(ds, tracks_run_id, selector, on_missing_run)
+    view_schemas: list[Mapping[Entry, TableSchema]] = []
+    # What each position reads, an input or the view of one camera, with the
+    # tracks variant that a read of the tracks takes.
+    sources_read: list[tuple[str | Result[str], str | None]] = (
+        [(item, tracks_run_id) for item in inputs.root]
+        if views is None
+        else [
+            ("tracks", view) if isinstance(view, str) else (view, None)
+            for _, view in views.ordered()
+        ]
+    )
+    for i, (item, variant) in enumerate(sources_read):
+        if isinstance(item, str):
+            input_result = _resolve_tracks(ds, variant, selector, on_missing_run)
             variants = input_result.tracks_variants
             tracks_schemas = input_result.tracks_schemas
             tracks_cameras = input_result.tracks_cameras
             unread.update(input_result.unknown_camera)
-            per_input_spaces.append(None)
+            if views is None:
+                per_input_spaces.append(None)
+            else:
+                view_schemas.append(input_result.tracks_schemas)
+                spaces = table_spaces(input_result.tracks_schemas.values())
+                result_spaces |= spaces
+                per_input_spaces.append(spaces)
             per_input_tracks.append(None)
             per_input_sources.append(None)
             per_input_roots.append({})
@@ -563,8 +604,15 @@ def build_manifest(
                 on_missing_run,
             )
             input_spaces: set[TrackSpace] = set()
-            if getattr(type(inputs), "_track_input", False):
-                _ensure_track_shaped(item.feature, input_result.path_map_all)
+            # A view may name a run that writes no tracks, which has no space.
+            track_input = (
+                getattr(type(inputs), "_track_input", False)
+                if views is None
+                else run_is_track_shaped(ds, item.feature, input_result.run_id)
+            )
+            if track_input:
+                if views is None:
+                    _ensure_track_shaped(item.feature, input_result.path_map_all)
                 if _track_result_is_world(input_result.path_map_all):
                     input_spaces.add("world_m")
                 input_spaces |= _upstream_spaces(ds, item.feature, input_result)
@@ -582,6 +630,18 @@ def build_manifest(
             first_full_order = input_result.full_order
         stacked_full_order.update(input_result.full_order)
 
+    shared_schemas: dict[Entry, TableSchema] = {}
+    if views is not None:
+        variants = tuple(
+            sorted({view for _, view in views.ordered() if isinstance(view, str)})
+        )
+        if variants:
+            _refuse_other_camera(ds, views, selector)
+        tracks_cameras = {}
+        _refuse_mixed_schemas(
+            item for schemas in view_schemas for item in schemas.items()
+        )
+
     # Read for the identity and the record, and for no input: an entry that
     # every input holds no rows of has nothing to load, and stays in the scope.
     rowless = _rowless_entries(
@@ -589,7 +649,9 @@ def build_manifest(
     )
 
     shared_entries: set[tuple[str, str]] = set()
-    if stack:
+    if views is not None:
+        shared_entries = set[Entry]().union(*per_input_entries)
+    elif stack:
         _refuse_stacked_overlap(per_input_entries)
         shared_entries = {entry for entries in per_input_entries for entry in entries}
         first_full_order = sorted(stacked_full_order)
@@ -628,11 +690,22 @@ def build_manifest(
     # declares keeps the resolver ignorant of features: what is *hashed* is
     # decided at the one payload site, and what is merely *recorded* on the index
     # row wants the others.
-    shared_schemas = {
-        entry: schema
-        for entry, schema in tracks_schemas.items()
-        if entry in shared_entries
-    }
+    if views is None:
+        shared_schemas = {
+            entry: schema
+            for entry, schema in tracks_schemas.items()
+            if entry in shared_entries
+        }
+    else:
+        recorded: dict[Entry, set[TableSchema]] = {}
+        for schemas in view_schemas:
+            for entry, schema in schemas.items():
+                recorded.setdefault(entry, set()).add(schema)
+        shared_schemas = {
+            entry: next(iter(found))
+            for entry, found in recorded.items()
+            if len(found) == 1
+        }
     compositions = entry_compositions(ds, shared_entries, consumed_roots)
     tracks_parts = (
         tuple(
@@ -705,15 +778,24 @@ def build_manifest(
     # A run that reads its series across a recording reads the tracks rows of
     # every input's continuous groups once, for the extents here and for the
     # members of the layout below.
-    member_rows = continuous_rows(
-        ds,
-        stacked_full_order if series else first_full_order,
-        tracks_run_id,
-        variants,
-        upstream_runs,
+    series = series and views is None
+    member_rows = (
+        None
+        if views is not None
+        else continuous_rows(
+            ds,
+            stacked_full_order if series else first_full_order,
+            tracks_run_id,
+            variants,
+            upstream_runs,
+        )
     )
     frame_extents = {} if member_rows is None else frame_extents_of(member_rows)
-    neighbors = neighbors_of_order(ds, first_full_order, frame_extents)
+    neighbors = (
+        {}
+        if views is not None
+        else neighbors_of_order(ds, first_full_order, frame_extents)
+    )
 
     manifest: Manifest = {}
     for group, sequence in sorted(shared_entries):
@@ -754,7 +836,9 @@ def build_manifest(
             prev_extent=None if prev_entry is None else frame_extents.get(prev_entry),
             next_extent=None if next_entry is None else frame_extents.get(next_entry),
             projection=projection,
-            missing_inputs=tuple(missing_inputs) if join is not None else (),
+            missing_inputs=tuple(missing_inputs)
+            if join is not None or views is not None
+            else (),
         )
 
     if series:
@@ -818,6 +902,27 @@ def _prepare_tables(ds: Dataset, manifest: Manifest, resolved: ResolvedScope) ->
         )
         for key, member in resolved.series_files.items()
     }
+
+
+def _refuse_other_camera(ds: Dataset, views: CameraViews, selector: Scope) -> None:
+    """Refuse a variant of *views* whose rows in scope are not of its camera.
+
+    A blank ``camera`` cell is filled from the row's source first.
+
+    Raises:
+        ValueError: As :func:`~.tracks_index.select_view_rows`.
+    """
+    rows = tracks_rows(ds)
+    selected = _entry_selected(selector)
+    rows = rows.loc[
+        [
+            selected((group, sequence))
+            for group, sequence in zip(rows["group"], rows["sequence"], strict=True)
+        ]
+    ]
+    reader = TracksCameras(ds)
+    cameras = [reader.of(row) for row in index_records(rows)]
+    _ = select_view_rows(rows.assign(camera=cameras), views)
 
 
 def _left_out_of(

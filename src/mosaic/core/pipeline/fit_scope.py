@@ -49,6 +49,7 @@ from typing import TYPE_CHECKING, ClassVar, Final, Literal, TypeGuard, get_args
 from mosaic.core.entry import Entry
 
 from ._utils import ResolvedScope, atomic_write, now_iso
+from ._views import views_of
 from .error_kind import ClassifiedError, ErrorKind
 from .file_digest import MODEL_DIGEST_HEX, file_digest
 from .identity_scheme import FEATURE_IDENTITY_SCHEME
@@ -504,8 +505,11 @@ def records_fit_inputs(feature: Feature) -> bool:
     True when the instance's ``fits`` or ``scope_dependent`` is set: a fitter, or
     a feature such as ``evaluate-labels`` that computes its report from its
     stream and saves it. A feature given a ``model`` to apply sets neither, and
-    records no fit inputs.
+    records no fit inputs. Nor does a feature over several cameras, which fits no
+    model (:func:`~._views.views_refusals`).
     """
+    if views_of(feature) is not None:
+        return False
     return bool(getattr(feature, "fits", False)) or feature.scope_dependent
 
 

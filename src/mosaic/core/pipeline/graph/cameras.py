@@ -98,6 +98,7 @@ __all__ = [
     "unread_camera_problems",
     "unread_view_problems",
     "view_entry_sources",
+    "view_references",
 ]
 
 UNNAMED_CAMERA_SAMPLE: Final = 5
@@ -435,7 +436,7 @@ def expand_cameras(
             which a problem of a ``cameras`` reference says.
     """
     views = {
-        step.id: found for step in recipe.steps if (found := _view_references(step))
+        step.id: found for step in recipe.steps if (found := view_references(step))
     }
     if not cameras and not views:
         return CameraExpansion(recipe)
@@ -1317,7 +1318,7 @@ def _read_steps(step: Step) -> list[str]:
     ]
 
 
-def _view_references(step: Step) -> dict[str, ParamsStepRef]:
+def view_references(step: Step) -> dict[str, ParamsStepRef]:
     """The params references of *step* that name cameras, by field."""
     return {
         name: ref
@@ -1612,7 +1613,7 @@ def _expanded_sources(step: Step, expanded: Collection[str]) -> dict[str, str]:
     An ``after`` orders the step and reads nothing, and a ``cameras`` reference reads
     every camera in one run, so neither expands the step.
     """
-    views = {f"params.{name}" for name in _view_references(step)}
+    views = {f"params.{name}" for name in view_references(step)}
     sources: dict[str, str] = {}
     for parent, where in references_of(step):
         site = where.partition("[")[0]

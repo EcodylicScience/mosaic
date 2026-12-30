@@ -46,6 +46,7 @@ from mosaic.core.stored_paths import stored_form
 from mosaic.core.typed_attribute import TypedAttributeType, TypedAttributeValue
 from mosaic.core.wording import and_listed
 
+from ._views import ViewMissing, reads_no_entries, views_of, views_refusals
 from ._utils import (
     FeatureMeta,
     ResolvedScope,
@@ -155,6 +156,7 @@ from .loading import (
     input_projection,
     join_refusal,
     load_entry_data,
+    named_pair_filter,
     stacks_inputs,
     labels_for_rows,
     nn_pair_filter,
@@ -284,6 +286,7 @@ from .types import (
     TracksColumn,
 )
 from .types.inputs import InputsLike
+from .types.views import CameraViews
 from .label_series import LabelRevisionRef
 from .job import CancelToken, JobContext, job_context, report_empty_loads
 from .entry_pool import EntryFailure, EntryPool, dataset_ref
@@ -739,9 +742,10 @@ def input_manifest(
 
     Returns:
         The manifest and the scope it resolved, both empty for a feature
-        without inputs.
+        without inputs or views. A feature over views is resolved over each
+        camera's variant or run.
     """
-    if feature.inputs.is_empty:
+    if reads_no_entries(feature):
         return {}, ResolvedScope(selector=selector)
     return build_manifest(
         ds,
@@ -753,6 +757,7 @@ def input_manifest(
         projection=input_projection(feature),
         join=join,
         series=reads_recording_series(feature),
+        views=views_of(feature),
     )
 
 
@@ -823,7 +828,7 @@ def _resolve_dependencies(
 
         match value:
             case NNResult():
-                # Pair filter -- resolved separately by _resolve_pair_filter
+                # Pair filter -- resolved separately by named_pair_filter
                 continue
 
             case DefinitionModel(feature=str(feature_name), run_id=None) if (
@@ -921,14 +926,6 @@ def _resolve_dependencies(
         dependency_lookups["_tags"] = {entry: tags.path for entry in entries}
 
     return artifact_paths, dependency_lookups
-
-
-def _resolve_pair_filter(params: Params) -> NNResult | None:
-    """Scan params for a pair_filter field containing a populated NNResult."""
-    value = getattr(params, "pair_filter", None)
-    if isinstance(value, NNResult) and value.feature:
-        return value
-    return None
 
 
 # --- Resource release ---
@@ -1076,7 +1073,10 @@ def _built_feature(build: FeatureBuild) -> Feature:
         )
     mod = importlib.import_module(build.module_name)
     cls = getattr(mod, build.class_name)
-    inputs_obj = Inputs.model_validate(build.inputs_dump)
+    # An empty list is what a feature over views takes. The base class refuses
+    # it, so the feature's own class reads it.
+    inputs_type = Inputs if build.inputs_dump else cls.Inputs
+    inputs_obj = inputs_type.model_validate(build.inputs_dump)
     feature = cls(inputs_obj, build.params_dump)
     narrow_to_apply(feature)
     try:
@@ -1500,8 +1500,8 @@ def _refuse_reads_of_empty_tables(ds: Dataset, feature: Feature) -> None:
     """Refuse a run of *feature* that reads per entry a run without rows.
 
     Each input is read per entry, and so is each params field that holds a
-    ``Result``. An ``ArtifactSpec`` and a ``DefinitionModel`` read a file of the
-    run root instead.
+    ``Result`` and each run of a ``CameraViews`` field. An ``ArtifactSpec`` and a
+    ``DefinitionModel`` read a file of the run root instead.
 
     Raises:
         InputWritesNoColumns: Such a run writes no rows.
@@ -1511,6 +1511,13 @@ def _refuse_reads_of_empty_tables(ds: Dataset, feature: Feature) -> None:
     params = feature.params
     for field_name in type(params).model_fields:
         value: object = getattr(params, field_name)
+        if isinstance(value, CameraViews):
+            for camera, view in value.ordered():
+                if isinstance(view, Result):
+                    _refuse_empty_tables(
+                        ds, feature.name, view, f"{field_name}[{camera}]"
+                    )
+            continue
         if not is_reference(value) or not value.feature:
             continue
         if isinstance(value, ArtifactSpec | DefinitionModel):
@@ -2185,7 +2192,7 @@ def resolve_feature_identity(
             f"first and pass Scope(entries=[...])."
         )
     wanted = scope.entry_pairs or set()
-    if feature.inputs.is_empty:
+    if reads_no_entries(feature):
         # A feature reading nothing resolves no scope at all, which is what
         # execution gives it -- and handing it the graph's entries would move a
         # scope-dependent identifier for a run that never looks at them.
@@ -2207,7 +2214,12 @@ def resolve_feature_identity(
         # pinned variant is taken as given, so an edge from a producer that
         # has not run yet still resolves.
         variants: tuple[str, ...] = ()
-        if reads_tracks and tracks_run_id:
+        views = views_of(feature)
+        if views is not None:
+            variants = tuple(
+                sorted({view for _, view in views.ordered() if isinstance(view, str)})
+            )
+        elif reads_tracks and tracks_run_id:
             variants = (tracks_run_id,)
         elif reads_tracks:
             variants = (
@@ -3146,6 +3158,9 @@ class EntryLoader:
         time_window: The window of ``time`` kept.
         join: The step's declared merge, ``None`` for the undeclared one.
         footers: The footer memo whose records go with each load.
+        views: The cameras of a feature over views, in sorted order, ``None`` for
+            any other feature.
+        views_over_runs: Whether each view is a feature run.
     """
 
     manifest: Manifest
@@ -3160,6 +3175,8 @@ class EntryLoader:
     time_window: TimeWindow
     join: InputJoin | None
     footers: ParquetFooterMemo
+    views: tuple[str, ...] | None = None
+    views_over_runs: bool = False
 
     def pair_filter(self, group: str, sequence: str) -> PairFilter | None:
         """The nearest-neighbor filter a task builds for the entry, ``None`` for none."""
@@ -3241,6 +3258,8 @@ class EntryLoader:
             join=self.join,
             missing_inputs=entry.missing_inputs,
             series=series,
+            views=self.views,
+            views_over_runs=self.views_over_runs,
         )
 
     def member_load(self, member: Entry) -> NeighborLoad:
@@ -3926,6 +3945,24 @@ def _run_feature_impl(
         )
         if refusal:
             raise ValueError(refusal)
+    # Made inside the attempt, as the refusal above, so it is recorded there.
+    refused = views_refusals(
+        feature,
+        tracks_run_id=tracks_run_id,
+        overlap_frames=overlap_frames,
+        filter_start_frame=filter_start_frame,
+        filter_end_frame=filter_end_frame,
+        filter_start_time=filter_start_time,
+        filter_end_time=filter_end_time,
+    )
+    if refused:
+        raise ValueError(refused[0][1])
+    views = views_of(feature)
+    # A feature that reads a feature run for each camera, as opposed to a tracks
+    # variant for each.
+    views_over_runs = views is not None and all(
+        isinstance(view, Result) for _, view in views.ordered()
+    )
     # A feature that reads its series across a recording reads the members the
     # recording's rule names, which overlap would read a second time.
     reads_series = reads_recording_series(feature)
@@ -4121,7 +4158,7 @@ def _run_feature_impl(
         storage_feature_name,
         run_id,
         None
-        if feature.inputs.is_empty and not manifest
+        if reads_no_entries(feature) and not manifest
         else sorted(
             {
                 *(resolve_sequence_identity(key, entry_map) for key in manifest),
@@ -4329,7 +4366,7 @@ def _run_feature_impl(
     )
 
     # Resolve pair filter
-    pair_filter_spec = _resolve_pair_filter(feature.params)
+    pair_filter_spec = named_pair_filter(feature.params)
 
     # Load state, from the own run root or a linked one. The root that loaded is
     # the one each process worker loads again. A fit run again loads nothing.
@@ -4348,6 +4385,16 @@ def _run_feature_impl(
     state_ready = loaded is not None
     if not state_ready:
         _refuse_an_unloaded_model(feature)
+        if views is not None:
+            # The class's `fits` does not say this for a feature that omits it or
+            # sets it on the instance, and `fit_input_stream` would hand the fit
+            # the camera tables merged column by column.
+            msg = (
+                f"{feature.name}'s load_state returned False, so the run would fit "
+                f"it, and a feature over several cameras fits no model. Return True "
+                f"from load_state."
+            )
+            raise ValueError(msg)
 
     # Build filter factory (shared by fit and apply phases)
     filter_factory = _make_filter_factory(
@@ -5299,7 +5346,8 @@ def _run_feature_impl(
                 }
 
             # Only the entries to compute are read: a cached entry has no flight.
-            if compute_manifest:
+            # A views run reads none, since an entry has one tracks row per camera.
+            if compute_manifest and views is None:
                 read_covariates = tracks_covariates(
                     ds,
                     [resolve_sequence_identity(k, entry_map) for k in compute_manifest],
@@ -5348,7 +5396,9 @@ def _run_feature_impl(
                 """
                 _ = state.in_flight.leave(make_entry_key(group, sequence))
                 ctx.entry_failed_unless_cancelled(make_entry_key(group, sequence), exc)
-                if isinstance(exc, EMPTY_INPUT_REFUSALS):
+                # A missing view is no member of EMPTY_INPUT_REFUSALS, which a
+                # series reads for its members.
+                if isinstance(exc, (*EMPTY_INPUT_REFUSALS, ViewMissing)):
                     without_rows.add(make_entry_key(group, sequence))
                 print(
                     f"[feature:{feature.name}] apply failed for ({group},{sequence}): {exc}",
@@ -5794,6 +5844,10 @@ def _run_feature_impl(
                 time_window=time_window,
                 join=join,
                 footers=footers,
+                views=None
+                if views is None
+                else tuple(camera for camera, _ in views.ordered()),
+                views_over_runs=views_over_runs,
             )
 
             # The walk each entry of a series run takes: the members its width walk
@@ -6036,7 +6090,7 @@ def _run_feature_impl(
 
     # Global marker (for empty-input features).
     #
-    # ``feature.inputs.is_empty`` is load-bearing, not belt-and-braces. An empty
+    # ``reads_no_entries`` is load-bearing, not belt-and-braces. An empty
     # manifest has two very different causes: a global feature that declares no
     # pipeline inputs and legitimately writes one artifact for the whole run, and
     # a *per-frame* feature whose inputs resolved to nothing -- an empty tracks
@@ -6045,13 +6099,13 @@ def _run_feature_impl(
     # and, since ``all([])`` is True below, a finished marker: a run that computed
     # nothing, recorded as having completed something. That is reached from
     # ``Pipeline.run`` and ``.clean``, not only ``.status``, so it is a deletion
-    # hazard rather than a display defect. ``is_empty`` is the same discriminator
+    # hazard rather than a display defect. It is the same discriminator
     # ``run_feature`` already uses to decide whether to build a manifest at all.
     if (
         _total_written == 0
         and not _pending_idx_rows
         and not manifest
-        and feature.inputs.is_empty
+        and reads_no_entries(feature)
     ):
         _pending_idx_rows.append(
             FeatureIndexRow(
@@ -6126,7 +6180,7 @@ def _run_feature_impl(
         # of the whole run would stamp the rows of the other attempts.
         owed = sorted(all_entries - served_linked - settled)
         idx.mark_finished(
-            run_id, entries=None if feature.inputs.is_empty and not manifest else owed
+            run_id, entries=None if reads_no_entries(feature) and not manifest else owed
         )
     elif all(
         (group, sequence) in served_linked

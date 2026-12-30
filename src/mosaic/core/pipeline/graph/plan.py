@@ -1625,6 +1625,15 @@ def plan_pipeline(
         # The planned steps. Of the document, only its digest and what a key of the
         # request names are read from here on.
         graph = expansion.recipe
+        # A submission recorded the cameras of a submitted request, so only a
+        # plan that is not of one reads the named request's.
+        if applied_request is not None and not (
+            request is not None and request.step_executions
+        ):
+            # Imported here, because apply imports this module through request.
+            from .apply import refuse_other_cameras
+
+            refuse_other_cameras(ds, recipe, expansion, applied_request, locked)
         expansions = {
             step_id: expansion.planned_ids(step_id) for step_id in expansion.cameras
         }

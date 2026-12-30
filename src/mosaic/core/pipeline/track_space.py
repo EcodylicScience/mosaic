@@ -34,6 +34,7 @@ from collections.abc import Iterator
 from collections.abc import Set as AbstractSet
 from typing import TYPE_CHECKING, Final, TypeIs
 
+from mosaic.core.pipeline._views import views_of
 from mosaic.core.pipeline.definitions.store import is_definition_slug
 from mosaic.core.pipeline.inventory.params import RunParams, read_linked_run_params
 from mosaic.core.pipeline.manifest import tracks_table_schemas
@@ -572,7 +573,10 @@ def warn_of_unknown_spaces(ds: Dataset, feature: Feature, scope: ResolvedScope) 
     A table of a schema that is not registered, and that records no space, is
     read by a feature that does not accept every space, because refusing it would
     stop datasets that work. The tables are those of a ``tracks`` input, and those
-    behind a track-shaped feature input of unknown space.
+    behind a track-shaped feature input of unknown space. Over views they are
+    those of every camera's variant, also of an entry whose cameras' tables
+    record different schemas, and those behind each camera's track-shaped run of
+    unknown space.
 
     Args:
         ds: The dataset that holds the runs and the tables.
@@ -582,8 +586,11 @@ def warn_of_unknown_spaces(ds: Dataset, feature: Feature, scope: ResolvedScope) 
     if feature_track_spaces(feature) >= frozenset(TRACK_SPACES):
         return
     inputs = feature.inputs
+    views = views_of(feature)
     reads_tracks = "tracks" in inputs.root
-    if not (reads_tracks or getattr(type(inputs), "_track_input", False)):
+    if views is None and not (
+        reads_tracks or getattr(type(inputs), "_track_input", False)
+    ):
         return
     tables: list[TableSchema] = []
     if reads_tracks:
@@ -593,8 +600,14 @@ def warn_of_unknown_spaces(ds: Dataset, feature: Feature, scope: ResolvedScope) 
             if (table := scope.table_schema(entry)) is not None
         ]
     read: TablesRead = {}
+    items = inputs.root if views is None else [view for _, view in views.ordered()]
+    if views is not None:
+        for variant in sorted(item for item in items if isinstance(item, str)):
+            tables += _variant_track_schemas(
+                ds, variant, frozenset(scope.entries), read
+            ).values()
     feature_inputs = iter(scope.feature_inputs)
-    for item, spaces in zip(inputs.root, scope.input_track_spaces, strict=False):
+    for item, spaces in zip(items, scope.input_track_spaces, strict=False):
         if isinstance(item, str):
             continue
         storage, run_id = next(feature_inputs, (item.feature, item.run_id or ""))

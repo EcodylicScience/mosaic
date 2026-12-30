@@ -400,8 +400,11 @@ from tests.helpers.camera_plans import (
 from tests.helpers.camera_views import (
     VIEWS_FEATURE,
     VIEWS_OP,
+    ParallelViewsFeature,
     ViewsFeature,
+    ViewsInputs,
     ViewsParams,
+    ViewsReader,
     registered_views_steps,
 )
 from tests.helpers.catalogs import (
@@ -2574,6 +2577,9 @@ __all__ = [
     "registered_features",
     "VIEWS_FEATURE",
     "VIEWS_OP",
+    "ParallelViewsFeature",
+    "ViewsInputs",
+    "ViewsReader",
     "ViewsFeature",
     "ViewsParams",
     "registered_views_steps",

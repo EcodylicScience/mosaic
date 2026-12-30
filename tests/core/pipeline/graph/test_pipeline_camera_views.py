@@ -7,11 +7,14 @@ that reads it entry by entry covers its entries.
 
 from __future__ import annotations
 
+import json
+import os
 from collections.abc import Generator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import ClassVar, Final
 
+import pandas as pd
 import pytest
 
 from mosaic.core.dataset import Dataset
@@ -48,31 +51,51 @@ from mosaic.core.pipeline.job import JobContext
 from mosaic.core.pipeline.media_input import MediaInputParams
 from mosaic.core.pipeline.ops import OPS, IdentityDeferred, Op, OpIdentity
 from mosaic.core.pipeline.types import CameraViews, DependencyLookup, Result
+from mosaic.core.pipeline.graph import (
+    StepRefused,
+    request_rollup,
+    request_status_wire,
+    run_request,
+    start_detached_driver,
+)
+from mosaic.core.pipeline.graph.step_preflight import EarlierResultKept
+from mosaic.core.pipeline.graph.store import load_request, request_path
+from mosaic.core.pipeline.tracks_index import tracks_index_path
 from mosaic.core.scope import Scope
+from mosaic.runlog import TERMINAL_STATUSES
 from mosaic.tracking import register_ops
 from mosaic.tracking.ops.trex import TrexOp
 from mosaic.tracking.trex.params import TrexParams
 from tests.helpers import (
+    CHILD_TIMEOUT_SECONDS,
     CONVERT_LABELS_STEP,
     CONVERT_TREX_STEP,
+    REPO_ROOT,
     TREX_STEP,
     VIEWS_FEATURE,
     VIEWS_OP,
     ViewsFeature,
     ViewsParams,
+    add_tracks_table,
+    all_logged_events,
     dataset_of_cameras,
+    make_dataset,
     problem_places,
     recipe_of,
     registered_features,
     registered_views_steps,
+    result_outputs,
     step_targets,
+    track_table,
     trex_step_variant,
+    wait_for,
 )
 
 register_ops()
 
 X: Final = ("g", "x")
 Y: Final = ("g", "y")
+Z: Final = ("g", "z")
 
 SPEED: Final[dict[str, JsonValue]] = {
     "id": "speed",
@@ -1146,3 +1169,273 @@ def test_the_reach_of_every_camera_is_above_a_classifier(
 
     (caution,) = [c for c in plan.reach_cautions if c.step == "classifier"]
     assert "'speed@b'" in caution.message
+
+
+# --- A views step as it runs -----------------------------------------------------
+
+_V: Final = ("g", "v")
+_W: Final = ("g", "w")
+
+_TEMPLATES_OF_VIEWS: Final[dict[str, JsonValue]] = {
+    "id": "templates",
+    "type": "feature",
+    "feature": "extract-templates",
+    "inputs": [{"step": "lined"}],
+    "params": {"n_templates": 4},
+}
+_KMEANS_OF_VIEWS: Final[dict[str, JsonValue]] = {
+    "id": "cluster",
+    "type": "feature",
+    "feature": "global-kmeans",
+    "inputs": [{"step": "lined"}],
+    "params": {"templates": {"step": "templates"}, "k": 1},
+}
+
+
+def _fitted(cameras: str | list[str] = "all") -> Recipe:
+    """A fit below a views step over the ``speed`` of each camera."""
+    return recipe_of(
+        SPEED,
+        _lined("speed", cameras),
+        _TEMPLATES_OF_VIEWS,
+        _KMEANS_OF_VIEWS,
+    )
+
+
+@pytest.fixture
+def fitted_cameras(tmp_path: Path) -> Dataset:
+    """``x`` and ``y`` to fit on, ``z`` to apply to, and ``v`` of ``a`` and ``c``."""
+    pairs: dict[Entry, list[str]] = {
+        X: ["a", "b"],
+        Y: ["a", "b"],
+        Z: ["a", "b"],
+        _V: ["a", "c"],
+    }
+    ds = dataset_of_cameras(tmp_path / "fitted", pairs)
+    for camera in "abc":
+        held = [entry for entry, cameras in pairs.items() if camera in cameras]
+        _ = trex_step_variant(ds, *held, camera=camera)
+    return ds
+
+
+def _fit_request(ds: Dataset, recipe: Recipe) -> str:
+    done = run_pipeline(ds, recipe, scope=Scope(entries=[X, Y]))
+    request = load_request(ds.base_dir, done.request_id)
+    assert request_rollup(ds.base_dir, request).is_terminal
+    return done.request_id
+
+
+def test_a_views_step_runs_once_on_the_tables_of_every_camera(
+    on_disk: Dataset,
+) -> None:
+    done = run_pipeline(on_disk, recipe_of(SPEED, _lined("speed")))
+
+    ran = [outcome.step_id for outcome in done.outcomes]
+    assert ran == ["speed@a", "speed@b", "lined"]
+    result = Result(feature=VIEWS_FEATURE, run_id=done.outcomes[-1].run_id)
+    outputs = result_outputs(on_disk, result)
+    assert sorted(outputs) == ["g__x", "g__y"]
+    for table in outputs.values():
+        assert sorted(table["camera"].unique()) == ["a", "b"]
+        assert "speed" in table.columns
+    request = load_request(on_disk.base_dir, done.request_id)
+    assert request_status_wire(on_disk.base_dir, request).verdict == "finished"
+
+
+def test_an_apply_over_a_views_step_takes_the_cameras_in_any_order(
+    fitted_cameras: Dataset,
+) -> None:
+    fit = _fit_request(fitted_cameras, _fitted(["a", "b"]))
+
+    done = run_pipeline(
+        fitted_cameras,
+        _fitted(["b", "a"]),
+        scope=Scope(entries=[Z]),
+        applies_request_id=fit,
+    )
+
+    assert all(outcome.run_id for outcome in done.outcomes)
+
+
+@pytest.mark.parametrize("deleted", [False, True], ids=["kept", "deleted"])
+def test_an_apply_over_entries_of_the_same_cameras_runs(
+    fitted_cameras: Dataset, deleted: bool
+) -> None:
+    fit = _fit_request(fitted_cameras, _fitted())
+    submitted = submit_request(
+        fitted_cameras,
+        _fitted(),
+        scope=Scope(entries=[Z]),
+        applies_request_id=fit,
+    ).request
+    if deleted:
+        request_path(fitted_cameras.base_dir, fit).unlink()
+
+    done = run_pipeline(fitted_cameras, _fitted(), request=submitted)
+
+    assert all(outcome.run_id for outcome in done.outcomes)
+
+
+@pytest.mark.parametrize("submit", [False, True], ids=["plan", "submit"])
+@pytest.mark.parametrize("recorded", ["other", "one"])
+def test_an_apply_over_other_cameras_is_refused(
+    fitted_cameras: Dataset, submit: bool, recorded: str
+) -> None:
+    fit = _fit_request(fitted_cameras, _fitted())
+    entries: list[Entry] = [_V] if recorded == "other" else [Z]
+    if recorded == "one":
+        path = request_path(fitted_cameras.base_dir, fit)
+        written = json.loads(path.read_text())
+        del written["step_executions"]["speed@b"]
+        _ = path.write_text(json.dumps(written))
+
+    with pytest.raises(StepRefused) as refused:
+        if submit:
+            _ = submit_request(
+                fitted_cameras,
+                _fitted(),
+                scope=Scope(entries=entries),
+                applies_request_id=fit,
+            )
+        else:
+            _ = plan_pipeline(
+                fitted_cameras,
+                _fitted(),
+                scope=Scope(entries=entries),
+                applies_request_id=fit,
+            )
+
+    assert (refused.value.reason, refused.value.step_id) == (
+        "apply_step_changed",
+        "lined",
+    )
+    cameras = ["a", "c"] if recorded == "other" else ["a", "b"]
+    assert refused.value.detail["cameras"] == cameras
+    assert refused.value.detail["fit_cameras"] == (
+        ["a", "b"] if recorded == "other" else ["a"]
+    )
+
+
+def test_an_apply_over_a_views_step_that_cannot_run_is_a_problem_of_the_plan(
+    fitted_cameras: Dataset,
+) -> None:
+    fit = _fit_request(fitted_cameras, _fitted())
+    add_tracks_table(
+        fitted_cameras,
+        trex_step_variant(fitted_cameras, X, Y, Z, _V, camera="a"),
+        track_table(*_W),
+        camera="a",
+    )
+
+    plan = plan_pipeline(
+        fitted_cameras,
+        _fitted(),
+        scope=Scope(entries=[_W]),
+        applies_request_id=fit,
+        refuse=False,
+    )
+
+    assert _places_of(plan, "lined")
+
+
+def _literal(views: Mapping[str, str]) -> Recipe:
+    return recipe_of(
+        {
+            "id": "lined",
+            "type": "feature",
+            "feature": VIEWS_FEATURE,
+            "inputs": [],
+            "params": {"views": dict(views)},
+        }
+    )
+
+
+def _variants_of(ds: Dataset, *entries: Entry) -> dict[str, str]:
+    """A variant of each of ``a`` and ``b`` over *entries*."""
+    run_ids: dict[str, str] = {}
+    for camera in "ab":
+        run_id = f"trex.0.1-{camera * 10}"
+        for group, sequence in entries:
+            add_tracks_table(
+                ds,
+                run_id,
+                track_table(group, sequence),
+                camera=camera,
+                consumed_composition=f"raw-{camera}",
+            )
+        run_ids[camera] = run_id
+    return run_ids
+
+
+@pytest.fixture
+def child_steps(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Register the views feature in every process started afterwards."""
+    site = tmp_path / "site"
+    site.mkdir()
+    _ = (site / "sitecustomize.py").write_text(
+        "from mosaic.behavior.feature_library import FEATURES\n"
+        "from tests.helpers.camera_views import ViewsFeature\n"
+        "FEATURES['ViewsFeature'] = ViewsFeature\n",
+        encoding="utf-8",
+    )
+    path = [str(site), str(REPO_ROOT), os.environ.get("PYTHONPATH")]
+    monkeypatch.setenv("PYTHONPATH", os.pathsep.join(p for p in path if p))
+
+
+@pytest.mark.parametrize("detached", [False, True], ids=["here", "detached"])
+def test_a_refused_views_step_records_why_and_is_not_orphaned(
+    tmp_path: Path, child_steps: None, detached: bool
+) -> None:
+    ds = make_dataset(tmp_path / "ds")
+    variants = _variants_of(ds, X)
+    swapped = _literal({"a": variants["b"], "b": variants["a"]})
+    request = submit_request(ds, swapped).request
+
+    if detached:
+        _ = start_detached_driver(ds, request)
+        wait_for(
+            lambda: request_status_wire(ds.base_dir, request).verdict != "running",
+            CHILD_TIMEOUT_SECONDS,
+            "the request did not end",
+        )
+    else:
+        _ = run_request(ds, request)
+
+    execution_id = request.execution_of("lined")
+    terminal = [
+        event
+        for event in all_logged_events(ds.base_dir, execution_id)
+        if event["ev"] in TERMINAL_STATUSES
+    ]
+    assert [event["ev"] for event in terminal] == ["failed"]
+    assert "camera" in str(terminal[0])
+    assert request_status_wire(ds.base_dir, request).verdict == "failed"
+
+
+def test_a_request_with_a_tracks_run_id_runs_a_views_step(tmp_path: Path) -> None:
+    ds = make_dataset(tmp_path / "ds")
+    variants = _variants_of(ds, X)
+
+    done = run_pipeline(ds, _literal(variants), tracks_run_id=variants["a"])
+
+    assert all(outcome.run_id for outcome in done.outcomes)
+
+
+@pytest.mark.parametrize("allow_partial", [False, True])
+def test_an_entry_that_loses_a_camera_keeps_its_earlier_result(
+    tmp_path: Path, allow_partial: bool
+) -> None:
+    ds = make_dataset(tmp_path / "ds")
+    variants = _variants_of(ds, X, Y)
+    _ = run_pipeline(ds, _literal(variants))
+    path = tracks_index_path(ds)
+    rows = pd.read_csv(path, dtype=str, keep_default_na=False)
+    lost = (rows["run_id"] == variants["b"]) & (rows["sequence"] == "x")
+    rows[~lost].to_csv(path, index=False)
+
+    if not allow_partial:
+        with pytest.raises(EarlierResultKept, match="g:x"):
+            _ = run_pipeline(ds, _literal(variants))
+        return
+    with pytest.warns(UserWarning, match="g:x"):
+        _ = run_pipeline(ds, _literal(variants), allow_partial=True)

@@ -1318,6 +1318,24 @@ are in `graph/AGENTS.md`.
   a publisher cannot leave it out. A host older than the column blanks it when it commits,
   because the adopt projection (`adopt`, `project_to_schema`) drops a column it does not
   know; `mosaic measure-tracks --apply` records it again.
+- A feature with a `CameraViews` field takes no `inputs` and computes each entry through
+  `apply_views` over the table of each camera (`_views.py`). `build_manifest` resolves
+  each view as it resolves an input, in sorted camera order, and the entries are their
+  union. Over variants the run records every variant in `_tracks` and each entry the
+  `tracks_compositions` cell over all of them. Over runs it records each upstream's cells
+  as a run over those inputs does, joined in camera order. It records no covariates and
+  no camera of its input. An entry that lacks a camera's table, or whose table has no
+  rows, fails alone as `view_missing` (`ViewMissing`), and keeps an earlier result as an
+  entry of `EMPTY_INPUT_REFUSALS` does. Over runs an entry that no camera's run holds rows
+  of writes nothing and is no loss (`_rowless_entries`), and over variants an entry whose
+  tables all have no rows lacks every view. `views_refusals` refuses, inside the attempt
+  and before the run is named, what cuts or joins rows entry by entry (overlap, the filter
+  arguments, `pair_filter`, `tracks_run_id`, a revision read) and a feature that fits.
+  A feature over views whose `load_state` returns `False` is refused too, before its
+  `fit`. That refusal comes once the run has its root and name, so it leaves `params.json`
+  and no row. A views run records no fit inputs (`records_fit_inputs`), so `refit` is
+  ignored, as for a feature that applies a model (`test_apply_views.py`,
+  `test_views_manifest.py`).
 - A run with a feature input compares instead
   `ResolvedScope.input_tracks_compositions` (`build_manifest`): per entry, its inputs'
   cells joined with `+` in input order, a feature input's cell being its upstream
