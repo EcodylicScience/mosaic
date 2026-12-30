@@ -66,12 +66,17 @@ def media_findings(
     found: list[ScanFinding] = []
     for (source, _, _), group in grouped.items():
         paths = [str(resolve(note.stored)) for note in group]
+        message = (
+            _moved_message(group, paths, resolve)
+            if group[0].problem == "file_moved"
+            else _message(group, paths)
+        )
         found.append(
             ScanFinding(
                 kind="media",
                 source=source,
                 problem=group[0].problem,
-                message=_message(group, paths),
+                message=message,
                 count=len(group),
                 sample=tuple(paths[:MISSED_SAMPLE]),
             )
@@ -146,6 +151,26 @@ def _refusal(note: MediaNote, path: str) -> str:
     return (
         f"{subject}the scope of another part of its serial {change}. A scope without a "
         f"camera adds the part as the next clip of camera {note.camera!r}. {held}"
+    )
+
+
+def _moved_message(
+    notes: Sequence[MediaNote],
+    paths: Sequence[str],
+    resolve: Callable[[str], Path],
+) -> str:
+    """The message of rows that replaced the rows of files that moved."""
+    each: list[str] = []
+    for note, path in list(zip(notes, paths, strict=True))[:MISSED_SAMPLE]:
+        said = f"{path} replaces {resolve(note.former)}"
+        if note.scales is not None:
+            kept, old = note.scales
+            said += f", and keeps its cm_per_pixel {kept} where the old row had {old}"
+        each.append(said)
+    return (
+        f"{len(notes)} row(s) of a file that is gone, of an absent source, were "
+        "replaced by the row of the same content in the same entry and camera: "
+        + "; ".join(each)
     )
 
 

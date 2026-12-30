@@ -66,6 +66,8 @@ ScanProblem = Literal[
     "entry_pattern_unmatched",
     "calibration_unmatched",
     "clock_failed",
+    "file_moved",
+    "entry_also_kept",
 ]
 """Why a source's files were dropped, kept or renamed, or a row names no entry.
 
@@ -113,6 +115,12 @@ which reports no ``entry_pattern_missed``. Its message counts and names the same
 the media of its recording. A media scan compares them after it has written its
 rows. The comparison leaves rows and files unchanged.
 ``clock_failed``: the media of an entry is indexed and its clocks are not built.
+
+``file_moved``: a media scan dropped the row of an absent source, whose file is
+gone, and indexed its content at a new path, in the same entry and camera. The
+new row took the cells that only the old one held, and the message names both
+paths. ``entry_also_kept``: a new labels file names the entry and the format of a
+row of an absent source. Both rows stay.
 """
 
 

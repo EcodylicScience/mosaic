@@ -901,6 +901,26 @@ that kind that no present source claims. No scan prunes a label series: for a se
 source, `mosaic sources remove --kind labels --id <id> --drop-rows` undeclares it and
 drops its rows.
 
+A file that moved from such a folder to the folder of another source leaves one row at
+each path. A media scan drops the old one and reports `file_moved`, which names both
+paths, when the old file does not exist and the new row has its entry, its camera and
+its content (`video_uuid`), at a path that the index did not have. This holds also with
+`--only` on the new source. The new row takes the `cm_per_pixel` and the assigned
+identity of the old one, except that `--reassign` derives the identity again. It also
+takes the old row's place in the order of the clips, so the entry keeps its timeline
+and what was computed from it stays current. One new row replaces one old row. Every
+old row stays where the choice would be a guess: the old rows of one content differ in
+scale or in whether they are assigned, or there are more new files than old rows and
+the old rows have either. A drop is wrong for a share that is offline while a copy of
+its file is scanned elsewhere: the next scan after its return lists the file again,
+without the calibration, which the copy took. A moved store of a dividing source is
+refused, as any move of a divided store is.
+
+A labels scan drops no row. When a new file names the entry and the format of a row of
+an absent source, it reports `entry_also_kept`, with both files; if the file moved,
+`mosaic scan --kind labels --prune-unsourced` drops the old row. A tracks scan refuses
+such a move, since two files of one format would name one entry.
+
 A files source indexes every file it lists that exists, whatever its suffix.
 
 A tracks or labels source can name each entry's group from its path. `--group-pattern`
@@ -1186,6 +1206,8 @@ Each finding is reported once per source, with a count and up to five paths
 | `camera_unnamed` | a store with a serial, or a file of an entry that a pattern names, has no camera beside a named one |
 | `calibration_unmatched` | a [camera calibration](#camera-calibrations) is stored for a camera that has left its recording. Reported once per recording |
 | `clock_failed` | the [clocks](#camera-clocks) of an entry were not built. The media is indexed. Reported once per entry, or once for a clocks root that shares its directory or a clocks index that cannot be read, and the message says what to change |
+| `file_moved` | a row of an absent source, whose file is gone, was replaced by the row of the same content at a new path |
+| `entry_also_kept` | a new labels file names the entry of a row of an absent source. Both rows stay |
 
 `index_media` and `write_media_index` print them on stderr. A store that is still
 recording can close a chunk between the scan's probe and its clock build. That scan then

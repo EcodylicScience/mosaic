@@ -41,6 +41,11 @@ older mosaic refuses to open that version. Other datasets keep their version. Th
   folder is then empty. `mosaic scan --kind <kind> --prune-unsourced` drops them, and
   every other unclaimed row of that kind. An absent source claims nothing. No scan
   prunes a label series.
+- Changed: a media scan drops the row of an absent source when its file is gone and the
+  same content is new in the same entry and camera, so a video that was moved to
+  another source is listed once. The new row takes its `cm_per_pixel`, its assigned
+  identity and its place in the order of the clips. A labels scan drops nothing and reports the entry that has a file of each.
+  New: the scan findings `file_moved` and `entry_also_kept`.
 
 ## Unreleased: a pair filter covers every overlap neighbor a run reads
 

@@ -134,6 +134,10 @@ class MediaNote:
             another one.
         can_join: Whether a scope can index the other stores of the row's camera set
             in its entry: some are outside it, and no outputs hold those.
+        former: For ``file_moved``, the stored path of the row that this one
+            replaces.
+        scales: For ``file_moved``, the ``cm_per_pixel`` that the row keeps and the
+            one that the replaced row had, where they differ.
     """
 
     problem: ScanProblem
@@ -153,6 +157,8 @@ class MediaNote:
     video: VideoNote | None = None
     cause: MediaNote | None = None
     can_join: bool = False
+    former: str = ""
+    scales: tuple[str, str] | None = None
 
 
 @dataclass(frozen=True, slots=True)

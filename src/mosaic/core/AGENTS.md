@@ -232,7 +232,15 @@ importing `mosaic.tracking` registers none.
   that kind refuses before any write. A rescan does not claim a row below an absent
   source that is nested in it (`Unclaimed`). An empty folder is a finding only where
   `source_claim` covers an index row. No scan prunes a label series, so the finding of a
-  series source names `sources remove --drop-rows`. A tracks source and a labels source
+  series source names `sources remove --drop-rows`. The one row of an absent source that
+  a media scan drops is the row of a file that moved: the source's claim covers it, its
+  file does not exist, and a new row of the same entry, camera and `video_uuid` is at a
+  path that the index does not have, one for one, and none where the choice would be a
+  guess (`core/media/moved_rows.py`). The dropped row's scale and assigned identity go to
+  the new one. A restricted scan asks a source it left out only when a content matches.
+  A labels scan drops nothing and reports `entry_also_kept`, and a tracks scan refuses
+  the move (`tests/core/test_moved_files.py`, `tests/core/media/test_moved_rows.py`). A
+  tracks source and a labels source
   without `series` own the paths below their directory that their `SourceFileFilter`
   accepts, plus the resolved target of each file their walk finds, so a symlink to
   another name or outside the directory stays theirs (`source_claim`). A media source
