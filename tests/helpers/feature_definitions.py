@@ -167,6 +167,7 @@ __all__ = [
     "definitions_forgotten",
     "distances_from_origin",
     "files_digest",
+    "fits_noted",
     "fit_over",
     "fit_result",
     "forget_imported_definitions",
@@ -1172,6 +1173,11 @@ def label_field(
 def imported_definitions() -> list[str]:
     """The names of the definition modules this process has imported."""
     return [name for name in sys.modules if name.startswith("mosaic_definitions.")]
+
+
+def fits_noted(canary: Path) -> int:
+    """The fits that a definition noted in *canary*, one line ``fit`` each."""
+    return canary.read_text().splitlines().count("fit")
 
 
 def forget_imported_definitions() -> None:

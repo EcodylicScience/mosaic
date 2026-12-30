@@ -37,7 +37,6 @@ from mosaic.core.scope import Scope
 from tests.helpers import (
     BOUT_TOTAL_NAME,
     BOUT_TOTAL_SOURCE,
-    CANARY_VARIABLE,
     IN_BOUT_NAME,
     IN_BOUT_SOURCE,
     PINNED_BOUT_TOTAL_SOURCE,
@@ -49,6 +48,7 @@ from tests.helpers import (
     copy_of,
     defined_dataset,
     empty_tracks_table,
+    fits_noted,
     make_dataset,
     move_tracks,
     noting_loaded_entries,
@@ -70,19 +70,6 @@ KINDS: Final = {
     "scope-free": SCOPE_FREE_BOUT_TOTAL_SOURCE,
     "pinned": PINNED_BOUT_TOTAL_SOURCE,
 }
-
-
-@pytest.fixture
-def canary(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """The file that each fit, and each digest handed to one, adds a line to."""
-    path = tmp_path / "canary.txt"
-    path.touch()
-    monkeypatch.setenv(CANARY_VARIABLE, str(path))
-    return path
-
-
-def _fits(canary: Path) -> int:
-    return canary.read_text().splitlines().count("fit")
 
 
 def _digests_handed(canary: Path) -> list[str]:
@@ -185,7 +172,7 @@ def test_a_changed_referred_table_fits_the_run_again_under_its_run_id(
     recipe = _recipe(events)
     _ = run_pipeline(ds, recipe)
     fitted = _run(ds, events)
-    assert (_fits(canary), _totals(ds, fitted)) == (1, {5})
+    assert (fits_noted(canary), _totals(ds, fitted)) == (1, {5})
     loaded = noting_loaded_entries(monkeypatch)
 
     with referring_unmoved(ds, fitted):
@@ -197,7 +184,7 @@ def test_a_changed_referred_table_fits_the_run_again_under_its_run_id(
 
         again = _run(ds, events)
 
-        assert (again.run_id, _fits(canary), _totals(ds, again)) == (
+        assert (again.run_id, fits_noted(canary), _totals(ds, again)) == (
             fitted.run_id,
             2,
             {9},
@@ -205,7 +192,7 @@ def test_a_changed_referred_table_fits_the_run_again_under_its_run_id(
         assert sorted(loaded) == ["g__s1", "g__s2"]
         loaded.clear()
         _ = _run(ds, events)
-        assert (_fits(canary), loaded) == (2, [])
+        assert (fits_noted(canary), loaded) == (2, [])
 
 
 @pytest.mark.parametrize("source", KINDS.values(), ids=KINDS.keys())
@@ -223,7 +210,7 @@ def test_a_referred_run_computed_again_to_the_same_values_fits_nothing(
         loaded.clear()
         _ = _run(ds, events)
 
-    assert (_fits(canary), loaded) == (1, [])
+    assert (fits_noted(canary), loaded) == (1, [])
 
 
 @pytest.mark.parametrize("source", KINDS.values(), ids=KINDS.keys())
@@ -275,12 +262,12 @@ def test_converted_tracks_and_a_lost_entry_fit_no_scope_free_run_again(
     move_tracks(ds, VARIANT, ["s1"])
     assert not _drift(ds, fitted).drifted
     _ = _run(ds, events)
-    assert (_fits(canary), loaded) == (1, ["s1"])
+    assert (fits_noted(canary), loaded) == (1, ["s1"])
 
     assert ds.drop_entries(scope=Scope(entries=[("", "s1")])) > 0
     assert not _drift(ds, fitted).drifted
     _ = _run(ds, events)
-    assert _fits(canary) == 1
+    assert fits_noted(canary) == 1
 
 
 def test_a_changed_referred_table_of_an_entry_that_left_the_inputs_is_moved(
@@ -298,7 +285,7 @@ def test_a_changed_referred_table_of_an_entry_that_left_the_inputs_is_moved(
 
         _ = _run(ds, events)
 
-    assert _fits(canary) == 2
+    assert fits_noted(canary) == 2
     assert list(_recorded_cells(ds, fitted)) == ["s2"]
     assert not _drift(ds, fitted).drifted
 
@@ -315,7 +302,7 @@ def test_an_entry_added_after_a_scope_free_fit_fits_nothing(
 
     _ = _run(ds, events)
 
-    assert (_fits(canary), loaded) == (1, ["g__s3"])
+    assert (fits_noted(canary), loaded) == (1, ["g__s3"])
     assert list(_recorded_cells(ds, fitted)) == ["s1", "s2"]
 
 
@@ -366,7 +353,7 @@ def test_a_missing_referred_file_stops_a_fit_and_not_a_saved_one(
     with pytest.raises(FileNotFoundError, match=r"1 of 2 output file\(s\) are miss"):
         _ = _run(ds, events)
 
-    assert _fits(canary) == 0
+    assert fits_noted(canary) == 0
     assert not list(ds.get_root("features").rglob(FIT_SCOPE_NAME))
     assert _claims(ds) == []
     _ = table.write_bytes(content)
@@ -374,7 +361,7 @@ def test_a_missing_referred_file_stops_a_fit_and_not_a_saved_one(
     plan = plan_pipeline(ds, recipe)
     table.unlink()
     fitted = _run(ds, events)
-    assert (_fits(canary), _totals(ds, fitted)) == (1, {5})
+    assert (fits_noted(canary), _totals(ds, fitted)) == (1, {5})
     (verdict,) = verify_plan(ds, plan).steps
     assert verdict.status == "error"
     assert "1 of 2 output file(s) are missing" in str(verdict.reason)
@@ -393,7 +380,7 @@ def test_a_refit_over_its_training_entries_needs_their_referred_files(
     with pytest.raises(FileNotFoundError, match=r"1 of 2 output file\(s\) are miss"):
         _ = _run(ds, events, [("g", "s2")])
 
-    assert _fits(canary) == 1
+    assert fits_noted(canary) == 1
     assert (_root(ds, fitted) / FIT_SCOPE_NAME).read_bytes() == before
 
 
@@ -429,7 +416,7 @@ def test_a_fit_needs_no_referred_file_of_an_entry_that_owes_no_row(
 
     fitted = _run(ds, events)
 
-    assert (_fits(canary), _totals(ds, fitted)) == (1, {2})
+    assert (fits_noted(canary), _totals(ds, fitted)) == (1, {2})
 
 
 def test_a_fit_is_handed_another_digest_after_a_referred_table_changed(
@@ -466,7 +453,7 @@ def test_an_undeclared_fit_follows_the_referred_table_and_not_the_tracks(
 
         again = _run(ds, events)
 
-        assert (again.run_id, _fits(canary), _totals(ds, again)) == (
+        assert (again.run_id, fits_noted(canary), _totals(ds, again)) == (
             fitted.run_id,
             2,
             {9},
@@ -474,11 +461,11 @@ def test_an_undeclared_fit_follows_the_referred_table_and_not_the_tracks(
         assert sorted(loaded) == ["s1", "s2"]
         loaded.clear()
         _ = _run(ds, events)
-        assert (_fits(canary), loaded) == (2, [])
+        assert (fits_noted(canary), loaded) == (2, [])
 
     move_tracks(ds, VARIANT, ["s1"])
     _ = _run(ds, events)
-    assert (_fits(canary), loaded) == (2, ["s1"])
+    assert (fits_noted(canary), loaded) == (2, ["s1"])
 
 
 def test_a_definition_without_a_fit_records_no_fit(tmp_path: Path) -> None:
@@ -546,7 +533,7 @@ def test_an_offline_link_that_may_hold_a_row_fits_nothing_again(
     with pytest.raises(LinkUnreachableError, match="without a row"):
         _ = _run(offline, events)
 
-    assert (_fits(canary), _bytes(offline, fitted)) == (1, before)
+    assert (fits_noted(canary), _bytes(offline, fitted)) == (1, before)
 
 
 def test_a_link_that_goes_away_after_a_drift_read_fits_nothing_again(
@@ -564,7 +551,7 @@ def test_a_link_that_goes_away_after_a_drift_read_fits_nothing_again(
     assert not _drift(copy, fitted).drifted
     with pytest.raises(LinkUnreachableError):
         _ = _run(copy, events)
-    assert (_fits(canary), _bytes(copy, fitted)) == (1, before)
+    assert (fits_noted(canary), _bytes(copy, fitted)) == (1, before)
 
 
 def test_a_recorded_entry_outside_the_manifest_is_not_read_as_absent_while_offline(
@@ -577,7 +564,7 @@ def test_a_recorded_entry_outside_the_manifest_is_not_read_as_absent_while_offli
 
     _ = _run(offline, events, [("g", "s2")])
 
-    assert (_fits(canary), _bytes(offline, fitted)) == (1, before)
+    assert (fits_noted(canary), _bytes(offline, fitted)) == (1, before)
 
 
 def test_a_refit_over_training_entries_outside_the_manifest_is_refused_while_offline(
@@ -593,7 +580,7 @@ def test_a_refit_over_training_entries_outside_the_manifest_is_refused_while_off
     with pytest.raises(LinkUnreachableError, match="g__s1"):
         _ = _run(offline, events, [("g", "s2")])
 
-    assert (_fits(canary), _bytes(offline, fitted)) == (1, before)
+    assert (fits_noted(canary), _bytes(offline, fitted)) == (1, before)
 
 
 def test_a_first_fit_over_a_training_entry_outside_its_stream_is_refused_while_offline(

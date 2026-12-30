@@ -4,6 +4,10 @@ Each is a read of the definitions: it holds a ``load=False`` scope, rebuilds a
 run's feature from the sidecar of the digest the run recorded, and imports no
 source. Verify alone loads a source, the version a step's plan pins, to refit
 that step.
+
+A definition whose params name a run is maintained with that run: ``cleanup``
+keeps it, ``reconcile`` moves the two together, and ``verify`` hands the
+definition its tables.
 """
 
 from __future__ import annotations
@@ -11,24 +15,29 @@ from __future__ import annotations
 import datetime
 import functools
 import hashlib
+import json
 import shutil
 from collections.abc import Callable
 from pathlib import Path
 from types import ModuleType
-from typing import Final
+from typing import Final, NamedTuple
 
 import pandas as pd
 import pytest
 
 from mosaic.core.dataset import Dataset
 from mosaic.core.pipeline import reconcile as reconcile_module
+from mosaic.core.pipeline.definitions import sidecar as sidecar_module
 from mosaic.core.pipeline.definitions.scope import (
     DefinitionScope,
+    clear_definition_caches,
     current_scope,
     definition_scope,
 )
 from mosaic.core.pipeline.definitions.store import (
     DEFINITIONS_ROOT,
+    DefinitionCorrupt,
+    DefinitionReferenceMissing,
     FeatureDefinitionsNotAllowed,
     definition_module_name,
     list_versions,
@@ -55,9 +64,16 @@ from mosaic.core.pipeline.graph import (
 from mosaic.core.pipeline.graph import cleanup as cleanup_module
 from mosaic.core.pipeline.graph import plan as plan_module
 from mosaic.core.pipeline.graph import resolve as resolve_module
-from mosaic.core.pipeline.graph.resolve import run_reference_fields
+from mosaic.core.pipeline.graph.resolve import build_feature, run_reference_fields
 from mosaic.core.pipeline.graph.step import execute_step
-from mosaic.core.pipeline.index import feature_run_root
+from mosaic.core.pipeline.index import (
+    drifted_entries,
+    feature_index,
+    feature_index_path,
+    feature_run_root,
+    fit_drift,
+)
+from mosaic.core.pipeline.inventory.params import read_linked_run_params
 from mosaic.core.pipeline.job import CancelToken
 from mosaic.core.pipeline.run import run_feature
 from mosaic.core.pipeline.types import Result
@@ -67,10 +83,18 @@ from tests.helpers import (
     APPLYING_NAME,
     APPLYING_STORAGE,
     APPLYING_SOURCE,
+    BOUT_TOTAL_NAME,
+    BOUT_TOTAL_SOURCE,
+    BOUTS_NAME,
+    BOUTS_SOURCE,
+    BOUTS_STORAGE,
     GLOBAL_NAME,
     GLOBAL_SOURCE,
     HELPED_MEAN_NAME,
     HELPED_MEAN_SOURCE,
+    IN_BOUT_NAME,
+    IN_BOUT_SOURCE,
+    IN_BOUT_STORAGE,
     LOOSE,
     MEAN_HELPER_NAME,
     MEAN_HELPER_SOURCE,
@@ -81,15 +105,20 @@ from tests.helpers import (
     TABLED_STORAGE,
     TABLED_TABLE,
     add_track_sequences,
+    add_tracks_variant,
     applying_instance,
+    assert_no_run_names_a_gone_directory,
     defined_dataset,
+    empty_tracks_table,
     files_digest,
+    fits_noted,
     fit_over,
     forget_imported_definitions,
     imported_definitions,
     make_dataset,
     named_recipe,
     noting_definition_loads,
+    noting_loaded_entries,
     reasons_by_run,
     record_open_attempt,
     run_id_of,
@@ -978,3 +1007,344 @@ def test_reconcile_keeps_the_ids_of_runs_that_apply_no_definition_fit(
     assert {run_id: verdicts[run_id] for run_id in ran} == {
         run_id: ("ok", run_id) for run_id in ran
     }
+
+
+# --- a definition whose params name a run ------------------------------------
+
+REFERRED_DEFINITIONS: Final = {
+    BOUTS_NAME: BOUTS_SOURCE,
+    IN_BOUT_NAME: IN_BOUT_SOURCE,
+    BOUT_TOTAL_NAME: BOUT_TOTAL_SOURCE,
+}
+"""A definition that writes bouts, and two whose params name a run of it."""
+
+
+def _referred_dataset(tmp_path: Path) -> Dataset:
+    return defined_dataset(tmp_path, REFERRED_DEFINITIONS)
+
+
+def _built(ds: Dataset, name: str, params: dict[str, object]) -> Result:
+    """Run ``def:<name>`` with *params*, as a recipe step builds it."""
+    with definition_scope(ds, load=True):
+        feature = build_feature(f"def:{name}", None, params)
+    return run_feature(ds, feature, track=False)
+
+
+def _naming(storage: str, run_id: str) -> dict[str, object]:
+    return {"feature": storage, "run_id": run_id}
+
+
+def _bouts_run(ds: Dataset, threshold: float = 5.0) -> str:
+    run_id = _built(ds, BOUTS_NAME, {"threshold": threshold}).run_id
+    assert run_id is not None
+    return run_id
+
+
+def _referring(ds: Dataset, name: str, referred: str, **params: object) -> Result:
+    """Run ``def:<name>`` naming the run *referred* of ``bouts``."""
+    bouts = _naming(BOUTS_STORAGE, referred)
+    return _built(ds, name, {"bouts": bouts, **params})
+
+
+def _referring_recipe(name: str, referred: str) -> Recipe:
+    return Recipe.model_validate(
+        {
+            "schema_version": 1,
+            "steps": [
+                {
+                    "id": "d",
+                    "type": "feature",
+                    "feature": f"def:{name}",
+                    "inputs": ["tracks"],
+                    "params": {"bouts": _naming(BOUTS_STORAGE, referred)},
+                }
+            ],
+        }
+    )
+
+
+class _Recorded(NamedTuple):
+    """What a run records about itself and about the run that its params name."""
+
+    referred: str
+    resolved: list[str]
+    references: list[str]
+    cells: list[tuple[str, str]]
+    """Each row's ``consumed_param_runs`` and ``output_digest``."""
+    fit: bytes | None
+    """The bytes of ``fit_scope.json``, ``None`` for a run without one."""
+
+
+def _recorded(ds: Dataset, storage: str, run_id: str) -> _Recorded:
+    root = feature_run_root(ds, storage, run_id)
+    document = json.loads((root / "params.json").read_text(encoding="utf-8"))
+    rows = feature_index(feature_index_path(ds, storage)).read()
+    rows = rows[rows["run_id"] == run_id].sort_values("sequence")
+    fit = root / "fit_scope.json"
+    return _Recorded(
+        document["_params"]["bouts"]["run_id"],
+        [
+            entry["run_id"]
+            for entry in document["_resolved"]
+            if entry["feature"] == BOUTS_STORAGE
+        ],
+        [
+            entry["run_id"]
+            for entry in document["_run_references"]
+            if entry["field"] == "bouts"
+        ],
+        [
+            (str(row["consumed_param_runs"]), str(row["output_digest"]))
+            for _, row in rows.iterrows()
+        ],
+        fit.read_bytes() if fit.exists() else None,
+    )
+
+
+def _drifted(ds: Dataset, storage: str, run_id: str) -> list[tuple[str, str]]:
+    """The entries of a run that a status read names as drifted, fit included."""
+    params = read_linked_run_params(ds, storage, run_id).params
+    drifted = list(drifted_entries(ds, storage, run_id, params))
+    fit = fit_drift(ds, storage, run_id, params)
+    if fit is not None and fit.drifted:
+        drifted.extend(fit.moved)
+    return drifted
+
+
+def _definition_directory(ds: Dataset, name: str) -> Path:
+    return ds.get_root(DEFINITIONS_ROOT) / name
+
+
+def _moved_by_reconcile(
+    ds: Dataset, name: str, runs: list[tuple[str, str]], *, missed: bool
+) -> dict[str, str]:
+    """Apply a reconcile and return the new id of each of *runs*.
+
+    Under *missed*, the definition *name* is away for a first pass, which moves
+    the referred run alone, and back for a second one.
+    """
+    if missed:
+        aside = ds.base_dir.parent / "aside"
+        _ = _definition_directory(ds, name).rename(aside)
+        _ = ds.reconcile(apply=True, only=("features",))
+        _ = aside.rename(_definition_directory(ds, name))
+        for storage, run_id in runs:
+            assert feature_run_root(ds, storage, run_id).is_dir()
+            assert _drifted(ds, storage, run_id) == []
+    report = ds.reconcile(apply=True, only=("features",))
+    moved: dict[str, str] = {}
+    for _, run_id in runs:
+        (finding,) = (each for each in report.findings if each.old_address == run_id)
+        assert finding.verdict == "identity_shift_relocatable", finding.reason
+        moved[run_id] = finding.new_address
+    return moved
+
+
+@pytest.mark.parametrize("missed", [False, True], ids=["one-pass", "missed-pass"])
+@pytest.mark.parametrize("name", [IN_BOUT_NAME, BOUT_TOTAL_NAME])
+def test_reconcile_moves_a_definitions_run_with_the_run_its_params_name(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    canary: Path,
+    name: str,
+    missed: bool,
+) -> None:
+    ds = _referred_dataset(tmp_path)
+    referred = _bouts_run(ds)
+    old = shift_feature_run(ds, BOUTS_STORAGE, referred).old_id
+    ran = _referring(ds, name, old)
+    assert ran.run_id is not None
+    before = _recorded(ds, ran.feature, ran.run_id)
+    assert (before.referred, before.resolved, before.references) == (old, [old], [old])
+    assert before.cells
+    assert all(cell and digest for cell, digest in before.cells)
+    assert (before.fit is not None) == (name == BOUT_TOTAL_NAME)
+    fits = fits_noted(canary)
+    forget_imported_definitions()
+
+    moved = _moved_by_reconcile(ds, name, [(ran.feature, ran.run_id)], missed=missed)
+
+    new = moved[ran.run_id]
+    assert new != ran.run_id
+    assert _recorded(ds, ran.feature, new) == before._replace(
+        referred=referred, resolved=[referred], references=[referred]
+    )
+    assert_no_run_names_a_gone_directory(ds)
+    (step,) = plan_pipeline(ds, _referring_recipe(name, referred)).steps
+    assert (step.run_id, step.status, step.refit) == (new, "complete", None)
+    assert list(step.drift) == []
+    assert _drifted(ds, ran.feature, new) == []
+    assert not imported_definitions()
+    loaded = noting_loaded_entries(monkeypatch)
+
+    again = _referring(ds, name, referred)
+
+    assert (again.run_id, again.cache_hit, loaded) == (new, True, [])
+    assert fits_noted(canary) == fits
+
+
+@pytest.mark.parametrize("missed", [False, True], ids=["one-pass", "missed-pass"])
+def test_reconcile_moves_a_fit_and_its_apply_that_name_the_same_run(
+    tmp_path: Path, canary: Path, missed: bool
+) -> None:
+    ds = _referred_dataset(tmp_path)
+    referred = _bouts_run(ds)
+    old = shift_feature_run(ds, BOUTS_STORAGE, referred).old_id
+    fitted = _referring(ds, BOUT_TOTAL_NAME, old)
+    assert fitted.run_id is not None
+    model = _naming(fitted.feature, fitted.run_id)
+    applied = _referring(ds, BOUT_TOTAL_NAME, old, model=model)
+    assert applied.run_id is not None
+    assert applied.run_id != fitted.run_id
+    assert fits_noted(canary) == 1
+
+    moved = _moved_by_reconcile(
+        ds,
+        BOUT_TOTAL_NAME,
+        [(fitted.feature, fitted.run_id), (applied.feature, applied.run_id)],
+        missed=missed,
+    )
+
+    for run in (fitted, applied):
+        record = _recorded(ds, run.feature, moved[str(run.run_id)])
+        assert (record.referred, record.references) == (referred, [referred])
+    assert_no_run_names_a_gone_directory(ds)
+    fit_again = _referring(ds, BOUT_TOTAL_NAME, referred)
+    model = _naming(fitted.feature, str(fit_again.run_id))
+    apply_again = _referring(ds, BOUT_TOTAL_NAME, referred, model=model)
+    assert (fit_again.run_id, fit_again.cache_hit) == (moved[fitted.run_id], True)
+    assert (apply_again.run_id, apply_again.cache_hit) == (moved[applied.run_id], True)
+    assert fits_noted(canary) == 1
+
+
+def test_a_literal_id_that_reconcile_moved_away_is_refused_as_missing(
+    tmp_path: Path,
+) -> None:
+    ds = _referred_dataset(tmp_path)
+    referred = _bouts_run(ds)
+    old = shift_feature_run(ds, BOUTS_STORAGE, referred).old_id
+    ran = _referring(ds, IN_BOUT_NAME, old)
+    assert ran.run_id is not None
+    _ = _moved_by_reconcile(ds, IN_BOUT_NAME, [(ran.feature, ran.run_id)], missed=False)
+    before = tree_snapshot(ds.get_root("features"))
+
+    with pytest.raises(DefinitionReferenceMissing) as caught:
+        _ = _referring(ds, IN_BOUT_NAME, old)
+
+    assert caught.value.reason == "missing"
+    assert tree_snapshot(ds.get_root("features")) == before
+
+
+@pytest.mark.parametrize("params_lost", [False, True], ids=["params", "no-params"])
+def test_cleanup_keeps_the_run_that_a_definitions_run_names(
+    tmp_path: Path, params_lost: bool
+) -> None:
+    """A run of unknown params may name any run, as its sidecar declares."""
+    ds = _referred_dataset(tmp_path)
+    referred = _bouts_run(ds)
+    other = _bouts_run(ds, 7.0)
+    ran = _referring(ds, IN_BOUT_NAME, referred)
+    if params_lost:
+        root = feature_run_root(ds, IN_BOUT_STORAGE, str(ran.run_id))
+        (root / "params.json").unlink()
+    recipe = Recipe.model_validate(
+        {
+            "schema_version": 1,
+            "steps": [
+                {
+                    "id": "d",
+                    "type": "feature",
+                    "feature": f"def:{BOUTS_NAME}",
+                    "inputs": ["tracks"],
+                    "params": {"threshold": 9.0},
+                }
+            ],
+        }
+    )
+    forget_imported_definitions()
+
+    cleanup = _cleanup(ds, recipe)
+
+    assert reasons_by_run(cleanup) == {
+        referred: "read_by",
+        other: "read_by" if params_lost else "superseded",
+    }
+    assert not imported_definitions()
+
+
+@pytest.mark.parametrize("settled", [False, True], ids=["rows", "settled"])
+def test_verify_hands_a_fit_the_tables_that_its_run_was_handed(
+    tmp_path: Path, canary: Path, settled: bool
+) -> None:
+    """A referred run that settled with no rows hands an empty map."""
+    before_note = 'self._bouts = dependency_lookups.get("bouts") or {}\n'
+    assert BOUT_TOTAL_SOURCE.count(before_note) == 1
+    # The raw value, so that an empty map and a missing key differ.
+    source = BOUT_TOTAL_SOURCE.replace(
+        before_note,
+        before_note
+        + '        raw = dependency_lookups.get("bouts")\n'
+        + '        _note("lookup " + repr(None if raw is None else sorted('
+        + "(key, str(path)) for key, path in raw.items())))\n",
+    )
+    definitions = {BOUTS_NAME: BOUTS_SOURCE, BOUT_TOTAL_NAME: source}
+    if settled:
+        ds = make_dataset(tmp_path / "dataset")
+        empty = "convert-trex.0.2-1111111111"
+        add_tracks_variant(ds, empty, "s1", "s2", std_format="mosaic_v1")
+        for sequence in ("s1", "s2"):
+            empty_tracks_table(ds, empty, sequence)
+        for name, text in definitions.items():
+            _ = define_feature(ds, name, text)
+        referred = _bouts_run(ds)
+        variant = "convert-trex.0.2-2222222222"
+        add_tracks_variant(ds, variant, "s1", "s2", std_format="mosaic_v1")
+    else:
+        ds = defined_dataset(tmp_path, definitions)
+        referred = _bouts_run(ds)
+        variant = None
+    recipe = _referring_recipe(BOUT_TOTAL_NAME, referred)
+    _ = run_pipeline(ds, recipe, tracks_run_id=variant)
+
+    def noted() -> list[str]:
+        lines = canary.read_text().splitlines()
+        return [line for line in lines if line.startswith("lookup ")]
+
+    (run_lookup,) = set(noted())
+    if settled:
+        assert run_lookup == "lookup []"
+    else:
+        assert "s1.parquet" in run_lookup and "s2.parquet" in run_lookup
+    _ = canary.write_text("")
+
+    plan = plan_pipeline(ds, recipe, tracks_run_id=variant)
+    (verdict,) = verify_plan(ds, plan).steps
+
+    assert (verdict.status, verdict.role) == ("ok", "fit"), verdict.reason
+    assert set(noted()) == {run_lookup}
+
+
+def test_a_reader_of_the_earlier_sidecar_format_reads_no_run_of_a_reference(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = _referred_dataset(tmp_path)
+    ran = _referring(ds, IN_BOUT_NAME, _bouts_run(ds))
+    (sidecar,) = _definition_directory(ds, IN_BOUT_NAME).glob("*.json")
+    monkeypatch.setattr(sidecar_module, "SIDECAR_FORMAT_VERSION", 5)
+    refusal = (
+        f"{sidecar} of the definition '{IN_BOUT_NAME}' was written in sidecar "
+        "format version 6, newer than the version 5 this toolkit reads"
+    )
+    # An older reader is another process, which has read no sidecar.
+    clear_definition_caches()
+    forget_imported_definitions()
+    before = tree_snapshot(ds.base_dir)
+
+    with pytest.raises(DefinitionCorrupt) as caught:
+        _ = sidecar_module.read_sidecar(sidecar)
+    verdict, reason = _finding_of(ds, str(ran.run_id))
+
+    assert str(caught.value) == refusal
+    assert verdict == "unresolvable_pre_provenance"
+    assert refusal in reason
+    assert tree_snapshot(ds.base_dir) == before
