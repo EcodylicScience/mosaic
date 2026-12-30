@@ -62,7 +62,7 @@ from .plan import (
     narrow_to_step_scope,
     step_target,
 )
-from .resolve import build_step_feature
+from .resolve import build_step_feature, views_params
 from .topo import topological_order
 from .validate import RecipeInvalid
 from .wire import Problem
@@ -569,7 +569,11 @@ def _stored_input_spaces(
 def unpinned_readers(
     recipe: Recipe, only: str | None, bound: Collection[str]
 ) -> tuple[str, ...]:
-    """The executed feature steps of *recipe* reading the tracks with no variant."""
+    """The executed feature steps of *recipe* reading the tracks with no variant.
+
+    A step with a ``CameraViews`` field is not one of them: its views name the
+    variants that it reads.
+    """
     return tuple(
         step.id
         for step in recipe.steps
@@ -578,6 +582,7 @@ def unpinned_readers(
         and step.tracks is None
         and step.id not in bound
         and (only is None or step.id == only)
+        and not views_params("feature", step.feature, step.params)
     )
 
 

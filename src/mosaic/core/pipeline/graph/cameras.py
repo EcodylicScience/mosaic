@@ -6,7 +6,10 @@ entry of several cameras a plan therefore replaces the step by one copy per came
 for camera. The step itself, called bare here, keeps the entries of one camera. A
 feature step that reads the tracks and names no variant expands likewise where its
 entries hold one variant per camera, all of one recipe, and each copy is pinned to the
-variant of its camera (:func:`camera_variants`). The recipe document does not change:
+variant of its camera (:func:`camera_variants`). A step whose ``CameraViews`` field names
+a step with ``cameras`` reads those copies and does not expand: it runs once over all of
+them, and a step that reads it entry by entry covers its entries
+(:func:`view_entry_sources`). The recipe document does not change:
 :class:`CameraExpansion` holds an in-memory recipe of the planned steps, whose
 references name planned ids.
 
@@ -15,7 +18,8 @@ The cameras of an expansion come from the media index for a new plan
 (:func:`recorded_expansion`). :func:`expansion_targets` gives the entries of each
 planned id. A scope that names cameras narrows a new plan and the entries of each id
 to them, :func:`unlisted_camera_problems` reports a camera that no entry lists,
-:func:`unread_camera_problems` a step whose own camera the scope leaves out, and
+:func:`unread_camera_problems` a step whose own camera the scope leaves out,
+:func:`unread_view_problems` a step whose views name one that it leaves out, and
 :func:`tracks_camera_problems` a step that would read the tracks of another camera.
 """
 
@@ -24,9 +28,10 @@ from __future__ import annotations
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from types import MappingProxyType
-from typing import TYPE_CHECKING, ClassVar, Final
+from typing import TYPE_CHECKING, ClassVar, Final, Literal
 
 from mosaic.core.entry import Entry, entry_token
+from mosaic.core.narrowing import is_str_mapping
 from mosaic.core.wording import and_listed
 
 from ..error_kind import ClassifiedError
@@ -40,8 +45,16 @@ from ..tracks_index import (
     unpinned_read,
     variant_candidate_rows,
 )
-from .model import OpStepSpec, Recipe, StepRef, params_step_refs, references_of
-from .resolve import op_class_for_kind
+from .model import (
+    OpStepSpec,
+    ParamsStepRef,
+    Recipe,
+    StepRef,
+    params_step_refs,
+    referenced_step_ids,
+    references_of,
+)
+from .resolve import op_class_for_kind, tracks_reference_field, views_params
 from .step_ids import expanded_step_id, split_step_id
 from .topo import topological_order
 from .wire import Problem
@@ -66,12 +79,14 @@ __all__ = [
     "RecordedExpansionUnreadable",
     "TracksReading",
     "UnsettledVariant",
+    "ViewEntries",
     "camera_expansion",
     "camera_variants",
     "cameras_as_text",
     "entries_to_track_again",
     "expand_cameras",
     "expansion_targets",
+    "left_out_cameras",
     "media_steps",
     "named_cameras",
     "recorded_expansion",
@@ -81,6 +96,8 @@ __all__ = [
     "unknown_camera_in_scope",
     "unlisted_camera_problems",
     "unread_camera_problems",
+    "unread_view_problems",
+    "view_entry_sources",
 ]
 
 UNNAMED_CAMERA_SAMPLE: Final = 5
@@ -159,9 +176,14 @@ class CameraExpansion:
         own_targets: The entries of a planned id of a step of *own_cameras*, where
             they are not those that list the camera: as a request recorded them, or
             those that hold the tracks of the camera.
+        refused_views: Why each step with a ``cameras`` reference cannot run: the
+            reference names a camera that the step it names does not expand over, or
+            fewer than two, or the step would itself expand. Its identity is
+            unresolved.
         problems: Each camera that one expanded step read by a step holds and
-            another lacks, or that is not the one the step's params name, and the
-            entries of several cameras of which one has no name.
+            another lacks, or that is not the one the step's params name, the
+            entries of several cameras of which one has no name, and the problems
+            of *refused_views*.
     """
 
     recipe: Recipe
@@ -177,6 +199,7 @@ class CameraExpansion:
     own_targets: Mapping[str, frozenset[Entry]] = field(
         default_factory=dict[str, frozenset[Entry]]
     )
+    refused_views: Mapping[str, str] = field(default_factory=dict[str, str])
     problems: tuple[Problem, ...] = ()
 
     def planned_ids(self, step_id: str) -> tuple[str, ...]:
@@ -381,6 +404,7 @@ def expand_cameras(
     *,
     catalog: DeclarationCatalog,
     bare_kept: Collection[str],
+    left_out: Collection[str] = (),
 ) -> CameraExpansion:
     """Expand the steps of *cameras*, and every step that reads one of them.
 
@@ -393,29 +417,91 @@ def expand_cameras(
     an expanded step does not expand, and its ``after`` names every planned id of that
     step.
 
+    A ``cameras`` reference expands nothing. It is written with the planned step of its
+    first camera and the explicit list of its cameras, and the other cameras' steps
+    join the step's ``after``, so each reference names a planned step. ``"all"`` is
+    every camera of the step named. A step with such a reference is planned once. It is
+    refused when the reference names fewer than two planned cameras, or one that is not
+    planned, and when another of its references or the media that it reads would expand
+    it.
+
     Args:
         recipe: The document.
         cameras: The cameras of each step that expands over those of its own entries.
         catalog: The declarations of the step types.
         bare_kept: The steps of *cameras* whose bare step is planned too. A step that
             reads expanded steps keeps its bare step when all of them do.
+        left_out: The cameras that the scope leaves out (:func:`left_out_cameras`),
+            which a problem of a ``cameras`` reference says.
     """
-    if not cameras:
+    views = {
+        step.id: found for step in recipe.steps if (found := _view_references(step))
+    }
+    if not cameras and not views:
         return CameraExpansion(recipe)
     media = media_steps(recipe, catalog)
     named = named_cameras(recipe, catalog)
     held: dict[str, tuple[str, ...]] = {}
     origins: dict[str, frozenset[str]] = {}
+    # What a ``cameras`` problem says depends on which steps would expand over entries
+    # of more cameras, and on the steps whose own camera limits each of them.
+    expandable: set[str] = set()
+    pinned_by: dict[str, frozenset[str]] = {}
     kept: set[str] = set()
     planned: dict[str, list[Step]] = {}
     problems: dict[str, list[Problem]] = {}
+    refused: dict[str, str] = {}
     for step in topological_order(recipe):
         sources = _expanded_sources(step, held)
+        read = _read_steps(step)
+        # A step is limited by the steps that would expand it. Where none would, one
+        # that expands over its own entries, through their media or their tracks, is
+        # not limited, and any other by every step that it reads. A views step runs
+        # once, whatever it reads.
+        expanding = [name for name in read if name in expandable]
+        own = step.id in media or step.id in cameras
+        if step.id in views:
+            pinned_by[step.id] = frozenset()
+        else:
+            if step.id in named:
+                pinned_by[step.id] = frozenset({step.id})
+            else:
+                limiting = expanding or ([] if own else read)
+                pinned_by[step.id] = frozenset[str]().union(
+                    *(pinned_by[name] for name in limiting)
+                )
+            if own or expanding:
+                expandable.add(step.id)
         after = [
             planned_id
             for name in step.after
             for planned_id in _planned_ids(name, held, kept)
         ]
+        if step.id in views:
+            if any(
+                name in held and not _planned_ids(name, held, kept) for name in read
+            ):
+                # As each reader of a step with no planned id, it has none.
+                held[step.id], origins[step.id] = (), frozenset()
+                planned[step.id] = []
+                continue
+            copy, found = _planned_once(
+                step,
+                views[step.id],
+                held=held,
+                kept=kept,
+                after=after,
+                sources=sources,
+                expands_media=step.id in cameras and step.id not in named,
+                left_out=left_out,
+                expandable=expandable,
+                pinned_by=pinned_by,
+            )
+            planned[step.id] = [copy]
+            if found:
+                problems[step.id] = found
+                refused[step.id] = found[0].message
+            continue
         if step.id not in cameras and not sources:
             planned[step.id] = [
                 step if after == step.after else _copy(step, step.id, {}, after)
@@ -460,10 +546,163 @@ def expand_cameras(
         ),
         cameras={step_id: held[step_id] for step_id in recipe.ids if step_id in held},
         bare_kept=frozenset(kept),
-        own_cameras=frozenset(cameras),
+        own_cameras=frozenset(cameras).difference(views),
+        refused_views=refused,
         problems=tuple(
             problem for step_id in recipe.ids for problem in problems.get(step_id, ())
         ),
+    )
+
+
+def _planned_once(
+    step: Step,
+    references: Mapping[str, ParamsStepRef],
+    *,
+    held: Mapping[str, tuple[str, ...]],
+    kept: Collection[str],
+    after: list[str],
+    sources: Mapping[str, str],
+    expands_media: bool,
+    left_out: Collection[str],
+    expandable: Collection[str],
+    pinned_by: Mapping[str, frozenset[str]],
+) -> tuple[Step, list[Problem]]:
+    """A step with ``cameras`` *references* as planned, and why it cannot run.
+
+    Args:
+        step: The step of the document.
+        references: Its params references that have ``cameras``, by field.
+        held: The cameras of each expanded step above it.
+        kept: The expanded steps whose bare step is planned.
+        after: The planned ids that its ``after`` names.
+        sources: The expanded steps that it reads another way, each with the place.
+        expands_media: Whether it reads media and names no camera over entries of
+            several.
+        left_out: The cameras that the scope leaves out.
+        expandable: The steps that would expand over entries of more cameras.
+        pinned_by: The steps whose own camera limits each step.
+    """
+    runs_once = (
+        f"step {step.id!r} reads several cameras of a step, so it runs once over all "
+        f"cameras"
+    )
+    problems = [
+        Problem(
+            step.id,
+            where,
+            f"{runs_once}, and it reads step {parent!r} here, which runs once per "
+            f"camera. Read a step that runs once",
+        )
+        for parent, where in sources.items()
+    ]
+    if expands_media:
+        message = (
+            f"{runs_once}, and it reads media without naming a camera, which runs it "
+            f"once per camera. Set camera on the step"
+        )
+        problems.append(Problem(step.id, "params.camera", message))
+    # A step that cannot run is still planned, and so reads planned steps alone.
+    first = {name: _planned_ids(name, held, kept)[0] for name in sources}
+    copy = _copy(step, step.id, first, after)
+    params = dict(copy.params)
+    ordered = list(after)
+    for field_name, ref in references.items():
+        planned = held.get(ref.step, ())
+        named = sorted(planned) if ref.cameras == "all" else list(ref.cameras or ())
+        message = _views_problem(
+            ref.step,
+            named,
+            planned,
+            left_out,
+            expandable=ref.step in expandable,
+            pinned_by=sorted(pinned_by[ref.step]),
+        )
+        if message:
+            problems.append(Problem(step.id, f"params.{field_name}", message))
+        value = step.params[field_name]
+        if not isinstance(value, dict):
+            continue
+        present = [camera for camera in named if camera in planned]
+        if not present:
+            alone = {name: item for name, item in value.items() if name != "cameras"}
+            params[field_name] = {
+                **alone,
+                "step": _planned_ids(ref.step, held, kept)[0],
+            }
+            continue
+        ids = [expanded_step_id(ref.step, camera) for camera in present]
+        listed: list[JsonValue] = list(present)
+        params[field_name] = {**value, "step": ids[0], "cameras": listed}
+        ordered.extend(name for name in ids[1:] if name not in ordered)
+    return copy.model_copy(update={"params": params, "after": ordered}), problems
+
+
+def _views_problem(
+    step_id: str,
+    named: Sequence[str],
+    planned: Collection[str],
+    left_out: Collection[str],
+    *,
+    expandable: bool,
+    pinned_by: Sequence[str],
+) -> str:
+    """What is wrong with reading the cameras *named* of step *step_id*, or ``""``.
+
+    *planned* are the cameras that the step expands over, and *left_out* those that the
+    scope leaves out. *expandable* says whether entries of more cameras would expand
+    the step, and *pinned_by* gives the steps whose own camera limits it. The remedy
+    is chosen by these, so that following it does not end in another refusal of the
+    same field.
+    """
+    unknown = [camera for camera in named if camera not in planned]
+    if not unknown and len(named) >= 2:
+        return ""
+    if unknown:
+        found = f"and this field names {cameras_as_text(unknown)} of it"
+    else:
+        found = "a view needs at least two cameras"
+    runs_for = (
+        f"step {step_id!r} runs for {cameras_as_text(planned)}"
+        if planned
+        else f"step {step_id!r} is planned once, for no camera of its own"
+    )
+    enough = len(planned) >= 2
+    if pinned_by and not enough:
+        remedy = f"Leave camera unset on {_steps(pinned_by)}"
+        # Without a step that runs per camera, the entries may have one each.
+        if not planned:
+            remedy += ", and plan over entries of two or more cameras"
+    elif not planned:
+        remedy = "Name a step that runs once per camera"
+        if expandable:
+            remedy += ", or plan over entries of two or more cameras"
+    elif unknown and set(left_out).issuperset(unknown):
+        remedy = (
+            f"The scope leaves out {cameras_as_text(unknown)}, so name it in the scope"
+        )
+        if enough:
+            remedy += ", or name cameras that the step runs for"
+    elif unknown and enough:
+        remedy = 'Name cameras that it runs for, or write "all"'
+    elif set(left_out).difference(planned):
+        remedy = "The scope leaves out its other cameras, so name them in the scope"
+    else:
+        remedy = "Plan over entries of two or more cameras"
+    if unknown:
+        return f"{runs_for}, {found}. {remedy}"
+    return f"{found}, and {runs_for}. {remedy}"
+
+
+def left_out_cameras(
+    cameras_named: Mapping[Entry, frozenset[str]],
+    entry_cameras: Mapping[Entry, tuple[str, ...]],
+) -> frozenset[str]:
+    """The cameras that a scope naming *cameras_named* leaves out of an entry."""
+    return frozenset(
+        camera
+        for entry, named in cameras_named.items()
+        for camera in entry_cameras.get(entry, ())
+        if camera and camera not in named
     )
 
 
@@ -525,7 +764,13 @@ def camera_expansion(
     if variants is not None and variants.variants:
         own |= dict.fromkeys(reading_tracks, tuple(variants.variants))
         kept.update(reading_tracks if variants.single else ())
-    expansion = expand_cameras(recipe, own, catalog=catalog, bare_kept=kept)
+    expansion = expand_cameras(
+        recipe,
+        own,
+        catalog=catalog,
+        bare_kept=kept,
+        left_out=left_out_cameras(cameras_named, entry_cameras),
+    )
     if variants is not None and candidates is not None:
         expansion = _with_variants(
             expansion, reading_tracks, variants, candidates, covered
@@ -886,6 +1131,7 @@ def expansion_targets(
     list the camera, and the bare step the entries of one camera. An id of
     ``own_targets`` has those of them that are still asked for.
     Every other expanded step has the entries of the expanded steps that it reads.
+    A step of :func:`view_entry_sources` has those of the steps named there.
 
     Args:
         expansion: The planned steps.
@@ -899,10 +1145,20 @@ def expansion_targets(
             ``<step>@<camera>`` leaves out an entry whose camera is not named.
     """
     origin = expansion.origins()
+    viewed = view_entry_sources(expansion)
     found: dict[str, frozenset[Entry]] = {}
     for step in topological_order(expansion.recipe):
         if step.id not in origin:
-            found[step.id] = target
+            rule = viewed.get(step.id)
+            if rule is None:
+                found[step.id] = target
+                continue
+            first, *others = [found[name] for name in rule.steps]
+            found[step.id] = (
+                first.union(*others)
+                if rule.take == "any"
+                else first.intersection(*others)
+            )
             continue
         step_id, camera = origin[step.id]
         if step_id not in expansion.own_cameras:
@@ -928,6 +1184,146 @@ def expansion_targets(
                 entry for entry in reach if not _has_several(entry, entry_cameras)
             )
     return found
+
+
+@dataclass(frozen=True)
+class ViewEntries:
+    """Where a step that is not expanded takes its entries from, for views.
+
+    Attributes:
+        steps: The planned steps.
+        take: Whether an entry of ``"any"`` of them is one of the step, or an entry
+            of ``"all"``.
+    """
+
+    steps: tuple[str, ...]
+    take: Literal["any", "all"]
+
+
+def view_entry_sources(expansion: CameraExpansion) -> dict[str, ViewEntries]:
+    """The steps of *expansion* whose entries follow from a ``cameras`` reference.
+
+    A step that reads several cameras takes the entries of any of their steps, so an
+    entry that one of them lacks is asked for and fails in the run. A step that reads
+    such a step entry by entry, through ``inputs``, ``tracks`` or the params field that
+    names the tracks variant an op reads, takes the entries that all such parents have,
+    at any depth. An expanded step follows the steps of its camera instead.
+    """
+    origin = expansion.origins()
+    found: dict[str, ViewEntries] = {}
+    for step in topological_order(expansion.recipe):
+        if step.id in origin:
+            continue
+        views = tuple(
+            dict.fromkeys(
+                name
+                for ref in params_step_refs(step.params).values()
+                if isinstance(ref.cameras, list)
+                for name in referenced_step_ids(ref)
+            )
+        )
+        if views:
+            found[step.id] = ViewEntries(views, "any")
+        elif read := tuple(name for name in _read_by_entry(step) if name in found):
+            found[step.id] = ViewEntries(read, "all")
+    return found
+
+
+def _read_by_entry(step: Step) -> list[str]:
+    """The steps whose output *step* reads entry by entry."""
+    if isinstance(step, OpStepSpec):
+        ref = params_step_refs(step.params).get(tracks_reference_field(step.kind))
+        return [] if ref is None else [ref.step]
+    read = [item.step for item in step.inputs if isinstance(item, StepRef)]
+    if step.tracks is not None:
+        read.append(step.tracks.step)
+    return read
+
+
+def unread_view_problems(
+    recipe: Recipe,
+    cameras_named: Mapping[Entry, frozenset[str]],
+    targets: Mapping[str, frozenset[Entry]],
+    entry_cameras: Mapping[Entry, tuple[str, ...]],
+    *,
+    reported: Collection[tuple[str, str]],
+) -> list[Problem]:
+    """Return one problem per views field whose camera the scope leaves out.
+
+    Args:
+        recipe: The planned steps (:attr:`CameraExpansion.recipe`).
+        cameras_named: The cameras that the scope names of each entry.
+        targets: The entries of each planned id to check, a step scope applied.
+        entry_cameras: The cameras of each entry
+            (:func:`~mosaic.core.pipeline.entry_cameras.indexed_cameras`).
+        reported: The steps and places that already have a problem.
+    """
+    problems: list[Problem] = []
+    for step in recipe.steps:
+        if step.id not in targets:
+            continue
+        kind, name = (
+            ("op", step.kind)
+            if isinstance(step, OpStepSpec)
+            else ("feature", step.feature)
+        )
+        for field_name, value in views_params(kind, name, step.params).items():
+            views = _view_cameras(value)
+            shown: list[str] = []
+            dropped: set[str] = set()
+            for entry in sorted(targets[step.id]):
+                missing = [
+                    camera
+                    for camera in views
+                    if camera in entry_cameras.get(entry, ())
+                    and not _names(cameras_named, entry, camera)
+                ]
+                if missing:
+                    dropped.update(missing)
+                    shown.append(f"{cameras_as_text(missing)} of {entry_token(*entry)}")
+            where = f"params.{field_name}"
+            if not shown or (step.id, where) in reported:
+                continue
+            if len(shown) > UNNAMED_CAMERA_SAMPLE:
+                more = len(shown) - UNNAMED_CAMERA_SAMPLE
+                shown = [*shown[:UNNAMED_CAMERA_SAMPLE], f"cameras of {more} more"]
+            message = (
+                f"step {step.id!r} reads each camera that its views name, and the "
+                f"scope leaves out {and_listed(shown)}. Name "
+                f"{cameras_as_text(dropped)} in the scope, drop "
+                f"{'it' if len(dropped) == 1 else 'them'} from cameras, or give the "
+                f"step a step scope without these entries"
+            )
+            problems.append(Problem(step.id, where, message))
+    return problems
+
+
+def _view_cameras(value: JsonValue) -> list[str]:
+    """The cameras that a views value names, a reference or a mapping."""
+    if not is_str_mapping(value):
+        return []
+    if "step" not in value:
+        return sorted(value)
+    cameras = value.get("cameras")
+    if not isinstance(cameras, list):
+        return []
+    return [camera for camera in cameras if isinstance(camera, str)]
+
+
+def _read_steps(step: Step) -> list[str]:
+    """The steps that *step* reads, ``after`` excluded."""
+    return [
+        name for name, where in references_of(step) if not where.startswith("after[")
+    ]
+
+
+def _view_references(step: Step) -> dict[str, ParamsStepRef]:
+    """The params references of *step* that name cameras, by field."""
+    return {
+        name: ref
+        for name, ref in params_step_refs(step.params).items()
+        if ref.cameras is not None
+    }
 
 
 def unlisted_camera_problems(
@@ -1213,12 +1609,14 @@ def _planned_ids(
 def _expanded_sources(step: Step, expanded: Collection[str]) -> dict[str, str]:
     """The steps of *expanded* that *step* reads, each with the first site naming it.
 
-    An ``after`` orders the step and reads nothing.
+    An ``after`` orders the step and reads nothing, and a ``cameras`` reference reads
+    every camera in one run, so neither expands the step.
     """
+    views = {f"params.{name}" for name in _view_references(step)}
     sources: dict[str, str] = {}
     for parent, where in references_of(step):
         site = where.partition("[")[0]
-        if site != "after" and parent in expanded:
+        if site != "after" and where not in views and parent in expanded:
             _ = sources.setdefault(parent, site)
     return sources
 

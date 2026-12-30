@@ -56,7 +56,7 @@ from mosaic.core.strict_model import is_none
 from mosaic.core.wording import and_listed
 
 from .expand import expand_repeats
-from .step_ids import step_scope_of
+from .step_ids import expanded_step_id, split_step_id, step_scope_of
 
 __all__ = [
     "UnknownCameraWire",
@@ -87,6 +87,8 @@ __all__ = [
     "params_step_refs",
     "references_of",
     "refuse_pins_beside_apply",
+    "referenced_step_ids",
+    "data_parents",
 ]
 
 SCHEMA_VERSION: Final = 1
@@ -458,6 +460,31 @@ def params_step_refs(params: Mapping[str, JsonValue]) -> dict[str, ParamsStepRef
                     f"valid one: {exc}"
                 ) from exc
     return found
+
+
+def referenced_step_ids(ref: ParamsStepRef) -> tuple[str, ...]:
+    """The steps that a params reference of a planned recipe names.
+
+    A plan writes the reference of a ``CameraViews`` field with the step of its first
+    camera and the explicit list of cameras, and it then names the step of each
+    (:func:`~.cameras.expand_cameras`). Any other reference names its one step.
+    """
+    if not isinstance(ref.cameras, list):
+        return (ref.step,)
+    base = split_step_id(ref.step)[0]
+    return tuple(expanded_step_id(base, camera) for camera in ref.cameras)
+
+
+def data_parents(step: Step) -> tuple[str, ...]:
+    """The steps whose identity reaches this one's, ``after`` excluded."""
+    found: list[str] = []
+    if isinstance(step, FeatureStepSpec):
+        found.extend(item.step for item in step.inputs if isinstance(item, StepRef))
+        if step.tracks is not None:
+            found.append(step.tracks.step)
+    for reference in params_step_refs(step.params).values():
+        found.extend(referenced_step_ids(reference))
+    return tuple(dict.fromkeys(found))
 
 
 class BoundRef(GraphModel):

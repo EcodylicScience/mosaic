@@ -10,6 +10,7 @@ from __future__ import annotations
 import dataclasses
 import datetime
 import json
+from collections.abc import Generator
 from pathlib import Path
 
 import pytest
@@ -41,6 +42,7 @@ from mosaic.core.pipeline.graph import (
     recipe_path,
     retirable_recipes,
     run_pipeline,
+    save_recipe,
     save_request,
     storage_name_of,
     submit_request,
@@ -54,9 +56,12 @@ from mosaic.core.pipeline.index import feature_run_root
 from mosaic.core.pipeline.inventory import InventoryCache
 from mosaic.core.pipeline.job import CancelToken
 from mosaic.core.scope import Scope
-from mosaic.runlog import JsonlRunLog, run_log_path
+from mosaic.runlog import JsonlRunLog, new_execution_id, run_log_path
 from tests.helpers import (
     LOOSE,
+    VIEWS_FEATURE,
+    VIEWS_OP,
+    registered_views_steps,
     add_feature_run,
     add_converted_variant,
     add_tracks_variant,
@@ -1630,3 +1635,94 @@ def test_a_linked_run_that_reads_an_own_run_keeps_it(
     cleanup = _cleanup(copy, speed_recipe_stepping(2))
 
     assert reasons_by_run(cleanup) == {old: "read_by"}
+
+
+# --- a mapping of camera to run -----------------------------------------------------
+
+
+def _views_step(old: str, other: str, *, op: bool) -> dict[str, object]:
+    """A step over several cameras that names run *old* for camera ``b``."""
+    params = {
+        "views": {
+            "a": {"feature": STORAGE, "run_id": other},
+            "b": {"feature": STORAGE, "run_id": old},
+        }
+    }
+    if op:
+        return {"id": "lined", "type": "op", "kind": VIEWS_OP, "params": params}
+    return {
+        "id": "lined",
+        "type": "feature",
+        "feature": VIEWS_FEATURE,
+        "inputs": [],
+        "params": params,
+    }
+
+
+def _views_recipe(*steps: dict[str, object]) -> Recipe:
+    return Recipe.model_validate({"schema_version": 1, "steps": list(steps)})
+
+
+@pytest.fixture
+def views_steps() -> Generator[None]:
+    with registered_views_steps():
+        yield
+
+
+@pytest.mark.parametrize("op", [False, True], ids=["feature", "op"])
+def test_a_run_a_planned_views_mapping_names_is_kept(
+    dataset: Dataset, views_steps: None, op: bool
+) -> None:
+    old = run_speed(dataset, 1)
+    new = run_speed(dataset, 2)
+    speed = speed_recipe_stepping(2).model_dump(mode="json")["steps"][0]
+
+    cleanup = _cleanup(dataset, _views_recipe(speed, _views_step(old, new, op=op)))
+
+    run = runs_by_id(cleanup)[old]
+    assert (run.reason, run.removable) == ("read_by", False)
+    assert "lined" in run.detail
+
+
+@pytest.mark.parametrize("op", [False, True], ids=["feature", "op"])
+@pytest.mark.parametrize("orphaned", [False, True], ids=["running", "orphaned"])
+def test_a_run_a_requests_views_mapping_names_is_held(
+    dataset: Dataset, views_steps: None, op: bool, orphaned: bool
+) -> None:
+    old = run_speed(dataset, 1)
+    new = run_speed(dataset, 2)
+    recipe = _views_recipe(_views_step(old, new, op=op))
+    request = submit_request(dataset, recipe).request
+    if orphaned:
+        _ = write_driver_lease(dataset.base_dir, request.request_id, stale=True, pid=1)
+
+    cleanup = _cleanup(dataset, speed_recipe_stepping(2), now=LATER)
+
+    run = runs_by_id(cleanup)[old]
+    assert run.reason == "held_by_request"
+    assert ("orphaned" if orphaned else "running") in run.detail
+
+
+def test_a_run_a_views_mapping_of_an_unreadable_definition_names_is_held(
+    dataset: Dataset,
+) -> None:
+    old = run_speed(dataset, 1)
+    new = run_speed(dataset, 2)
+    step = _views_step(old, new, op=False)
+    step["feature"] = f"def:gone@{'0' * 64}"
+    recipe = _views_recipe(step)
+    _ = save_recipe(dataset.base_dir, recipe)
+    request = Request(
+        request_id="01HZZZZZZZZZZZZZZZZZZZZZZZ",
+        recipe_digest=recipe_digest(recipe),
+        step_executions={"lined": new_execution_id()},
+        created_at="2026-01-01T00:00:00.000000Z",
+    )
+    _ = save_request(dataset.base_dir, request)
+    _ = write_driver_lease(dataset.base_dir, request.request_id, stale=True, pid=1)
+
+    cleanup = _cleanup(dataset, speed_recipe_stepping(2), now=LATER)
+
+    run = runs_by_id(cleanup)[old]
+    assert run.reason == "held_by_request"
+    assert "orphaned" in run.detail

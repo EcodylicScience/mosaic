@@ -37,7 +37,7 @@ from typing import TYPE_CHECKING, Final
 from mosaic.core.narrowing import is_str_mapping
 
 from .compatibility import Reach
-from .topo import edges
+from .model import data_parents
 from .wire import Problem
 from .written_params import written_params
 
@@ -262,10 +262,7 @@ def reach_findings(
         caution. The step's own reach is not counted.
     """
     skipped = frozenset(skip)
-    producers: dict[str, list[str]] = {}
-    for edge in edges(recipe):
-        if edge.site != "after":
-            producers.setdefault(edge.consumer, []).append(edge.producer)
+    producers = {step.id: data_parents(step) for step in recipe.steps}
     above: dict[str, _Above] = {}
     problems: list[Problem] = []
     cautions: list[Problem] = []

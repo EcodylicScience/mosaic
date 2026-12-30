@@ -673,6 +673,7 @@ def build_step_feature(
     Raises:
         StepBuildError: As :func:`build_feature`.
     """
+    _refuse_unresolved_views("feature", spec.feature, spec.params)
     params = _with_stand_ins(spec.params, stand_ins)
     return build_feature(spec.feature, list(spec.inputs), params)
 
@@ -687,7 +688,53 @@ def build_step_op_params(
     Raises:
         StepBuildError: As :func:`build_op_params`.
     """
+    _refuse_unresolved_views("op", spec.op_kind, spec.params)
     return build_op_params(spec.op_kind, _with_stand_ins(spec.params, stand_ins))
+
+
+def _refuse_unresolved_views(
+    kind: str, name: str, params: Mapping[str, JsonValue]
+) -> None:
+    """Refuse a reference to every camera of a step that nothing substituted.
+
+    ``{"step": ..., "cameras": "all"}`` is also a valid mapping of two cameras named
+    ``step`` and ``cameras``, so a params model would take it.
+
+    Raises:
+        StepBuildError: A ``CameraViews`` field still holds such a reference.
+    """
+    held = [
+        field_name
+        for field_name, value in views_params(kind, name, params).items()
+        if isinstance(value, dict) and "step" in value and value.get("cameras") == "all"
+    ]
+    if held:
+        detail = (
+            f"params.{held[0]}: the reference to every camera of a step was not "
+            f"resolved"
+        )
+        raise StepBuildError("params", name, detail)
+
+
+def views_params(
+    kind: str, name: str, params: Mapping[str, JsonValue]
+) -> dict[str, JsonValue]:
+    """The values that *params* give the ``CameraViews`` fields of a step type."""
+    # A view mapping and a reference to one are both mappings, and only they need
+    # the params model of the type.
+    mappings = {
+        field_name: value
+        for field_name, value in params.items()
+        if isinstance(value, dict)
+    }
+    if not mappings:
+        return {}
+    types = _params_field_types(kind, name)
+    return {
+        field_name: value
+        for field_name, value in mappings.items()
+        if _is_views_field(types.get(field_name))
+    }
 
 
 def _accepts(inputs_cls: type, payload: list[object]) -> bool:

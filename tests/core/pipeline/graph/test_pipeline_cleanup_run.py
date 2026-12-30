@@ -50,6 +50,9 @@ from mosaic.runlog import (
 )
 from tests.helpers import (
     LOOSE,
+    VIEWS_FEATURE,
+    VIEWS_OP,
+    registered_views_steps,
     act_after_judging,
     add_tracks_variant,
     end_attempt,
@@ -937,3 +940,43 @@ def test_an_interrupted_removal_whose_rows_remain_is_judged_as_a_candidate(
     assert outcome.kept == ()
     assert [removed.run_id for removed in outcome.removed] == [old]
     assert not _exists(dataset, old)
+
+
+@pytest.mark.parametrize("op", [False, True], ids=["feature", "op"])
+def test_a_run_a_views_mapping_submitted_during_the_cleanup_names_is_kept(
+    dataset: Dataset, monkeypatch: pytest.MonkeyPatch, op: bool
+) -> None:
+    old = run_speed(dataset, 1)
+    request = _submit(dataset, speed_recipe_stepping(2))
+    _run_steps(dataset, request)
+    new = run_speed(dataset, 2)
+    params = {
+        "views": {
+            "a": {"feature": STORAGE, "run_id": new},
+            "b": {"feature": STORAGE, "run_id": old},
+        }
+    }
+    step: dict[str, object] = (
+        {"id": "lined", "type": "op", "kind": VIEWS_OP, "params": params}
+        if op
+        else {
+            "id": "lined",
+            "type": "feature",
+            "feature": VIEWS_FEATURE,
+            "inputs": [],
+            "params": params,
+        }
+    )
+    recipe = Recipe.model_validate({"schema_version": 1, "steps": [step]})
+
+    def name_old() -> None:
+        _ = submit_request(dataset, recipe)
+
+    act_after_judging(monkeypatch, "plan_cleanup", name_old)
+
+    with registered_views_steps():
+        outcome = run_cleanup(dataset, request, token=CancelToken())
+
+    assert outcome.status == "finished"
+    assert _exists(dataset, old)
+    assert [(kept[1], kept[2]) for kept in outcome.kept] == [(old, "held_by_request")]

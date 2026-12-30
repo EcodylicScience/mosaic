@@ -166,6 +166,7 @@ from .cameras import (
     cameras_as_text,
     camera_variants,
     entries_to_track_again,
+    expand_cameras,
     expansion_targets,
     media_steps,
     named_cameras,
@@ -175,6 +176,8 @@ from .cameras import (
     unknown_camera_in_scope,
     unlisted_camera_problems,
     unread_camera_problems,
+    unread_view_problems,
+    view_entry_sources,
 )
 from .digest import recipe_digest
 from .heldout import deferred_scope_problem, held_out_fit_problem, listed
@@ -199,6 +202,7 @@ from .model import (
     Step,
     StepRef,
     StepStatus,
+    data_parents,
     params_step_refs,
     references_of,
     refuse_pins_beside_apply,
@@ -819,8 +823,10 @@ class Plan:
             each step that expands over cameras of its own, and of each step that
             reads one tracks variant that the plan chose for it. Not part of the
             wire, the fingerprint or plan equality.
-        expansion_targets: The entries of each planned id of *expansions*, before a
-            step scope narrows them and less the quarantined ones. Read through
+        expansion_targets: The entries of each planned id of *expansions*, and of
+            each step that takes its entries from the cameras that views read
+            (:func:`~.cameras.view_entry_sources`), before a step scope narrows them
+            and less the quarantined ones. Read through
             :func:`unscoped_expansion_target` and :func:`covered_entries`. Not part
             of the wire, the fingerprint or plan equality.
         expansion_awaited: The entries of *conversion_lost* that each planned id of
@@ -962,10 +968,12 @@ def step_target(planned: PlannedStep, plan: Plan) -> frozenset[Entry]:
 
 
 def in_expansion(plan: Plan, step_id: str) -> bool:
-    """Whether *step_id* is a planned id of a step that *plan* expands per camera.
+    """Whether *step_id* has entries of its own in *plan*, in place of the plan's.
 
-    True for the step's own id too, when the plan keeps it for the entries of one
-    camera.
+    True for a planned id of a step that *plan* expands per camera, the step's own id
+    too when the plan keeps it for the entries of one camera, and for a step that takes
+    its entries from the cameras that views read
+    (:func:`~.cameras.view_entry_sources`).
     """
     return step_id in plan.expansion_targets
 
@@ -974,7 +982,7 @@ def unscoped_expansion_target(plan: Plan, step_id: str) -> frozenset[Entry]:
     """The entries of *step_id* before a step scope narrows them.
 
     Raises:
-        KeyError: *step_id* is not an id of an expanded step (:func:`in_expansion`).
+        KeyError: *step_id* has no entries of its own (:func:`in_expansion`).
     """
     return plan.expansion_targets[step_id]
 
@@ -1678,11 +1686,31 @@ def plan_pipeline(
                     if problem.where == "params.camera"
                 },
             )
+            # A submission was refused for a camera left out, so a step of a
+            # submitted request is not asked again.
+            if request is None or not request.step_executions:
+                findings.problems += unread_view_problems(
+                    graph,
+                    intended.cameras_named,
+                    {
+                        step.id: _step_target(
+                            step.id, expanded.intended[step.id], narrowed, bind
+                        )
+                        for step in graph.steps
+                        if step.id not in exempt
+                    },
+                    expanded.indexed,
+                    reported={
+                        (problem.step, problem.where) for problem in expansion.problems
+                    },
+                )
         scoped_out: dict[str, str] = {}
         # Merged with the steps _link_unreachable_problems refuses after the walk.
         model_unreachable: list[Problem] = []
         remainders: dict[str, ConversionRemainder] = {}
         splits = ds.splits
+        # The steps that have entries of their own, in place of the plan's.
+        own_entries = expanded.ids | expanded.view_fed
         for step in topological_order(graph):
             step_entries = _step_target(step.id, expanded.left[step.id], narrowed, bind)
             intended_entries = _step_target(
@@ -1691,7 +1719,7 @@ def plan_pipeline(
             takes_entries = not (
                 isinstance(step, OpStepSpec) and plans_without_scope(step.kind)
             )
-            per_camera = step.id in expanded.ids
+            per_camera = step.id in own_entries
             # A bound or pinned step serves its run, whatever its entries.
             if step.id in bind or step.id in pins:
                 emptied = False
@@ -1705,9 +1733,7 @@ def plan_pipeline(
             elif takes_entries:
                 # A request records no entry of an id that its submission emptied, so
                 # the ids that follow it have none either.
-                followed = [
-                    name for name in _data_parents(step) if name in expanded.ids
-                ]
+                followed = [name for name in data_parents(step) if name in own_entries]
                 emptied = (
                     _nothing_left(expanded.intended[step.id], step_entries)
                     or expansion.own_targets.get(step.id) == frozenset()
@@ -1718,7 +1744,7 @@ def plan_pipeline(
                     )
                 )
             else:
-                emptied = any(planned[name].emptied for name in _data_parents(step))
+                emptied = any(planned[name].emptied for name in data_parents(step))
             if emptied and per_camera:
                 cause = _scope_that_emptied(step, intended_entries, scoped_out)
                 if cause is not None:
@@ -1740,6 +1766,7 @@ def plan_pipeline(
                 deferred_by=deferred_by,
                 tracks_run_id=expansion.pinned_variants.get(step.id, tracks_run_id),
                 unsettled=expansion.unsettled.get(step.id),
+                refused_views=expansion.refused_views.get(step.id),
                 unread=step.id in unread,
                 labels_run_ids=labels_run_ids,
                 ambiguous_labels=findings.ambiguous_labels,
@@ -2025,6 +2052,7 @@ def plan_pipeline(
                     catalog,
                     tracks=findings.tracks,
                     ignore_unavailable=ignore_unavailable,
+                    broken=expansion.refused_views,
                 )
             )
         order = {
@@ -2159,7 +2187,7 @@ def plan_pipeline(
             ),
             expansions=expansions,
             expansion_targets={
-                step_id: expanded.left[step_id] for step_id in expanded.ids
+                step_id: expanded.left[step_id] for step_id in own_entries
             },
             camera_targets={
                 step_id: expanded.left[step_id]
@@ -2227,6 +2255,8 @@ class _ExpandedSteps:
         left: The entries of each planned id, less the quarantined ones.
         intended: The entries of each planned id, the quarantined ones included.
         ids: The planned ids of the steps that expand.
+        view_fed: The planned ids that do not expand and take their entries from the
+            cameras that views read (:func:`~.cameras.view_entry_sources`).
         entry_cameras: The cameras of each entry that the expansion was read over.
             Empty for one that a request recorded.
         cameras_named: The cameras that the scope names of each entry.
@@ -2238,6 +2268,7 @@ class _ExpandedSteps:
     left: Mapping[str, frozenset[Entry]]
     intended: Mapping[str, frozenset[Entry]]
     ids: frozenset[str]
+    view_fed: frozenset[str]
     entry_cameras: Mapping[Entry, tuple[str, ...]]
     cameras_named: Mapping[Entry, frozenset[str]]
     indexed: Mapping[Entry, tuple[str, ...]]
@@ -2321,7 +2352,8 @@ def _expanded_steps(
             covered=lambda step_id, entries: scoped(step_id, entries - quarantined),
         )
     else:
-        expansion = CameraExpansion(recipe)
+        # Nothing expands, and a ``cameras`` reference is still checked.
+        expansion = expand_cameras(recipe, {}, catalog=catalog, bare_kept=())
     indexed = entry_cameras
     if cameras_named:
         indexed = entry_cameras or indexed_cameras(ds)
@@ -2350,6 +2382,7 @@ def _expanded_steps(
             for step_id in expansion.cameras
             for planned_id in expansion.planned_ids(step_id)
         ),
+        view_fed=frozenset(view_entry_sources(expansion)),
         entry_cameras=entry_cameras,
         cameras_named=cameras_named,
         indexed=indexed,
@@ -2960,7 +2993,7 @@ def _scope_that_emptied(
     An op that takes no entry is emptied by what emptied a step that it reads.
     """
     if isinstance(step, OpStepSpec) and plans_without_scope(step.kind):
-        causes = (scoped_out.get(parent) for parent in _data_parents(step))
+        causes = (scoped_out.get(parent) for parent in data_parents(step))
         return next((cause for cause in causes if cause is not None), None)
     return None if scoped_entries else step.id
 
@@ -3049,6 +3082,7 @@ def _plan_step(
     emptied: bool = False,
     unread: bool = False,
     unsettled: UnsettledVariant | None = None,
+    refused_views: str | None = None,
     pinned_ids: Collection[str] = (),
     cameras_named: Mapping[Entry, frozenset[str]],
 ) -> PlannedStep:
@@ -3085,7 +3119,8 @@ def _plan_step(
     conversion no scope narrows.
     *emptied* says that every entry of the step is left out. Its identity is left
     unresolved, since resolving it over no entry would read the whole dataset. So is
-    that of a step with an *unsettled* tracks variant. *unread* says that no executed
+    that of a step with an *unsettled* tracks variant, and that of one with
+    *refused_views*, the reason it cannot read its cameras. *unread* says that no executed
     step reads it.
     *cameras_named* are the cameras that the scope names of each entry
     (:func:`_op_scope`).
@@ -3124,6 +3159,8 @@ def _plan_step(
         )
     elif unsettled is not None and inherited is None:
         inherited = IdentityUnresolved(step=step.id, because=unsettled.because)
+    elif refused_views is not None and inherited is None:
+        inherited = IdentityUnresolved(step=step.id, because=refused_views)
     if inherited is not None:
         # Short-circuited rather than resolved and then overwritten, and the
         # difference is not tidiness. A step whose input identity is unknown has
@@ -3229,7 +3266,7 @@ def _plan_step(
     return replace(
         base,
         parents=parents,
-        data_parents=_data_parents(step),
+        data_parents=data_parents(step),
         status_parents=_status_parents(step, parents),
         stacked_parents=_stacked_parents(step, declared),
         lane=lane_for(declared, step.params),
@@ -3263,7 +3300,7 @@ def _plan_step(
             tuple(
                 parent
                 for parent in parents
-                if parent in _data_parents(step) or not planned[parent].emptied
+                if parent in data_parents(step) or not planned[parent].emptied
             ),
             planned,
             view,
@@ -3830,7 +3867,7 @@ def _step_scope_problems(
             # Reported above, with every conversion step a scope narrows.
             continue
         _, camera = split_step_id(step_id)
-        if step_id in expansions or step_id in expanded.ids:
+        if step_id in expansions or step_id in expanded.ids | expanded.view_fed:
             # Over the entries before a quarantine, which can leave none of them.
             selects_none = bool(planned_ids) and not any(
                 _step_target(name, expanded.intended[name], step_scopes, held)
@@ -3883,7 +3920,7 @@ def _step_scope_problems(
                     "whole dataset, and name entries or groups the dataset holds"
                 )
             found.append(Problem(step_id, where, message))
-    if step_scopes or expanded.ids:
+    if step_scopes or expanded.ids or expanded.view_fed:
         found.extend(_input_coverage_problems(recipe, planned, step_scopes, held))
     return found
 
@@ -4355,7 +4392,7 @@ def _inherited_deferral(
     which is exactly why it exists and exactly why an unresolved identity above
     one leaves this step's own knowable.
     """
-    for parent in _data_parents(step):
+    for parent in data_parents(step):
         above = planned.get(parent)
         if above is not None and above.run_id is None:
             because = (
@@ -4385,21 +4422,6 @@ def _stacked_parents(step: Step, declared: Declaration) -> tuple[str, ...]:
         dict.fromkeys(item.step for item in step.inputs if isinstance(item, StepRef))
     )
     return found if len(found) > 1 else ()
-
-
-def _data_parents(step: Step) -> tuple[str, ...]:
-    """The steps whose identity reaches this one's, ``after`` excluded."""
-    found: list[str] = []
-    if isinstance(step, FeatureStepSpec):
-        for item in step.inputs:
-            if isinstance(item, StepRef) and item.step not in found:
-                found.append(item.step)
-        if step.tracks is not None and step.tracks.step not in found:
-            found.append(step.tracks.step)
-    for reference in params_step_refs(step.params).values():
-        if reference.step not in found:
-            found.append(reference.step)
-    return tuple(found)
 
 
 def _models_to_fit(

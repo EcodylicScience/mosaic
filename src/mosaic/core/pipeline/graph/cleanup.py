@@ -89,6 +89,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Final, Literal
 
 from mosaic.core.entry import Entry
+from mosaic.core.narrowing import is_str_mapping
 
 from ..dataset_lock import shared_dataset_lock
 from ..definitions.scope import definition_scope, scope_version_slugs
@@ -1182,9 +1183,10 @@ class RemovalWatch:
             if any((attempt.target, attempt.run_id) == key for attempt in rollup.steps):
                 return ("held_by_request", f"{label} recorded it")
             for step in recipe.steps:
-                if not isinstance(step, FeatureStepSpec):
-                    continue
-                if _storage_slug_of(step.feature) == slug:
+                if (
+                    isinstance(step, FeatureStepSpec)
+                    and _storage_slug_of(step.feature) == slug
+                ):
                     return ("held_by_request", f"{label} runs {slug}")
                 if _literal_reads(step.params).covers(*key):
                     return ("held_by_request", f"{label} names it")
@@ -1462,9 +1464,7 @@ def _request_holds(
                 holds.unreadable = holds.unreadable or f"{label}: {error}"
                 continue
             for step in recipe.steps:
-                if not isinstance(step, FeatureStepSpec):
-                    continue
-                if verdict == "running":
+                if verdict == "running" and isinstance(step, FeatureStepSpec):
                     _ = holds.slugs.setdefault(_storage_slug_of(step.feature), label)
                 # A run its params name outright, which no step of it writes.
                 named = _literal_reads(step.params)
@@ -1739,8 +1739,8 @@ def _keep_what_is_read(
     run of every attempt that may still run, found by its ``params.json``,
     which an attempt writes once it names its run, an attempt that has not
     named its run yet, read by the storage it writes as a run of unknown params
-    is, and every feature step of *plans*, which reads what its resolved inputs
-    and params name. Two plans may each have a step of one id, so the steps are
+    is, and every step of *plans*, which reads what its resolved inputs and
+    params name. Two plans may each have a step of one id, so the steps are
     readers apart from the runs, and with several plans a step is named with
     the digest of its plan's recipe.
     """
@@ -1766,7 +1766,6 @@ def _keep_what_is_read(
         )
         for plan in plans
         for planned in plan.steps
-        if planned.kind == "feature"
     ]
     readers: dict[tuple[str, str], _Reads] = {}
     for record in records:
@@ -1874,13 +1873,20 @@ def _takes_a_run_through_params(slug: str) -> bool:
 def _literal_reads(values: Mapping[str, object]) -> _Reads:
     """What the ``{feature, run_id}`` references among *values* read.
 
-    A reference without a run id reads every run of its storage, as it resolves
+    Read among *values* themselves and among the values of each one that is a
+    mapping, as a mapping of camera to run is, whatever the type of its field. A
+    reference without a run id reads every run of its storage, as it resolves
     to whichever run is current when its step runs.
     """
     from ..inventory.params import named_references
 
-    pairs, storages = named_references(values)
-    return _Reads(pairs=pairs, storages=storages)
+    pairs: set[tuple[str, str]] = set()
+    storages: set[str] = set()
+    for each in (values, *filter(is_str_mapping, values.values())):
+        named_pairs, named_storages = named_references(each)
+        pairs |= named_pairs
+        storages |= named_storages
+    return _Reads(pairs=frozenset(pairs), storages=frozenset(storages))
 
 
 # --- helpers -------------------------------------------------------------------

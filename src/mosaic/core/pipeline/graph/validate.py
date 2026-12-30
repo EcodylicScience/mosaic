@@ -538,6 +538,7 @@ def check_planned_steps(
     *,
     tracks: Mapping[str, ColumnSet],
     ignore_unavailable: bool = False,
+    broken: Collection[str] = (),
 ) -> tuple[Problem, ...]:
     """Every reason the planned steps of *recipe* cannot be run.
 
@@ -550,8 +551,12 @@ def check_planned_steps(
         catalog: The declarations to check against.
         tracks: As :func:`check_recipe` takes it.
         ignore_unavailable: As :func:`check_recipe` takes it.
+        broken: The steps that the plan already has a problem of. Nothing is
+            reported for them, nor for what follows from them in a step below.
     """
-    return _examine(recipe, catalog, tracks, ignore_unavailable, planned=True).problems
+    return _examine(
+        recipe, catalog, tracks, ignore_unavailable, planned=True, broken=broken
+    ).problems
 
 
 def missing_column_cautions(
@@ -644,6 +649,7 @@ def _examine(
     ignore_unavailable: bool = False,
     *,
     planned: bool = False,
+    broken: Collection[str] = (),
 ) -> _Examined:
     """Walk *recipe* in topological order, checking every step."""
     known = declaration_catalog() if catalog is None else catalog
@@ -661,6 +667,7 @@ def _examine(
         measured_tracks=tracks or {},
         written_tracks=written_tracks_columns(recipe, known),
         ignore_unavailable=ignore_unavailable,
+        broken=set(broken),
     )
     problems: list[Problem] = []
     for step in ordered:
@@ -735,6 +742,8 @@ def _check_step(step: Step, recipe: Recipe, walk: _Walk) -> list[Problem]:
             message = f"no registered {expected_kind} is named {name!r}"
         return [Problem(step.id, where, message)]
     walk.runs[step.id] = name
+    if step.id in walk.broken:
+        return []
     if isinstance(step, FeatureStepSpec) and declared.requires is None:
         walk.unchecked.append(step.id)
 

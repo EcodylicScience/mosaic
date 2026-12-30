@@ -448,6 +448,28 @@ that it has not finished.
   and its step scope. A plan whose own entries hold no choice is judged over the whole
   index, which an unpinned read hashes, so a scope gives the run ids of the full plan. Any
   other choice between variants leaves the step unexpanded and refused.
+- A step whose `CameraViews` field names a step with `cameras` reads several cameras and
+  never expands. `expand_cameras` writes the reference with the step of the first camera
+  and the explicit camera list, and adds the other cameras' steps to `after`, so each
+  reference of a planned recipe names a planned step. Read the steps of a params
+  reference through `referenced_step_ids`, and data parents through `data_parents`
+  (`model.py`). A step below one with no planned id has none. A reference to fewer than
+  two planned cameras or to an unplanned one, and another reference or media that would
+  expand the step, are a `Problem` of the step (`CameraExpansion.refused_views`). It is
+  planned with an unresolved identity, and `check_planned_steps` reports nothing more for
+  it. The check runs where nothing expands too. `resolve.py` refuses to build a
+  `CameraViews` field that still holds `"cameras": "all"`, which is also a valid mapping
+  of two cameras (`test_pipeline_camera_views.py`).
+- A views step, and every step that reads one entry by entry, at any depth, takes its
+  entries from the steps of the cameras and not from the plan (`view_entry_sources`): any
+  of them for the views step, all of them below it. A literal camera mapping reads no
+  step, so its step keeps the plan's entries. These ids are in `Plan.expansion_targets`
+  and awaited from no conversion.
+- A scope that names cameras and leaves out one that the views of a step name, of an
+  entry of that step, is one problem at the field (`unread_view_problems`). A submitted
+  request is not asked again. A step scope that leaves the entry out clears it.
+- Cleanup reads the runs that a camera mapping in the params of any step names, op steps
+  included (`_literal_reads`).
 - `submit_request` keys `step_executions` and `step_versions` by the planned ids, and
   records in `camera_targets` the entries of `Plan.camera_targets` with those that the id
   awaits from a conversion (`expansion_awaited`), before any step scope. A step that only

@@ -1493,9 +1493,10 @@ def asks_every_entry(planned: PlannedStep, plan: Plan) -> bool:
     """Whether *planned* is asked for every entry of the dataset.
 
     True when neither the request nor a step scope narrows the step, and the step
-    does not expand per camera: each of its ids covers some entries. The entry
-    tuple a step runs over can be the remainder of a resumed run or the entries
-    left after a quarantine, and it does not answer this.
+    has no entries of its own (:func:`~.plan.in_expansion`). A step that expands per
+    camera has, one per id, and so have a step that reads several cameras and the
+    steps that read it. The entry tuple a step runs over can be the remainder of a
+    resumed run or the entries left after a quarantine, and it does not answer this.
     """
     return (
         plan.covers_dataset
