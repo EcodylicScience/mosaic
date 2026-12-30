@@ -16,6 +16,7 @@ import typer
 
 from mosaic.cli._context import load_dataset
 from mosaic.cli._io import emit_json, fail, log, stdout_to_stderr
+from mosaic.cli.clocks import echo_clock_counts, echo_clock_remarks
 
 ScanKind = Literal["media", "tracks", "labels"]
 ALL_KINDS: tuple[ScanKind, ...] = ("media", "tracks", "labels")
@@ -253,20 +254,8 @@ def scan_command(
         clocks.failed,
     )
     if any(met):
-        typer.echo(
-            f"clocks: {len(clocks.built)} built, {len(clocks.unchanged)} unchanged, "
-            f"{len(clocks.dropped)} dropped, {len(clocks.undeclared)} undeclared, "
-            f"{len(clocks.failed)} failed"
-        )
-    for source_id in clocks.unused_declarations:
-        typer.echo(
-            f"unused clock declaration: the clock of media source {source_id!r} "
-            "timed no camera of the entries whose clocks this scan looked at",
-            err=True,
-        )
-    for note in clocks.notes:
-        entry = f"{note.group}:{note.sequence}" if note.group else note.sequence
-        typer.echo(f"clock note: {entry!r}: {note.message}", err=True)
+        echo_clock_counts(clocks)
+    echo_clock_remarks(clocks, run="scan")
     for label, spans in (("held back", report.held_back), ("refused", report.refused)):
         for span in spans:
             typer.echo(

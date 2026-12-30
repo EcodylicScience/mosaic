@@ -33,6 +33,7 @@ __all__ = [
     "PairCounts",
     "SourceClock",
     "common_time_notes",
+    "one_period",
     "pair_frames",
     "pair_tolerance",
     "period_of",
@@ -497,7 +498,7 @@ def _refuse_two_triggers(triggered: Mapping[str, tuple[_Floats, _Integers]]) -> 
         period_a, period_b = span_a / slots_a, span_b / slots_b
         apart = abs(period_a - period_b) * min(slots_a, slots_b)
         limit = _PHASE_LIMIT * min(period_a, period_b)
-        if _one_period((period_a, period_b)) or apart <= limit:
+        if one_period((period_a, period_b)) or apart <= limit:
             continue
         message = (
             f"the trigger periods of cameras {a!r} and {b!r} differ: {period_a:.6g} s "
@@ -534,7 +535,7 @@ def _described(camera: str, clock_id: str, seconds: _Floats) -> str:
     return f"{camera!r} (clock_id {clock_id!r}, {span})"
 
 
-def _one_period(periods: Iterable[float]) -> bool:
+def one_period(periods: Iterable[float]) -> bool:
     """Whether *periods* agree within 0.1% of the smallest."""
     known = list(periods)
     return max(known) - min(known) <= _RATE_AGREEMENT * min(known)
@@ -564,7 +565,7 @@ def refuse_drift(sources: Mapping[str, SourceClock]) -> tuple[tuple[str, str], .
     )
     not_checked: list[tuple[str, str]] = []
     for a, b in combinations(clocks.values(), 2):
-        if not _one_period((a.period_s, b.period_s)):
+        if not one_period((a.period_s, b.period_s)):
             not_checked.append((a.camera, b.camera))
             continue
         pairs = pair_frames(a, b)
@@ -698,7 +699,7 @@ def session_rate(clocks: Iterable[CameraClock], rate_hz: float | None = None) ->
     if rate_hz is not None:
         return rate_hz
     periods = {clock.camera: clock.period_s for clock in clocks}
-    if not _one_period(periods.values()):
+    if not one_period(periods.values()):
         named = ", ".join(
             f"camera {camera!r} {period:.6g} s" for camera, period in periods.items()
         )

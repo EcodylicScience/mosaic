@@ -23,15 +23,18 @@ from mosaic.core.pipeline.expected_entries import (
 )
 from mosaic.core.pipeline.generations import content_digest, generation_directory
 from mosaic.core.pipeline.index_commit import ROWS_BATCH_VARIABLE, forget_pending
-from mosaic.core.pipeline.job import job_context
+from mosaic.core.pipeline.job import JobContext, job_context
 from mosaic.core.pipeline.verified_view import process_view
 from mosaic.core.pipeline.visibility import OS_VIEW
+from mosaic.core.session_clock import PairCounts
 from mosaic.runlog import (
     DroppedEntry,
     JsonlRunLog,
+    attempt_outcome,
     batch_commit_state,
     commit_execution_id,
     read_run,
+    reduce_run_log,
     run_log_dir,
     run_log_path,
 )
@@ -252,6 +255,66 @@ def test_an_attempt_that_has_not_named_its_run_cannot_declare_rows(
     with job_context(ds, kind="feature", target="speed", execution_id=ATTEMPT) as ctx:
         with pytest.raises(RuntimeError, match="set_run_id"):
             ctx.declare_rows_in([(ds.base_dir / INDEX, "r1")])
+
+
+# --- views_unpaired ----------------------------------------------------------------
+
+
+PAIR_COUNTS: Final = PairCounts(
+    camera_a="left",
+    camera_b="right",
+    tolerance_s=0.05,
+    paired=17,
+    unpaired_a=1,
+    unpaired_b=2,
+    median_offset_s=0.0,
+    p99_offset_s=0.0,
+)
+
+
+def test_the_unpaired_views_are_one_event_and_leave_the_attempt_finished(
+    ds: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv(ROWS_BATCH_VARIABLE, raising=False)
+    with job_context(ds, kind="feature", target="speed", execution_id=ATTEMPT) as ctx:
+        ctx.views_unpaired("g:s1", [PAIR_COUNTS])
+        assert ctx.failed_keys == []
+
+    (event,) = logged_events(ds.base_dir, ATTEMPT, "views_unpaired")
+    snapshot = reduce_run_log(run_log_path(ds.base_dir, ATTEMPT))
+
+    assert {key: value for key, value in event.items() if key not in ("t", "ev")} == {
+        "key": "g:s1",
+        "pairs": [
+            {
+                "camera_a": "left",
+                "camera_b": "right",
+                "tolerance_s": 0.05,
+                "paired": 17,
+                "unpaired_a": 1,
+                "unpaired_b": 2,
+            }
+        ],
+    }
+    assert snapshot is not None
+    assert snapshot["status"] == "finished"
+    assert snapshot["entries_failed"] == 0
+    outcome = attempt_outcome(snapshot["status"], snapshot["entries_failed"])
+    assert outcome == "finished"
+
+
+def test_the_unpaired_views_without_a_run_log_are_not_written(
+    ds: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv(ROWS_BATCH_VARIABLE, raising=False)
+    with job_context(
+        ds, kind="feature", target="speed", execution_id=ATTEMPT, track=False
+    ) as ctx:
+        assert isinstance(ctx, JobContext)
+        assert ctx.run_log is None
+        ctx.views_unpaired("g:s1", [PAIR_COUNTS])
+
+    assert not run_log_path(ds.base_dir, ATTEMPT).exists()
 
 
 # --- a drop's reason ---------------------------------------------------------------

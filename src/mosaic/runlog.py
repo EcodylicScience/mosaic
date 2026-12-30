@@ -39,8 +39,9 @@ report its progress. ``entry_end`` carries an entry's cost (:class:`EntryMeasure
 the writer measured it. ``resources`` carries a :class:`ResourceReport`: the workers,
 the memory and the cost the attempt has measured so far. ``probe`` marks an attempt
 that runs a probe or a named subset of a step. ``entry_error``, ``entries_written``,
-``cache_hit``, ``frame_axis_mismatch``, ``frame_tail_short``, ``columns_dropped`` and
-``rows_dropped`` report what it lost and left, ``alive`` its liveness, and
+``cache_hit``, ``frame_axis_mismatch``, ``frame_tail_short``, ``columns_dropped``,
+``rows_dropped`` and ``views_unpaired`` report what it lost and left, ``alive`` its
+liveness, and
 ``finished``, ``failed`` and ``cancelled`` end it. A ``failed`` or ``entry_error``
 event may carry ``tool_log``, the name of a file beside the log that keeps a failed
 tool's whole output (:func:`tool_log_path`). The removal of a superseded run adds
@@ -93,9 +94,12 @@ import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Final, Literal, TypedDict, TypeIs, cast
+from typing import TYPE_CHECKING, Any, Final, Literal, TypedDict, TypeIs, cast
 
 from mosaic.core.entry import entry_label
+
+if TYPE_CHECKING:
+    from mosaic.core.session_clock import PairCounts
 
 __all__ = [
     "is_record",
@@ -1686,6 +1690,30 @@ class JsonlRunLog:
         :meth:`entry_failed` gives.
         """
         self._emit("rows_dropped", key=key, counts=dict(counts))
+
+    def views_unpaired(self, key: str, pairs: Sequence[PairCounts]) -> None:
+        """Record how many frames of one entry's camera pairs have no partner.
+
+        A product that pairs the cameras of an entry writes the counts of each
+        pair. It is published, and the event reports the loss without failing the
+        entry or marking the run partial. It is an ordinary event kind, for the
+        reason that :meth:`entry_failed` gives.
+        """
+        self._emit(
+            "views_unpaired",
+            key=key,
+            pairs=[
+                {
+                    "camera_a": pair.camera_a,
+                    "camera_b": pair.camera_b,
+                    "tolerance_s": pair.tolerance_s,
+                    "paired": pair.paired,
+                    "unpaired_a": pair.unpaired_a,
+                    "unpaired_b": pair.unpaired_b,
+                }
+                for pair in pairs
+            ],
+        )
 
     def time_irregular(
         self,

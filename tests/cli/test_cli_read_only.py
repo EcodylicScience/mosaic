@@ -49,6 +49,7 @@ from mosaic.agent.mcp.spec import call_tool
 from mosaic.core.pipeline.definitions.define import define_feature
 from mosaic.core.pipeline.definitions.scope import clear_definition_caches
 from mosaic.core.pipeline.definitions.store import definition_module_name
+from mosaic.core.pipeline.clock_report import clock_report
 from mosaic.core.pipeline.appearance import (
     appearance_columns,
     appearance_path,
@@ -196,6 +197,7 @@ from tests.helpers import (
     write_tags,
     write_tracks_raw_rows,
     write_trex_npz,
+    scanned_pair,
 )
 
 pytestmark = pytest.mark.usefixtures("fresh_definitions")
@@ -739,6 +741,7 @@ CLI_READS: dict[str, CliArguments] = {
         "--recording",
         "seq_a",
     ],
+    "clocks report": lambda _: ["clocks", "report"],
     "describe": lambda _: ["describe"],
     "describe --raw": lambda _: ["describe", "--raw"],
     "features describe": lambda _: ["features", "describe", f"def:{CANARY_NAME}"],
@@ -937,6 +940,7 @@ CLI_READS: dict[str, CliArguments] = {
 CLI_READS_OF_NOTHING = (
     "arenas show",
     "calibration show",
+    "clocks report",
     "describe",
     "describe --raw",
     "features helpers",
@@ -1164,6 +1168,23 @@ def test_a_read_verb_writes_nothing(populated: ReadDataset, verb: str) -> None:
     _invoke_read(populated, verb)
 
     assert_tree_unchanged(populated.root, before)
+
+
+def test_a_clock_report_over_clocks_writes_nothing(tmp_path: Path) -> None:
+    """The reads of the rows, the payloads and the media that the report checks."""
+    dataset = scanned_pair(tmp_path)
+    _strip_to_content(dataset.base_dir)
+    before = tree_snapshot(dataset.base_dir)
+
+    command = ["clocks", "report", "--manifest", str(dataset.manifest_path), "--json"]
+    entries = json.loads(invoke_ok(command).stdout)["entries"]
+    reported = clock_report(
+        open_dataset(dataset.manifest_path, ensure_roots=False), [("", "rec")]
+    )
+
+    assert [entry["refusal"] for entry in entries] == [None]
+    assert [len(entry.pairs) for entry in reported.entries] == [1]
+    assert_tree_unchanged(dataset.base_dir, before)
 
 
 @pytest.mark.parametrize("verb", sorted(CLI_READS_OF_A_FIT))
@@ -1605,6 +1626,7 @@ LIBRARY_READS: dict[str, LibraryRead] = {
     "arena_layouts": lambda f: f.reopened().arena_layouts(),
     "calibration": lambda f: f.reopened().calibration("", "seq_a"),
     "calibrations": lambda f: f.reopened().calibrations(),
+    "clock_report": lambda f: clock_report(f.reopened(), [("", "seq_a")]),
     "dataset_inventory": _dataset_inventory,
     "dataset_summary": lambda f: dataset_summary(f.reopened()),
     "discover_datasets": lambda f: discover_datasets(f.root),
@@ -1675,6 +1697,7 @@ def test_a_library_read_writes_nothing(populated: ReadDataset, read: str) -> Non
 @pytest.mark.parametrize(
     "read",
     [
+        "clock_report",
         "dataset_inventory",
         "dataset_summary",
         "discover_datasets",

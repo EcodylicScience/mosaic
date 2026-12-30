@@ -446,7 +446,7 @@ ALLOWED: Final[tuple[Group, ...]] = (
     ),
     Group(
         "A clock payload, which is parsed from the bytes that were digested.",
-        _in("core/pipeline/clock_index.py", "_payload_times: read_parquet"),
+        _in("core/pipeline/clock_index.py", "_payload_table: read_parquet"),
     ),
     Group(
         "A feature's result or state read outside a manifest, never a tracks row.",

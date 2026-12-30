@@ -110,6 +110,7 @@ if TYPE_CHECKING:
     from mosaic.core.dataset import Dataset
     from mosaic.core.entry import CameraEntry, Entry
     from mosaic.core.pipeline.loading import UnmatchedRows
+    from mosaic.core.session_clock import PairCounts
     from mosaic.core.timebase import IrregularNotice
     from mosaic.runlog import EntryMeasure, ResourceReport
 
@@ -689,6 +690,16 @@ class JobContext:
         """
         if self.run_log is not None:
             self.run_log.rows_dropped(key, counts)
+
+    def views_unpaired(self, key: str, pairs: Sequence[PairCounts]) -> None:
+        """Record how many frames of one entry's camera pairs have no partner.
+
+        It is a report like :meth:`columns_dropped`: the entry published, nothing is
+        appended to ``failed_keys`` and no status moves. Without a run-log it is a
+        no-op.
+        """
+        if self.run_log is not None:
+            self.run_log.views_unpaired(key, pairs)
 
     def time_irregular(self, key: str, notice: IrregularNotice) -> None:
         """Record that a method read one entry's uneven time steps as even ones.

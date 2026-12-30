@@ -1,4 +1,6 @@
-"""What a build of clocks did, as ``mosaic scan --json`` prints it.
+"""What a build of clocks did, as the CLI prints it under ``--json``.
+
+``mosaic scan`` and ``mosaic clocks build`` both print it.
 
 :func:`clock_build_wire` projects a ``ClockBuildReport`` onto a JSON-ready model.
 Every list is sorted by its entry's group and sequence.

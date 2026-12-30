@@ -16,6 +16,7 @@ from mosaic.cli.agent import agent_app
 from mosaic.cli.arenas import arenas_app
 from mosaic.cli.calibration import calibration_app
 from mosaic.cli.cancel import cancel_command
+from mosaic.cli.clocks import clocks_app
 from mosaic.cli.release import release_command
 from mosaic.cli.convert_labels import convert_labels_command
 from mosaic.cli.convert_tracks import convert_tracks_command
@@ -119,6 +120,7 @@ _ = app.command(name="init")(init_command)
 app.add_typer(sources_app, name="sources")
 app.add_typer(selection_app, name="selection")
 _ = app.command(name="scan")(scan_command)
+app.add_typer(clocks_app, name="clocks")
 app.add_typer(notes_app, name="notes")
 app.add_typer(tags_app, name="tags")
 app.add_typer(sequence_tags_app, name="sequence-tags")

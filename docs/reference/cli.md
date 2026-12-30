@@ -53,6 +53,7 @@ $ mosaic [OPTIONS] COMMAND [ARGS]...
 * `examples`: Download example datasets to try mosaic on.
 * `sources`: Declare and inspect the directories and...
 * `selection`: Save, list, show and delete named entry...
+* `clocks`: Build the clock of each camera and report...
 * `notes`: Read and write the dataset's free-text notes.
 * `tags`: The dataset's own tags: declare and set.
 * `sequence-tags`: Sequence tags: import a CSV, list them.
@@ -2406,6 +2407,70 @@ $ mosaic selection delete [OPTIONS] {name}
 **Options**:
 
 * `-m, --manifest <path>`: Path to the dataset manifest (dataset.yaml).  [required]
+* `--help`: Show this message and exit.
+
+## `mosaic clocks`
+
+Build the clock of each camera and report how cameras pair in time.
+
+**Usage**:
+
+```console
+$ mosaic clocks [OPTIONS] COMMAND [ARGS]...
+```
+
+**Options**:
+
+* `--help`: Show this message and exit.
+
+**Commands**:
+
+* `build`: Build the clocks of each entry of several...
+* `report`: List each camera's clock and how each two...
+
+### `mosaic clocks build`
+
+Build the clocks of each entry of several cameras, or of the selected entries.
+
+Every selected entry is built again, one of a single camera included. It exits 1
+when an entry fails, and when an entry named with --entry has no camera with a
+clock source, after writing the others. A camera without a clock source is
+listed and does not otherwise change the exit code.
+
+**Usage**:
+
+```console
+$ mosaic clocks build [OPTIONS]
+```
+
+**Options**:
+
+* `-m, --manifest <path>`: Path to the dataset manifest (dataset.yaml).  [required]
+* `--entry <str>`: A group:sequence entry (repeatable), or a saved selection as @name, alone. Not with --group.
+* `--group <str>`: Every indexed entry of a group (repeatable). Not with --entry.
+* `--json`: Emit JSON.
+* `--help`: Show this message and exit.
+
+### `mosaic clocks report`
+
+List each camera's clock and how each two cameras pair, writing nothing.
+
+Without a selector it lists every entry of several cameras, and each other entry
+that has a clock. An entry without a current clock is listed with the reason.
+
+**Usage**:
+
+```console
+$ mosaic clocks report [OPTIONS]
+```
+
+**Options**:
+
+* `-m, --manifest <path>`: Path to the dataset manifest (dataset.yaml).  [required]
+* `--entry <str>`: A group:sequence entry (repeatable), or a saved selection as @name, alone. Not with --group.
+* `--group <str>`: Every indexed entry of a group (repeatable). Not with --entry.
+* `--tolerance-s <float range>`: The largest offset in seconds at which two frames pair. Default: half the smaller period of the two cameras.  [x>=0.0]
+* `--json`: Emit JSON.
 * `--help`: Show this message and exit.
 
 ## `mosaic notes`

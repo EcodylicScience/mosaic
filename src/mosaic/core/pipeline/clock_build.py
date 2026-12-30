@@ -93,6 +93,8 @@ __all__ = [
     "changed_media",
     "clock_media",
     "clock_source_cell",
+    "companion_cell",
+    "declaration_note",
     "declared_clock",
     "drop_clock_rows",
     "indexed_facts",
@@ -534,21 +536,36 @@ def _refuse_omitted(
     raise plan.error(f"the declared {column} omits this camera{recorded}. {remedy}.")
 
 
-def _declaration_note(plan: _Plan) -> str | None:
-    """Say that a store is not timed as its source declares, ``None`` where it is."""
-    if plan.reads != "store" or plan.clock is None or plan.source is None:
-        return None
-    if plan.clock.kind == "rate_offset":
+def declaration_note(
+    camera: str, source_id: str, clock: MediaClock, offset_s: float | None
+) -> str | None:
+    """Say that a store is not timed as its source declares, ``None`` where it is.
+
+    Args:
+        camera: The camera of the store.
+        source_id: The id of the media source that claims the store.
+        clock: The ``clock`` that the source declares.
+        offset_s: The declared offset of the camera, ``None`` without one.
+    """
+    if clock.kind == "rate_offset":
         declared = "kind: rate_offset"
-    elif plan.clock.reader is not None:
-        declared = f"reader: {plan.clock.reader}"
+    elif clock.reader is not None:
+        declared = f"reader: {clock.reader}"
     else:
         return None
-    offset = plan.offset_s
-    added = "" if offset is None else f", with its offset_s of {offset:g} s"
+    added = "" if offset_s is None else f", with its offset_s of {offset_s:g} s"
     return (
-        f"camera {plan.camera.camera!r}: the media source {plan.source.id!r} declares "
-        f"{declared}, which times plain videos. The store's own times are used{added}."
+        f"camera {camera!r}: the media source {source_id!r} declares {declared}, "
+        f"which times plain videos. The store's own times are used{added}."
+    )
+
+
+def _plan_note(plan: _Plan) -> str | None:
+    """The :func:`declaration_note` of a planned camera that is read as a store."""
+    if plan.reads != "store" or plan.clock is None or plan.source is None:
+        return None
+    return declaration_note(
+        plan.camera.camera, plan.source.id, plan.clock, plan.offset_s
     )
 
 
@@ -569,7 +586,15 @@ def _companion_cell(plan: _Plan, files: Sequence[ClockFile]) -> dict[str, object
     Raises:
         OSError: If the file is not there.
     """
-    path = _companion_path(plan, files)
+    return companion_cell(_companion_path(plan, files))
+
+
+def companion_cell(path: Path) -> dict[str, object]:
+    """Return what a ``source`` cell records of the companion file at *path*.
+
+    Raises:
+        OSError: If the file is not there.
+    """
     stat = path.stat()
     return {
         "name": path.name,
@@ -1192,7 +1217,7 @@ class _EntryBuild:
                 self.undeclared.append(camera.camera)
                 continue
             planned[camera.camera] = plan
-            for note in (_declaration_note(plan), self._offset_note(plan)):
+            for note in (_plan_note(plan), self._offset_note(plan)):
                 if note is not None:
                     self.notes.append(note)
         return planned
