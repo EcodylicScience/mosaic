@@ -62,7 +62,6 @@ from mosaic.core.filter_bounds import TimeWindow
 from mosaic.core.json_object import JSON_OBJECT
 from mosaic.core.label_converter import TracksPlacementRefused
 from mosaic.core.media.facts_columns import AnalysisDerivativeMissingError
-from mosaic.core.narrowing import is_str_mapping
 from mosaic.core.pipeline.entry_cameras import (
     indexed_cameras,
     route_cameras_read,
@@ -217,6 +216,8 @@ from .resolve import (
     build_step_op_params,
     declaration_catalog,
     declared_fit,
+    named_views,
+    tracks_read,
     views_params,
     definition_model_field,
     feature_class_for_slug,
@@ -571,9 +572,9 @@ class PlannedStep:
             (:mod:`~.source_reads`). 0 for every other step.
         tracks_reads: The conversions that one entry costs in such a step, at
             least, 0 for every other step.
-        converted_bytes: About what the largest table that such a step converts
-            takes in memory. 0 for every other step, and while no table it reads
-            is measured.
+        converted_bytes: About what the tables of the largest entry that such a
+            step converts take in memory together. 0 for every other step, and
+            while no table it reads is measured.
         neighbor_reads: Whether *tracks_reads* counts reads of an entry as the
             neighbor of another, which an end of a recording has fewer of. Not
             part of the wire.
@@ -1890,21 +1891,21 @@ def plan_pipeline(
                         step_entries,
                     )
                 if (
-                    TRACKS_INPUT in step.inputs
-                    and step.id not in exempt
+                    step.id not in exempt
                     and step.id not in expansion.unsettled
                     and catalog[step.feature].follows_ids
-                    and (step.tracks is None or step_plan.spec.tracks_run_id)
                 ):
-                    lacking = rows_without_tracklets(
-                        ds,
-                        step_plan.spec.tracks_run_id,
-                        step_entries,
-                        index=reads.tracks_index(),
-                    )
+                    read = tracks_read(step, step_plan.spec)
+                    lacking = [
+                        row
+                        for variant in read.variants
+                        for row in rows_without_tracklets(
+                            ds, variant, step_entries, index=reads.tracks_index()
+                        )
+                    ]
                     if lacking:
                         findings.problems.append(
-                            _without_tracklets_problem(step, lacking)
+                            _without_tracklets_problem(step, read.where, lacking)
                         )
             else:
                 findings.problems.extend(
@@ -1985,7 +1986,13 @@ def plan_pipeline(
                 raise StepRefused(
                     "schema_family_mismatch", step_id, str(refusal), refusal.detail
                 ) from refusal
-            findings.problems.append(Problem(step_id, "inputs", str(refusal)))
+            step = graph.step(step_id)
+            where = (
+                tracks_read(step, planned[step_id].spec).where
+                if isinstance(step, FeatureStepSpec)
+                else "inputs"
+            )
+            findings.problems.append(Problem(step_id, where, str(refusal)))
         other_camera = _tracks_camera_problems(
             planned,
             graph,
@@ -3422,29 +3429,11 @@ def _planned_views(graph: Recipe) -> dict[str, dict[str, ViewSource]]:
             ref = params_step_refs(step.params).get(field_name)
             views: dict[str, ViewSource] = {}
             if ref is None:
-                views = _literal_views(value)
+                views = {**named_views(value)}
             elif isinstance(ref.cameras, list):
                 named = zip(ref.cameras, referenced_step_ids(ref), strict=True)
                 views = {camera: ViewedStep(step_id) for camera, step_id in named}
             found[step.id] = views
-    return found
-
-
-def _literal_views(value: JsonValue) -> dict[str, ViewSource]:
-    """The tracks variant or the run that a literal camera mapping names per camera.
-
-    A view over a run that names no run id is left out.
-    """
-    found: dict[str, ViewSource] = {}
-    if not is_str_mapping(value):
-        return found
-    for camera, view in value.items():
-        if isinstance(view, str):
-            found[camera] = view
-        elif is_str_mapping(view):
-            feature, run_id = view.get("feature"), view.get("run_id")
-            if isinstance(feature, str) and isinstance(run_id, str):
-                found[camera] = (feature, run_id)
     return found
 
 
@@ -5089,15 +5078,15 @@ def _unresolved_feature(
 
 
 def _without_tracklets_problem(
-    step: FeatureStepSpec, lacking: Sequence[tuple[Entry, str]]
+    step: FeatureStepSpec, where: str, lacking: Sequence[tuple[Entry, str]]
 ) -> Problem:
-    """A problem at ``inputs`` for a step that follows ids over *lacking* rows.
+    """A problem at *where* for a step that follows ids over *lacking* rows.
 
     Each is an entry and the tracks variant whose row records that ``id`` does
     not follow an animal, so a difference, a window or a group over one id mixes
     animals.
     """
-    entries = [entry for entry, _ in lacking]
+    entries = list(dict.fromkeys(entry for entry, _ in lacking))
     sample = ", ".join(str(entry) for entry in entries[:MISSING_SAMPLE])
     more = len(entries) - MISSING_SAMPLE
     if more > 0:
@@ -5109,7 +5098,7 @@ def _without_tracklets_problem(
     count = "1 entry" if len(entries) == 1 else f"{len(entries)} entries"
     return Problem(
         step.id,
-        "inputs",
+        where,
         f"{step.feature} needs ids that name one animal over time, and tracks "
         f"{noun} {named} {verb} none for {count}: {sample}. Read tracks that "
         "carry tracklets, or use a step that reads each row alone",

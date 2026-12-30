@@ -1807,6 +1807,7 @@ def refuse_mixed_track_schemas(
     *,
     tracks_run_id: str | None = None,
     scope: Scope | None = None,
+    view_variants: Sequence[str] = (),
 ) -> None:
     """Raise if this scope holds tracks tables of incompatible schemas.
 
@@ -1827,6 +1828,8 @@ def refuse_mixed_track_schemas(
         tracks_run_id: Which variant to check, or ``None`` for every candidate of
             each entry.
         scope: What to check, or ``None`` for everything.
+        view_variants: The variants of the views of a feature over several
+            cameras, checked together in place of *tracks_run_id*.
 
     Raises:
         MixedTrackSchemas: Naming the families and a sample of the entries in
@@ -1834,10 +1837,13 @@ def refuse_mixed_track_schemas(
     """
     selector = scope if scope is not None else Scope()
     rows = tracks_rows(ds)
-    if tracks_run_id is None:
+    if tracks_run_id is None and not view_variants:
         rows = unpinned_candidates(ds, rows, warn=False)
-    candidates = variant_candidate_rows(rows, tracks_run_id)
-    tables, _ = _tables_on_disk(ds, candidates)
+    tables = [
+        table
+        for run_id in view_variants or (tracks_run_id,)
+        for table in _tables_on_disk(ds, variant_candidate_rows(rows, run_id))[0]
+    ]
     selected = _entry_selected(selector)
     _refuse_mixed_schemas(
         (table.entry, table.schema) for table in tables if selected(table.entry)

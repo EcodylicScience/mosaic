@@ -4,8 +4,9 @@ A tracks row of storage ``source`` records a conversion whose table is converted
 again from its raw file at each read. A feature step that reads such rows, or the
 variant of a ``convert-tracks`` step that asks for ``store: "source"``, gets
 three figures: the entries whose raw file cannot be reached, the conversions that
-one entry costs in the step at least, and about what the largest table takes in
-memory. A step that is complete reads nothing and gets none. A linked row that
+one entry costs in the step at least, and about what the tables of the largest
+entry take in memory. A step that reads several cameras takes each figure over
+all cameras of an entry. A step that is complete reads nothing and gets none. A linked row that
 keeps no table is converted by no read, so it is not counted, and the plan
 refuses the step that reads it
 (:func:`~.source_refusals.source_table_problems`).
@@ -19,7 +20,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter
-from collections.abc import Collection, Iterator, Mapping
+from collections.abc import Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Final, TypeGuard
@@ -46,7 +47,8 @@ from ..tracks_index import (
     resolve_raw_files,
     variant_candidate_rows,
 )
-from .model import TRACKS_INPUT, FeatureStepSpec
+from .model import FeatureStepSpec
+from .resolve import tracks_read
 from .source_refusals import (
     PlannedConversion,
     RawRow,
@@ -91,8 +93,8 @@ class SourceCost:
     Attributes:
         unreachable: The entries whose raw file cannot be reached.
         tracks_reads: The conversions that one entry costs in the step, at least.
-        converted_bytes: About what the largest measured table takes in memory, 0
-            when none is measured.
+        converted_bytes: About what the measured tables of the largest entry take
+            in memory together, 0 when none is measured.
         neighbors: Whether *tracks_reads* counts reads as a neighbor of another
             entry, which an entry at an end of its recording has fewer of.
     """
@@ -167,6 +169,23 @@ class _Table:
 
 
 @dataclass(frozen=True, slots=True)
+class _Selected:
+    """What one tracks variant gives a step to read.
+
+    Attributes:
+        rows: The rows of the variant.
+        unstored: Those of them that a read converts.
+        tables: The table of each entry that a read converts.
+        files: The raw files that name no sequence and have no table yet.
+    """
+
+    rows: list[dict[str, str]]
+    unstored: Sequence[Mapping[str, str]]
+    tables: Mapping[Entry, _Table]
+    files: list[_Table]
+
+
+@dataclass(frozen=True, slots=True)
 class _Converted:
     """What one conversion step converts and keeps no table of."""
 
@@ -228,64 +247,68 @@ def source_costs(
         found = planned[step.id]
         if (
             not isinstance(step, FeatureStepSpec)
-            or TRACKS_INPUT not in step.inputs
             or step.id in exempt
             or found.emptied
             or found.is_complete
         ):
             continue
-        variant = found.spec.tracks_run_id or None
-        if step.tracks is not None and variant is None:
+        read_tracks = tracks_read(step, found.spec)
+        if not read_tracks.variants:
             continue
         above = ancestors_of(recipe, step.id)
-        relevant = [
-            step_id
-            for step_id, conversion in conversions.items()
-            if (conversion.variant == variant if variant else step_id in above)
-        ]
-        try:
-            rows = _rows(ds, index, variant)
-        except AmbiguousTracksVariant:
-            # The step's identity reports it.
-            continue
-
-        # A linked row that keeps no table is converted by no read.
-        unstored = [
-            row for row in rows if not row[LINK_ID_COLUMN] and is_source_row(row)
-        ]
-        if unstored:
-            unstored = stored_before(
-                ds,
-                unstored,
-                [c for step_id, c in conversions.items() if step_id in above],
-            )
-        tables = {(row["group"], row["sequence"]): _row_table(row) for row in unstored}
         # A file that names no sequence yields entries that no index names, so a
         # step whose entries are narrowed is not known to read any of them.
         whole = _reads_every_entry(step.id, planned, narrowing, step_scopes)
-        unnamed: list[_Table] = []
-        for step_id in relevant:
-            if step_id not in converted:
+        selected: list[_Selected] = []
+        for named in read_tracks.variants:
+            variant = named or None
+            relevant = [
+                step_id
+                for step_id, conversion in conversions.items()
+                if (conversion.variant == variant if variant else step_id in above)
+            ]
+            try:
+                rows = _rows(ds, index, variant)
+            except AmbiguousTracksVariant:
+                # The step's identity reports it.
                 continue
-            for entry, table in converted[step_id].entries.items():
-                _ = tables.setdefault(entry, table)
-            if whole:
-                unnamed.extend(converted[step_id].files)
-        if not tables and not unnamed:
+
+            # A linked row that keeps no table is converted by no read.
+            unstored = [
+                row for row in rows if not row[LINK_ID_COLUMN] and is_source_row(row)
+            ]
+            if unstored:
+                unstored = stored_before(
+                    ds,
+                    unstored,
+                    [c for step_id, c in conversions.items() if step_id in above],
+                )
+            tables = {
+                (row["group"], row["sequence"]): _row_table(row) for row in unstored
+            }
+            unnamed: list[_Table] = []
+            for step_id in relevant:
+                if step_id not in converted:
+                    continue
+                for entry, table in converted[step_id].entries.items():
+                    _ = tables.setdefault(entry, table)
+                if whole:
+                    unnamed.extend(converted[step_id].files)
+            selected.append(_Selected(rows, unstored, tables, unnamed))
+        unnamed = [table for each in selected for table in each.files]
+        if not unnamed and not any(each.tables for each in selected):
             continue
 
         target = targets[step.id]
         if deferred:
             # No entry is converted yet, so the step reads what the conversion
             # writes, as far as the scopes select it.
-            target = frozenset(tables)
+            target = frozenset(entry for each in selected for entry in each.tables)
             for scope in (narrowing, step_scope_of(step_scopes, step.id)):
                 if _narrows(scope):
                     selects = scope.selecting()
                     target = frozenset(entry for entry in target if selects(entry))
         computed = computed_entries(found, target)
-        times, from_neighbors = _times_read(ds, found, computed, rows)
-        read = feature_reads(ds, found, target, rows) | times.keys()
 
         # A fit reads each entry once more. It is not counted for a step that has
         # output or whose run holds a fit record, unless the plan fits it again.
@@ -293,18 +316,34 @@ def source_costs(
             found.refit is not None
             or not (found.coverage.present or _has_fit_record(ds, found))
         )
-        cost = [
-            times[entry] + (1 if fits and entry in computed else 0)
-            for entry in tables
-            if entry in read
-        ]
-        held = [table for entry, table in tables.items() if entry in read]
-        held += unnamed
-        if not held:
+        # A step that reads several cameras holds the table of each camera of an
+        # entry at once, so the figures of an entry are taken over all of them.
+        held_of: dict[Entry, list[_Table]] = {}
+        cost_of: Counter[Entry] = Counter()
+        unstored_read: list[Mapping[str, str]] = []
+        from_neighbors = False
+        for each in selected:
+            times, neighbors = _times_read(ds, found, computed, each.rows)
+            from_neighbors = from_neighbors or neighbors
+            read = feature_reads(ds, found, target, each.rows) | times.keys()
+            for entry, table in each.tables.items():
+                if entry not in read:
+                    continue
+                held_of.setdefault(entry, []).append(table)
+                cost_of[entry] += times[entry] + (
+                    1 if fits and entry in computed else 0
+                )
+            unstored_read += [
+                row for row in each.unstored if (row["group"], row["sequence"]) in read
+            ]
+        # A file that names no sequence stands for an entry of its own.
+        of_entry = [*held_of.values(), *([table] for table in unnamed)]
+        if not of_entry:
             continue
+        held = [table for tables_of in of_entry for table in tables_of]
         for other, stale in _refused_reads(
             reads,
-            [row for row in unstored if (row["group"], row["sequence"]) in read],
+            unstored_read,
             step.id,
             [c for step_id, c in conversions.items() if step_id in above],
         ):
@@ -314,14 +353,20 @@ def source_costs(
                 upgraded[other.variant] = replace(other, entries=tuple(sorted(entries)))
             if stale is not None:
                 out_of_date.append(stale)
-        cost += [2 if fits else 1 for _ in unnamed]
+        cost = [*cost_of.values(), *(2 if fits else 1 for _ in unnamed)]
         reached = reads.reachable([table.cell for table in held])
         most = max(cost, default=0)
         costs[step.id] = SourceCost(
-            unreachable=sum(not reached[table.cell] for table in held),
+            unreachable=sum(
+                not all(reached[table.cell] for table in tables_of)
+                for tables_of in of_entry
+            ),
             tracks_reads=most,
-            converted_bytes=max(table.size for table in held),
-            neighbors=from_neighbors and most > (2 if fits else 1),
+            converted_bytes=max(
+                sum(table.size for table in tables_of) for tables_of in of_entry
+            ),
+            neighbors=from_neighbors
+            and most > (2 if fits else 1) * len(read_tracks.variants),
         )
         for table in held:
             if not reads.converter_installed(table.variant, table.source_format):

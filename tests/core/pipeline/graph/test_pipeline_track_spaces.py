@@ -41,18 +41,27 @@ from mosaic.core.pipeline.graph import (
 from mosaic.core.pipeline.graph.step_preflight import track_space_refusals
 from mosaic.core.pipeline.graph.store import request_ids
 from mosaic.core.pipeline.index import feature_run_root
+from mosaic.core.pipeline.manifest import (
+    MixedTrackSchemas,
+    refuse_mixed_track_schemas,
+)
 from mosaic.core.pipeline.run import run_feature
 from mosaic.core.pipeline.track_space import TrackSpaceRefused
 from mosaic.core.pipeline.types import Result
 from mosaic.core.scope import Scope
+from mosaic.core.spaces import TableSchema
 from mosaic.runlog import read_run, run_log_dir
 from tests.helpers import (
     WORLD_POINTS_FORMAT,
     add_tracks_table,
+    dataset_of_cameras,
     make_dataset,
     raw_world_dataset,
+    recipe_of,
+    registered_views_steps,
     registered_world_points,
     track_table,
+    views_recipe,
     world_track_table,
 )
 
@@ -391,7 +400,7 @@ def test_a_plan_reads_the_tracks_once_per_variant_and_target(
 
     def counted(
         ds: Dataset, tracks_run_id: str | None, scope: Scope
-    ) -> dict[tuple[str, str], str]:
+    ) -> dict[tuple[str, str], TableSchema]:
         calls.append((tracks_run_id, frozenset(scope.entry_pairs or ())))
         return read(ds, tracks_run_id, scope)
 
@@ -594,3 +603,85 @@ def test_a_3d_pair_map_chain_is_not_refused(world: Dataset) -> None:
     root = feature_run_root(world, wavelet.storage_name, wavelet.run_id)
     written = pd.read_parquet(root / "seq.parquet")
     assert any(column.startswith("W_") for column in written.columns)
+
+
+def test_views_over_variants_of_two_schema_families_are_refused(
+    tmp_path: Path,
+) -> None:
+    ds = make_dataset(tmp_path / "ds")
+    views = {"a": "trex.0.1-aaaaaaaaaa", "b": "trex.0.1-bbbbbbbbbb"}
+    for camera, schema in (("a", "mosaic_v1"), ("b", "trex_v1")):
+        add_tracks_table(
+            ds,
+            views[camera],
+            track_table("", "seq"),
+            camera=camera,
+            std_format=schema,
+        )
+
+    with registered_views_steps():
+        with pytest.raises(StepRefused, match="step 'lined'") as raised:
+            _ = plan_pipeline(ds, views_recipe(views))
+
+    assert raised.value.reason == "schema_family_mismatch"
+
+
+def _rows_of_unknown_camera(ds: Dataset, variant: str, made_from: str = "") -> None:
+    """Add the tables of *variant*, of two schema families, that name no camera.
+
+    Entry ``g/x`` is filmed by two cameras and ``g/y`` by one. The rows record
+    that they were made from the media, or from the tables of *made_from*.
+    """
+    for entry, schema in ((("g", "x"), "trex_v1"), (("g", "y"), "mosaic_v1")):
+        name = f"{entry[0]}__{entry[1]}.parquet"
+        add_tracks_table(
+            ds,
+            variant,
+            track_table(*entry),
+            std_format=schema,
+            consumed_source_roots=("tracks",) if made_from else ("media",),
+            source=ds.get_root("tracks") / made_from / name if made_from else "",
+        )
+
+
+def test_a_named_variant_is_checked_with_its_rows_of_unknown_camera(
+    tmp_path: Path,
+) -> None:
+    ds = dataset_of_cameras(tmp_path, {("g", "x"): ["a", "b"], ("g", "y"): ["a"]})
+    source = "trex.0.1-aaaaaaaaaa"
+    _rows_of_unknown_camera(ds, source)
+    recipe = recipe_of(
+        {
+            "id": "grid",
+            "type": "op",
+            "kind": "resample-tracks",
+            "params": {"target_fps": 10.0, "source_tracks_run_id": source},
+        },
+        {
+            "id": "speed",
+            "type": "feature",
+            "feature": "speed-angvel",
+            "inputs": ["tracks"],
+            "tracks": {"step": "grid"},
+        },
+    )
+    variant = plan_pipeline(ds, recipe, refuse=False).step("grid").tracks_variant
+    _rows_of_unknown_camera(ds, variant, made_from=source)
+
+    with pytest.raises(StepRefused, match="step 'speed'") as raised:
+        _ = plan_pipeline(ds, recipe, scope=Scope(entries=[("g", "x"), ("g", "y")]))
+
+    assert raised.value.reason == "schema_family_mismatch"
+
+
+def test_one_variant_is_refused_alike_however_it_is_named(tmp_path: Path) -> None:
+    ds = dataset_of_cameras(tmp_path, {("g", "x"): ["a", "b"], ("g", "y"): ["a"]})
+    variant = "trex.0.1-aaaaaaaaaa"
+    _rows_of_unknown_camera(ds, variant)
+
+    with pytest.raises(MixedTrackSchemas) as pinned:
+        refuse_mixed_track_schemas(ds, tracks_run_id=variant)
+    with pytest.raises(MixedTrackSchemas) as viewed:
+        refuse_mixed_track_schemas(ds, view_variants=(variant,))
+
+    assert str(viewed.value) == str(pinned.value)

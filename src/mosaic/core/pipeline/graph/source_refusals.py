@@ -56,12 +56,16 @@ from ..tracks_index import (
     variant_candidate_rows,
 )
 from .model import (
-    TRACKS_INPUT,
     FeatureStepSpec,
     OpStepSpec,
     params_step_refs,
 )
-from .resolve import build_step_feature, build_step_op_params, op_class_for_kind
+from .resolve import (
+    build_step_feature,
+    build_step_op_params,
+    op_class_for_kind,
+    tracks_read,
+)
 from .topo import ancestors_of
 from .wire import Problem
 
@@ -364,20 +368,18 @@ def _feature_problem(
     above: Collection[str],
 ) -> Problem | None:
     """Why a feature step cannot read a linked row that keeps no table."""
-    variant = planned.spec.tracks_run_id
-    if (
-        TRACKS_INPUT not in step.inputs
-        or planned.is_complete
-        or (step.tracks is not None and not variant)
-    ):
+    reads = tracks_read(step, planned.spec)
+    if not reads.variants or planned.is_complete:
         return None
-    rows = variant_rows(ds, index, variant or None, None)
-    linked = [row for row in rows if row[LINK_ID_COLUMN] and is_source_row(row)]
-    if not linked:
-        return None
-    read = feature_reads(ds, planned, target, rows)
-    refused = [row for row in linked if (row["group"], row["sequence"]) in read]
-    return _rows_problem(ds, step.id, "inputs", refused, conversions, above)
+    refused: list[dict[str, str]] = []
+    for variant in reads.variants:
+        rows = variant_rows(ds, index, variant or None, None)
+        linked = [row for row in rows if row[LINK_ID_COLUMN] and is_source_row(row)]
+        if not linked:
+            continue
+        read = feature_reads(ds, planned, target, rows)
+        refused += [row for row in linked if (row["group"], row["sequence"]) in read]
+    return _rows_problem(ds, step.id, reads.where, refused, conversions, above)
 
 
 def neighbors_read(

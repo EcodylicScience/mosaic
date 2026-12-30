@@ -43,7 +43,7 @@ from weakref import WeakKeyDictionary
 from pydantic import BaseModel
 
 from mosaic.core.json_value import JsonValue
-from mosaic.core.narrowing import is_object_tuple
+from mosaic.core.narrowing import is_object_tuple, is_str_mapping
 from mosaic.core.pipeline.definitions.store import (
     MODEL_FIELD,
     DefinitionCorrupt,
@@ -737,6 +737,69 @@ def views_params(
     }
 
 
+def named_views(value: JsonValue) -> dict[str, str | tuple[str, str]]:
+    """The tracks variant or the run that a camera mapping names per camera.
+
+    A run is ``(storage, run_id)``. A view that names no variant or no run id is
+    left out. An empty name is what the view of a producer whose identity is not
+    resolved holds.
+    """
+    found: dict[str, str | tuple[str, str]] = {}
+    if not is_str_mapping(value):
+        return found
+    for camera, view in value.items():
+        if isinstance(view, str):
+            if view:
+                found[camera] = view
+        elif is_str_mapping(view):
+            feature, run_id = view.get("feature"), view.get("run_id")
+            if isinstance(feature, str) and isinstance(run_id, str) and run_id:
+                found[camera] = (feature, run_id)
+    return found
+
+
+@dataclass(frozen=True)
+class TracksRead:
+    """What a planned feature step reads of each entry's tracks.
+
+    Attributes:
+        where: The field that names them: ``inputs``, or ``params.<field>`` for
+            a step that reads several cameras.
+        variants: Each tracks variant that it reads, once. ``None`` is a
+            ``tracks`` input that names none.
+        runs: Each run that a view names, as ``(storage, run_id)``, once.
+    """
+
+    where: str
+    variants: tuple[str | None, ...] = ()
+    runs: tuple[tuple[str, str], ...] = ()
+
+
+def tracks_read(step: FeatureStepSpec, spec: StepSpec) -> TracksRead:
+    """What *step*, resolved as *spec*, reads through its ``tracks`` input or views.
+
+    A ``tracks`` reference to a producer whose identity is unresolved names no
+    variant, and its tables cannot be read, so it gives none. A view of such a
+    producer is left out likewise, and the other views are given. Views are in
+    camera order.
+    """
+    views = views_params("feature", spec.feature, spec.params)
+    if views:
+        # A run has at most one such field (views_refusals).
+        field_name, value = next(iter(views.items()))
+        named = [view for _, view in sorted(named_views(value).items())]
+        return TracksRead(
+            f"params.{field_name}",
+            tuple(dict.fromkeys(view for view in named if isinstance(view, str))),
+            tuple(dict.fromkeys(view for view in named if isinstance(view, tuple))),
+        )
+    if TRACKS_INPUT not in step.inputs or (
+        step.tracks is not None and not spec.tracks_run_id
+    ):
+        return TracksRead("inputs")
+    return TracksRead("inputs", (spec.tracks_run_id,))
+
+
 def _accepts(inputs_cls: type, payload: list[object]) -> bool:
     """Would this ``Inputs`` model accept *payload*?
 
@@ -877,7 +940,18 @@ def _feature_declaration(cls: type) -> Declaration:
         fits=getattr(cls, "fits", False) is True,
         follows_ids=getattr(cls, "follows_ids", True) is True,
         track_spaces=tuple(
-            sorted(feature_track_spaces(cls, reads_tracks=accepts_tracks))
+            sorted(
+                feature_track_spaces(
+                    cls,
+                    reads_tracks=accepts_tracks
+                    or any(
+                        _is_views_field(annotation)
+                        for annotation in _field_types_of(
+                            getattr(cls, "Params", None)
+                        ).values()
+                    ),
+                )
+            )
         ),
         temporal_reach=class_reach(cls),
         temporal_reach_by_option=tuple(class_reach_by_option(cls).items()),

@@ -56,9 +56,12 @@ from tests.helpers import (
     read_raw_file,
     registered_features,
     registered_read_converters,
+    registered_views_steps,
     scanned_read_dataset,
     seed_standard,
     tree_snapshot,
+    two_source_cameras,
+    views_recipe,
     write_read_file,
 )
 
@@ -730,6 +733,21 @@ def test_a_step_reading_a_linked_source_row_is_a_problem(tmp_path: Path) -> None
     assert '"after"' in beside
     unasked = _planned(copy, _recipe(_convert(), after))
     assert _messages(unasked, "speed", "inputs")
+
+
+def test_a_linked_source_row_of_one_view_is_a_problem_of_the_views(
+    tmp_path: Path,
+) -> None:
+    library, views = two_source_cameras(tmp_path / "library", source="b")
+    copy = copy_of(library, tmp_path / "copy")
+
+    with registered_views_steps():
+        plan = _planned(copy, views_recipe(views))
+        own = _planned(library, views_recipe(views))
+
+    (message,) = _messages(plan, "lined", "params.views")
+    assert "linked dataset" in message
+    assert not _refusals(own)
 
 
 def test_a_step_that_converts_at_the_read_refuses_only_a_linked_source_row(

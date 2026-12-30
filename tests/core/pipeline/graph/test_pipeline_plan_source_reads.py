@@ -2,8 +2,8 @@
 
 A step that reads ``source`` rows carries three figures: the entries whose raw
 file cannot be reached, the conversions that one entry costs in the step at
-least, and the size of the largest table in memory. A caution states them. The
-conversions are compared with those that real runs make.
+least, and the size in memory of the tables of the largest entry. A caution
+states them. The conversions are compared with those that real runs make.
 """
 
 from __future__ import annotations
@@ -65,8 +65,11 @@ from tests.helpers import (
     read_raw_file,
     registered_features,
     registered_read_converters,
+    registered_views_steps,
     scanned_read_dataset,
     tree_snapshot,
+    two_source_cameras,
+    views_recipe,
     write_read_file,
 )
 
@@ -267,6 +270,31 @@ def test_a_linked_source_row_is_a_problem_and_no_read(tmp_path: Path) -> None:
     assert not [c for c in plan_wire(plan).cautions if c.where == "tracks"]
 
 
+def test_the_figures_of_views_are_those_of_every_camera(tmp_path: Path) -> None:
+    ds, views = two_source_cameras(tmp_path / "ds", source=True)
+    of_camera = [
+        plan_pipeline(ds, _recipe(_step("speed")), tracks_run_id=variant, refuse=False)
+        .step("speed")
+        .converted_bytes
+        for variant in views.values()
+    ]
+    assert all(of_camera)
+
+    with registered_views_steps():
+        plan = _plan(ds, views_recipe(views))
+        (ds.base_dir / "raw_b" / "x.rt").unlink()
+        lost = _plan(ds, views_recipe(views))
+
+    assert _figures(plan.step("lined")) == (0, 2, sum(of_camera))
+    (message,) = _messages(plan, "lined")
+    sentence = (
+        "The largest entry, with one table per camera that the step reads, takes "
+        f"about {format_size(sum(of_camera))} in memory, and converting it needs more"
+    )
+    assert sentence in message
+    assert _figures(lost.step("lined")) == (1, 2, sum(of_camera))
+
+
 def test_a_plan_over_source_rows_keeps_the_fingerprint(tmp_path: Path) -> None:
     ds = _dataset(tmp_path / "ds")
     recipe = _recipe(_step("speed"), _step("fit", TracksFit.name))
@@ -312,6 +340,21 @@ def test_a_partly_done_step_counts_what_it_still_reads(tmp_path: Path) -> None:
     plan = _plan(ds, recipe)
 
     assert plan.step("speed").unreachable == 1
+
+
+def test_the_memory_of_an_entry_leaves_out_the_tables_of_its_neighbors(
+    tmp_path: Path,
+) -> None:
+    ds = _source(tmp_path / "ds", continuous=True)
+    overlap = _step("overlap", run={"overlap_frames": 3})
+
+    plan = _plan(ds, _recipe(_step("speed"), overlap))
+
+    neighbors = "The tables of its neighbors can come on top"
+    (alone,), (beside,) = _messages(plan, "speed"), _messages(plan, "overlap")
+    assert plan.step("overlap").converted_bytes == plan.step("speed").converted_bytes
+    assert neighbors not in alone
+    assert neighbors in beside
 
 
 def test_a_group_that_is_not_continuous_has_no_neighbor_reads(tmp_path: Path) -> None:

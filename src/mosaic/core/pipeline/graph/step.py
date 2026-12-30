@@ -125,11 +125,14 @@ from .quarantine import narrow_by_quarantine
 from .request import load_recipe_for_request
 from .topo import unread_steps
 from .resolve import (
+    StepSpec,
     build_step_feature,
     build_step_op_params,
     declaration_catalog,
     declared_version,
+    named_views,
     unavailable_tool,
+    views_params,
 )
 from .validate import RecipeInvalid
 from .subset import (
@@ -616,6 +619,16 @@ def rowless_reports() -> Generator[None]:
         _rowless_reports.reset(token)
 
 
+def _view_runs(spec: StepSpec) -> list[tuple[str, str]]:
+    """The run of each view of *spec* that reads a run, as ``(storage, run_id)``."""
+    return [
+        view
+        for value in views_params("feature", spec.feature, spec.params).values()
+        for view in named_views(value).values()
+        if isinstance(view, tuple)
+    ]
+
+
 def _reported_above(
     ds: Dataset, ready: _Ready, reports: Mapping[str, frozenset[Entry]]
 ) -> set[Entry]:
@@ -627,10 +640,13 @@ def _reported_above(
     """
     spec = ready.planned.spec
     reads = DriftReads(ds)
+    view_runs: list[JsonValue] = [
+        {"feature": storage, "run_id": run_id} for storage, run_id in _view_runs(spec)
+    ]
     variants = {spec.tracks_run_id} if spec.tracks_run_id else set[str]()
     parents = [ready.plan.step(parent) for parent in ready.planned.data_parents]
     sources: list[tuple[set[Entry], InputSource]] = []
-    for read in spec.inputs:
+    for read in (*spec.inputs, *view_runs):
         if not isinstance(read, dict):
             sources.append((set(), "tracks"))
             continue
@@ -715,6 +731,8 @@ def _refuse_unread_runs(ds: Dataset, plan: Plan, planned: PlannedStep) -> None:
         for read in planned.spec.inputs
         if isinstance(read, dict)
     }
+    # The run of each view is read as the run of an input is.
+    inputs.update(_view_runs(planned.spec))
     for parent_id in planned.data_parents:
         parent = plan.step(parent_id)
         if parent.kind != "feature" or parent.run_id is None:

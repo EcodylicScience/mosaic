@@ -7,7 +7,11 @@ each with its camera in ``camera``. :class:`ViewsReader` is the same feature
 without ``apply_views``, and :class:`ParallelViewsFeature` one that a worker
 process can run. :class:`ViewsBelow` is a step that a recipe can put below one.
 :class:`ViewsOp` writes tracks, so a step can read it through ``tracks``.
-:class:`StackedViewsBelow` is a :class:`ViewsBelow` over runs of disjoint entries.
+:class:`StackedViewsBelow` is a :class:`ViewsBelow` over runs of disjoint entries,
+and :class:`ScopeViewsBelow` one whose run identity depends on its scope.
+:class:`ViewsPassThrough` leaves a run over tracks that is track-shaped, and
+:class:`ViewsHeightOnly` one that carries ``Z`` and is not.
+:func:`two_source_cameras` converts two cameras from raw files.
 :func:`lose_feature_row`, :func:`lose_feature_output` and :func:`record_no_rows`
 take rows and outputs from under a stored run.
 """
@@ -15,10 +19,11 @@ take rows and outputs from under a stored run.
 from __future__ import annotations
 
 import json
+import shutil
 from collections.abc import Generator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
-from typing import ClassVar
+from typing import ClassVar, Literal
 
 import pandas as pd
 import pytest
@@ -47,9 +52,12 @@ from mosaic.core.pipeline.types import (
     Result,
     TrackInput,
 )
+from mosaic.core.spaces import TRACK_SPACES, TrackSpace
 from mosaic.runlog import read_run, run_log_dir
 from tests.helpers.camera_plans import recipe_of
 from tests.helpers.catalogs import registered_features
+from tests.helpers.converters import scanned_read_dataset
+from tests.helpers.source_rows import as_source_rows
 from tests.helpers.stand_in_features import FeatureInputReader
 from tests.helpers.tracks import add_tracks_table, track_table
 
@@ -145,6 +153,62 @@ class StackedViewsBelow(ViewsBelow):
     stacks_inputs: ClassVar[bool] = True
 
 
+class ViewsPixels(ViewsFeature):
+    """A :class:`ViewsFeature` that computes in image pixels alone."""
+
+    name = "views-probe-px"
+    track_spaces: ClassVar[frozenset[TrackSpace]] = frozenset({"image_px"})
+
+
+class ViewsOfRuns(ViewsFeature):
+    """A :class:`ViewsFeature` whose ``Inputs`` take no tracks."""
+
+    name = "views-probe-of-runs"
+
+    class Inputs(Inputs[Result]):
+        _require: ClassVar[InputRequire] = "any"
+
+
+class ScopeViewsBelow(ViewsBelow):
+    """A :class:`ViewsBelow` whose run identity depends on its scope."""
+
+    name = "views-probe-below-scope"
+    scope_dependent = True
+
+
+class _NoViewsParams(Params):
+    pass
+
+
+class ViewsPassThrough(ViewsReader):
+    """A run over tracks that is track-shaped: it returns the table it was handed."""
+
+    name = "test-views-pass"
+    track_spaces: ClassVar[frozenset[TrackSpace]] = frozenset(TRACK_SPACES)
+    Params = _NoViewsParams
+
+    def __init__(self) -> None:
+        super().__init__(ViewsInputs(("tracks",)))
+
+
+class ViewsToCm(ViewsPassThrough):
+    """A :class:`ViewsPassThrough` that records its output as planar centimeters."""
+
+    name = "test-views-to-cm"
+
+    def output_track_space(self) -> TrackSpace:
+        return "plane_cm"
+
+
+class ViewsHeightOnly(ViewsPassThrough):
+    """A run over tracks that keeps ``Z`` and drops ``X`` and ``Y``."""
+
+    name = "test-views-height"
+
+    def apply(self, df: pd.DataFrame) -> pd.DataFrame:
+        return df.drop(columns=["X", "Y"])
+
+
 class ViewsOp(Op[ViewsParams]):
     """An op over several cameras that writes a tracks variant."""
 
@@ -228,6 +292,43 @@ def camera_variant(
     return run_id
 
 
+def two_source_cameras(
+    root: Path, *, source: bool | Literal["b"]
+) -> tuple[Dataset, dict[str, str]]:
+    """Two cameras converted from raw files, those of camera ``b`` in ``raw_b``.
+
+    The entries are ``x`` and ``y`` of the group ``g``. Camera ``b`` is a second
+    conversion, which adds 100 to each ``X``. Under *source* no row keeps a
+    table, and each is converted when it is read. The converter
+    ``read__side_file`` must be registered.
+
+    Returns:
+        The dataset, and the variant of each camera.
+    """
+    ds = scanned_read_dataset(root, ("x", "y"), src_format="read__side_file")
+    side = ds.base_dir / "side.txt"
+    _ = side.write_text("100", encoding="utf-8")
+    assert ds.convert_all_tracks().ok
+    first = str(pd.read_csv(tracks_index_path(ds), dtype=str)["run_id"].iloc[0])
+    assert ds.convert_all_tracks({"side": str(side)}).ok
+    path = tracks_index_path(ds)
+    held = pd.read_csv(path, dtype=str, keep_default_na=False)["run_id"]
+    second = next(run for run in held if run != first)
+    if source:
+        as_source_rows(ds, variants=None if source is True else (second,))
+    rows = pd.read_csv(path, dtype=str, keep_default_na=False)
+    of_second = rows["run_id"] == second
+    rows["camera"] = of_second.map({True: "b", False: "a"})
+    for label in rows.index[of_second]:
+        raw = ds.resolve_path(str(rows.loc[label, "source_abs_path"]))
+        copy = ds.base_dir / "raw_b" / raw.name
+        copy.parent.mkdir(exist_ok=True)
+        _ = shutil.copy(raw, copy)
+        rows.loc[label, "source_abs_path"] = str(copy)
+    rows.to_csv(path, index=False)
+    return ds, {"a": first, "b": second}
+
+
 def camera_variants(ds: Dataset, *entries: Entry) -> dict[str, str]:
     """A variant of each of the cameras ``a`` and ``b`` over *entries*."""
     return {camera: camera_variant(ds, camera, *entries) for camera in ("a", "b")}
@@ -275,7 +376,9 @@ def speed_references(
 
 
 def views_recipe(
-    views: Mapping[str, str | Mapping[str, str]], step_id: str = "lined"
+    views: Mapping[str, str | Mapping[str, str]],
+    step_id: str = "lined",
+    feature: str = VIEWS_FEATURE,
 ) -> Recipe:
     """A recipe whose one step reads *views*, named as a literal mapping."""
     named: dict[str, JsonValue] = {
@@ -286,7 +389,7 @@ def views_recipe(
         {
             "id": step_id,
             "type": "feature",
-            "feature": VIEWS_FEATURE,
+            "feature": feature,
             "inputs": [],
             "params": {"views": named},
         }

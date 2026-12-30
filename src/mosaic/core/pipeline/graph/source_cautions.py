@@ -139,10 +139,12 @@ def _step_sentences(step: PlannedStep) -> str:
         )
     if step.converted_bytes:
         message += (
-            ". The largest of these tables takes about "
-            f"{format_size(step.converted_bytes)} in memory, and converting it "
-            "needs more"
+            ". The largest entry, with one table per camera that the step reads, "
+            f"takes about {format_size(step.converted_bytes)} in memory, and "
+            "converting it needs more"
         )
+        if step.neighbor_reads:
+            message += ". The tables of its neighbors can come on top"
     else:
         message += ". Their size in memory is not known before they are converted"
     if step.unreachable == 1:

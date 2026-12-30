@@ -45,11 +45,11 @@ from tests.helpers import (
     ViewsFeature,
     ViewsInputs,
     ViewsParams,
+    ViewsPassThrough,
     ViewsReader,
     add_moving_tracks,
     add_recorded_variant,
     add_tracks_table,
-    as_source_rows,
     assert_run_refused,
     entry_error_reasons,
     features_tree,
@@ -60,9 +60,9 @@ from tests.helpers import (
     registered_track_schema,
     result_outputs,
     run_log_names,
-    scanned_read_dataset,
     set_tracks_cell,
     track_table,
+    two_source_cameras,
     world_track_table,
 )
 
@@ -430,24 +430,9 @@ def _blank_space(ds: Dataset, schema: str) -> None:
     rows.to_csv(path, index=False)
 
 
-class _EmptyParams(Params):
-    pass
-
-
-class _PassThrough(ViewsReader):
-    """A track-shaped run: it returns the tracks table it was handed."""
-
-    name = "test-views-pass"
-    track_spaces: ClassVar[frozenset[TrackSpace]] = frozenset(TRACK_SPACES)
-    Params = _EmptyParams
-
-    def __init__(self) -> None:
-        super().__init__(ViewsInputs(("tracks",)))
-
-
 def _passed(ds: Dataset, variant: str) -> dict[str, object]:
     """The reference to a track-shaped run over *variant*."""
-    result = run_feature(ds, _PassThrough(), tracks_run_id=variant)
+    result = run_feature(ds, ViewsPassThrough(), tracks_run_id=variant)
     return {"feature": result.feature, "run_id": result.run_id}
 
 
@@ -508,42 +493,13 @@ def read_converters(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Generato
         yield
 
 
-def _two_source_cameras(root: Path, *, source: bool) -> tuple[Dataset, dict[str, str]]:
-    """Two cameras converted from raw files, those of camera ``b`` in ``raw_b``.
-
-    Camera ``b`` is a second conversion, which adds 100 to each ``X``. Under
-    *source* no row keeps a table, and each is converted when it is read.
-    """
-    ds = scanned_read_dataset(root, ("x", "y"), src_format="read__side_file")
-    side = ds.base_dir / "side.txt"
-    _ = side.write_text("100", encoding="utf-8")
-    assert ds.convert_all_tracks().ok
-    first = str(pd.read_csv(tracks_index_path(ds), dtype=str)["run_id"].iloc[0])
-    assert ds.convert_all_tracks({"side": str(side)}).ok
-    if source:
-        as_source_rows(ds)
-    path = tracks_index_path(ds)
-    rows = pd.read_csv(path, dtype=str, keep_default_na=False)
-    second = next(run for run in rows["run_id"] if run != first)
-    of_second = rows["run_id"] == second
-    rows["camera"] = of_second.map({True: "b", False: "a"})
-    for label in rows.index[of_second]:
-        raw = ds.resolve_path(str(rows.loc[label, "source_abs_path"]))
-        copy = ds.base_dir / "raw_b" / raw.name
-        copy.parent.mkdir(exist_ok=True)
-        _ = shutil.copy(raw, copy)
-        rows.loc[label, "source_abs_path"] = str(copy)
-    rows.to_csv(path, index=False)
-    return ds, {"a": first, "b": second}
-
-
 @pytest.mark.usefixtures("read_converters")
 @pytest.mark.parametrize("mode", ["thread", "process"])
 def test_views_over_source_rows_read_what_stored_tables_hold(
     tmp_path: Path, mode: str
 ) -> None:
-    stored, views = _two_source_cameras(tmp_path / "stored", source=False)
-    source, source_views = _two_source_cameras(tmp_path / "source", source=True)
+    stored, views = two_source_cameras(tmp_path / "stored", source=False)
+    source, source_views = two_source_cameras(tmp_path / "source", source=True)
     run = run_feature(stored, ParallelViewsFeature(params={"views": views}))
 
     read = run_feature(
@@ -677,6 +633,10 @@ def test_a_table_without_a_required_column_names_the_views(tmp_path: Path) -> No
     error = str(event["error"])
     assert "views[a]" in error
     assert "views[b]" in error
+
+
+class _EmptyParams(Params):
+    pass
 
 
 class _NoViews(ViewsFeature):

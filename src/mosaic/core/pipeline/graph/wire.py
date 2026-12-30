@@ -935,8 +935,8 @@ class PlannedStepWire(PlannedStepFields):
             the entries it reads whose raw file cannot be reached.
         tracks_reads: The conversions that one entry costs in such a step, at
             least.
-        converted_bytes: About what the largest table that such a step converts
-            takes in memory, 0 while none is measured.
+        converted_bytes: About what the tables of the largest entry that such a
+            step converts take in memory together, 0 while none is measured.
 
     The last three are 0 for every other step, and a caution states them.
     """

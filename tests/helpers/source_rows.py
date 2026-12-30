@@ -222,7 +222,12 @@ def _replace_index(ds: Dataset, rows: pd.DataFrame, tables: list[Path]) -> None:
         table.unlink()
 
 
-def as_source_rows(ds: Dataset, entries: Collection[Entry] | None = None) -> None:
+def as_source_rows(
+    ds: Dataset,
+    entries: Collection[Entry] | None = None,
+    *,
+    variants: Collection[str] | None = None,
+) -> None:
     """Turn the converted rows of *ds* into ``source`` rows and remove their tables.
 
     Nothing is converted. Each row's ``table_columns`` comes from its stored table,
@@ -232,6 +237,7 @@ def as_source_rows(ds: Dataset, entries: Collection[Entry] | None = None) -> Non
     Args:
         ds: A converted dataset.
         entries: The entries whose rows change, or ``None`` for every converted row.
+        variants: The variants whose rows change, or ``None`` for every variant.
 
     Raises:
         ValueError: If an entry of *entries* has no converted row, or a row names no
@@ -253,6 +259,8 @@ def as_source_rows(ds: Dataset, entries: Collection[Entry] | None = None) -> Non
         entry = (text_cell(row["group"]), text_cell(row["sequence"]))
         src_format = converted_format(text_cell(row["producer"]))
         if src_format is None or (entries is not None and entry not in entries):
+            continue
+        if variants is not None and text_cell(row["run_id"]) not in variants:
             continue
         source = text_cell(row["source_abs_path"])
         raw_row = raw_rows.get(ds.resolve_path(source)) if source else None

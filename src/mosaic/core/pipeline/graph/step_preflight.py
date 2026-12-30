@@ -35,7 +35,7 @@ from mosaic.runlog import dropped_entry_order
 from ..manifest import MixedTrackSchemas, refuse_mixed_track_schemas
 from ..refusal import StepRefused
 from ..gpu_lease import leased_card, names_another_card
-from ..index import feature_index_path
+from ..index import feature_index_path, feature_rows
 from ..track_space import (
     TablesRead,
     TrackSpaceRefused,
@@ -43,7 +43,7 @@ from ..track_space import (
     upstream_track_spaces,
     variant_track_spaces,
 )
-from ..track_universe import run_carries_z
+from ..track_universe import run_carries_z, run_is_track_shaped
 from ..tracks_index import AmbiguousTracksVariant
 from .model import (
     BOUND_STATUS,
@@ -61,8 +61,10 @@ from .plan import (
     in_expansion,
     narrow_to_step_scope,
     step_target,
+    unscoped_expansion_target,
 )
-from .resolve import build_step_feature, views_params
+from .resolve import build_step_feature, named_views, tracks_read, views_params
+from .step_ids import split_step_id
 from .topo import topological_order
 from .validate import RecipeInvalid
 from .wire import Problem
@@ -397,15 +399,16 @@ def refuse_mixed_reads(
     targets: Mapping[str, frozenset[Entry]],
     exempt: Collection[str],
 ) -> None:
-    """Refuse a step whose own variant holds tables of incompatible schemas.
+    """Refuse a step whose own variants hold tables of incompatible schemas.
 
     The check :func:`refuse_mixed_schemas` leaves for the steps that name their
-    variant with a ``tracks`` reference, or that the plan pinned to one. The plan has
-    resolved the variant each reads, so each is asked about that variant over its own
-    target and nothing else: a dataset holding another family beside it, in other
-    entries or in the same ones, is no business of the step. A reference to a producer
-    whose identity is unresolved names no variant and no rows, so it asks nothing, and
-    the step's own plan at its start asks again.
+    variant with a ``tracks`` reference, or that the plan pinned to one, and for those
+    that read several cameras over variants. The plan has resolved what each reads, so
+    each is asked about its variants over its own target and nothing else, the views
+    of a step together: a dataset holding another family beside them, in other entries
+    or in the same ones, is no business of the step. A reference to a producer whose
+    identity is unresolved names no variant and no rows, so it asks nothing, and the
+    step's own plan at its start asks again.
 
     Args:
         ds: The dataset whose tracks rows, with those of its links, to read.
@@ -419,30 +422,37 @@ def refuse_mixed_reads(
     Raises:
         StepRefused: ``schema_family_mismatch``, naming the step.
     """
-    asked: set[tuple[str, frozenset[Entry]]] = set()
+    asked: set[tuple[tuple[str, ...], frozenset[Entry]]] = set()
     for step in topological_order(recipe):
         if (
             not isinstance(step, FeatureStepSpec)
-            or TRACKS_INPUT not in step.inputs
             or step.id in exempt
             or step.id not in targets
         ):
             continue
-        variant = planned[step.id].spec.tracks_run_id
+        read = tracks_read(step, planned[step.id].spec)
+        variants = tuple(variant for variant in read.variants if variant)
         target = targets[step.id]
-        if not variant or not target or (variant, target) in asked:
+        if not variants or not target or (variants, target) in asked:
             continue
-        asked.add((variant, target))
+        asked.add((variants, target))
         try:
             refuse_mixed_track_schemas(
-                ds, tracks_run_id=variant, scope=Scope(entries=sorted(target))
+                ds, view_variants=variants, scope=Scope(entries=sorted(target))
             )
         except MixedTrackSchemas as exc:
+            named = ", ".join(repr(variant) for variant in variants)
+            noun = "variant" if len(variants) == 1 else "variants"
+            detail: dict[str, JsonValue] = (
+                {"variant": variants[0]}
+                if len(variants) == 1
+                else {"variants": list(variants)}
+            )
             raise StepRefused(
                 "schema_family_mismatch",
                 step.id,
-                f"step {step.id!r} reads tracks variant {variant!r}. {exc}",
-                {"variant": variant},
+                f"step {step.id!r} reads tracks {noun} {named}. {exc}",
+                detail,
             ) from exc
 
 
@@ -461,8 +471,10 @@ def track_space_refusals(
     message for both. A step's spaces are those of the tracks tables it selects,
     through each recorded schema's space, and for each step it reads through
     ``inputs`` as tracks, ``world_m`` when its stored run carries ``Z`` and the
-    spaces of the tracks behind that run. Each variant is read once per target,
-    however many steps reach it.
+    spaces of the tracks behind that run. The variants and the runs of the views of
+    a step that reads several cameras count likewise, a run only when it is
+    track-shaped. Each variant is read once per target, however many steps reach
+    it.
 
     **What is not on disk yet is skipped**, and the step's own plan at its start
     checks it: a variant an op of the same recipe mints has no rows, and a parent
@@ -493,14 +505,19 @@ def track_space_refusals(
         if not declared.track_spaces:
             continue
         target = targets[step.id]
+        reads = tracks_read(step, planned[step.id].spec)
         try:
-            spaces = _tracks_spaces(ds, step, planned[step.id], target, read)
+            spaces = _tracks_spaces(ds, reads.variants, target, read)
         except MixedTrackSchemas:
             # Refused by name, with its step, in refuse_mixed_reads.
             continue
-        if declared.consumes.requires_track_shape:
+        # A view over a run shows the spaces of one that is track-shaped, as in
+        # build_manifest, whether or not the feature asks for that shape.
+        if declared.consumes.requires_track_shape or reads.runs:
             try:
-                spaces |= _stored_input_spaces(ds, step, planned, target, read)
+                spaces |= _stored_input_spaces(
+                    ds, step, planned, reads.runs, target, read
+                )
             except MixedTrackSchemas as mixed:
                 refusals[step.id] = TrackSpaceRefused(
                     step.feature,
@@ -520,49 +537,55 @@ def track_space_refusals(
 
 def _tracks_spaces(
     ds: Dataset,
-    step: FeatureStepSpec,
-    planned: PlannedStep,
+    variants: Sequence[str | None],
     target: frozenset[Entry],
     read: TablesRead,
 ) -> frozenset[TrackSpace]:
-    """The spaces of the tracks tables *step* selects, empty when it reads none.
+    """The spaces of the tracks tables of *variants*, empty when there are none.
 
     *read* holds the spaces already read for a variant over a target, so steps
     sharing both read the tracks index once.
     """
-    variant = planned.spec.tracks_run_id
-    if TRACKS_INPUT not in step.inputs or (step.tracks is not None and not variant):
-        # A tracks reference to a producer whose identity is unresolved names no
-        # variant, and its tables cannot be read.
-        return frozenset()
-    return variant_track_spaces(ds, variant, target, read)
+    spaces: set[TrackSpace] = set()
+    for variant in variants:
+        spaces |= variant_track_spaces(ds, variant, target, read)
+    return frozenset(spaces)
 
 
 def _stored_input_spaces(
     ds: Dataset,
     step: FeatureStepSpec,
     planned: Mapping[str, PlannedStep],
+    view_runs: Sequence[tuple[str, str]],
     target: frozenset[Entry],
     read: TablesRead,
 ) -> frozenset[TrackSpace]:
-    """The spaces of the stored runs that *step* reads through ``inputs`` as tracks.
+    """The spaces of the stored runs that *step* reads through ``inputs`` or views.
 
     ``world_m`` for a run whose output carries ``Z``, and the spaces of the tracks
-    behind each run (:func:`~..track_space.upstream_track_spaces`). A parent
-    without a run is skipped.
+    behind each run (:func:`~..track_space.upstream_track_spaces`). Those of an
+    input are read over *target*, and those of a view over the entries of *target*
+    that its run holds, as in ``build_manifest``. A parent without a run is
+    skipped, and so is a run of *view_runs* that is not track-shaped, which may
+    write no tracks at all.
     """
-    spaces: set[TrackSpace] = set()
+    runs: list[tuple[str, str, frozenset[Entry]]] = []
     for item in step.inputs:
         if item == TRACKS_INPUT:
             continue
         parent = planned[item.step]
-        if not parent.run_id:
-            continue
-        if run_carries_z(ds, parent.storage_name, parent.run_id):
+        if parent.run_id:
+            runs.append((parent.storage_name, parent.run_id, target))
+    for storage, run_id in view_runs:
+        if run_is_track_shaped(ds, storage, run_id):
+            rows = feature_rows(ds, storage, run_id=run_id)
+            held = frozenset(zip(rows["group"], rows["sequence"], strict=True))
+            runs.append((storage, run_id, target & held))
+    spaces: set[TrackSpace] = set()
+    for storage, run_id, entries in runs:
+        if run_carries_z(ds, storage, run_id):
             spaces.add("world_m")
-        spaces |= upstream_track_spaces(
-            ds, parent.storage_name, parent.run_id, target, read
-        )
+        spaces |= upstream_track_spaces(ds, storage, run_id, entries, read)
     return frozenset(spaces)
 
 
@@ -679,6 +702,9 @@ def refuse_shortfall(
     (*failed*), whatever the coverage of its parents says: it never reads the entry
     its parent lost, and a loss reported to the run must not pass unread.
 
+    A step that reads several cameras asks each camera's step for less than its
+    own target (:func:`_view_targets`), and names that step with what it lacks.
+
     Measured against the step's own target (:func:`~.plan.step_target`) and the
     entries that a conversion it reads has yet to convert
     (:func:`_awaiting_conversion`), since the plan's scope can lack them: it holds
@@ -712,6 +738,7 @@ def refuse_shortfall(
     by_status = frozenset(planned.status_parents)
     stacked = planned.stacked_parents
     reported = failed or {}
+    views = _view_targets(plan, planned)
     lacking: dict[str, frozenset[Entry]] = {}
     if stacked:
         found = _lacking_stack(plan, stacked, target)
@@ -724,10 +751,11 @@ def refuse_shortfall(
         if parent in stacked:
             continue
         entry_by_entry = parent not in by_status
-        found = _lacking(plan, parent, target, entry_by_entry=entry_by_entry)
+        asked = views.get(parent, target)
+        found = _lacking(plan, parent, asked, entry_by_entry=entry_by_entry)
         lost = reported.get(parent, frozenset())
         if entry_by_entry:
-            lost &= target
+            lost &= asked
         if found is not None or lost:
             lacking[parent] = (found or frozenset()) | lost
     if not lacking:
@@ -738,7 +766,7 @@ def refuse_shortfall(
             f"parent {parent!r} is incomplete: missing {_sampled(entries)}"
             for parent, entries in lacking.items()
         )
-        if missing - target
+        if views or missing - target
         else f"missing {_sampled(missing)}"
     )
     raise CoverageShortfall(planned.step_id, len(target - missing), len(target), detail)
@@ -750,6 +778,7 @@ def _read_entry_by_entry[T](
     """What *by_parent* holds of the parents that *planned* reads entry by entry.
 
     A parent read otherwise (a params reference, ``after``) is no entry's input.
+    The views of a step that reads several cameras are read entry by entry.
     """
     by_status = frozenset(planned.status_parents)
     for parent, items in by_parent.items():
@@ -784,42 +813,88 @@ def _refuse_parents_dropped(
     )
 
 
+def _view_targets(plan: Plan, planned: PlannedStep) -> dict[str, frozenset[Entry]]:
+    """What a step that reads several cameras asks of each camera's step.
+
+    Empty for any other step, and for a camera's step that has no entries of its
+    own, which is asked for the reader's whole target. A camera's step is asked
+    for the reader's entries that its camera has, those that a conversion above it
+    has yet to convert among them, and each raw file that names no sequence, of a
+    conversion above it, that the reader's step scope could select an entry of.
+    """
+    if not views_params("feature", planned.spec.feature, planned.spec.params):
+        return {}
+    target = step_target(planned, plan)
+    awaiting = _awaiting_conversion(plan, planned)
+    scope = plan.step_scope(planned.step_id)
+    found: dict[str, frozenset[Entry]] = {}
+    for view in planned.data_parents:
+        if view in planned.status_parents or not in_expansion(plan, view):
+            continue
+        _, files = _conversions_above(plan, (view,))
+        found[view] = (target & unscoped_expansion_target(plan, view)).union(
+            awaiting & expansion_awaited(plan, view),
+            *(unnamed.selected(scope) for unnamed in files),
+        )
+    return found
+
+
+def _conversions_above(
+    plan: Plan, parents: Iterable[str]
+) -> tuple[frozenset[Entry], list[UnnamedFiles]]:
+    """What the conversions of *parents* and above them have yet to convert.
+
+    Found through the parents that each step reads entry by entry. A parent read
+    otherwise (a params reference, ``after``) carries no entry of a conversion.
+
+    Returns:
+        The entries that the raw rows name and no table answers for, and the
+        pending files that name no sequence.
+    """
+    awaiting: set[Entry] = set()
+    files: list[UnnamedFiles] = []
+    seen: set[str] = set()
+    pending = list(parents)
+    while pending:
+        step_id = pending.pop()
+        if step_id in seen:
+            continue
+        seen.add(step_id)
+        awaiting |= plan.conversion_lost.get(step_id, frozenset())
+        if step_id in plan.conversion_unnamed:
+            files.append(plan.conversion_unnamed[step_id])
+        step = plan.step(step_id)
+        pending.extend(
+            parent for parent in step.parents if parent not in step.status_parents
+        )
+    return frozenset(awaiting), files
+
+
 def _awaiting_conversion(plan: Plan, planned: PlannedStep) -> frozenset[Entry]:
     """The entries that a conversion above *planned* has yet to convert.
 
     Found through the parents *planned* reads entry by entry, whether it
     reads the conversion's tracks itself or the output of a step that does,
-    within the step's own scope. A parent read otherwise (a params reference,
-    ``after``) carries no entry of the conversion. The entries are those the
-    raw rows name and no table answers for, and the stand-in of each pending
-    file that names no sequence, when the step's scope could select an entry of
-    it: only reading such a file lists its entries, so the step is measured
-    over the file. An id of an expanded step awaits the entries that the expansion
-    gives it (:func:`~.plan.expansion_awaited`), and each such file, whose cameras
-    nothing names. The plan measured each conversion once
+    within the step's own scope (:func:`_conversions_above`). The entries are
+    those the raw rows name and no table answers for, and the stand-in of each
+    pending file that names no sequence, when the step's scope could select an
+    entry of it: only reading such a file lists its entries, so the step is
+    measured over the file. An id of an expanded step awaits the entries that the
+    expansion gives it (:func:`~.plan.expansion_awaited`), and each such file,
+    whose cameras nothing names. The plan measured each conversion once
     (:attr:`~.plan.Plan.conversion_lost` and :attr:`~.plan.Plan.conversion_unnamed`),
     so this reads no raw row.
     """
     if not plan.conversion_lost and not plan.conversion_unnamed:
         return frozenset()
-    awaiting: set[Entry] = set()
-    files: list[UnnamedFiles] = []
-    seen: set[str] = set()
-    pending = [planned]
-    while pending:
-        step = pending.pop()
-        for parent in step.parents:
-            if parent in step.status_parents or parent in seen:
-                continue
-            seen.add(parent)
-            awaiting |= plan.conversion_lost.get(parent, frozenset())
-            if parent in plan.conversion_unnamed:
-                files.append(plan.conversion_unnamed[parent])
-            pending.append(plan.step(parent))
+    awaiting, files = _conversions_above(
+        plan,
+        (parent for parent in planned.parents if parent not in planned.status_parents),
+    )
     if in_expansion(plan, planned.step_id):
         awaiting &= expansion_awaited(plan, planned.step_id)
     narrowed = plan.step_scope(planned.step_id)
-    found = narrow_to_step_scope(frozenset(awaiting), narrowed)
+    found = narrow_to_step_scope(awaiting, narrowed)
     return found.union(*(unnamed.selected(narrowed) for unnamed in files))
 
 
@@ -1112,12 +1187,22 @@ def _refuse_variant_disagreement(ds: Dataset, plan: Plan, planned: PlannedStep) 
     the op actually wrote. Reading it back is a verification, never the mechanism
     by which the edge resolves -- an index with no rows in it yet would otherwise
     hash an empty term where execution hashes a real one.
+
+    A step that reads several cameras pins no variant of its own, so the ops among
+    the steps of its views are asked, and the message names the camera.
     """
-    if planned.spec.tracks_run_id is None:
+    views = views_params("feature", planned.spec.feature, planned.spec.params)
+    read = {
+        view
+        for value in views.values()
+        for view in named_views(value).values()
+        if isinstance(view, str)
+    }
+    if planned.spec.tracks_run_id is None and not read:
         return
     from ..tracks_index import tracks_rows, variant_for_producer_run
 
-    for parent_id in planned.parents:
+    for parent_id in planned.data_parents if read else planned.parents:
         try:
             parent = plan.step(parent_id)
         except KeyError:  # pragma: no cover - parents come from the same recipe
@@ -1129,11 +1214,13 @@ def _refuse_variant_disagreement(ds: Dataset, plan: Plan, planned: PlannedStep) 
             # ``None`` is not a disagreement: the op has written no rows this
             # step can check against, which the coverage check already reports.
             continue
+        camera = split_step_id(parent_id)[1] if read else ""
+        of_camera = f" for camera {camera!r}" if camera else ""
         raise StepRefused(
             "variant_mismatch",
             planned.step_id,
             f"step {planned.step_id!r} is pinned to tracks variant "
-            f"{parent.tracks_variant!r}, but run {parent.run_id!r} of step "
+            f"{parent.tracks_variant!r}{of_camera}, but run {parent.run_id!r} of step "
             f"{parent_id!r} produced {produced!r}. Re-plan rather than reading "
             f"tables under a name that does not describe them.",
             {

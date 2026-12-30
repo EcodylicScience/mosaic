@@ -488,6 +488,21 @@ that it has not finished.
   alone, so a camera indexed later refuses no running request. A scope that leaves out a
   camera that the index lists is the problem below, and one that it does not list gets the
   caution whether the scope names it or not (`test_views_coverage.py`).
+- At its start a scope-dependent views step asks each camera's step for the views step's
+  entries that have the camera, with those that a conversion above that camera's step has
+  yet to convert and each unnamed raw file of one (`_view_targets`), and names the step
+  with what it lacks. A run of a view is read as the run of an input
+  (`_refuse_unread_runs`, `_reported_above`), and the variant that each camera's op wrote
+  is checked against the predicted one (`_refuse_variant_disagreement`).
+- `tracks_read` (`resolve.py`) lists what a planned feature step reads of the tracks: its
+  `tracks` input, or the variants and runs of its views. The checks of schema families,
+  track spaces, tracklets and tables that are not stored read it, and name the params
+  field for a views step. A view over a run shows spaces only when the run is
+  track-shaped, and the tracks behind it are read over the entries that its run holds,
+  as in `build_manifest`. A view of a producer without an identity names nothing
+  (`named_views`). The source figures of a views step are taken over all cameras of an
+  entry, the bytes summed (`test_views_coverage.py`,
+  `test_pipeline_plan_source_reads.py`).
 - A scope that names cameras and leaves out one that the views of a step name, of an
   entry of that step, is one problem at the field (`unread_view_problems`). A submitted
   request is not asked again. A step scope that leaves the entry out clears it.
@@ -649,7 +664,7 @@ that it has not finished.
   nothing. Tables behind a stored run that cannot be read as one (mixed families, or a
   record that differs from the registered schema) make the step's refusal. Under `refuse` the
   first refused step raises `StepRefused("schema_family_mismatch")`. Otherwise each
-  is a `Problem` at `inputs` and its `TrackSpaceRefused` stays in
+  is a `Problem` at `inputs`, or at the params field of a views step, and its `TrackSpaceRefused` stays in
   `Plan.track_space_refusals`, outside the wire, the fingerprint and plan equality,
   and `_plan` (`step.py`) raises it at the step's start with the same reason, never
   `recipe_refused` (`test_pipeline_track_spaces.py`).

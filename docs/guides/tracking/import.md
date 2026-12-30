@@ -201,12 +201,13 @@ cannot set `overwrite`. Replace stored tables from the command line.
 
 `mosaic pipeline plan` adds a caution to each feature step that reads tables that are
 not stored: how often the step converts an entry, at least, and about how much memory
-the largest table takes. It counts the entries whose raw file cannot be reached, warns
-of a converter that is not installed, and prints the conversions of one entry over the
-whole recipe. It also warns where a read will be refused: the converter is installed in
-another version than the table's variant records, or the raw files or media of an entry
-changed since it was converted. With `--json`, each step has `tracks_reads`,
-`converted_bytes` and `unreachable`.
+the largest entry takes, with one table per camera that the step reads. The tables of an
+entry's neighbors in its recording can come on top. The plan counts the entries whose
+raw file cannot be reached, warns of a converter that is not installed, and prints the
+conversions of one entry over the whole recipe. It also warns where a read will be
+refused: the converter is installed in another version than the table's variant records,
+or the raw files or media of an entry changed since it was converted. With `--json`, each
+step has `tracks_reads`, `converted_bytes` and `unreachable`.
 
 ### What is refused
 
