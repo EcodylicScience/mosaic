@@ -94,7 +94,7 @@ $ mosaic run [OPTIONS]
 * `--tracks-run-id <str>`: Which tracks variant to read, e.g. 'trex.0.1-abc123def0'. Feature runs only; needed when one sequence has two recipes.
 * `--labels-run-id <str>`: Which labels variant to read, e.g. 'convert-labels-boris_aggregated_csv.0.2-abc123def0'. Feature runs only; needed when one sequence has two labeled variants of a kind.
 * `--overwrite`: Recompute even if a cached run exists.
-* `--refit`: Fit a fitting step again under its run id, then compute every entry asked for from the new fit. A step that applies a model ignores it. Not used with --probe or --step-entries.
+* `--refit`: Fit a fitting step again under its run id, then compute every entry asked for from the new fit. A step that applies a model ignores it, and so does a definition with neither fits = True nor scope_dependent = True. Not used with --probe or --step-entries.
 * `--republish`: With --kind: rebuild the op's published outputs from its finished work without redoing it. Ops without a republish path refuse it.
 * `--owner <str>`: Free-form attribution recorded on the attempt.
 * `--execution-id <str>`: Reuse an externally minted ULID (executor unit-of-work). With --probe or --step-entries, an id other than the one the request assigned the step. One process runs an id at a time: a second process of a live id waits for the liveness window (ten times MOSAIC_LIVENESS_INTERVAL_SECONDS, ten minutes by default), then exits 65 with the reason execution_running and writes nothing to the run-log.

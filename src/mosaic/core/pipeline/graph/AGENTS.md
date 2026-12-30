@@ -216,6 +216,17 @@ that it has not finished.
   (`_definition_model_run_problems`, `plan.py`). The refusal texts are in
   `definitions/fit_run.py`, and a plan and a run word each case alike
   (`tests/core/pipeline/definitions/test_planning.py`).
+- A `def:` step's run reference (a top-level `Result | None` field) is substituted as a
+  built-in's `Result` field is, and the step waits for the one it names. Validation
+  refuses a `{"step": ...}` there that names an op step
+  (`_definition_op_reference_problems`), since an op does not write a feature table. It
+  also refuses literal params without a run id (`_definition_reference_problems`).
+  Whether a named run exists is the plan's question, asked of a literal and of a bound
+  or pinned step through the lookups (`_definition_reference_run_problems`, `plan.py`),
+  where an unreachable link is a `link_unreachable` problem. A reference to a step the
+  request runs is not checked. A literal does not add a dependency edge. A literal run
+  id of another step of the request is therefore refused while that run does not exist.
+  The texts and the check of the run are in `definitions/fit_run.py`.
 - A built-in's `model` or `init_from` that names a step which applies a model is a
   validation problem (`_applied_model_problems`). A run id is the plan's question
   (`find_unusable_model`, `core/pipeline/applied_model.py`), which the plan asks before

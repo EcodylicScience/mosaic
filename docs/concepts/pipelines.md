@@ -120,10 +120,12 @@ identity, its coverage and what it is asked for are measured over that target.
 The data a step reads must be there for every entry of its target, so a step reading
 another through `inputs` or `tracks` is refused when the other is narrowed to fewer of
 them. The same holds for each camera of a params reference with `cameras`, over the
-entries that have it. A step reading another through any other params reference reads
-one artifact, fitted on whatever that step covered, and no such rule applies. A request
-that narrows no step is written without the field, and planned and fingerprinted as
-before.
+entries that have it. Any other params reference is exempt from this rule. A fit read
+through one covers the entries of the step that made it. A table read through one has
+rows for the entries of its step alone, and a
+[definition](../guides/analysis/write-your-own-feature.md#read-another-runs-table)
+decides what to write for an entry without a row. A request that narrows no step is
+written without the field, and planned and fingerprinted as before.
 
 A recipe can name the split itself, as `scope` on a step:
 

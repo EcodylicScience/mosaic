@@ -88,7 +88,10 @@ are in `graph/AGENTS.md`.
   reference is refused first when the storage holds more than one fit, or when the run
   the rule would give applied a model and holds none (`applied_model.py`), so the rule
   pins it only where there is one fit and no later apply. A plan and a `Pipeline` do
-  not check a reference that names the run of a fit they are still to run.
+  not check a reference that names the run of a fit they are still to run. A
+  definition's run reference (a top-level `Result | None` field) is the second
+  exception: `refuse_unpinned_reference` (`definitions/fit_run.py`) refuses an unpinned
+  one at the start of `resolve_references`, naming the runs it could name.
 - **A lock the filesystem refuses raises `IndexLockUnsupported`**
   (`core/pipeline/index_lock.py`) and is not degraded to an unlocked write
   (`tests/core/pipeline/test_index_lock_capability.py`). The lock is a POSIX record lock
@@ -234,8 +237,8 @@ are in `graph/AGENTS.md`.
 - A definition's sidecar is written at the version of the newest field it records
   (`sidecar_format_version`, `definitions/sidecar.py`), so an older toolkit refuses
   only what it cannot read: 1 none of the following, 2 `run_tables`, 3
-  `multi_label_reader`, 4 a parameter's `descriptive_name` or `examples`, 5 `helpers`.
-  6 is reserved for a param that names a run, and 7 is the next free one.
+  `multi_label_reader`, 4 a parameter's `descriptive_name` or `examples`, 5 `helpers`,
+  6 a param that names another run. 7 is the next free one.
 - `id_tags.read_id_tags` is the one reader of the `id_tags_v1` format, shared by
   `Dataset.load_id_labels` and `id-tag-columns`.
 - `resolve_labels_source` (`labels_source.py`) resolves each labels source once, to its
@@ -1408,7 +1411,11 @@ are in `graph/AGENTS.md`.
   `consumed_input_composition` as `own/inherited`, led by `join=<keys>;` (its
   `consumed_summary_join`) and then `state|` (its `consumed_model_state`) when each is
   not blank: `join=<keys>;state|own/inherited` (`input_part`, `composition.py`),
-  joined in input order by `join_input_cells`.
+  joined in input order by `join_input_cells`. `references=<cell>;` (its
+  `consumed_param_runs`) and then `media_scale=<cell>;` lead the part when the upstream
+  row has them:
+  `references=<cell>;media_scale=<cell>;join=<keys>;state|own/inherited`. A run below
+  therefore recomputes after a referred table of its upstream changes.
   An entry recomputes after its upstream entry recomputes for a moved declared
   root or a fit written again, at any depth of a chain. Both sides blank is
   absence, served without a warning. The blind tracks warning covers a
@@ -1543,6 +1550,21 @@ are in `graph/AGENTS.md`.
   out of `run_id`. The contract: an apply reads only the files `save_state` wrote, since
   a file that `fit` leaves in the run root is outside the digest
   (`tests/core/pipeline/test_model_state_drift.py`).
+- A definition's run reference is compared through the row's `consumed_param_runs` cell
+  (`param_runs.py`), which is blank in every other row. It names each referred field as
+  `field=value`, joined with `,`: the `output_digest` of the referred row of the entry,
+  `undigested` for a row without one, and `none` for an entry without a row. The run
+  builds it from every row of the referred run (`read_run_references`,
+  `definitions/fit_run.py`), and `params.json` records `_run_references` (`field`,
+  `feature`, `run_id`), from which a status read builds the current cell
+  (`DriftReads.param_runs_now`). Neither side is hashed. `param_runs_moved` compares
+  field by field through `cached_entry_disposition` and compares only the fields of the
+  current cell. A status read leaves a field out when its referred run lacks rows and
+  did not settle by rule, or lacks a row for the entry while a link that provides
+  features is offline or mismatched. A run refuses that second case
+  (`link_unreachable`), and `verify` does too. `run_feature`, `drifted_entries` and
+  `fit_drift` share the comparison
+  (`tests/core/pipeline/definitions/test_run_references.py`).
 - A fit run records its inputs, and a fit whose inputs changed is fitted again under its
   run id. `fit_scope.json` records `fit_inputs`, the `group`, `sequence`, `roots`,
   `tracks` and `inputs` cells of each entry the fit read (`current_entry_cells`,
@@ -1552,7 +1574,13 @@ are in `graph/AGENTS.md`.
   `fit_inputs_digest`), the `state_digest` of each fit it read on `via`, and the
   `execution_id` of the attempt that fitted. `params.json` records `_fit_references`.
   None of them is hashed. `records_fit_inputs` (`fit_scope.py`) is true for an instance
-  whose `fits` or `scope_dependent` is true, and only those runs are compared. A fit
+  whose `fits` or `scope_dependent` is true, and those runs are compared. So is a
+  definition's run with a run reference. Such a fit also records `reference_inputs`,
+  the `group`, `sequence` and `consumed_param_runs` of each entry it read (the resolved
+  scope, or the entries a pinned fit reports), and `fit_inputs_digest` adds them under the
+  key `references` when there are any. `fit_drift` reports an entry as `moved` when its
+  cell differs, and does not report it as `dropped`. A definition with an empty
+  `fit_inputs` is therefore fitted again for a changed referred table alone. A fit
   pinned by `fit_set_pinned_by` records the entries its `fitted_entries` names, a
   scope-dependent run its resolved scope, any other fit that reads tags every entry the
   tag table holds and every entry it resolved (an edit of a tagged entry, or a first tag
@@ -1567,21 +1595,22 @@ are in `graph/AGENTS.md`.
   unreadable record as absent and a fit under an unreachable link as blank. The run
   reads strictly and raises `FitStateUnreadable` or `LinkUnreachableError`
   (`tests/core/pipeline/test_fit_input_drift.py`).
-- `drifted_entries` (`index.py`) follows `cached_entry_disposition` over four channels,
+- `drifted_entries` (`index.py`) follows `cached_entry_disposition` over five channels,
   given the run's `RunParams`: the declared roots, the tracks cell and the upstreams'
-  roots cell, each built as `build_manifest` builds it, and for a run that reads a fit
-  the fit-state cell, against the digests `DriftReads.fit_state` reads once per fit
-  through `fit_state_root`. A digest is blank under an unreachable link, for an
-  unreadable `fit_scope.json`, and for a pattern that matches more than one file of the
-  fit's root (`AmbiguousArtifactFile`), since a status read does not raise. One known
-  side is drift, and the plan names every entry `run_feature` recomputes. A row whose
-  `consumed_summary_join` starts with `legacy:` (`LEGACY_SUMMARY_JOIN`) is drift of its
-  entry, read from the row with no footer. A run whose fit drifted (`fit_drift`)
+  roots cell, each built as `build_manifest` builds it, for a run that reads a fit the
+  fit-state cell, against the digests `DriftReads.fit_state` reads once per fit through
+  `fit_state_root`. The fifth is the `consumed_param_runs` cell (above) of a
+  definition's run with a run reference. A digest is blank under an unreachable link,
+  for an unreadable `fit_scope.json`, and for a pattern that matches more than one file
+  of the fit's root (`AmbiguousArtifactFile`), since a status read does not raise. One
+  known side is drift, and the plan names every entry `run_feature` recomputes. A row
+  whose `consumed_summary_join` starts with `legacy:` (`LEGACY_SUMMARY_JOIN`) is drift
+  of its entry, read from the row with no footer. A run whose fit drifted (`fit_drift`)
   reports every entry of its rows as drifted, because a refit recomputes every entry it
   is asked for. The inventory status, a plan's drift work and `Pipeline.run` then treat
   the run as due without a second rule. A row that records a neighbors cell has it
-  compared too, through `recompute_reason` (above), and a row that records none is
-  left to `run_feature` (`TestDriftedEntries` in
+  compared too, through `recompute_reason` (above), and a row that records none is left
+  to `run_feature` (`TestDriftedEntries` in
   `tests/core/pipeline/test_tracks_source_staleness.py`). An entry the inputs no longer
   resolve, such as one dropped from the tracks index, is not drift: every input holds it
   for an intersecting run, any input for a stacked run (`_scope.stacks_inputs` in
@@ -1938,8 +1967,12 @@ are in `graph/AGENTS.md`.
   `fit_set_pinned_by` streams its training entries whatever the invocation asks for, and
   any other fit streams the invocation's manifest. A drifted fit stored in a linked
   dataset refuses with `linked_fit_drifted` (`LinkedFitDrifted`), and `refit` fits it
-  into the reading dataset (`tests/core/pipeline/test_fit_input_drift.py`). `overwrite`
-  does not fit. It recomputes outputs from the stored fit.
+  into the reading dataset (`tests/core/pipeline/test_fit_input_drift.py`). A definition
+  for which `records_fit_inputs` is false is not fitted by `refit` (`run_feature`
+  ignores it, and a plan reports it as a problem), and its refusal says to declare
+  `fits = True`. `overwrite` does not fit. It recomputes outputs from the stored fit. A
+  due fit over an entry with a missing referred file stops
+  (`refuse_missing_reference_files`).
 
 ## Parallel runs
 

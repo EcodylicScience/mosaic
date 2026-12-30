@@ -76,8 +76,10 @@ from mosaic.core.pipeline.definitions.store import (
     DefinitionToolkitModelMissing,
     definition_digest,
 )
+from mosaic.core.pipeline.graph import Recipe, plan_pipeline, run_pipeline
 from mosaic.core.pipeline.graph.compatibility import GpuWhen
 from mosaic.core.pipeline.graph.resolve import build_feature, toolkit_model_for_ref
+from mosaic.core.pipeline.index import feature_run_root
 from mosaic.core.pipeline.loading import reads_multi_label
 from mosaic.core.pipeline.run import run_feature
 from mosaic.core.pipeline.run_tables import declared_run_tables
@@ -1879,6 +1881,43 @@ def test_the_guides_example_with_a_helper_runs_on_speed_angvel(
             pd.read_parquet(path)[columns], moving[columns].reset_index(drop=True)
         )
     assert len(list(result_run_root(dataset, outbound).glob("*.parquet"))) == 2
+
+
+def test_the_guides_example_that_reads_another_runs_table_marks_the_bouts(
+    tmp_path: Path,
+) -> None:
+    """The two files and the recipe come from the section's blocks.
+
+    The bouts end inside the track. The marking must leave out the stop frame of
+    each.
+    """
+    section = GUIDE.read_text(encoding="utf-8").partition(
+        "\n### Read another run's table\n"
+    )[2]
+    section = section.partition("\n### ")[0]
+    bouts, in_bout = re.findall(r"```python\n(.*?)```", section, re.DOTALL)
+    (steps,) = re.findall(r"```json\n(.*?)```", section, re.DOTALL)
+    dataset = defined_dataset(tmp_path, {"bouts": bouts, "in-bout": in_bout})
+    for path in sorted(dataset.get_root("tracks").glob("*.parquet")):
+        tracks = pd.read_parquet(path)
+        over = tracks["frame"].between(10, 19) | tracks["frame"].between(30, 34)
+        tracks["X"] = over.map({True: 10.0, False: 0.0})
+        tracks.to_parquet(path)
+    recipe = Recipe.model_validate(
+        {"schema_version": 1, "name": "guide", "steps": json.loads(f"[{steps}]")}
+    )
+
+    _ = run_pipeline(dataset, recipe)
+
+    plan = plan_pipeline(dataset, recipe)
+    step = plan.step("marked")
+    assert step.run_id is not None
+    root = feature_run_root(dataset, step.storage_name, step.run_id)
+    marked = [pd.read_parquet(path) for path in sorted(root.glob("*.parquet"))]
+    assert len(marked) == 2
+    for table in marked:
+        inside = table.loc[table["in_bout"], "frame"].tolist()
+        assert inside == [*range(10, 20), *range(30, 35)]
 
 
 @pytest.mark.parametrize("change", ["replaced", "removed"])

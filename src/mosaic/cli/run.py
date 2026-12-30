@@ -179,7 +179,9 @@ def run_command(
             help=(
                 "Fit a fitting step again under its run id, then compute every "
                 "entry asked for from the new fit. A step that applies a model "
-                "ignores it. Not used with --probe or --step-entries."
+                "ignores it, and so does a definition with neither fits = True "
+                "nor scope_dependent = True. Not used with --probe or "
+                "--step-entries."
             ),
         ),
     ] = False,

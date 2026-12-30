@@ -8,6 +8,43 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
+## Unreleased: a feature definition may read another run's table
+
+No run id, feature version, recorded digest or golden line moves. Built-in features
+compute the same outputs. Sidecar format version 6 is new, and a feature index gains the
+column `consumed_param_runs`.
+
+- New: a definition may declare params fields typed `Result | None` = `None`, each naming
+  a feature run whose output table it reads. A recipe names a step
+  (`{"step": "<id>"}`), and elsewhere the field is `{"feature": "<storage>", "run_id":
+  "<run id>"}`. `load_state` receives a map from each entry to its table in that run.
+- New: the refusal `definition_reference_missing` (reasons `unpinned`, `missing`,
+  `no_output`). Mosaic does not fill in a reference with the newest run. An entry
+  without a row while a link that provides features is offline is refused with
+  `link_unreachable`.
+- Stored: the column `consumed_param_runs`, filled for definitions that name a run and
+  blank in every other row, built-ins included. Each row records the digest of its
+  entry's referred row, and a referred table computed again with other content
+  recomputes the entry, the runs below it and a fit that read it. A built-in's reference
+  is not checked this way.
+- Stored: `params.json` of such a run records `_run_references`, and `fit_scope.json` of
+  its fit records `reference_inputs`.
+- Stored: the sidecar of a definition with a reference has format version 6, which an
+  older toolkit refuses.
+
+An older toolkit on the same dataset has three effects:
+
+- It drops the column when it rewrites the index of such a definition. Its rows are then
+  computed again once. A run below that is compared before they are is computed or fitted
+  again, and once more when the cells return.
+- A feature it runs below the definition records its inputs without the referred tables.
+  This toolkit computes those entries again, and the older one does the same with what
+  this one records.
+- Its `reconcile` can rename a referred run without rewriting the reference in the
+  definition's run. The old run id that this run names is refused as `missing`. Name the
+  new run id, or run `mosaic reconcile` with this toolkit, which finds it when the older
+  one recorded the rename.
+
 ## Unreleased: reconcile follows a run that applies a definition's fit
 
 No run id, feature version or golden line moves. The change reaches a run of a feature

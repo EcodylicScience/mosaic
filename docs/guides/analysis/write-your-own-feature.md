@@ -277,6 +277,9 @@ Start from the per-sequence template above, with these differences:
 - **Bump `version` when the output's meaning changes.** An edit gives new run ids
   whether or not you bump it. The version is the run id's prefix and what a request
   checks to find that a producer moved.
+- **Declare `fits = True` in a class that fits.** Without it, mosaic still calls `fit`
+  when `load_state` returns `False`, but treats the class as a feature without a fit.
+  [Fits over a referred table](#fits-over-a-referred-table) lists the effects.
 - **Do not call `register_feature`.** An import that changes a registry (features,
   ops, converters, track schemas) is refused. A definition stays out of the registries.
 - **Declare the flags as class constants**, outside `__init__`. Planning reads
@@ -307,9 +310,11 @@ Start from the per-sequence template above, with these differences:
   (`tuple[T, ...]` or a fixed length) or a `dict` with `str` keys of these types; a
   union of them; a toolkit config model such as `PoseConfig`; or a model defined in the
   feature's file or a helper file from the same types, subclassing `DeclaredModel` or
-  `NestedParams`. A reference
-  to another run (`Result`, `ArtifactSpec`, a labels source) is refused, except the
-  field `model` of a feature that fits ([below](#apply-a-fit-in-another-step)).
+  `NestedParams`. A reference to another run is admitted in two forms. A top-level field
+  typed `Result | None` names a run whose table the definition
+  [reads](#read-another-runs-table). The field `model` of a feature that fits names its
+  fit ([below](#apply-a-fit-in-another-step)). Every other reference (`Result[str]`,
+  `ArtifactSpec`, a labels source) is refused.
   Constraints (`gt`, `ge`, `lt`, `le`, `multiple_of`, `min_length`, `max_length`,
   `pattern`), `Declared` and `HASH_EXCLUDE` go at the top level of a field:
   `Annotated[list[str] | None, Declared(...)]`.
@@ -373,9 +378,10 @@ These built-in classes pass the checks when extended this way:
 <!-- end extensible built-ins -->
 
 Every other built-in is refused, because the rules above apply to what a definition
-inherits: a validator on its params or inputs, a param that refers to another run (a
-model, templates, labels or another run's result), or a param type, default or
-`temporal_reach` outside what a definition may declare. The findings of
+inherits: a validator on its params or inputs, a param that refers to another run in a
+form a definition may not declare (a model, templates, labels or a `Result` of a
+particular kind), or a param type, default or `temporal_reach` outside what a definition
+may declare. The findings of
 `mosaic features define` name each one.
 
 ### Share code between definitions
@@ -489,8 +495,8 @@ helpers of a version too. From Python, `definition_helpers(ds)` in
 ### Apply a fit in another step
 
 A definition that sets `fits = True` can apply its own fit in a later step. Declare a
-field named `model`, the one reference a definition may declare, and read the fit's
-state from the run root that the step receives as `artifact_paths["model"]`:
+field named `model` for a fit of the definition itself. The step receives the fit's run
+root as `artifact_paths["model"]`. Read the state from it:
 
 ```python
 from mosaic.core.pipeline.types import DefinitionModel
@@ -559,6 +565,206 @@ A recipe fits in one step and names that step as `model` in another:
   when a run predates the record.
 - **A fit in a linked dataset** is read through the link, and an apply compares against
   it there.
+
+### Read another run's table
+
+A definition can read the output table of another feature run that a params field
+names. The table may have a grain that cannot be merged with the inputs, such as one row
+per bout beside per-frame tracks. Declare a top-level field of `Params`, of any name but
+`model`, typed `Result | None` with the default `None`. A definition may declare
+several. `Result[str]`, `NNResult`, `BodyLengthResult` and the other kinds, a field of a
+nested model, a `Result` without `None`, another default and `HASH_EXCLUDE` are refused
+with the check `params_reference`.
+
+This definition writes one row per bout, into `bouts.py`:
+
+```python
+from typing import Annotated
+
+from mosaic.behavior.feature_library.feature_template__per_sequence import (
+    MyPerSequenceFeature,
+)
+from mosaic.core.params import Declared, Params
+
+
+class Bouts(MyPerSequenceFeature):
+    """One row per bout of an animal whose ``X`` is over ``threshold``.
+
+    ``start`` is the first frame of the bout. ``stop`` is the frame after the last
+    one and is not part of the bout.
+    """
+
+    name = "bouts"
+    version = "1"
+
+    class Params(Params):
+        threshold: Annotated[float, Declared("The X that a bout is over.")] = 5.0
+
+    def apply(self, df):
+        over = df[df["X"] > self.params.threshold].sort_values(["id", "frame"])
+        bout = (over.groupby("id")["frame"].diff() != 1).cumsum().rename("bout")
+        rows = over.groupby(["group", "sequence", "id", bout], as_index=False).agg(
+            start=("frame", "min"), stop=("frame", "max")
+        )
+        rows["stop"] += 1
+        return rows
+```
+
+This one marks the frames that lie in a bout, in `in_bout.py`:
+
+```python
+from pathlib import Path
+from typing import Annotated
+
+import pandas as pd
+
+from mosaic.behavior.feature_library.feature_template__per_sequence import (
+    MyPerSequenceFeature,
+)
+from mosaic.core.params import Declared, Params
+from mosaic.core.pipeline.types import Result
+
+
+class InBout(MyPerSequenceFeature):
+    """Marks the frames of each animal that lie in one of its bouts."""
+
+    name = "in-bout"
+    version = "1"
+
+    class Params(Params):
+        bouts: Annotated[Result | None, Declared("The bouts to mark.")] = None
+
+    def load_state(self, run_root, artifact_paths, dependency_lookups) -> bool:
+        self._bouts: dict[tuple[str, str], Path] | None = dependency_lookups.get(
+            "bouts"
+        )
+        return True
+
+    def apply(self, df: pd.DataFrame) -> pd.DataFrame:
+        if self._bouts is None:
+            raise ValueError("in-bout needs the params field bouts")
+        out = df[["frame", "time", "id", "group", "sequence"]].reset_index(drop=True)
+        out["in_bout"] = False
+        for (group, sequence), rows in out.groupby(["group", "sequence"]):
+            path = self._bouts.get((str(group), str(sequence)))
+            if path is None:
+                continue
+            for bout in pd.read_parquet(path).itertuples():
+                inside = rows["frame"].between(bout.start, bout.stop, inclusive="left")
+                out.loc[rows.index[inside & (rows["id"] == bout.id)], "in_bout"] = True
+        return out
+```
+
+`load_state` receives `dependency_lookups["bouts"]`, a map from `(group, sequence)` to
+the parquet file of that entry's table in the referred run. The key is absent when the
+field is unset. The table is not an input. Mosaic does not align it with the inputs,
+filter it by frame or join it. Your code reads it.
+
+`stop` in this table is the first frame after the bout, so `InBout` passes
+`inclusive="left"`. A table whose `stop` is the last frame of the bout needs
+`inclusive="both"`. State in the docstring of the feature that writes an event table
+whether `stop` is included, and test one bout at its edges.
+
+Define both, and name the referred step in a recipe:
+
+```bash
+mosaic features define bouts bouts.py --manifest study/dataset.yaml
+mosaic features define in-bout in_bout.py --manifest study/dataset.yaml
+```
+
+```json
+{"id": "bouts", "type": "feature", "feature": "def:bouts", "inputs": ["tracks"]},
+{"id": "marked", "type": "feature", "feature": "def:in-bout", "inputs": ["tracks"],
+ "params": {"bouts": {"step": "bouts"}}}
+```
+
+The step waits for the one it names, which must run a feature and not an op. Outside a
+recipe, name a run by the storage folder of its feature under `features/` and its run
+id. A queue job states the same text:
+
+```bash
+mosaic run -m study/dataset.yaml --feature def:bouts
+mosaic run -m study/dataset.yaml --feature def:in-bout \
+    --params '{"bouts": {"feature": "def.bouts__from__tracks", "run_id": "<run id>"}}'
+```
+
+#### Which entries to read
+
+`apply` reads the referred table of the entry it computes and of no other, and `fit`
+reads the tables of the entries in its stream. Mosaic records, for each row and for each
+entry of a fit, the digest of the referred row of that entry. A change of a table read
+for another entry is therefore not noticed, and the result stays stale. The rule is not
+enforced. The map contains every entry. A definition that needs other entries takes the
+run as an input and reads it in `fit` with `scope_dependent = True`.
+
+With `overlap_frames`, or a series read across a recording, the rows handed to `apply`
+or `apply_window` belong to several entries, and a row of the output records the referred
+table of its entry alone. Mark or use a table only for the rows of its entry: look up
+each row by its `group` and `sequence`, as `InBout` does, and do not take the entry from
+the first row. Do not let the output of one entry depend on marks made on another entry's
+rows, as smoothing `in_bout` across the boundary would. A change of the neighbor's table
+is not noticed. A definition that needs the values around a boundary takes the run as an
+input.
+
+#### Missing rows, files and links
+
+- **The referred run lacks a row for an entry**, for example one that failed there. The
+  map does not contain the entry, and the definition decides what to write. `InBout`
+  leaves its frames unmarked.
+- **The row is there and its file is gone.** An entry to compute fails with
+  an `entry_error` that names the file. The other entries are computed. An entry
+  computed earlier is served. A fit that must run over such an entry stops with
+  `FileNotFoundError`, and so does a refit by `mosaic pipeline verify`. When every file
+  of the referred run is gone, a direct run (`run_feature`, `mosaic run`) stops with that
+  error even if all its entries are computed, while a request serves a complete step.
+  Status still reads the entries as current.
+- **A link that provides features is offline.** An entry without a row in the reachable
+  datasets may have one behind the link. `run_feature` and `verify` refuse with
+  `link_unreachable` before anything is written, also when every entry is computed and
+  when the referred run wrote zero rows. An entry whose inputs contain zero rows is
+  exempt. Status does not read the missing row as a change, a plan refuses a step
+  that has work to do, and a request serves a complete one.
+
+#### Refused references
+
+Mosaic does not fill in a reference with the newest run.
+
+- Validating a recipe reports, at `params.<field>`, a feature without a run id, and a
+  reference to an op step.
+- Planning reports the run id of an absent run, or of a run without output. A run id
+  written by hand must exist when the plan is made, also when another step of the recipe
+  would write that run. A `{"step": ...}` reference to a step that the request runs is
+  not checked.
+- A run, `Pipeline` and `verify` refuse with `definition_reference_missing`, with the
+  reason `unpinned` (no run id; `detail.candidates` lists the runs it could name),
+  `missing` (no such run) or `no_output` (a run whose every entry failed, for example).
+  A run that wrote zero rows because its inputs contain none is accepted, and every
+  entry reads as one without a row.
+- A toolkit older than this feature refuses a definition that declares a reference.
+
+#### A referred table computed again
+
+A referred run can be computed again under the same run id, when its inputs changed or
+with `--overwrite`. The run id of the definition does not move. Mosaic compares the
+tables. The next run computes again each entry whose referred table has other bytes,
+plan and status read it as drifted, and the steps below recompute. A table with equal
+bytes leaves its entry as it is. Only a definition's reference is checked this way.
+Built-in features are not. `scale-to-bl`, for example, serves its outputs after the
+`body-length` table it read is computed again.
+
+#### Fits over a referred table
+
+A fit is made again under its run id when a referred table of an entry it read changed,
+whether or not the class declares `fits = True`. With `scope_dependent = False`, a fit
+records tracks only when it reads sequence tags or a behavior revision. Changed tracks
+otherwise do not make it again. A due fit of this kind uses the scope of the run that
+triggers it. A narrower run can therefore replace a fit over more entries.
+
+A class that declares neither `fits = True` nor `scope_dependent = True` is not fitted
+again on request: `mosaic run --refit` does not fit it, and a plan refuses `--refit` for
+its step. A changed input does not make it fit again either. When its fit is stored in a
+linked dataset and a referred table changed, the run refuses with `linked_fit_drifted`.
+Declare `fits = True`. The new version is fitted in your dataset.
 
 ### Trust
 

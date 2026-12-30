@@ -57,8 +57,10 @@ have no recipe, so they enter the identifier by their content: editing an id-tag
 or a converted behavior label file gives every feature that reads it a new `run_id`.
 What each run read is recorded beside it and compared with the present. A feature run
 whose tracks, declared roots or upstream runs changed reads `complete-but-drifted`, and
-so does a run that reads a fit fitted again under its run id. The next `run_feature`,
-`mosaic run` or recipe rerun recomputes those entries and serves the rest. A tracker run
+so does a run that reads a fit fitted again under its run id, or a
+[feature definition](../guides/analysis/write-your-own-feature.md#read-another-runs-table)
+whose referred table changed. The next `run_feature`, `mosaic run` or recipe
+rerun recomputes those entries and serves the rest. A tracker run
 over re-transcoded media reports `complete-but-drifted`, and so does an `extract-frames`
 run whose video was replaced. A feature run whose rows
 predate a recorded composition reads `complete-but-drifted` until its next run. A recipe
@@ -68,15 +70,19 @@ when its source tables were written again, and a recipe run writes its tables ag
 A fit is compared the same way. It records the inputs it read: its training entries'
 tracks, declared roots and upstream runs, and the fits it read, such as its templates. A
 fit whose inputs changed is fitted again under its run id the next time it runs. Every
-step that applies it recomputes. That happens when a training entry is converted
-again from changed sources, a declared root or an upstream run moves under one, a
-training entry leaves the dataset, or a fit it reads is fitted again. `mosaic pipeline
-plan`, `mosaic inventory` and a notebook's `Pipeline.status()` name the refit before it
-runs, and the run prints a line when it starts fitting. A fit saved before mosaic
-recorded its inputs is served with one warning. `--refit` fits a step again on request,
-and `--overwrite` keeps its meaning: it recomputes the outputs from the stored fit and
-does not fit. A fit stored in a linked dataset is not fitted again from here unless
-asked. The run refuses and names the link, and `--refit` fits it into this dataset.
+step that applies it recomputes. That happens when a training entry is converted again
+from changed sources, a declared root or an upstream run moves under one, a training
+entry leaves the dataset, a fit it reads is fitted again, or a definition's referred
+table changes. `mosaic pipeline plan`, `mosaic inventory` and a notebook's
+`Pipeline.status()` name the refit before it runs, and the run prints a line when it
+starts fitting. A fit saved before mosaic recorded its inputs is served with one
+warning. `--refit` fits a step again on request, and `--overwrite` keeps its meaning: it
+recomputes the outputs from the stored fit and does not fit. A fit stored in a linked
+dataset is not fitted again from here unless asked. The run refuses and names the link,
+and `--refit` fits it into this dataset. A definition with neither `fits = True` nor
+`scope_dependent = True` is not fitted by `--refit`, and [declares
+`fits = True`](../guides/analysis/write-your-own-feature.md#fits-over-a-referred-table)
+to be fitted here.
 
 ## A trained model can say what it saw
 

@@ -921,15 +921,19 @@ The rules are in https://ecodylicscience.github.io/mosaic/concepts/tracks/.
   recipe produces, see `mosaic pipeline verify` below.
 - A fit step fits again under its run id when the inputs its fit read have changed: a
   training entry converted again from changed sources, a declared root or an upstream
-  run moved under one, a training entry gone from the dataset, or a fit it reads fitted
-  again. The run prints a line to stderr when it starts, and the entries of the fit and
+  run moved under one, a training entry gone from the dataset, a fit it reads fitted
+  again, or, for a definition, a table of a run it names computed again with other
+  content. The run prints a line to stderr when it starts, and the entries of the fit and
   of each step that applies it recompute. A fit saved before mosaic recorded its inputs
   is served with one warning, and `--refit` records them. `--refit` (`refit=True`,
   `Pipeline.run(refit=("<step>",))`) fits a feature step again on request, once per
   request, and `--overwrite` still loads the stored fit. A step that applies a model
   ignores `--refit`. `mosaic run` refuses `--refit` with `--kind`, `--probe` or
   `--step-entries`. A fit stored in a linked dataset, whose inputs changed here, is
-  refused as `linked_fit_drifted`. `--refit` fits it into this dataset. Fitting can take
+  refused as `linked_fit_drifted`. `--refit` fits it into this dataset, except a
+  definition with neither `fits = True` nor `scope_dependent = True`: `mosaic run
+  --refit` does not fit it and a plan refuses `--refit` for its step. Ask the user
+  whether to declare `fits = True`. Fitting can take
   hours (`kpms`, `vame`, `feral`). Ask the user before you pass `--refit`.
 - A tracks variant, op run or model is named `<kind>.<version>-<10 hex>`, such as
   `convert-trex_npz.0.3-6bb5efbf05`. That string is what `tracks_run_id=`, `media=`,
@@ -1495,8 +1499,8 @@ The rules are in https://ecodylicscience.github.io/mosaic/concepts/tracks/.
     `tuple`, `dict` with `str` keys, unions of these, toolkit config models such as
     `PoseConfig` and models defined in the definition's files from the same types, with
     `Declared` and constraints at the top level of a field (`Annotated[list[str] | None,
-    Declared(...)]`) and no `Result`, `ArtifactSpec` or labels field, except
-    `model` (below);
+    Declared(...)]`) and no `Result`, `ArtifactSpec` or labels field, except a run
+    reference and `model` (both below). A class that fits declares `fits = True`;
   - a param's label, if it has one, as `Declared(..., descriptive_name="...")`: two to
     five words in sentence case, at most 40 characters, without the unit or a closing
     period. It is for a client that draws a form: the params schema publishes it as
@@ -1521,6 +1525,25 @@ The rules are in https://ecodylicscience.github.io/mosaic/concepts/tracks/.
     `Inputs[TrackInput | Result]` (the template's) otherwise, so the feature reads
     tracks, another feature's output or both. A recipe refuses a `TrackInputs` class
     after a feature that writes no `X` and `Y`, such as `keypoint-kinematics`;
+  - to read another run's table, a top-level params field (not `model`) typed
+    `Result | None = None`, as `bouts: Annotated[Result | None, Declared(...)] = None`.
+    A recipe names a step, `"params": {"bouts": {"step": "bouts"}}`, and elsewhere the
+    value is `{"feature": "<storage>", "run_id": "<run id>"}`.
+    `dependency_lookups["bouts"]` maps `(group, sequence)` to the parquet file of that
+    entry in the run, and lacks an entry without a row. The table is not merged with the
+    inputs. `apply` reads the table of the entry it computes and of no other, and `fit`
+    the tables of its stream, because a row records the referred row of its entry alone.
+    With `overlap_frames` or a series read, look up the table by each row's `group` and
+    `sequence`, and do not let the output of one entry depend on marks made on another
+    entry's rows: a change of that entry's table is not noticed. State in the table's
+    docstring whether a bout's `stop` frame is included. A reference without a run id,
+    to an absent run or to a run without output is refused with
+    `definition_reference_missing` (`unpinned`, candidates in `detail.candidates`;
+    `missing`; `no_output`), and an entry without a row while a features link is offline
+    with `link_unreachable`. A referred run computed again recomputes the entries whose
+    tables changed and makes a fit over them again. An entry to compute whose referred
+    file is gone fails, and a fit over it stops. A built-in's reference is not checked
+    for a changed table. A toolkit older than this refuses the definition;
   - to apply its own fit in a later step, a feature that sets `fits = True` declares
     `model: Annotated[DefinitionModel | None, Declared(...)] = None`
     (`mosaic.core.pipeline.types`) and reads the fit's state in `load_state` from
@@ -1833,7 +1856,9 @@ https://ecodylicscience.github.io/mosaic/guides/tracking/train-a-pose-model/.
 - Reason `linked_fit_drifted`: a fit this step reads is stored in a linked dataset, and
   the inputs it read have changed here (`detail` gives `link_id`, `moved`, `dropped` and
   `refitted`). The run wrote to neither dataset. Ask the user whether to fit it again
-  into this dataset with `--refit`, or in the linked dataset.
+  into this dataset with `--refit`, or in the linked dataset. A definition with neither
+  `fits = True` nor `scope_dependent = True` is not fitted by `--refit`: ask the user
+  whether to declare `fits = True`, which makes a new version.
 - Reason `gpu_card_not_leased`: a GPU step of a local request is given one card, and its
   `device` names another (`1`, `cuda:1`) or several (`0,1`). Set `device` to `0` or
   `cuda`, or leave it unset. `0` names the card the step was given. `--allow-partial`
