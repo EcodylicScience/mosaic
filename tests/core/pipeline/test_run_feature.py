@@ -38,6 +38,7 @@ from mosaic.core.pipeline.loading import (
 from mosaic.core.pipeline.manifest import build_manifest
 from mosaic.core.pipeline._utils import FeatureMeta
 from mosaic.core.pipeline.refusal import ToolUnavailable
+from mosaic.core.pipeline import run as run_module
 from mosaic.core.pipeline.run import run_feature
 from mosaic.core.pipeline.tracks_index import backfill_frame_extents
 from mosaic.core.pipeline.feature_levels import EmitsLevel
@@ -1353,6 +1354,67 @@ def test_run_feature_passes_each_entrys_tracklets_to_the_hook(
         "s_true": "True",
         "s_unknown": "None",
     }
+
+
+@pytest.mark.parametrize(
+    ("tracks_run_id", "expected"),
+    [
+        (None, {"only": "False", "both": "True"}),
+        ("", {"only": "False", "both": "False"}),
+    ],
+    ids=["unpinned", "pinned-to-no-variant"],
+)
+def test_run_feature_passes_the_tracklets_of_the_unlabeled_rows_it_reads(
+    tmp_path: Path, tracks_run_id: str | None, expected: dict[str, str]
+) -> None:
+    ds = make_dataset(tmp_path / "ds")
+    for run_id, sequence, flag in (
+        ("", "only", False),
+        ("", "both", False),
+        (_TRACKLETS_VARIANT, "both", True),
+    ):
+        add_tracks_variant(
+            ds, run_id, sequence, std_format="mosaic_v1", carries_tracklets=flag
+        )
+
+    result = run_feature(ds, _TrackletsEcho(), tracks_run_id=tracks_run_id)
+
+    assert _echoed(ds, result) == expected
+
+
+@pytest.mark.parametrize("sequence", ["read", "other"])
+def test_a_second_variant_published_while_a_run_starts_does_not_end_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sequence: str
+) -> None:
+    """The answers are those of the rows the manifest resolved, which came first."""
+    ds = make_dataset(tmp_path / "ds")
+    add_tracks_variant(
+        ds,
+        _TRACKLETS_VARIANT,
+        "read",
+        "other",
+        std_format="mosaic_v1",
+        carries_tracklets=False,
+    )
+    resolve = run_module.input_manifest
+
+    def resolve_then_publish(*args: object, **kwargs: object) -> object:
+        resolved = resolve(*args, **kwargs)  # pyright: ignore[reportArgumentType]
+        add_tracks_variant(
+            ds,
+            "trex.0.1-bbbbbbbbbb",
+            sequence,
+            std_format="mosaic_v1",
+            carries_tracklets=True,
+        )
+        return resolved
+
+    monkeypatch.setattr(run_module, "input_manifest", resolve_then_publish)
+    feature = _TrackletsEcho()
+
+    _ = run_feature(ds, feature, scope=Scope(entries=[("", "read")]))
+
+    assert feature.tracklets == {("", "read"): False}
 
 
 def test_run_feature_passes_an_empty_map_over_a_feature_input(tmp_path: Path) -> None:

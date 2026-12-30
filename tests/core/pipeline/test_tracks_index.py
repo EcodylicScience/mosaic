@@ -2358,40 +2358,43 @@ def test_rows_without_tracklets_leaves_an_ambiguous_entry_to_the_planner(
     assert rows_without_tracklets(ds, None, [("", "s")]) == ()
 
 
-def test_tracklets_by_entry_reads_each_entrys_row_of_the_variants(
-    tmp_path: Path,
-) -> None:
+def test_tracklets_by_entry_reads_the_row_a_run_reads(tmp_path: Path) -> None:
     ds = _dataset(tmp_path)
-    _tracklets_row(ds, "b", carries_tracklets=False, run_id="convert-x.0.1-aaaaaaaaaa")
-    _tracklets_row(ds, "a", carries_tracklets=True, run_id="trex.0.1-bbbbbbbbbb")
-    _tracklets_row(ds, "c", producer="infer-pose", run_id="trex.0.1-bbbbbbbbbb")
-    _tracklets_row(ds, "d", run_id="trex.0.1-bbbbbbbbbb")
-    _tracklets_row(ds, "e", carries_tracklets=False, run_id="other.0.1-cccccccccc")
-    variants = ("convert-x.0.1-aaaaaaaaaa", "trex.0.1-bbbbbbbbbb")
-    entries = [("", "a"), ("", "b"), ("", "c"), ("", "d"), ("", "e")]
+    converted, tracked = "convert-x.0.1-aaaaaaaaaa", "trex.0.1-bbbbbbbbbb"
+    _tracklets_row(ds, "b", carries_tracklets=False, run_id=converted)
+    _tracklets_row(ds, "a", carries_tracklets=True, run_id=tracked)
+    _tracklets_row(ds, "c", producer="infer-pose", run_id=tracked)
+    _tracklets_row(ds, "d", run_id=tracked)
+    _tracklets_row(ds, "unlabeled", carries_tracklets=False, run_id="")
+    _tracklets_row(ds, "a", carries_tracklets=False, run_id="")
+    entries = [("", s) for s in ("a", "b", "c", "d", "unlabeled", "no-row")]
 
-    found = tracklets_by_entry(ds, variants, entries)
+    found = tracklets_by_entry(ds, None, entries)
 
     assert found == {
         ("", "a"): True,
         ("", "b"): False,
         ("", "c"): False,
         ("", "d"): None,
+        ("", "unlabeled"): False,
     }
     assert list(found) == sorted(found)
-    assert tracklets_by_entry(ds, variants, [("", "b")]) == {("", "b"): False}
-    assert tracklets_by_entry(ds, (), entries) == {}
+    assert tracklets_by_entry(ds, None, [("", "b")]) == {("", "b"): False}
+    assert tracklets_by_entry(ds, None, []) == {}
+    assert tracklets_by_entry(ds, converted, entries) == {("", "b"): False}
+    assert tracklets_by_entry(ds, "", entries) == {
+        ("", "a"): False,
+        ("", "unlabeled"): False,
+    }
 
 
-def test_tracklets_by_entry_reads_none_where_two_variants_disagree(
-    tmp_path: Path,
-) -> None:
+def test_tracklets_by_entry_refuses_an_entry_of_two_variants(tmp_path: Path) -> None:
     ds = _dataset(tmp_path)
     _tracklets_row(ds, "s", carries_tracklets=False, run_id="convert-x.0.1-aaaaaaaaaa")
     _tracklets_row(ds, "s", carries_tracklets=True, run_id="trex.0.1-bbbbbbbbbb")
-    variants = ("convert-x.0.1-aaaaaaaaaa", "trex.0.1-bbbbbbbbbb")
 
-    assert tracklets_by_entry(ds, variants, [("", "s")]) == {("", "s"): None}
+    with pytest.raises(AmbiguousTracksVariant):
+        _ = tracklets_by_entry(ds, None, [("", "s")])
 
 
 def test_rows_without_tracklets_pairs_each_entry_with_its_variant(

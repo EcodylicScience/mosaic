@@ -297,7 +297,7 @@ def test_a_regressed_tracks_index_gives_the_verified_tracklet_answers(
     regress(ds, tracks_index_path(ds))
     wanted: set[Entry] = {("", sequence) for sequence in NEWER}
 
-    answered = tracklets_by_entry(ds, [RUN], wanted)
+    answered = tracklets_by_entry(ds, RUN, wanted)
 
     assert sorted(sequence for _group, sequence in answered) == list(NEWER)
 

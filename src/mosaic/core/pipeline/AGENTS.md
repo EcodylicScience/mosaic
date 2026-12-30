@@ -1192,8 +1192,8 @@ are in `graph/AGENTS.md`.
   `producer` where the producer settles it and otherwise returns `None`, which no plan
   refuses. A converter declares it (`TrackConverter.carries_tracklets`), SLEAP through
   the user's `tracks_named`. `rows_without_tracklets` lists each entry whose row says
-  false with its variant, and `tracklets_by_entry` gives each entry's answer under the
-  variants a run reads, which `run_feature` hands to a feature's `set_tracklets`
+  false with its variant, and `tracklets_by_entry` gives each entry's answer from the
+  row a run reads, labeled or not, which `run_feature` hands to a feature's `set_tracklets`
   (`tests/core/pipeline/test_tracks_index.py`). An overlapped run's map also covers the
   neighbors it reads outside its scope (`tests/core/pipeline/test_run_feature.py`).
 - `write_tracks_row` requires `carries_tracklets`. A tracker passes its own answer to

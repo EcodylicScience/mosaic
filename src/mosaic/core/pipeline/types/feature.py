@@ -329,11 +329,11 @@ class SetsTracklets(Protocol):
     """Declares the ``set_tracklets`` hook of a feature that reads whether ids follow animals.
 
     ``run_feature`` calls it once per run, after ``set_scope`` and before any
-    ``apply``, with each entry's ``carries_tracklets`` answer read from the rows
-    of the tracks variants the run reads (``tracklets_by_entry``). Under
-    ``overlap_frames`` the map also covers the neighboring entries whose rows the
-    run reads, inside its scope or not. ``False``
-    means the entry's ids restart each frame, and ``None`` that no row says. A
+    ``apply``, with each entry's ``carries_tracklets`` answer from the tracks
+    row that the run reads for it (``tracklets_by_entry``). Under ``overlap_frames``
+    the map also covers the neighboring entries whose rows the run reads, inside its
+    scope or not. ``False`` means the entry's ids restart each frame, and ``None``
+    that the row does not say. A
     run that reads no ``tracks`` input passes an empty map.
     A process worker calls it on the instance it builds, with the same map. The
     map stays fixed for the run, so thread workers share it.

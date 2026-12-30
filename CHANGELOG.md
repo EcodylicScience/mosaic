@@ -22,6 +22,28 @@ the same runs under its old run id: run it again with `overwrite`.
   now filtered by its own nearest-neighbor table, as in a run that has it as an entry.
   `mosaic pipeline verify` read the neighbor the same way and is fixed too.
 
+## Unreleased: the tracklets answer is that of the tracks row a run reads
+
+No run id, feature version or golden line moves. `collective-motion-metrics`,
+`local-order-metrics` and `roi-occupancy` ask whether the ids of an entry follow animals
+(`carries_tracklets` of the tracks index). Their values change for an entry that is read
+from a tracks row without a variant id, in two cases:
+
+- Fixed: the answer of such a row was not read. Where it says false, ids were matched
+  across frames although they restart. No converter or tracker of mosaic writes such a
+  row with that answer. A direct call of `write_tracks_row` or an edit of the index does.
+- Fixed: on an entry with several cameras, a tracker or inference row that names no
+  camera is passed over for the row without a variant id. The answer was still that of
+  the row passed over. After an `infer-*` run without a camera beside an older
+  conversion, for example, measures that follow ids were missing.
+
+A stored run over such an entry keeps its id and its old values: run it again with
+`overwrite`.
+
+- Changed: `tracks_index.tracklets_by_entry` takes the `tracks_run_id` of the run in
+  place of its variants, and optionally the variants that the run resolved. It refuses
+  an entry with two variants as the run does.
+
 ## Unreleased: no id is matched from an overlap neighbor without tracklets
 
 `collective-motion-metrics` moves from version 0.3 to 0.4 and `local-order-metrics` from

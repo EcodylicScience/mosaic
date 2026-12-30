@@ -4292,7 +4292,10 @@ def _run_feature_impl(
                 for neighbor in (entry.prev_entry, entry.next_entry)
                 if neighbor is not None
             )
-        tracklets = tracklets_by_entry(ds, resolved.tracks_variants, read_entries)
+        if "tracks" in feature.inputs.root:
+            tracklets = tracklets_by_entry(
+                ds, tracks_run_id, read_entries, variants=resolved.tracks_variants
+            )
     _hand_tracklets(feature, tracklets)
 
     # The camera of the tracks behind each entry, for a run whose feature reads a

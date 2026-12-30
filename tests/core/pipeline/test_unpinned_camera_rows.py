@@ -11,7 +11,7 @@ from __future__ import annotations
 import json
 import re
 import shutil
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 
 import pandas as pd
@@ -85,6 +85,7 @@ from mosaic.core.scope import Scope
 from mosaic.runlog import batch_commit_state, read_run
 from mosaic.tracking import register_ops
 from tests.helpers import (
+    ParallelFeature,
     add_recorded_variant,
     add_tracks_table,
     camera_clips,
@@ -120,6 +121,15 @@ _REMEDY = (
 
 
 _BATCH = execution_id(61)
+
+
+class _TracksRead(ParallelFeature):
+    """Keeps the tracklets answers that the run hands it."""
+
+    name = "test-tracks-read"
+
+    def set_tracklets(self, by_entry: Mapping[Entry, bool | None]) -> None:
+        self.tracklets: dict[Entry, bool | None] = dict(by_entry)
 
 
 @pytest.mark.parametrize(
@@ -482,11 +492,42 @@ def test_a_read_over_named_variants_prefers_the_row_of_a_known_camera(
 
     assert _resolved(rows) == [left]
     assert covariates[_MULTI] != NO_COVARIATES
-    assert tracklets_by_entry(ds, both, [_MULTI]) == {_MULTI: True}
+    assert tracklets_by_entry(ds, None, [_MULTI]) == {_MULTI: True}
     assert (
         tracks_compositions(ds, both)[_MULTI]
         == tracks_compositions(ds, (left,))[_MULTI]
     )
+
+
+@pytest.mark.parametrize("unlabeled", [True, False])
+def test_the_tracklets_are_those_of_the_unlabeled_row_read_beside_a_blank_one(
+    tmp_path: Path, unlabeled: bool
+) -> None:
+    """The labeled row names no camera, so a run reads the unlabeled one.
+
+    The labeled variant is among those the run reads, because it holds ``_SOLO``.
+    """
+    ds = _dataset(tmp_path)
+    add_recorded_variant(
+        ds,
+        "trex",
+        _MULTI,
+        _SOLO,
+        std_format="mosaic_v1",
+        carries_tracklets=not unlabeled,
+    )
+    add_tracks_table(
+        ds,
+        "",
+        track_table(*_MULTI),
+        std_format="mosaic_v1",
+        carries_tracklets=unlabeled,
+    )
+    feature = _TracksRead()
+
+    _ = run_feature(ds, feature)
+
+    assert feature.tracklets == {_MULTI: unlabeled, _SOLO: not unlabeled}
 
 
 def test_a_read_over_named_variants_keeps_the_only_row_of_an_entry(
@@ -498,7 +539,7 @@ def test_a_read_over_named_variants_keeps_the_only_row_of_an_entry(
     rows = read_variant_rows(ds, variants=(blank,))
 
     assert _resolved(rows) == [blank]
-    assert tracklets_by_entry(ds, (blank,), [_MULTI]) == {_MULTI: False}
+    assert tracklets_by_entry(ds, blank, [_MULTI]) == {_MULTI: False}
     assert _MULTI in tracks_compositions(ds, (blank,))
 
 

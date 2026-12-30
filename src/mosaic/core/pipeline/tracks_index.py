@@ -2544,6 +2544,19 @@ def read_carries_tracklets(row: CellRow) -> bool | None:
     return None
 
 
+def _rows_a_run_reads(
+    ds: Dataset, frame: pd.DataFrame, tracks_run_id: str | None
+) -> pd.DataFrame:
+    """Return the one row of *frame* per entry that a run over the tracks input reads.
+
+    Raises:
+        AmbiguousTracksVariant: As :func:`select_variant_rows`.
+    """
+    if tracks_run_id is None:
+        frame = unpinned_candidates(ds, frame, warn=False)
+    return select_variant_rows(frame, tracks_run_id)
+
+
 def rows_without_tracklets(
     ds: Dataset,
     tracks_run_id: str | None,
@@ -2565,10 +2578,8 @@ def rows_without_tracklets(
     ``None`` to read them for this call.
     """
     frame = tracks_rows(ds) if index is None else index
-    if tracks_run_id is None:
-        frame = unpinned_candidates(ds, frame, warn=False)
     try:
-        rows = rows_in_scope(select_variant_rows(frame, tracks_run_id), entries)
+        rows = rows_in_scope(_rows_a_run_reads(ds, frame, tracks_run_id), entries)
     except AmbiguousTracksVariant:
         return ()
     return tuple(
@@ -2584,30 +2595,38 @@ def rows_without_tracklets(
 
 
 def tracklets_by_entry(
-    ds: Dataset, variants: Sequence[str], entries: Collection[Entry]
+    ds: Dataset,
+    tracks_run_id: str | None,
+    entries: Collection[Entry],
+    *,
+    variants: Collection[str] | None = None,
 ) -> dict[Entry, bool | None]:
-    """Return each entry's :func:`read_carries_tracklets` under *variants*, sorted.
+    """Return each entry's :func:`read_carries_tracklets`, sorted by entry.
 
-    The rows read are those whose ``run_id`` is one of *variants* and whose entry
-    is one of *entries*. An entry without such a row is left out. An entry whose
-    rows of two variants answer differently reads ``None``, so the answer does
-    not depend on the order of the index.
+    The answer is that of the row a run over *tracks_run_id* reads for the entry
+    (:func:`select_variant_rows`), an unlabeled one included. An entry of
+    *entries* that such a run reads no row of is left out.
+
+    *variants* are the variants that a run without a *tracks_run_id* resolved. A
+    row of any other one is not read, so a variant published after the run
+    resolved its inputs neither changes an answer nor refuses the run.
+
+    Raises:
+        AmbiguousTracksVariant: As :func:`select_variant_rows`.
     """
-    if not variants or not entries:
+    if not entries:
         return {}
-    index = tracks_rows(ds)
-    wanted_variants = set(variants)
-    wanted_entries = set(entries)
-    answers: dict[Entry, set[bool | None]] = {}
-    rows = prefer_known_rows(ds, index[index["run_id"].isin(wanted_variants)])
-    for _, row in rows.iterrows():
-        entry = (text_cell(row.get("group")), text_cell(row.get("sequence")))
-        if entry in wanted_entries:
-            answers.setdefault(entry, set()).add(read_carries_tracklets(row))
-    return {
-        entry: (next(iter(found)) if len(found) == 1 else None)
-        for entry, found in sorted(answers.items())
+    frame = rows_in_scope(tracks_rows(ds), entries)
+    if tracks_run_id is None and variants is not None:
+        frame = frame[frame["run_id"].isin({*variants, ""})].reset_index(drop=True)
+    rows = _rows_a_run_reads(ds, frame, tracks_run_id)
+    answers = {
+        (text_cell(row.get("group")), text_cell(row.get("sequence"))): (
+            read_carries_tracklets(row)
+        )
+        for _, row in rows.iterrows()
     }
+    return dict(sorted(answers.items()))
 
 
 @dataclass(frozen=True, slots=True)
