@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import shutil
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Final
+from typing import Final, Literal
 
 import pytest
 
@@ -15,12 +16,16 @@ from mosaic.behavior.feature_library.global_scaler import (
 )
 from mosaic.behavior.feature_library.speed_angvel import SpeedAngvel
 from mosaic.core.dataset import Dataset
+from mosaic.core.entry import Entry
 from mosaic.core.helpers import make_entry_key
+from mosaic.core.manifest import DatasetLink
 from mosaic.core.pipeline.index import (
+    DriftReads,
     feature_index,
     feature_index_path,
     feature_run_root,
 )
+from mosaic.core.pipeline.input_join import InputJoin
 from mosaic.core.pipeline.inventory.params import RunParams, read_run_params
 from mosaic.core.pipeline.manifest import build_manifest
 from mosaic.core.pipeline.run import (
@@ -33,6 +38,7 @@ from mosaic.core.scope import Scope
 from tests.helpers import (
     FeatureInputReader,
     ScopeViewsFeature,
+    StackedViewsBelow,
     ViewsFeature,
     ViewsInputs,
     add_recorded_variant,
@@ -40,8 +46,11 @@ from tests.helpers import (
     assert_run_refused,
     camera_variant,
     camera_variants,
+    lose_feature_output,
+    lose_feature_row,
     make_dataset,
     output_mtimes,
+    record_no_rows,
     registered_track_schema,
     result_outputs,
     speed_reference,
@@ -58,6 +67,20 @@ def _cells(ds: Dataset, storage: str, run_id: str, column: str) -> dict[str, str
     rows = feature_index(feature_index_path(ds, storage)).read()
     rows = rows[rows["run_id"] == run_id]
     return {str(row["sequence"]): str(row[column]) for _, row in rows.iterrows()}
+
+
+def _reference(result: Result) -> dict[str, str]:
+    assert result.run_id is not None
+    return {"feature": result.feature, "run_id": result.run_id}
+
+
+def _cameras_of(
+    ds: Dataset, result: Result
+) -> tuple[dict[Entry, set[str]], set[Entry]]:
+    """The cameras named of each entry of *result*, and the entries of unknown camera."""
+    assert result.run_id is not None
+    supplied = DriftReads(ds).run_cameras(result.feature, result.run_id)
+    return supplied.named, set(supplied.unknown)
 
 
 def test_a_row_over_runs_holds_each_cameras_cells_in_camera_order(
@@ -128,7 +151,9 @@ def test_an_entry_one_camera_recomputed_is_computed_again_alone(
 
 
 @pytest.mark.parametrize("over_runs", [False, True], ids=["variants", "runs"])
-@pytest.mark.parametrize("build", [ViewsFeature, ScopeViewsFeature], ids=["entry", "scope"])
+@pytest.mark.parametrize(
+    "build", [ViewsFeature, ScopeViewsFeature], ids=["entry", "scope"]
+)
 def test_the_predicted_run_id_is_the_executed_one(
     tmp_path: Path, over_runs: bool, build: type[ViewsFeature]
 ) -> None:
@@ -361,31 +386,210 @@ def test_a_blank_camera_cell_behind_a_view_is_read_from_its_source(
 
 
 @pytest.mark.parametrize("listed", [(), ("a", "b")], ids=["no-media", "media"])
-@pytest.mark.parametrize("behind", ["unknown", "mixed", "unknown-beside-a"])
+@pytest.mark.parametrize(
+    "behind",
+    [
+        "unknown",
+        "mixed",
+        "mixed-variants",
+        "unknown-beside-a",
+        "joined-b-gone",
+        "views-b-gone",
+    ],
+)
 def test_a_view_over_a_run_of_no_one_camera_is_refused(
     tmp_path: Path, behind: str, listed: tuple[str, ...]
 ) -> None:
     ds = make_dataset(tmp_path / "ds")
     if listed:
         write_cameras(ds, {X: listed})
-    runs = speed_references(ds, camera_variants(ds, X))
+    variants = camera_variants(ds, X)
+    runs = speed_references(ds, variants)
     unknown = speed_reference(ds, add_recorded_variant(ds, "trex", X))
     if behind == "unknown":
         upstream = unknown
-    elif behind == "mixed":
-        both = run_feature(ds, ViewsFeature(params={"views": runs}))
+    elif behind.startswith("mixed"):
+        views = variants if behind == "mixed-variants" else runs
+        both = run_feature(ds, ViewsFeature(params={"views": views}))
         upstream = {"feature": both.feature, "run_id": str(both.run_id)}
     else:
-        joined = run_feature(
-            ds, FeatureInputReader(Inputs((_input(runs["a"]), _input(unknown))))
+        second = unknown if behind == "unknown-beside-a" else runs["b"]
+        made = run_feature(
+            ds,
+            ViewsFeature(params={"views": runs})
+            if behind == "views-b-gone"
+            else FeatureInputReader(Inputs((_input(runs["a"]), _input(second)))),
         )
-        upstream = {"feature": joined.feature, "run_id": str(joined.run_id)}
+        upstream = {"feature": made.feature, "run_id": str(made.run_id)}
 
-    feature = ViewsFeature(params={"views": {"a": upstream, "b": runs["b"]}})
+    other = runs["b"]
+    if behind.endswith("b-gone"):
+        # The run of camera b that the upstream run read loses its row of the entry.
+        lose_feature_row(ds, runs["b"], X)
+        other = speed_reference(
+            ds, add_recorded_variant(ds, "trex", X, camera="b", version="0.2")
+        )
+    feature = ViewsFeature(params={"views": {"a": upstream, "b": other}})
     message = assert_run_refused(ds, feature, "g:x")
 
-    assert f"read {'mixed' if behind == 'mixed' else 'unknown'}" in message
+    # A views run is of every camera that its record names, whatever its inputs hold.
+    mixed = behind.startswith("mixed") or behind == "views-b-gone"
+    assert f"read {'mixed' if mixed else 'unknown'}" in message
     assert "not camera 'a'" in message
+    if mixed:
+        assert message.endswith("over the tracks of camera 'a' alone")
+    else:
+        assert message.endswith("or name another run over camera 'a'")
+    if behind == "joined-b-gone":
+        lost = f"Run {runs['b']['run_id']!r} of {runs['b']['feature']!r}"
+        assert lost in message
+
+
+def test_a_views_run_reads_every_camera_its_record_names(tmp_path: Path) -> None:
+    ds = make_dataset(tmp_path / "ds")
+    write_cameras(ds, {X: ("a", "b")})
+    runs = speed_references(ds, camera_variants(ds, X))
+    views = run_feature(ds, ViewsFeature(params={"views": runs}))
+    assert views.run_id is not None
+
+    # The run of camera b is deleted, so no run behind the views run names b.
+    lose_feature_row(ds, runs["b"], X)
+    shutil.rmtree(feature_run_root(ds, runs["b"]["feature"], runs["b"]["run_id"]))
+
+    reads = DriftReads(ds).input_camera_reads({}, [(views.feature, views.run_id)])
+    assert (reads.read, reads.mixed) == ({}, {X: ("a", "b")})
+    assert _cameras_of(ds, views) == ({X: {"a", "b"}}, {X})
+
+
+def test_a_loss_behind_the_run_of_a_view_leaves_the_views_run_unknown(
+    tmp_path: Path,
+) -> None:
+    ds = make_dataset(tmp_path / "ds")
+    runs = speed_references(ds, camera_variants(ds, X))
+    chains = {
+        camera: _reference(run_feature(ds, FeatureInputReader(Inputs((_input(run),)))))
+        for camera, run in runs.items()
+    }
+    views = run_feature(ds, ViewsFeature(params={"views": chains}))
+
+    # The run of each view holds the entry, and the run behind that of b lost it.
+    lose_feature_row(ds, runs["b"], X)
+
+    assert _cameras_of(ds, views) == ({X: {"a", "b"}}, {X})
+
+
+def test_a_single_camera_chain_is_of_its_camera(tmp_path: Path) -> None:
+    ds = make_dataset(tmp_path / "ds")
+    runs = speed_references(ds, camera_variants(ds, X, Y))
+
+    chain = run_feature(ds, FeatureInputReader(Inputs((_input(runs["a"]),))))
+
+    assert _cameras_of(ds, chain) == ({X: {"a"}, Y: {"a"}}, set())
+
+
+def test_an_entry_that_an_input_is_settled_for_keeps_its_camera(
+    tmp_path: Path,
+) -> None:
+    ds = make_dataset(tmp_path / "ds")
+    variants = camera_variants(ds, X)
+    runs = speed_references(ds, variants)
+    chain = run_feature(ds, FeatureInputReader(Inputs((_input(runs["a"]),))))
+
+    # The table of the entry records no row, so no run over it owes the entry.
+    record_no_rows(ds, variants["a"], X)
+    lose_feature_row(ds, runs["a"], X)
+    lose_feature_output(ds, runs["a"], X)
+
+    assert _cameras_of(ds, chain)[1] == set[Entry]()
+
+
+def test_a_stacked_run_reads_each_entry_from_one_input(tmp_path: Path) -> None:
+    ds = make_dataset(tmp_path / "ds")
+    variant = camera_variant(ds, "a", X, Y)
+    halves = [
+        run_feature(
+            ds,
+            SpeedAngvel(params={"step_size": step}),
+            tracks_run_id=variant,
+            scope=Scope(entries=[entry]),
+        )
+        for step, entry in ((1, X), (3, Y))
+    ]
+    stacked = run_feature(
+        ds,
+        StackedViewsBelow(
+            StackedViewsBelow.Inputs(tuple(_input(_reference(h)) for h in halves))
+        ),
+    )
+
+    assert _cameras_of(ds, stacked) == ({X: {"a"}, Y: {"a"}}, set())
+
+
+@pytest.mark.parametrize("missing", ["keep", "refuse"])
+def test_a_declared_join_that_lost_a_later_input(
+    tmp_path: Path, missing: Literal["keep", "refuse"]
+) -> None:
+    ds = make_dataset(tmp_path / "ds")
+    runs = speed_references(ds, camera_variants(ds, X))
+    joined = run_feature(
+        ds,
+        FeatureInputReader(Inputs((_input(runs["a"]), _input(runs["b"])))),
+        join=InputJoin(missing=missing),
+    )
+
+    lose_feature_row(ds, runs["b"], X)
+
+    # A join that keeps a row without a later input computes an entry without it.
+    unknown = set[Entry]() if missing == "keep" else {X}
+    assert _cameras_of(ds, joined)[1] == unknown
+
+
+def test_a_declared_join_that_lost_input_0_is_of_an_unknown_camera(
+    tmp_path: Path,
+) -> None:
+    ds = make_dataset(tmp_path / "ds")
+    runs = speed_references(ds, camera_variants(ds, X))
+    joined = run_feature(
+        ds,
+        FeatureInputReader(Inputs((_input(runs["a"]), _input(runs["b"])))),
+        join=InputJoin(missing="keep"),
+    )
+
+    lose_feature_row(ds, runs["a"], X)
+
+    assert _cameras_of(ds, joined)[1] == {X}
+
+
+def test_a_run_read_through_a_link_keeps_its_camera(tmp_path: Path) -> None:
+    source = make_dataset(tmp_path / "source")
+    runs = speed_references(source, camera_variants(source, X))
+    linked = run_feature(source, FeatureInputReader(Inputs((_input(runs["a"]),))))
+    ds = make_dataset(tmp_path / "ds")
+    _ = ds.add_link(DatasetLink(id="source", path=str(source.base_dir)))
+
+    own = run_feature(ds, FeatureInputReader(Inputs((_input(_reference(linked)),))))
+
+    assert _cameras_of(ds, own) == ({X: {"a"}}, set())
+
+
+def test_a_lost_input_does_not_change_the_media_scale_read(tmp_path: Path) -> None:
+    ds = make_dataset(tmp_path / "ds")
+    write_cameras(ds, {X: ("a", "b")})
+    variant = camera_variant(ds, "a", X)
+    halves = [
+        run_feature(ds, SpeedAngvel(params={"step_size": step}), tracks_run_id=variant)
+        for step in (1, 3)
+    ]
+    joined = run_feature(
+        ds, FeatureInputReader(Inputs(tuple(_input(_reference(h)) for h in halves)))
+    )
+    assert joined.run_id is not None
+    run = (joined.feature, joined.run_id)
+
+    lose_feature_row(ds, _reference(halves[1]), X)
+
+    assert DriftReads(ds).input_camera_reads({}, [run]).read == {X: "a"}
+    assert DriftReads(ds).run_cameras(*run).unknown == {X}
 
 
 def test_a_view_over_a_run_over_both_variants_reads_the_table_it_recorded(

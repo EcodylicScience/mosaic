@@ -1343,7 +1343,24 @@ are in `graph/AGENTS.md`.
   so lineage and retirement see the reader. `build_manifest` refuses a view whose run does
   not read, for an entry it holds, the tracks of that camera alone
   (`DriftReads.run_cameras`, which follows data inputs and no fit). `input_camera_reads` is
-  not that check: it keeps one camera of a mixed run when the media index does not list it.
+  not that check: it keeps one camera of a mixed run when the media index does not list it. `run_cameras`
+  also answers unknown for an entry of a run that read a run without rows of it now
+  (`_lost_inputs`), so the camera of a lost input is not left out. A stacked run and
+  the later inputs of a declared join with `missing="keep"` are not judged so. The rule
+  reaches a cleanup: a superseded run that joined two runs over one camera, one of them
+  gone, is kept as `wider_coverage`, because its entry reads as of unknown camera
+  (`test_pipeline_camera_cleanup.py`). A run over variants of several cameras holds a row
+  of an entry that had a table of each, and one over runs a row of each camera's run, so
+  `run_cameras` answers the cameras that either records (`RunParams.view_cameras`),
+  whatever its inputs hold now. It also names in `over_views` the entries that a run over
+  views supplied, over runs or over variants. An entry of a run that lost its row is named
+  there where a views run is on the recorded data inputs behind that run (`_behind_views`),
+  and an entry that no input of a stacked run holds now where one is behind every input
+  that was asked for it (`_stacked_behind_views`). The records answer this, so one limit
+  holds: where the folder or the readable `params.json` of the views run, or of a run
+  between it and the bound run, is gone, no record leads to the views and the entry is of
+  unknown camera, which a plan does not judge.
+  `graph/joined_cameras.py` says what a plan makes of them.
 - **A run without `_inputs` answers for its views** (`RunParams.input_sources`): the run of
   each `views[<camera>]` entry, or `"tracks"` where a top-level param maps two or more names
   to variants of the tracks edge. `reads_views()` says which runs these are. The drift scan

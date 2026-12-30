@@ -5,7 +5,9 @@ runs name the same entries. A run of one camera replaces nothing of another, so 
 is compared by ``(entry, camera)`` with what replaces it. The camera is that of the
 tracks behind the rows: of a stored run as it recorded them
 (:meth:`~mosaic.core.pipeline.index.DriftReads.run_cameras`), of a planned step as the
-plan reads them (:class:`~.joined_cameras.JoinedCameras`).
+plan reads them (:class:`~.joined_cameras.JoinedCameras`). The rows of a step that reads
+several cameras, and of the steps below it, are of every camera that its views name, on
+either side.
 
 An entry that has one camera is covered whatever either side records. Of an entry that
 has several, tracks of unknown camera are covered by nothing, because which data the

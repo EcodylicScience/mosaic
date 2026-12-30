@@ -62,6 +62,7 @@ from mosaic.core.filter_bounds import TimeWindow
 from mosaic.core.json_object import JSON_OBJECT
 from mosaic.core.label_converter import TracksPlacementRefused
 from mosaic.core.media.facts_columns import AnalysisDerivativeMissingError
+from mosaic.core.narrowing import is_str_mapping
 from mosaic.core.pipeline.entry_cameras import (
     indexed_cameras,
     route_cameras_read,
@@ -188,7 +189,7 @@ from .conversion_remainder import (
     conversion_remainder,
     label_conversion_remainder,
 )
-from .joined_cameras import JoinedCameras
+from .joined_cameras import JoinedCameras, ViewedStep, ViewSource
 from .lanes import lane_for
 from .model import (
     BOUND_STATUS,
@@ -204,6 +205,7 @@ from .model import (
     StepStatus,
     data_parents,
     params_step_refs,
+    referenced_step_ids,
     references_of,
     refuse_pins_beside_apply,
 )
@@ -908,9 +910,11 @@ class Plan:
     source_notes: SourceNotes = field(default_factory=SourceNotes, compare=False)
 
     def row_cameras(self, step_id: str, entry: Entry) -> frozenset[str]:
-        """The cameras of the tracks behind *step_id*'s rows of *entry*.
+        """The cameras that *step_id*'s rows of *entry* cover.
 
-        Empty when none is known. Reads the dataset, on first use.
+        Those of the tracks behind them, and for a step that reads several cameras,
+        and the steps below it, those of every camera that its views name. Empty when
+        none is known. Reads the dataset, on first use.
         """
         return frozenset() if self.joined is None else self.joined.of(step_id, entry)
 
@@ -2001,6 +2005,7 @@ def plan_pipeline(
                 if step_id in {*bind, *pins} and found.run_id
             },
             targets=targets,
+            views=_planned_views(graph),
         )
         findings.problems += joined.problems(
             skip=exempt.union(problem.step for problem in other_camera)
@@ -3362,6 +3367,50 @@ def _bound_step(
         status=BOUND_STATUS,
         finished=view.finished,
     )
+
+
+def _planned_views(graph: Recipe) -> dict[str, dict[str, ViewSource]]:
+    """What each step of *graph* that reads several cameras reads of each camera.
+
+    A rewritten reference names the planned step of each camera, and a literal
+    mapping the variant or the run. A reference that the plan could not resolve has
+    no views here. The field is found by its type (:func:`~.resolve.views_params`),
+    because a literal mapping looks like any other mapping.
+    """
+    found: dict[str, dict[str, ViewSource]] = {}
+    for step in graph.steps:
+        if not isinstance(step, FeatureStepSpec):
+            continue
+        for field_name, value in views_params(
+            "feature", step.feature, step.params
+        ).items():
+            ref = params_step_refs(step.params).get(field_name)
+            views: dict[str, ViewSource] = {}
+            if ref is None:
+                views = _literal_views(value)
+            elif isinstance(ref.cameras, list):
+                named = zip(ref.cameras, referenced_step_ids(ref), strict=True)
+                views = {camera: ViewedStep(step_id) for camera, step_id in named}
+            found[step.id] = views
+    return found
+
+
+def _literal_views(value: JsonValue) -> dict[str, ViewSource]:
+    """The tracks variant or the run that a literal camera mapping names per camera.
+
+    A view over a run that names no run id is left out.
+    """
+    found: dict[str, ViewSource] = {}
+    if not is_str_mapping(value):
+        return found
+    for camera, view in value.items():
+        if isinstance(view, str):
+            found[camera] = view
+        elif is_str_mapping(view):
+            feature, run_id = view.get("feature"), view.get("run_id")
+            if isinstance(feature, str) and isinstance(run_id, str):
+                found[camera] = (feature, run_id)
+    return found
 
 
 def _bind_problems(

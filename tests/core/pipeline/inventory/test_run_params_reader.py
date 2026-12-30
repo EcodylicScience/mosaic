@@ -842,6 +842,7 @@ def test_a_run_without_inputs_reads_tracks_only_through_views(
 
     assert record.input_sources() == sources
     assert record.reads_views() is bool(sources)
+    assert record.view_cameras() == ({"a", "b"} if sources else set())
 
 
 def test_a_run_over_views_of_runs_reads_the_run_of_each_view() -> None:
@@ -858,3 +859,4 @@ def test_a_run_over_views_of_runs_reads_the_run_of_each_view() -> None:
 
     assert record.input_sources() == (("up", "r1"), ("up", "r2"))
     assert record.input_runs() == (("up", "r1"), ("up", "r2"))
+    assert record.view_cameras() == {"a", "b"}

@@ -50,7 +50,7 @@ from mosaic.core.filter_bounds import TimeWindow
 from mosaic.core.helpers import make_entry_key
 from mosaic.core.narrowing import is_str_mapping
 from mosaic.core.pipeline._utils import LabelRevisionTerm
-from mosaic.core.pipeline._views import is_view_edge
+from mosaic.core.pipeline._views import is_view_edge, view_camera
 from mosaic.core.pipeline.definitions.sidecar import DefinitionRef
 from mosaic.core.pipeline.definitions.store import MODEL_FIELD
 from mosaic.core.pipeline.input_join import InputJoin
@@ -526,6 +526,19 @@ class RunParams(BaseModel):
         """Whether the run read one table per camera, over runs or over variants."""
         return not self.inputs and bool(self._view_sources())
 
+    def view_cameras(self) -> frozenset[str]:
+        """The cameras that the recorded mapping of a views run names.
+
+        The keys of the mapping (:meth:`reads_views`), over runs or over variants,
+        and none for any other run.
+        """
+        if self.inputs:
+            return frozenset()
+        over_runs = frozenset(
+            view_camera(ref.where) for ref in self.resolved if is_view_edge(ref.where)
+        )
+        return over_runs or self._variant_view_cameras()
+
     def _view_sources(self) -> tuple[InputSource, ...]:
         """The sources of the views of a run without ``_inputs``, empty without views.
 
@@ -540,6 +553,10 @@ class RunParams(BaseModel):
         )
         if runs:
             return runs
+        return ("tracks",) if self._variant_view_cameras() else ()
+
+    def _variant_view_cameras(self) -> frozenset[str]:
+        """The cameras of the param that holds views over variants, or none."""
         variants = set(self.consumed_tracks_variants())
         for value in self.params.values():
             if (
@@ -547,8 +564,8 @@ class RunParams(BaseModel):
                 and len(value) >= 2
                 and all(isinstance(v, str) and v in variants for v in value.values())
             ):
-                return ("tracks",)
-        return ()
+                return frozenset(value)
+        return frozenset()
 
     def input_runs(self) -> tuple[RunKey, ...]:
         """The feature runs that :meth:`input_sources` names with a run id.

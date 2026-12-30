@@ -68,6 +68,7 @@ from mosaic.tracking import register_ops
 from mosaic.tracking.ops.trex import TrexOp
 from mosaic.tracking.trex.params import TrexParams
 from tests.helpers import (
+    files_under,
     CHILD_TIMEOUT_SECONDS,
     CONVERT_LABELS_STEP,
     CONVERT_TREX_STEP,
@@ -1460,7 +1461,7 @@ def test_a_refit_of_a_scope_dependent_views_step_is_a_problem(
     steps: list[dict[str, JsonValue]] = []
     views: JsonValue
     if by == "reference":
-        steps.append(TREX_STEP)
+        steps.append(dict(TREX_STEP))
         cameras: list[JsonValue] = ["a", "b"] if resolved else ["a", "z"]
         views = {"step": "trex", "cameras": cameras}
     else:
@@ -1482,11 +1483,13 @@ def test_a_request_to_refit_a_scope_dependent_views_step_is_refused(
 ) -> None:
     ds = dataset_of_cameras(tmp_path / "ds", {X: ["a", "b"]})
     recipe = recipe_of(_scope_views(dict(camera_variants(ds, X))))
+    before = files_under(ds.base_dir)
 
     with registered_features(ScopeViewsFeature), pytest.raises(RecipeRefused) as got:
         _ = submit_request(ds, recipe, refit=["lined"])
 
     assert _VIEWS_REFIT in str(got.value)
+    assert files_under(ds.base_dir) == before
 
 
 def test_a_refit_of_a_step_given_a_model_keeps_its_message(

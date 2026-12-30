@@ -5,8 +5,11 @@ plan and a run over views register these. :class:`ViewsFeature` hands
 ``apply_views`` the table of each camera and returns them one below the other,
 each with its camera in ``camera``. :class:`ViewsReader` is the same feature
 without ``apply_views``, and :class:`ParallelViewsFeature` one that a worker
-process can run.
+process can run. :class:`ViewsBelow` is a step that a recipe can put below one.
 :class:`ViewsOp` writes tracks, so a step can read it through ``tracks``.
+:class:`StackedViewsBelow` is a :class:`ViewsBelow` over runs of disjoint entries.
+:func:`lose_feature_row`, :func:`lose_feature_output` and :func:`record_no_rows`
+take rows and outputs from under a stored run.
 """
 
 from __future__ import annotations
@@ -23,26 +26,31 @@ import pytest
 from mosaic.core import params as params_module
 from mosaic.core.dataset import Dataset
 from mosaic.core.entry import Entry
+from mosaic.core.helpers import make_entry_key
 from mosaic.core.json_value import JsonValue
 from mosaic.core.params import Params
 from mosaic.core.pipeline._utils import ResolvedScope, hash_params
 from mosaic.core.pipeline.feature_levels import EmitsLevel
 from mosaic.core.pipeline.graph import Recipe
+from mosaic.core.pipeline.index import feature_index_path, feature_run_root
 from mosaic.core.pipeline.job import JobContext
 from mosaic.core.pipeline.ops import OPS, Op, OpIdentity
 from mosaic.core.pipeline.refusal import Refusal
 from mosaic.core.pipeline.run import run_feature
+from mosaic.core.pipeline.tracks_index import tracks_index_path
 from mosaic.core.pipeline.types import (
     CameraViews,
     DependencyLookup,
     InputRequire,
     Inputs,
     InputStream,
+    Result,
     TrackInput,
 )
 from mosaic.runlog import read_run, run_log_dir
 from tests.helpers.camera_plans import recipe_of
 from tests.helpers.catalogs import registered_features
+from tests.helpers.stand_in_features import FeatureInputReader
 from tests.helpers.tracks import add_tracks_table, track_table
 
 VIEWS_FEATURE = "views-probe"
@@ -116,6 +124,25 @@ class ParallelViewsFeature(ViewsFeature):
     """A :class:`ViewsFeature` whose entries a worker pool can compute."""
 
     parallelizable = True
+
+
+class ViewsBelow(FeatureInputReader):
+    """A :class:`FeatureInputReader` that a recipe can name as a step.
+
+    It reads feature runs, the tracks, or both.
+    """
+
+    name = "views-probe-below"
+
+    class Inputs(Inputs[TrackInput | Result]):
+        _require: ClassVar[InputRequire] = "any"
+
+
+class StackedViewsBelow(ViewsBelow):
+    """A :class:`ViewsBelow` that reads each entry from the one input holding it."""
+
+    name = "views-probe-stacked"
+    stacks_inputs: ClassVar[bool] = True
 
 
 class ViewsOp(Op[ViewsParams]):
@@ -213,6 +240,31 @@ def speed_reference(ds: Dataset, variant: str) -> dict[str, str]:
     result = run_feature(ds, SpeedAngvel(), tracks_run_id=variant)
     assert result.run_id is not None
     return {"feature": result.feature, "run_id": result.run_id}
+
+
+def lose_feature_row(ds: Dataset, run: Mapping[str, str], entry: Entry) -> None:
+    """Take *entry* out of the index of *run*."""
+    path = feature_index_path(ds, run["feature"])
+    rows = pd.read_csv(path, dtype=str, keep_default_na=False)
+    lost = (rows["run_id"] == run["run_id"]) & (rows["sequence"] == entry[1])
+    assert lost.any()
+    rows[~lost].to_csv(path, index=False)
+
+
+def lose_feature_output(ds: Dataset, run: Mapping[str, str], entry: Entry) -> None:
+    """Delete the output of *entry* of *run*."""
+    root = feature_run_root(ds, run["feature"], run["run_id"])
+    (root / f"{make_entry_key(*entry)}.parquet").unlink()
+
+
+def record_no_rows(ds: Dataset, variant: str, entry: Entry) -> None:
+    """Record zero rows in the tracks row of *variant* and *entry*."""
+    path = tracks_index_path(ds)
+    rows = pd.read_csv(path, dtype=str, keep_default_na=False)
+    held = (rows["run_id"] == variant) & (rows["sequence"] == entry[1])
+    assert held.any()
+    rows.loc[held, "n_rows"] = "0"
+    rows.to_csv(path, index=False)
 
 
 def speed_references(

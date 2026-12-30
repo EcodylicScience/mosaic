@@ -27,6 +27,7 @@ __all__ = [
     "is_view_edge",
     "reads_no_entries",
     "unnamed_view",
+    "view_camera",
     "views_of",
     "views_refusals",
 ]
@@ -108,6 +109,11 @@ def feature_references(feature: Feature) -> Iterator[tuple[str, Result[str]]]:
 def is_view_edge(where: str) -> bool:
     """Whether *where*, of :func:`feature_references`, names a view."""
     return where.startswith(_VIEW_EDGE)
+
+
+def view_camera(where: str) -> str:
+    """The camera of *where*, for which :func:`is_view_edge` holds."""
+    return where.removeprefix(_VIEW_EDGE).removesuffix("]")
 
 
 def unnamed_view(feature: Feature) -> tuple[str, str] | None:

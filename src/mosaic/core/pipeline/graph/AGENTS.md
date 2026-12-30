@@ -185,12 +185,14 @@ that it has not finished.
   (`test_views_reference.py`).
 - Which fields are reference sites is decided by `_reference_site_of` in `resolve.py`,
   and `params_reference_site`, `run_reference_fields` (cleanup) and the catalog's
-  `reference_fields` all read it. A feature or `def:` field is a site only as a
-  `Result` or `ArtifactSpec` (`result`) or a `LabelsSource` (`labels`); its bare `str`
-  fields hold columns, modes, paths and text and are no site. Only an op's bare `str`
-  field is the `identifier` site. It names a model, or a tracks variant in the field that
-  `Op.tracks_reference` declares. A new `str` field of a feature changes nothing here;
-  `test_run_reference_fields.py` pins the sites of every registered feature.
+  `reference_fields` all read it. A feature field is a site only as a `Result` or
+  `ArtifactSpec` (`result`), a `LabelsSource` (`labels`) or a `CameraViews` (`views`),
+  and a `def:` field only as its `model: DefinitionModel` (`result`), the one reference
+  a definition can hold; the bare `str` fields of both hold columns, modes, paths and
+  text and are no site. Only an op's bare `str` field is the `identifier` site. It names
+  a model, or a tracks variant in the field that `Op.tracks_reference` declares. A new
+  `str` field of a feature changes nothing here; `test_run_reference_fields.py` pins the
+  sites of every registered feature.
 - `Op.tracks_reference` is read through `tracks_reference_field` (`resolve.py`). A step
   reference in that field gets the upstream's `tracks_variant`, and stays as written
   while the upstream has none, because `""` names real tables. Validation refuses one to
@@ -325,6 +327,10 @@ that it has not finished.
   tracks that a stored run recorded against those that `Plan.row_cameras` gives the
   steps. Tracks of unknown camera of such an entry are never covered, so the run is kept.
   An entry of one camera is compared without it (`test_pipeline_camera_cleanup.py`).
+  The rows of a views step, and of every step below it, cover the cameras that its views
+  name: of a planned one the union over its views' steps, variants or runs
+  (`JoinedCameras.of`), of a stored one those that its record names, whatever the tracks
+  rows hold now.
 - A submission may **retire** saved recipes by digest (`retire`, `retirement.py`). The
   runs their requests wrote become candidates in any storage, and a retired request
   stops keeping them as `recipe_uses`; the runs it only found done or bound, and a run
@@ -500,6 +506,20 @@ that it has not finished.
   recorded, or unknown. A recipe that names both cameras itself is refused too. A params
   reference, an `after` and tracks of no known camera bring none. A step that reads such a
   step has the problem too.
+- A views step pairs its cameras on purpose, so its rows, and those of every step below
+  it, bring no camera to that check. They are on a frame axis of their own, which
+  `apply_views` chose, so a step that joins them with rows or tracks of a known camera has
+  a `Problem` at the later of the two inputs: "this step joins rows on different frame
+  axes". Two inputs of views steps are not judged, nor is a join with tracks of unknown
+  camera. A planned views step is one that `_planned_views` (`plan.py`) finds by the type
+  of its field. A bound or pinned step is on such an axis where a views run is behind its
+  data inputs (`SuppliedCameras.over_views`). The records of the runs say so whatever rows
+  they hold now, except where the folder or the readable `params.json` of the views run,
+  or of a run between it and the bound run, is gone: then no record leads to the views,
+  and the entry is of unknown camera, which a plan does not judge.
+  `JoinedCameras.of` answers the coverage
+  question alone, so no caller reads it as a join
+  (`test_pipeline_camera_addressing.py`).
 - A bind of `<step>@<camera>` to a run whose tracks are known to be of another camera is
   a `Problem` at `bind.<id>`, over the entries that the step covers
   (`JoinedCameras.of_served`, `test_pipeline_camera_addressing.py`). A pin is not

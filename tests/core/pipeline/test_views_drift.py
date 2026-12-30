@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+import shutil
 from collections.abc import Generator, Mapping
 from pathlib import Path
 from typing import ClassVar, Final, Literal
@@ -47,11 +48,13 @@ from mosaic.core.pipeline.types import InputRequire, Inputs, Result
 from mosaic.core.pipeline.verify import verify_plan
 from tests.helpers import (
     MediaDeclarer,
+    ViewsBelow,
     ViewsFeature,
     ViewsReader,
     camera_variant,
     camera_variants,
     entry_error_reasons,
+    lose_feature_row,
     make_dataset,
     output_mtimes,
     recipe_of,
@@ -517,3 +520,42 @@ def test_the_media_scale_of_every_view_is_read(tmp_path: Path) -> None:
     rows = feature_index(feature_index_path(ds, result.feature)).read()
     assert list(rows["sequence"]) == [Y[1]]
     assert (step.drift, record.drift) == ((), ())
+
+
+class _ScaledBelow(ViewsBelow):
+    """A step below views whose rows record the media scale they were made with."""
+
+    name = "views-probe-scaled-below"
+
+    def reads_media_scale(self, scope: ResolvedScope) -> bool:
+        return True
+
+
+@pytest.mark.parametrize("lost", [False, True], ids=["whole", "camera-b-run-gone"])
+def test_a_media_scale_below_views_of_runs_is_not_changed_by_a_lost_run(
+    tmp_path: Path, lost: bool
+) -> None:
+    """A step below a views run reads the scale of every camera that its views name."""
+    ds = make_dataset(tmp_path / "ds")
+    write_cameras(ds, {X: ("a", "b")})
+    _ = ds.set_media_calibration(0.1)
+    runs = speed_references(ds, camera_variants(ds, X))
+    views = run_feature(ds, ViewsFeature(params={"views": runs}))
+    with registered_features(_ScaledBelow):
+        source = Result(feature=views.feature, run_id=views.run_id)
+        below = run_feature(ds, _ScaledBelow(_ScaledBelow.Inputs((source,))))
+        assert below.run_id is not None
+        if lost:
+            lose_feature_row(ds, runs["b"], X)
+            shutil.rmtree(
+                feature_run_root(ds, runs["b"]["feature"], runs["b"]["run_id"])
+            )
+        params = read_run_params(
+            feature_run_root(ds, below.feature, below.run_id)
+        ).params
+
+        changed = drifted_entries(ds, below.feature, below.run_id, params)
+
+    rows = feature_index(feature_index_path(ds, below.feature)).read()
+    assert all(rows["consumed_media_scale"])
+    assert changed == ()

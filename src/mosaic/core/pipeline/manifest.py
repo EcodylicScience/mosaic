@@ -939,19 +939,44 @@ def _refuse_runs_of_other_cameras(
             found = supplied.named.get(entry, set[str]())
             if found == {camera} and entry not in supplied.unknown:
                 continue
+            remedy = f"Name a run over the tracks of camera {camera!r} alone"
             if len(found) > 1:
                 read = "mixed cameras"
             elif found and entry not in supplied.unknown:
                 read = f"camera {next(iter(found))!r}"
             else:
                 read = "unknown camera"
+                remedy = _unknown_camera_remedy(camera, supplied.lost.get(entry))
             token = entry_token(*entry)
             message = (
                 f"view {camera!r} names run {run_id!r} of {storage!r}, which read "
-                f"{read} for entry {token!r}, not camera {camera!r}. Name a run "
-                f"over the tracks of camera {camera!r} alone"
+                f"{read} for entry {token!r}, not camera {camera!r}. {remedy}"
             )
             raise ValueError(message)
+
+
+def _unknown_camera_remedy(camera: str, lost: tuple[str, str] | None) -> str:
+    """What to do about a view over a run that read a camera nothing names.
+
+    Such a run may have been made over the tracks of its camera alone: an input of
+    it can be gone since, or its record can lack what is checked here.
+
+    Args:
+        camera: The camera of the view.
+        lost: A run behind the view's run that is without a row of the entry, as
+            ``(storage, run_id)``, ``None`` when no such run is known.
+    """
+    other = f"or name another run over camera {camera!r}"
+    if lost is None:
+        return (
+            f"An input of the run may be gone, or its record may be older than what "
+            f"is checked here. Run that input or this run again, {other}"
+        )
+    storage, run_id = lost
+    return (
+        f"Run {run_id!r} of {storage!r}, which was read for it, holds no row of the "
+        f"entry. Run that input or this run again, {other}"
+    )
 
 
 def _refuse_other_camera(ds: Dataset, views: CameraViews, selector: Scope) -> None:

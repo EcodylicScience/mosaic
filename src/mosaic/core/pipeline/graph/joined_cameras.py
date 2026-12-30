@@ -1,8 +1,26 @@
-"""The check that no feature step joins rows of two cameras of one entry.
+"""The cameras behind the rows of each step of a plan.
 
 A feature step joins the rows of its ``inputs`` by frame. Two cameras of an entry
 count their frames and coordinates apart, so such a join pairs values that belong to
-neither. A row is of the camera of the tracks that it was computed from:
+neither. A views step, one whose params hold a
+:class:`~mosaic.core.pipeline.types.views.CameraViews` field, is different: it pairs
+the cameras on purpose and writes rows on one frame axis, which its ``apply_views``
+chose. Three questions therefore have three answers.
+
+**Does a step join two cameras?** The rows of a views step bring no camera to this
+question, and neither do those of a step below one, so a step that reads them has no
+problem of it.
+
+**Are the rows on one frame axis?** The rows of a views step, and of every step below
+it, are on an axis of their own. A step that joins them with rows of a known camera
+would pair two moments, so it has a problem. Two inputs that both come from views
+steps are not judged.
+
+**Which cameras does a run cover?** (:meth:`JoinedCameras.of`.) The rows of a views
+step cover the cameras that its views name, by which a cleanup compares a superseded
+run with its replacement (:mod:`~.covered_cameras`).
+
+For the first two, a row is of the camera of the tracks that it was computed from:
 
 - of a ``tracks`` input, the camera of the variant that the step reads, or of the op
   step that is to write it;
@@ -11,6 +29,7 @@ neither. A row is of the camera of the tracks that it was computed from:
   and the runs behind it recorded. A tracks input of such a run read one table per
   entry. Where the run recorded variants of several cameras, the camera is that of the
   table whose digest its row recorded, and unknown when no variant holds that table.
+  It is on the axis of a views step where a run over views is behind its data inputs.
 
 A reference in ``params``, such as a fitted model, joins no rows. Neither does an
 ``after``. Tracks that record no camera are joined with any. An op reads no feature run
@@ -19,13 +38,13 @@ by row, so only feature steps are checked.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from functools import cached_property
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Final, Literal
 
 from mosaic.core.entry import Entry, entry_token
-from mosaic.core.pipeline.index import DriftReads
+from mosaic.core.pipeline.index import DriftReads, SuppliedCameras
 from mosaic.core.wording import and_listed
 
 from .cameras import UNNAMED_CAMERA_SAMPLE, CameraCandidates, cameras_as_text
@@ -37,30 +56,76 @@ from .wire import Problem
 if TYPE_CHECKING:
     from mosaic.core.dataset import Dataset
 
-__all__ = ["JoinedCameras"]
+__all__ = ["JoinedCameras", "ViewSource", "ViewedStep"]
+
+
+_OVER_VIEWS: Final = "views"
+"""The mark of rows on the frame axis of a views step."""
+
+type _Rows = frozenset[str] | Literal["views"]
+"""The cameras that rows bring to a join, or :data:`_OVER_VIEWS`."""
+
+
+@dataclass(frozen=True)
+class ViewedStep:
+    """A view that a planned step writes: the run or the variant of one camera."""
+
+    step_id: str
+
+
+type ViewSource = ViewedStep | str | tuple[str, str]
+"""One view of a views step: a planned step, a tracks variant of a literal mapping,
+or a stored run of one as ``(storage, run_id)``."""
 
 
 @dataclass(frozen=True)
 class _Brought:
-    """The cameras that one input brings of an entry.
+    """What one input brings of an entry.
 
     Attributes:
         where: The place of the input in the step.
         step_id: The feature step that the input names, ``""`` for the tracks.
-        cameras: The cameras, empty when none is known.
+        rows: The cameras, empty when none is known, or the mark of a views step.
     """
 
     where: str
     step_id: str
-    cameras: frozenset[str]
+    rows: _Rows
+
+    @property
+    def over_views(self) -> bool:
+        return self.rows == _OVER_VIEWS
+
+    @property
+    def cameras(self) -> frozenset[str]:
+        return frozenset() if self.rows == _OVER_VIEWS else self.rows
 
     def as_text(self) -> str:
+        if self.over_views:
+            return (
+                f"the rows of step {self.step_id!r} are on the frame axis of a step "
+                f"that reads several cameras"
+            )
         subject = f"step {self.step_id!r} is" if self.step_id else "its tracks are"
         return f"{subject} of {cameras_as_text(self.cameras)}"
 
 
 def _union(brought: Iterable[_Brought]) -> frozenset[str]:
     return frozenset(camera for each in brought for camera in each.cameras)
+
+
+def _listed_entries(joined: Mapping[Entry, list[_Brought]]) -> str:
+    """The first entries of *joined*, each with what its inputs bring, as sentences."""
+    shown = [
+        f"{entry_token(*entry)}, "
+        + and_listed(
+            [each.as_text() for each in brought if each.cameras or each.over_views]
+        )
+        for entry, brought in list(joined.items())[:UNNAMED_CAMERA_SAMPLE]
+    ]
+    more = len(joined) - len(shown)
+    others = f" The same holds for {more} more." if more else ""
+    return f"{'; in '.join(shown)}.{others}"
 
 
 @dataclass(frozen=True)
@@ -77,6 +142,8 @@ class JoinedCameras:
         named: The camera that each step reading media names.
         served: The storage and the run of each bound or pinned step.
         targets: The entries of each step.
+        views: Each planned views step, with what it reads of each camera. Empty
+            for one whose views the plan could not resolve.
     """
 
     ds: Dataset
@@ -86,11 +153,15 @@ class JoinedCameras:
     named: Mapping[str, str]
     served: Mapping[str, tuple[str, str]]
     targets: Mapping[str, frozenset[Entry]]
+    views: Mapping[str, Mapping[str, ViewSource]]
     _found: dict[tuple[str, Entry], frozenset[str]] = field(
         default_factory=dict[tuple[str, Entry], frozenset[str]], init=False, repr=False
     )
-    _stored: dict[str, dict[Entry, set[str]]] = field(
-        default_factory=dict[str, dict[Entry, set[str]]], init=False, repr=False
+    _brought: dict[tuple[str, Entry], _Rows] = field(
+        default_factory=dict[tuple[str, Entry], _Rows], init=False, repr=False
+    )
+    _stored: dict[tuple[str, str], SuppliedCameras] = field(
+        default_factory=dict[tuple[str, str], SuppliedCameras], init=False, repr=False
     )
 
     @cached_property
@@ -99,10 +170,11 @@ class JoinedCameras:
         return DriftReads(self.ds)
 
     def problems(self, *, skip: frozenset[str]) -> list[Problem]:
-        """Return a problem per step that joins rows of several cameras of an entry.
+        """Return a problem per step that joins rows of an entry that do not pair.
 
-        A step that reads such a step has one too. The problem is at the first input
-        that brings a second camera.
+        Those of two cameras, and those of a views step with those of one camera. The
+        steps below a step that joins two cameras have the problem too. The problem
+        is at the first input that brings the second camera or the second frame axis.
 
         Args:
             skip: The steps that are not executed, or have another problem of the
@@ -113,12 +185,18 @@ class JoinedCameras:
             if step.id in skip:
                 continue
             mixed: dict[Entry, list[_Brought]] = {}
+            crossed: dict[Entry, list[_Brought]] = {}
             for entry in sorted(self.targets[step.id]):
                 brought = self._inputs(step, entry)
-                if len(_union(brought)) > 1:
+                cameras = _union(brought)
+                if len(cameras) > 1:
                     mixed[entry] = brought
+                elif cameras and any(each.over_views for each in brought):
+                    crossed[entry] = brought
             if mixed:
                 found.append(self._problem(step, mixed))
+            elif crossed:
+                found.append(self._axis_problem(step, crossed))
         return found
 
     def _may_mix(self) -> list[FeatureStepSpec]:
@@ -139,39 +217,104 @@ class JoinedCameras:
                 found[step.id] = step
         return list(found.values())
 
-    def _inputs(self, step: FeatureStepSpec, entry: Entry) -> list[_Brought]:
-        """What each input of *step* brings of *entry*."""
-        brought: list[_Brought] = []
+    def _sources(
+        self, step: FeatureStepSpec, entry: Entry
+    ) -> Iterator[tuple[str, str]]:
+        """Each input of *step* that holds *entry*: its place and the step it names.
+
+        The name is ``""`` for the tracks.
+        """
         for position, item in enumerate(step.inputs):
             where = f"inputs[{position}]"
             if not isinstance(item, StepRef):
-                brought.append(_Brought(where, "", self._tracks(step, entry)))
+                yield where, ""
             # Of the runs that a step stacks, one holds the entry.
             elif entry in self.targets[item.step]:
-                brought.append(_Brought(where, item.step, self.of(item.step, entry)))
-        return brought
+                yield where, item.step
+
+    def _inputs(self, step: FeatureStepSpec, entry: Entry) -> list[_Brought]:
+        """What each input of *step* brings of *entry* to its join."""
+        return [
+            _Brought(
+                where,
+                name,
+                self._brings(name, entry) if name else self._tracks(step, entry),
+            )
+            for where, name in self._sources(step, entry)
+        ]
+
+    def _brings(self, step_id: str, entry: Entry) -> _Rows:
+        """What the rows of *step_id* for *entry* bring to a step that joins them."""
+        key = (step_id, entry)
+        if key not in self._brought:
+            self._brought[key] = self._rows_of(step_id, entry)
+        return self._brought[key]
+
+    def _rows_of(self, step_id: str, entry: Entry) -> _Rows:
+        if step_id in self.served:
+            supplied = self._supplied(self.served[step_id])
+            if entry in supplied.over_views:
+                return _OVER_VIEWS
+            return frozenset(supplied.named.get(entry, ()))
+        if step_id in self.views:
+            return _OVER_VIEWS
+        step = self.graph.step(step_id)
+        if not isinstance(step, FeatureStepSpec):
+            return self._written(step, entry)
+        brought = self._inputs(step, entry)
+        if any(each.over_views for each in brought):
+            return _OVER_VIEWS
+        return _union(brought)
 
     def of(self, step_id: str, entry: Entry) -> frozenset[str]:
-        """The cameras behind the rows of *step_id* for *entry*, empty when unknown."""
+        """The cameras that the rows of *step_id* cover for *entry*, empty when unknown.
+
+        Those of the tracks behind them, and for a views step and the steps below it
+        those of every view.
+        """
         key = (step_id, entry)
         if key not in self._found:
-            step = self.graph.step(step_id)
-            if step_id in self.served:
-                self._found[key] = frozenset(self.of_served(step_id).get(entry, ()))
-            elif isinstance(step, FeatureStepSpec):
-                self._found[key] = _union(self._inputs(step, entry))
-            else:
-                self._found[key] = self._written(step, entry)
+            self._found[key] = self._covered(step_id, entry)
         return self._found[key]
+
+    def _covered(self, step_id: str, entry: Entry) -> frozenset[str]:
+        if step_id in self.served:
+            return frozenset(self.of_served(step_id).get(entry, ()))
+        if step_id in self.views:
+            found = frozenset[str]()
+            for source in self.views[step_id].values():
+                found |= self._viewed(source, entry)
+            return found
+        step = self.graph.step(step_id)
+        if not isinstance(step, FeatureStepSpec):
+            return self._written(step, entry)
+        found = frozenset[str]()
+        for _, name in self._sources(step, entry):
+            found |= self.of(name, entry) if name else self._tracks(step, entry)
+        return found
+
+    def _viewed(self, source: ViewSource, entry: Entry) -> frozenset[str]:
+        """The cameras that one view of a views step reads of *entry*."""
+        if isinstance(source, ViewedStep):
+            held = entry in self.targets[source.step_id]
+            return self.of(source.step_id, entry) if held else frozenset()
+        if isinstance(source, str):
+            return self._read(entry, source)
+        return frozenset(self._supplied(source).named.get(entry, ()))
 
     def of_served(self, step_id: str) -> Mapping[Entry, set[str]]:
         """The known cameras of the tracks behind the run of a bound or pinned step.
 
-        By entry of the rows of each run in the chain that read the tracks.
+        By entry of the rows of each run in the chain that read the tracks, or that
+        read several cameras.
         """
-        if step_id not in self._stored:
-            self._stored[step_id] = self._reads.run_cameras(*self.served[step_id]).named
-        return self._stored[step_id]
+        return self._supplied(self.served[step_id]).named
+
+    def _supplied(self, run: tuple[str, str]) -> SuppliedCameras:
+        """What :meth:`~.index.DriftReads.run_cameras` says of *run*, read once."""
+        if run not in self._stored:
+            self._stored[run] = self._reads.run_cameras(*run)
+        return self._stored[run]
 
     def _tracks(self, step: FeatureStepSpec, entry: Entry) -> frozenset[str]:
         """The camera of the tracks that *step* reads of *entry*."""
@@ -203,17 +346,26 @@ class JoinedCameras:
         read = self.candidates.of(entry, variant)
         return frozenset({read[0].camera} - {""}) if len(read) == 1 else frozenset()
 
+    def _axis_problem(
+        self, step: FeatureStepSpec, crossed: Mapping[Entry, list[_Brought]]
+    ) -> Problem:
+        """The problem of *step*, which joins two frame axes for the given entries."""
+        brought = next(iter(crossed.values()))
+        of_views = next(i for i, each in enumerate(brought) if each.over_views)
+        of_camera = next(i for i, each in enumerate(brought) if each.cameras)
+        return Problem(
+            step.id,
+            brought[max(of_views, of_camera)].where,
+            f"this step joins rows on different frame axes. In "
+            f"{_listed_entries(crossed)} The join would pair rows of different "
+            f"moments by their frame number. Give the step that reads several "
+            f"cameras every camera's rows, and read its output alone",
+        )
+
     def _problem(
         self, step: FeatureStepSpec, mixed: Mapping[Entry, list[_Brought]]
     ) -> Problem:
         """The problem of *step*, whose inputs are *mixed* for the given entries."""
-        shown = [
-            f"{entry_token(*entry)}, "
-            + and_listed([each.as_text() for each in brought if each.cameras])
-            for entry, brought in list(mixed.items())[:UNNAMED_CAMERA_SAMPLE]
-        ]
-        more = len(mixed) - len(shown)
-        others = f" The same holds for {more} more." if more else ""
         brought = next(iter(mixed.values()))
         cameras = frozenset[str]()
         second = brought[-1]
@@ -230,7 +382,7 @@ class JoinedCameras:
             step.id,
             second.where,
             f"this step joins rows of several cameras of one entry. In "
-            f"{'; in '.join(shown)}.{others} {self._remedy(step, second, name)}",
+            f"{_listed_entries(mixed)} {self._remedy(step, second, name)}",
         )
 
     def _remedy(self, step: FeatureStepSpec, second: _Brought, name: str) -> str:
