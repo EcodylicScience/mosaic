@@ -5,7 +5,12 @@ from __future__ import annotations
 from pathlib import Path
 
 from mosaic.core.media.camera_findings import media_findings
-from mosaic.core.media.moved_rows import hand_over, moved_rows
+from mosaic.core.media.moved_rows import (
+    content_key,
+    hand_over,
+    moved_notes,
+    moved_rows,
+)
 from mosaic.core.media.scan_arrangement import MediaNote
 
 
@@ -81,3 +86,17 @@ def test_the_finding_of_two_scales_names_both_files_and_both_values() -> None:
     assert finding.source == "new"
     assert "/n replaces /o" in finding.message
     assert "cm_per_pixel 0.7 where the old row had 0.5" in finding.message
+
+
+def test_a_blank_uuid_has_no_content_key() -> None:
+    assert content_key(row("/o")) == (("", "a"), "", "u")
+    assert content_key(row("/o", uuid="")) is None
+
+
+def test_an_unreported_move_is_noted_only_for_two_scales() -> None:
+    quiet = moved_rows([row("/o", scale="0.5")], [row("/n")], assigned=True)
+    assert moved_notes(quiet, assigned=True, reported=()) == []
+    assert quiet[0].new["cm_per_pixel"] == "0.5"
+    two = moved_rows([row("/o", scale="0.5")], [row("/n", scale="0.7")], assigned=True)
+    (note,) = moved_notes(two, assigned=True, reported=())
+    assert (note.former, note.scales) == ("/o", ("0.7", "0.5"))

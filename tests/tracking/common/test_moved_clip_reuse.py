@@ -24,7 +24,8 @@ from tests.helpers import TRACKER_RUNS, write_h264_mp4
 
 
 @pytest.fixture(autouse=True)
-def _producers_imported() -> None:
+def producers_imported() -> None:
+    """Register the tracking ops and the inventory contributors."""
     from mosaic.tracking import register_ops
 
     register_ops()
@@ -36,8 +37,9 @@ def _statuses(ds: Dataset) -> dict[str, str]:
 
 
 @pytest.mark.usefixtures("requires_ffmpeg")
+@pytest.mark.parametrize("kept", [False, True], ids=["emptied", "a-file-left"])
 def test_runs_stay_current_after_a_clip_moves(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kept: bool
 ) -> None:
     ds = Dataset(
         manifest_path=new_dataset_manifest(name="moved", base_dir=tmp_path / "ds")
@@ -53,6 +55,8 @@ def test_runs_stay_current_after_a_clip_moves(
                 entry_pattern=r"(?P<sequence>[^_]+)_\d\.mp4",
             )
         )
+    if kept:
+        write_h264_mp4(old / "k_1.mp4", shade=140)
     _ = ds.scan_media()
     install, params = TRACKER_RUNS["ultralytics"]
     _ = install(monkeypatch)

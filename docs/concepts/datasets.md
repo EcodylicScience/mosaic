@@ -35,9 +35,11 @@ what lets two datasets read the same footage without duplicating it.
 A scan **replaces what it claims and preserves everything else.**
 
 A row that no scanned source claims survives the scan — one written by an explicit
-assignment, or one pointing at a file outside the dataset. A file removed from a
-claimed directory does leave. `--prune-unsourced` opts into dropping unclaimed rows,
-and is the only way to lose one. With `--kind` naming a kind that no source feeds any
+assignment, or one pointing at a file outside the dataset. The rows of a source whose
+folder is missing, empty or cannot be listed survive too. A file removed from a claimed
+directory that still holds something does leave. `--prune-unsourced` opts into dropping
+unclaimed rows. Without it a scan drops one only when a media file moved out of such a
+missing or empty folder to another source, whose new row replaces it. With `--kind` naming a kind that no source feeds any
 more, it drops every row of that kind.
 
 This matters when you add a source to a dataset that already has an index: scanning

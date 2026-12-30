@@ -851,7 +851,8 @@ mosaic scan -m ~/dataset/dataset.yaml
 A scan writes the same index rows as the calls above, for every declared source at
 once. One call per kind, and each raises if that kind declares no source; the CLI form
 dispatches over whatever the manifest holds. Rescanning is safe to repeat, because a
-scan replaces only what its own sources claim.
+scan replaces only what its own sources claim, and the row of a media file that moved out
+of an absent source (below).
 
 A media scan probes new files in worker processes, one per physical core the process
 may use, at most 32, and no more than the files to probe. A container's CPU quota counts
@@ -901,25 +902,68 @@ that kind that no present source claims. No scan prunes a label series: for a se
 source, `mosaic sources remove --kind labels --id <id> --drop-rows` undeclares it and
 drops its rows.
 
-A file that moved from such a folder to the folder of another source leaves one row at
-each path. A media scan drops the old one and reports `file_moved`, which names both
-paths, when the old file does not exist and the new row has its entry, its camera and
-its content (`video_uuid`), at a path that the index did not have. This holds also with
-`--only` on the new source. The new row takes the `cm_per_pixel` and the assigned
-identity of the old one, except that `--reassign` derives the identity again. It also
-takes the old row's place in the order of the clips, so the entry keeps its timeline
-and what was computed from it stays current. One new row replaces one old row. Every
-old row stays where the choice would be a guess: the old rows of one content differ in
-scale or in whether they are assigned, or there are more new files than old rows and
-the old rows have either. A drop is wrong for a share that is offline while a copy of
-its file is scanned elsewhere: the next scan after its return lists the file again,
-without the calibration, which the copy took. A moved store of a dividing source is
-refused, as any move of a divided store is.
+A media file that moved keeps the `cm_per_pixel`, the assigned identity and the place
+in the order of the clips of its row, so the entry keeps its timeline and what was
+computed from it stays current. A media scan gives them to the new row when the old file
+does not exist and the new row has its entry, its camera and its content (`video_uuid`),
+at a path that the index did not have. The file can have moved within a source or from
+one source to another. `--reassign` derives the identity again. One new row replaces one
+old row. Nothing is handed over where the choice would be a guess: the old rows of one
+content differ in scale or in whether they are assigned, or there are more new files
+than old rows and the old rows have either.
 
-A labels scan drops no row. When a new file names the entry and the format of a row of
-an absent source, it reports `entry_also_kept`, with both files; if the file moved,
-`mosaic scan --kind labels --prune-unsourced` drops the old row. A tracks scan refuses
-such a move, since two files of one format would name one entry.
+A move out of a folder that is now absent, or out of a source that `--only` leaves out,
+leaves a row that the scan would keep. It drops that row and reports `file_moved`, which
+names both paths. Where the choice would be a guess, the old rows stay. Any other move
+reports nothing, unless the new row has a scale other than the old one; it keeps its
+own, and `file_moved` names both.
+
+A file that still exists at its old path is a copy and takes no place in the order. A
+new row without a scale takes the `cm_per_pixel` of the indexed rows of its entry,
+camera and content, when those that have one agree.
+
+A move does not keep everything in these cases:
+
+- **The old source is scanned first.** With `--only` on the source that the file left,
+  its row leaves the index before the file is seen at its new path. The row of a later
+  scan has no assignment, is added behind the other clips of its entry, and takes a
+  scale only from another row of the same content.
+- **The file takes the path of another indexed file.** It takes the place, the scale and
+  the assignment of that path. A file that left such a path for a new one is added behind
+  the other clips of its entry.
+- **The file was assigned to an entry other than the one the scan derives.** It is
+  indexed at its new path under the derived name: assign it again there. From an absent
+  folder, or one that `--only` leaves out, the old row stays, so assign first, which
+  gives the new row the scale of the old one, and then prune the old row. Otherwise the
+  old row leaves with the scan, so set the `cm_per_pixel` again. Where the entry has other
+  clips, the file is added behind them, so once the old row is gone, arrange the clips
+  again.
+- **Another file of its entry is assigned elsewhere.** A moved file is then left out of
+  the index as a new video (`file_left_out`), and its old row leaves. Assign it at its
+  new path and set its `cm_per_pixel` again. It is added behind the other clips of its
+  entry, so arrange the clips again.
+- **A source is replaced by a new declaration.** No source claims the rows of a removed
+  source, so they stay beside the new ones. Run the first scan of the new source with
+  `--prune-unsourced`: once the new paths are indexed, a later prune drops the old rows
+  with their assignments and their order.
+- **A copy, then the original deleted.** The copy took no place in the order, and keeps
+  none when the original goes, also with its assignment: arrange the clips again.
+- **A guess**, as above, out of a folder that is present: the old rows leave.
+- **The move changes the entry or the camera,** as a new file name can. It is a new file.
+
+A row that was indexed through a link in the old folder names the link's target outside
+it. The emptied folder does not claim such a row, so it stays beside the row of the new
+path until `mosaic scan --kind media --prune-unsourced` drops it. A moved store of a
+dividing source is refused, as any move of a divided store is.
+
+A labels scan drops no row. When a new file names the entry and the format of a row of an
+absent source, it reports `entry_also_kept`, with both files; if the file moved, `mosaic
+scan --kind labels --prune-unsourced` drops the old row. A tracks scan refuses such a
+move for a format that keeps one file per sequence, since two files of one format would
+name one entry. For a format that merges several files per sequence (`trex_npz`) both
+rows stay, and the conversion of the entry fails on the file that is gone. The scan
+reports `entry_also_kept`, with both files, and `mosaic scan --kind tracks
+--prune-unsourced` drops the old rows.
 
 A files source indexes every file it lists that exists, whatever its suffix.
 
@@ -1117,7 +1161,9 @@ video that the index already holds keeps its row, and is measured again when its
 modification time changed. One that can no longer be read keeps its old measurement, and
 the finding counts and names it. A scan with `--reassign` drops such a row when a scan
 derived it, it has no `cm_per_pixel`, its entry has no outputs and the pattern matches
-another video. An image store under such a source is named as in the
+another video. A copy that was added after a calibration took its `cm_per_pixel` from the
+scan, and so keeps its row: to drop it, clear the scale of the camera, scan with
+`--reassign` and set the scale again. An image store under such a source is named as in the
 sections above, takes `--match-mode`, and is not counted as missed.
 
 #### By hand
@@ -1206,8 +1252,8 @@ Each finding is reported once per source, with a count and up to five paths
 | `camera_unnamed` | a store with a serial, or a file of an entry that a pattern names, has no camera beside a named one |
 | `calibration_unmatched` | a [camera calibration](#camera-calibrations) is stored for a camera that has left its recording. Reported once per recording |
 | `clock_failed` | the [clocks](#camera-clocks) of an entry were not built. The media is indexed. Reported once per entry, or once for a clocks root that shares its directory or a clocks index that cannot be read, and the message says what to change |
-| `file_moved` | a row of an absent source, whose file is gone, was replaced by the row of the same content at a new path |
-| `entry_also_kept` | a new labels file names the entry of a row of an absent source. Both rows stay |
+| `file_moved` | a row whose file is gone was replaced by the row of the same content at a new path: a row of an absent source or one that `--only` leaves out, or one whose scale differs from that of the new row |
+| `entry_also_kept` | a new labels file, or a new file of a tracks format that merges several, names the entry of a row of an absent source. Both rows stay |
 
 `index_media` and `write_media_index` print them on stderr. A store that is still
 recording can close a chunk between the scan's probe and its clock build. That scan then
@@ -1373,13 +1419,56 @@ all stores of one synchronization mode whose times are all epoch times or all re
 ones.
 
 Cameras of one `clock_id` must therefore count their time from one zero. `timestamps`
-keeps the recorded time, `frame_number` and `frame_number_offset` count from the smallest
-counter of the `clock_id`, and `rate_offset` counts from the first frame of its video. A
-`clock_id` that holds a camera of a counter kind beside one of `timestamps` is refused
-unless each of its cameras has an `offset_s`, also where the `clock_id` is a default one,
-such as that of two sources of stores. A `rate_offset` camera beside a camera of another
-kind has its `offset_s`, which is its start in the time of the `clock_id`. A build notes
-two cameras that can be paired and have no time in common.
+keeps the recorded time of a store or a `frametimes.npy`. `frame_number` and
+`frame_number_offset` count a store from the smallest counter of the stores on the
+`clock_id`. A `frametimes.npy` video under `frame_number` and a `rate_offset` video count
+from their first frame. A `clock_id` that holds a camera of a counter kind beside one of
+`timestamps` is refused unless each of its cameras has an `offset_s`, also where the
+`clock_id` is a default one, such as that of two sources of stores. A `rate_offset` camera
+beside a camera of another kind has its `offset_s`, which is its start in the time of the
+`clock_id`. A `frametimes.npy` video beside a store on its `clock_id` has one too, also
+where both are of one kind: under `frame_number` it is the seconds from the smallest
+counter of the stores to the video's first frame, and under `timestamps` it is what the
+file's times lack, which is 0 for a file that holds the stores' own clock. Epoch times in
+every file and store need none. A build notes two cameras that can be paired and have no
+time in common.
+
+A counter kind assumes that one trigger drives the cameras. The cameras of a counter kind
+on one `clock_id` share the period of one count. Cameras whose counts last differently
+long, such as two stores that count their own frames at 10 and 20 fps, are refused;
+`kind: timestamps` times them by their recorded times. A lasting change of the delay or
+clock of one host during a recording can also be refused this way. `kind: timestamps` is
+meant for cameras that each count their own frames, and for a counter that stood still or
+missed triggers: other cameras on one trigger pair worse by their recorded times. The check of two count rates needs a difference that adds up:
+between two stores, at four or more counts that both hold, so two stores of nearly equal
+rates whose times jitter strongly can pass it. A `frametimes.npy` video beside a store is
+compared over both whole recordings, so one trigger that changes its rate is still
+refused when one of the two stops early.
+
+Two cameras that count their own frames at one rate cannot be told from their periods,
+and a counter that stands still or misses triggers changes no period. A build therefore
+compares the times that two stores recorded at the counts that both hold, over all of
+them, over the first 31 and over the last 31. With epoch times it notes a difference of
+more than 0.75 of a period from what the declared `offset_s` accounts for. Stores whose
+times are not epoch times have no common zero, so only a change of more than 0.75 of a
+period from the start to the end is noted. The note is the only sign: the clock is built,
+and `mosaic clocks report` does not repeat it. Each end is the median of 31 counts, so a
+counter fault with 15 or fewer shared counts after it moves neither end and can go
+unnoted. Without epoch times, a fault with 15 or fewer shared counts before it goes
+unnoted too, although it shifts every later pair, and so does any fault where the two
+stores share 31 counts or fewer.
+
+For a change from start to end, `kind: timestamps` is right if each camera counts its own
+frames, and needs the `offset_s` between the zeros of stores without epoch times.
+`frame_number_offset` is right if one trigger drives the cameras and their counters
+started differently. A slow steady change points to drifting clocks, and a sudden one to
+a counter that stood still or missed triggers. `frame_number_offset` does not repair such
+a counter. `kind: timestamps` does, where the recorded times of the two stores, with the
+`offset_s` between their zeros, agree to well within half a period. The clocks of two
+hosts that drift give the note too, while the pairs are right. An `offset_s` that was
+right for `frame_number` is not right for the new kind: remove it with
+`frame_number_offset`, and with `timestamps` keep only what the recorded times of the two
+stores lack.
 
 The maps `offset_s` and `frame_number_offset` are keyed by camera name, which for a Motif
 store is its serial. Quote a serial in `dataset.yaml` to keep it text. A camera
@@ -1469,6 +1558,9 @@ counter at one common moment:
           "30000002": 4000
 ```
 
+Nothing is subtracted from the counter of a `frame_number` store on the same `clock_id`,
+such as one of another source that declares nothing. A build notes such cameras.
+
 For videos without recorded times, `rate_offset` states when each camera started:
 
 ```yaml
@@ -1482,7 +1574,7 @@ For videos without recorded times, `rate_offset` states when each camera started
 Cameras of two clocks are placed on one session time only when each of them has an
 `offset_s`. A video beside a store that is timed by `timestamps` with epoch times then
 needs its start in epoch seconds. Beside a store that is timed by a counter, its
-`offset_s` is in seconds since the smallest counter of the store's `clock_id`.
+`offset_s` is in seconds since the smallest counter of the stores on that `clock_id`.
 
 #### Build and report
 
@@ -1506,7 +1598,8 @@ clock is built or read, and a media scan reports `clock_failed`. In a directory 
 own, a build changes only its own files. It deletes or replaces a parquet file that a
 clock row names, or that has the columns of a payload. An entry whose payload would
 replace any other file fails, and the message names the file. An `index.csv` without the
-columns of a clocks index is kept too.
+columns of a clocks index is kept too, and `make_portable` and `rewrite_index_paths` leave
+it as it is.
 
 The report reads the clocks and writes nothing:
 
@@ -1565,7 +1658,7 @@ The `camera` and `source` of a failed entry can be `null`. Here a `frame_number_
   "sequence": "bout1",
   "camera": "30000002",
   "source": "stores",
-  "message": "camera '30000002' of the media source 'stores': the declared frame_number_offset omits this camera (serial '30000002'). Add the key \"30000002\", 0 included."
+  "message": "camera '30000002' of the media source 'stores': the declared frame_number_offset omits this camera (serial '30000002'). The entry's cameras are '30000001', '30000002'. Add the key \"30000002\", 0 included."
 }
 ```
 

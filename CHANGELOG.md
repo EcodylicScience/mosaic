@@ -22,7 +22,12 @@ older mosaic refuses to open that version. Other datasets keep their version. Th
 - New: `mosaic clocks build` and `mosaic clocks report`. A media scan builds the clocks
   of the entries of several cameras that it indexed or changed.
   It refuses a `clock_id` that holds a camera of a counter kind beside one of
-  `timestamps` unless each of its cameras has an `offset_s`.
+  `timestamps` unless each of its cameras has an `offset_s`, a `frametimes.npy` video
+  beside a store there without one, unless every time there is an epoch time, and
+  counter cameras whose counts last differently long. A build notes two stores with
+  epoch times that recorded the same counts more than 0.75 of a period apart, also in one
+  stretch of the recording, and two other stores whose counts move apart by more than
+  that.
 - A `clocks` root that another root's directory is, is neither read nor built. A build
   deletes or replaces no parquet file that mosaic did not write. A dataset whose manifest
   predates the root takes `clocks/` in its folder, so a `clocks/` folder of your own
@@ -41,11 +46,22 @@ older mosaic refuses to open that version. Other datasets keep their version. Th
   folder is then empty. `mosaic scan --kind <kind> --prune-unsourced` drops them, and
   every other unclaimed row of that kind. An absent source claims nothing. No scan
   prunes a label series.
-- Changed: a media scan drops the row of an absent source when its file is gone and the
-  same content is new in the same entry and camera, so a video that was moved to
-  another source is listed once. The new row takes its `cm_per_pixel`, its assigned
-  identity and its place in the order of the clips. A labels scan drops nothing and reports the entry that has a file of each.
-  New: the scan findings `file_moved` and `entry_also_kept`.
+- Changed: a media file that moved, within a source or to another one, keeps its
+  `cm_per_pixel`, its assigned identity and its place in the order of the clips. The
+  scan knows it by its entry, camera and content. A media scan also drops the row of an
+  absent source, or of one that `--only` leaves out, for such a file, so it is listed
+  once. A new row without a scale, such
+  as that of a copy, takes the scale of the indexed rows of its entry, camera and content
+  when they agree. A file that was assigned to an entry other than the one the scan
+  derives is indexed under the derived name: assign it again. The cases in which a move
+  keeps less than that are listed in
+  [Add sources and scan](docs/dataset.md#add-sources-and-scan). A labels scan drops nothing
+  and reports the entry that has a file of each. New: the scan findings `file_moved` and
+  `entry_also_kept`.
+- A tracks scan refuses such a move for a format that keeps one file per sequence. For a
+  format that merges several files (`trex_npz`) both rows stay, the scan reports
+  `entry_also_kept`, and the conversion of the entry fails on the missing file.
+  `mosaic scan --kind tracks --prune-unsourced` drops the old rows.
 
 ## Unreleased: a pair filter covers every overlap neighbor a run reads
 

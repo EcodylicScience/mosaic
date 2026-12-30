@@ -1575,8 +1575,9 @@ class DatasetChange(StrictModel):
         refused: Under ``scan``, the divisions and stores not written, each
             with its reason.
         findings: Under ``scan``, what it dropped or could not place, each naming
-            its source: a missing path, a listed file that a rule skips, a group
-            pattern that matches no file.
+            its source where one is known: an absent source, a listed file that a
+            rule skips, a group pattern that matches no file, clocks that were not
+            built.
         orphaned_rows: Under ``remove_source``, the index rows the source
             claimed, which stay.
         definition: Under ``define_feature``, the version defined or reused.

@@ -480,6 +480,8 @@ class PatternRows:
         arrange_stores: Callable[
             [Sequence[MediaRow], Sequence[MediaRow]], MediaArrangement
         ],
+        *,
+        carried: Sequence[Mapping[str, object]] = (),
     ) -> MediaArrangement:
         """Decide the rows of the files, then those of the stores beside them.
 
@@ -497,6 +499,8 @@ class PatternRows:
             listed: The outputs listed so far.
             arrange_stores: Decides the rows with a store, from the scanned rows and
                 the preserved ones.
+            carried: The rows that moved files had, each with its new path. The
+                order notes count them as clips that their entries had.
 
         Returns:
             The rows to write, with what was changed and what to report.
@@ -533,7 +537,9 @@ class PatternRows:
         result.entries |= decision.entries
         result.unlisted_entries = unlisted_entries
         result.unlisted_cameras = unlisted_cameras
-        written = self.written_notes(result.fresh, result.preserved, committed)
+        written = self.written_notes(
+            result.fresh, result.preserved, [*committed, *carried]
+        )
         result.notes = [*decision.notes, *result.notes, *written]
         return result
 

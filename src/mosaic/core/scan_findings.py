@@ -116,11 +116,13 @@ the media of its recording. A media scan compares them after it has written its
 rows. The comparison leaves rows and files unchanged.
 ``clock_failed``: the media of an entry is indexed and its clocks are not built.
 
-``file_moved``: a media scan dropped the row of an absent source, whose file is
-gone, and indexed its content at a new path, in the same entry and camera. The
-new row took the cells that only the old one held, and the message names both
-paths. ``entry_also_kept``: a new labels file names the entry and the format of a
-row of an absent source. Both rows stay.
+``file_moved``: a media scan dropped a row whose file is gone and indexed its
+content at a new path, in the same entry and camera. The new row took the cells
+that only the old one held, and the message names both paths. The row was one of
+an absent source or of one that ``only`` left out, or its ``cm_per_pixel`` differs from the one the new row
+keeps. Other moves are not noted. ``entry_also_kept``: a new labels file names the entry and the format of a
+row of an absent source. A new tracks file of a format that merges several files
+per sequence does so beside such a row whose file is gone. Both rows stay.
 """
 
 
@@ -247,11 +249,18 @@ def absence_finding(
     elif pruned:
         rows = "A scan with --prune-unsourced drops its indexed rows"
     else:
+        excepted, dropped_rows = "", "them"
+        if kind == "media":
+            excepted = (
+                ", except the row of a file that a media scan finds at a new path "
+                "(`file_moved`)"
+            )
+            dropped_rows = "the kept ones"
         rows = (
-            f"Its indexed rows are kept until {until}. "
+            f"Its indexed rows are kept until {until}{excepted}. "
             f"`mosaic scan --kind {kind} --prune-unsourced` "
-            "drops them, with every other row of that kind that no present source "
-            "claims"
+            f"drops {dropped_rows}, with every other row of that kind that no present "
+            "source claims"
         )
     return ScanFinding(
         kind=kind,

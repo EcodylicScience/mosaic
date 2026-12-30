@@ -83,7 +83,7 @@ from .media.facts_columns import (
     row_to_facts,
     series_facts_or_none,
 )
-from .media.moved_rows import Move, hand_over, moved_rows
+from .media.moved_rows import Move, content_key, moved_notes, moved_rows
 from .media.probe_row import probe_video_metadata, row_from_facts
 from .media.scan_arrangement import (
     EntryHold,
@@ -259,9 +259,12 @@ from .pipeline.clock_index import (
     ClockRow,
     ClockCameraReading,
     clock_camera_reading,
+    clock_index_path,
+    missing_clock_columns,
     read_clock_rows,
     transcode_command,
 )
+from .pipeline.visibility import is_refused_open, refused_open_cause
 from .pipeline.clock_build import (
     ClockBuildReport,
     ClockCamera,
@@ -370,7 +373,11 @@ from .pipeline.sequence_index import (
     sequence_labels,
     write_sequence_compositions,
 )
-from .pipeline.dataset_indexes import iter_dataset_indexes, label_kinds
+from .pipeline.dataset_indexes import (
+    DatasetIndex,
+    iter_dataset_indexes,
+    label_kinds,
+)
 from .pipeline.arena_index import (
     DeclaredLayout,
     entry_arena_row,
@@ -617,12 +624,13 @@ def _unhashed(path: Path) -> str:
 
 @dataclass(frozen=True)
 class _RawScanPlan:
-    """What a raw scan found, before any file is checksummed or written.
+    """What a raw scan found, before anything is written.
 
     Attributes:
         kind: Which raw index the pass feeds.
-        rows: One row per file the scan indexes, in file order. The scan has not
-            checksummed a row or its companions yet.
+        rows: One row per file the scan indexes, in file order.
+            ``_plan_raw_rows`` leaves their digests blank, and ``_with_digests``
+            fills them in before the commit.
         claim: What the pass replaces: the claim given, widened by the files the
             walk found and the ones it skipped.
         source: The id of the declared source scanned, or ``""`` for a scan of
@@ -1384,6 +1392,11 @@ def _under_shared_dataset_lock[**P, R](
     return decorate
 
 
+def _foreign_clocks_index(index: DatasetIndex, cells: pd.DataFrame) -> bool:
+    """Whether *cells*, read from the clocks root, are of an index mosaic did not write."""
+    return index.root_key == CLOCKS_ROOT and bool(missing_clock_columns(cells))
+
+
 def _rewrite_index_cells(
     idx_path: Path,
     build: Callable[[pd.DataFrame], IndexBuild[int]],
@@ -2019,26 +2032,6 @@ def _file_is_gone(path: Path) -> bool:
     except OSError:
         return False
     return False
-
-
-def _moved_notes(moves: Sequence[Move], *, assigned: bool) -> list[MediaNote]:
-    """Hand each replaced row's cells to its new row, and note each replacement."""
-    notes: list[MediaNote] = []
-    for move in moves:
-        scales = hand_over(move.old, move.new, assigned=assigned)
-        stored = read_link_cell(move.new, "abs_path")
-        notes.append(
-            MediaNote(
-                "file_moved",
-                stored,
-                stored,
-                media_row_entry(move.new),
-                camera=str(move.new.get("camera", "") or ""),
-                former=read_link_cell(move.old, "abs_path"),
-                scales=scales,
-            )
-        )
-    return notes
 
 
 def _one_value(values: Collection[str] | None) -> str:
@@ -5909,9 +5902,11 @@ class Dataset:
         under one layout and an explicit import selection under another. The
         replace scope is the union of what those sources claim, so a row under
         none of them survives untouched. The exception is a file that moved from
-        an absent source: its old row is dropped, and the new one takes its
-        ``cm_per_pixel`` and its assigned identity
-        (:func:`~mosaic.core.media.moved_rows.moved_rows`, ``file_moved``).
+        a source that is absent or that *only* leaves out: its old row is dropped
+        (``file_moved``). A file that moved, from such a source or within and
+        between the scanned ones, keeps its
+        ``cm_per_pixel``, its assigned identity and its place in the clip order
+        (:func:`~mosaic.core.media.moved_rows.moved_rows`).
 
         The originals index, never the derivative one: the destination is
         :meth:`resolve_media_root`, which is ``media_raw`` for any dataset that
@@ -5988,6 +5983,8 @@ class Dataset:
             ValueError: If no media source is declared at all, or if an
                 ``entry_pattern`` gives a video a name that an entry cannot have.
                 Nothing is probed or written.
+            ValueError: If *prune_unsourced* and a source that was there at the
+                start is absent before the write. Nothing is written.
             DivisionRefused: If a dividing source's store cannot be divided.
                 Nothing is written.
         """
@@ -6114,8 +6111,8 @@ class Dataset:
             prune_unsourced=prune_unsourced,
             divided=divided,
             pattern=pattern,
-            absent_claim=functools.partial(
-                self._absent_media_claim,
+            unscanned_claim=functools.partial(
+                self._unscanned_media_claim,
                 [
                     source
                     for source in self.scan_sources("media")
@@ -6137,17 +6134,30 @@ class Dataset:
         clocks = ClockBuildReport()
         if index_filename == "index.csv" and self.has_root(CLOCKS_ROOT):
             after = _read_media_index(path)
+            unread = ""
             try:
                 # Before the media index is read again, as the build requires.
                 former = read_clock_rows(self)
             except ValueError as error:
+                unread = str(error)
+            except IndexGenerationStale as error:
+                # It names the file and the remedy. The media index is written.
+                unread = str(error).removesuffix(" Nothing was written.")
+            except OSError as error:
+                cause = (
+                    refused_open_cause("the file")
+                    if is_refused_open(error)
+                    else error.strerror or str(error)
+                )
+                unread = f"{clock_index_path(self)}: it cannot be read: {cause}."
+            if unread:
                 # The media is indexed, and the other kinds are still scanned.
                 logs[0].add(
                     ScanFinding(
                         kind="media",
                         source="",
                         problem="clock_failed",
-                        message=str(error),
+                        message=unread,
                     )
                 )
             else:
@@ -6164,27 +6174,34 @@ class Dataset:
             clocks=clocks,
         )
 
-    def _absent_media_claim(
+    def _unscanned_media_claim(
         self,
         sources: Sequence[MediaScanSource],
-        claimed: dict[str, ScanClaim],
+        walked: dict[str, ScanClaim],
     ) -> ScanClaim:
-        """What the *sources* that are absent now claim.
+        """What the *sources* that a scan does not search cover for a moved file.
 
-        Each source is asked on each call, so the answer before the write is a
-        new one. *claimed* keeps each claim by id. A source that a file error
-        leaves unchecked claims nothing.
+        A present source covers its directory or its listed files, without a
+        walk, which cannot find a file that is gone. An absent one covers what it
+        claims (:meth:`source_claim`), which *walked* keeps by id. Each source is
+        asked on each call, so the answer before the write is a new one. A source
+        that a file error leaves unchecked covers nothing.
         """
         claim = ScanClaim()
         for source in sources:
             try:
-                if self._source_absence(source) is None:
-                    continue
-                if source.id not in claimed:
-                    claimed[source.id] = self.source_claim(source)
+                if self._source_absence(source) is not None:
+                    if source.id not in walked:
+                        walked[source.id] = self.source_claim(source)
+                    covered = walked[source.id]
+                elif source.mode == "files":
+                    covered = self.source_claim(source)
+                else:
+                    base = self.resolve_source_path(source)
+                    covered = ScanClaim.over_directories([base])
             except OSError:
                 continue
-            claim = claim | claimed[source.id]
+            claim = claim | covered
         return claim
 
     def _scoped_media_blocks(self) -> list[_ScopedMediaRows]:
@@ -6287,7 +6304,9 @@ class Dataset:
             missing, a listed file that a rule skips, and a group pattern that
             matched no file. A source whose path is missing, or whose folder is
             empty or cannot be listed, keeps its rows. A file that moved from it
-            to another source is refused (:class:`RawEntryNamedTwice`).
+            to another source is refused (:class:`RawEntryNamedTwice`). Of a
+            format that merges several files per sequence both rows stay, and
+            the entry is an ``entry_also_kept`` finding.
 
         *checksum_workers* is the threads that read files for their checksums,
         sources and companions together. A throughput setting: it is in no manifest
@@ -6502,11 +6521,7 @@ class Dataset:
         self._read_claims_before_the_lock(plans, index_path)
         scan_claim = _union_of_claims(plans)
         # What the index had, to say which files the scan adds to it.
-        had = (
-            _read_tracks_raw_index(index_path)
-            if kind == "labels" and not prune_unsourced
-            else []
-        )
+        had = [] if prune_unsourced else _read_tracks_raw_index(index_path)
         written = index_path
         position = 0
         for step in passes:
@@ -6527,22 +6542,29 @@ class Dataset:
                 absences=absences,
             )
         if had:
-            self._report_entries_also_kept(passes, had, scan_claim, claimed, absences)
+            self._report_entries_also_kept(
+                kind, passes, had, scan_claim, claimed, absences
+            )
         return RawScanResult(path=written, findings=merged_findings(logs))
 
     def _report_entries_also_kept(
         self,
+        kind: SourceKind,
         passes: Sequence[_SourcePass],
         had: Sequence[Mapping[str, object]],
         replaced: ScanClaim,
         claimed: dict[str, ScanClaim],
         absences: _Absences,
     ) -> None:
-        """Report the new labels files whose entry an absent source's row has too.
+        """Report the new files of *kind* whose entry an absent source's row has too.
 
         Both rows stay. *had* are the rows of the index before the writes,
         *replaced* is what the passes replace, and *claimed* is as for
         :meth:`_other_sources_claim`.
+
+        Of tracks, only a format that merges several files is reported, and only
+        beside a row whose file is gone, which its conversion fails on. Two files
+        of any other tracks format were refused before the writes.
         """
 
         def resolved(row: Mapping[str, object]) -> Path:
@@ -6551,9 +6573,15 @@ class Dataset:
         known = {resolved(row) for row in had}
         kept: dict[tuple[Entry, str], list[Path]] = {}
         for row in had:
-            if read_link_cell(row, "sequence") and not self._row_claimed(row, replaced):
-                entry = media_row_entry(row), read_link_cell(row, "src_format")
-                kept.setdefault(entry, []).append(resolved(row))
+            src_format = read_link_cell(row, "src_format")
+            if not read_link_cell(row, "sequence") or self._row_claimed(row, replaced):
+                continue
+            if kind == "tracks" and not (
+                format_merges_per_sequence(src_format) and _file_is_gone(resolved(row))
+            ):
+                continue
+            entry = media_row_entry(row), src_format
+            kept.setdefault(entry, []).append(resolved(row))
         for step in passes:
             if step.plan is None:
                 continue
@@ -6566,7 +6594,7 @@ class Dataset:
                 for old in kept.get(entry, []):
                     try:
                         absent = self._absent_source_claims(
-                            "labels", step.source, claimed, absences, old
+                            kind, step.source, claimed, absences, old
                         )
                     except OSError:
                         continue
@@ -6577,10 +6605,10 @@ class Dataset:
                 continue
             (group, sequence), path, old = doubled[0]
             message = (
-                f"{len(doubled)} new file(s) give an entry that has labels of an "
+                f"{len(doubled)} new file(s) give an entry that has {kind} of an "
                 f"absent source a second file: {path} and {old} are both "
                 f"({group!r}, {sequence!r}). Both rows are in the index, as a file "
-                "that moved leaves them. `mosaic scan --kind labels "
+                f"that moved leaves them. `mosaic scan --kind {kind} "
                 "--prune-unsourced` drops the kept ones, with every other row of "
                 "that kind that no present source claims"
             )
@@ -6717,8 +6745,9 @@ class Dataset:
         A directory source claims its whole subtree less what *others* claims, so a
         rescan after its patterns narrowed drops the rows of the files it no longer
         takes, while another source over the same folder keeps its rows. A row whose
-        file is gone is claimed without building *others*, so a removed file leaves
-        without walking the other sources. The indexer adds the targets of its own
+        file is gone is claimed without building *others*, unless an absent source
+        claims it, so a removed file leaves without walking the other present
+        sources. The indexer adds the targets of its own
         walk. A file source claims its listed files, and an absent source claims
         nothing (:meth:`_scan_claim`).
         """
@@ -7194,6 +7223,8 @@ class Dataset:
         """
         Permanently rewrite abs_path in all index CSV files on disk.
 
+        A clocks index that mosaic did not write is left as it is.
+
         Args:
             path_map: {old_prefix: new_prefix} mapping
             dry_run: If True, report what would change without writing
@@ -7205,8 +7236,8 @@ class Dataset:
         if not normalized:
             return {}
 
-        def rewrite_index(idx_path: Path, extra_columns: Sequence[str] = ()) -> int:
-            """Remap ``abs_path``, plus any *extra_columns* holding a path.
+        def rewrite_index(index: DatasetIndex) -> int:
+            """Remap ``abs_path``, plus the index's other columns holding a path.
 
             Most index rows carry exactly one path. The rows that carry a
             second one (the tracker's source video, its ``.pv``) name it here
@@ -7215,8 +7246,9 @@ class Dataset:
             """
 
             def build(base: pd.DataFrame) -> IndexBuild[int]:
-                columns = [c for c in ("abs_path", *extra_columns) if c in base.columns]
-                if not columns:
+                named = ("abs_path", *index.path_columns)
+                columns = [c for c in named if c in base.columns]
+                if not columns or _foreign_clocks_index(index, base):
                     return IndexBuild(None, 0)
                 df = base.copy()
                 changed = 0
@@ -7235,14 +7267,14 @@ class Dataset:
                     df[col] = new_paths
                 return IndexBuild(df if changed > 0 else None, changed)
 
-            return _rewrite_index_cells(idx_path, build, dry_run=dry_run)
+            return _rewrite_index_cells(index.path, build, dry_run=dry_run)
 
         # Which files are indexes is one question, answered in one place
         # (``dataset_indexes``). This pass and ``make_portable`` both read it,
         # so a new tracker root is portable in both passes or in neither.
         results: dict[str, int] = {}
         for index in iter_dataset_indexes(self, _INDEX_PATH_COLUMNS):
-            count = rewrite_index(index.path, index.path_columns)
+            count = rewrite_index(index)
             if count > 0:
                 results[str(index.path)] = count
 
@@ -7253,7 +7285,8 @@ class Dataset:
 
         Only needed for datasets created before relative-path support.
         Idempotent — safe to call multiple times. Already-relative paths
-        are left unchanged.
+        are left unchanged. A clocks index that mosaic did not write is left as it
+        is.
 
         Args:
             dry_run: If True, report what would change without writing.
@@ -7294,13 +7327,15 @@ class Dataset:
             results["dataset.yaml (roots)"] = roots_changed
 
         # --- 8b. Index CSVs: convert abs_path column ---
-        def _convert_index(idx_path: Path, extra_columns: Sequence[str] = ()) -> int:
-            """Convert abs_path, plus any *extra_columns* holding a path, to relative."""
+        def _convert_index(index: DatasetIndex) -> int:
+            """Convert abs_path and the index's other path columns to relative."""
 
             def build(base: pd.DataFrame) -> IndexBuild[int]:
+                if _foreign_clocks_index(index, base):
+                    return IndexBuild(None, 0)
                 df = base.copy()
                 total_changed = 0
-                for col in ("abs_path", *extra_columns):
+                for col in ("abs_path", *index.path_columns):
                     if col not in df.columns:
                         continue
                     new_vals = []
@@ -7315,13 +7350,13 @@ class Dataset:
                     df[col] = new_vals
                 return IndexBuild(df if total_changed > 0 else None, total_changed)
 
-            return _rewrite_index_cells(idx_path, build, dry_run=dry_run)
+            return _rewrite_index_cells(index.path, build, dry_run=dry_run)
 
         # One enumeration, shared with ``rewrite_index_paths``. No pass visits
         # ``labels`` and ``features`` in bespoke blocks, appends each tracker
         # root separately, or omits the inference roots.
         for index in iter_dataset_indexes(self, _INDEX_PATH_COLUMNS):
-            count = _convert_index(index.path, index.path_columns)
+            count = _convert_index(index)
             if count > 0:
                 results[str(index.path)] = count
 
@@ -9359,7 +9394,7 @@ class Dataset:
         prune_unsourced: bool = False,
         divided: _DividedRows | None = None,
         pattern: PatternRows | None = None,
-        absent_claim: Callable[[], ScanClaim] | None = None,
+        unscanned_claim: Callable[[], ScanClaim] | None = None,
     ) -> tuple[Path, tuple[MediaNote, ...]]:
         """Commit scanned media rows, replacing only what *claim* covers.
 
@@ -9380,10 +9415,12 @@ class Dataset:
         scan without a pattern takes the rule too, for the rows that a removed
         pattern named.
 
-        *absent_claim* gives what the absent sources claim. A kept row that it
-        covers is dropped where its file does not exist and a new row replaces
-        it (:func:`~mosaic.core.media.moved_rows.moved_rows`), and the new row
-        takes the cells that only the dropped one holds. ``None`` drops none.
+        A row whose file does not exist and that a new row replaces
+        (:func:`~mosaic.core.media.moved_rows.moved_rows`) hands that row its
+        place in the clip order and the cells that only it holds. That covers the
+        rows that the write drops, and the kept rows that *unscanned_claim*, what
+        the sources that the scan does not search cover, covers, which are
+        dropped for it.
 
         Returns:
             The index, and what the scan reports of the rows it kept, named or
@@ -9433,6 +9470,7 @@ class Dataset:
             listed: ListedOutputs,
             unclaimed: Sequence[Mapping[str, object]],
             dropped: Sequence[Mapping[str, object]],
+            carried: Sequence[Mapping[str, object]] = (),
         ) -> MediaArrangement:
             gone = {id(row) for row in dropped}
             preserved: list[dict[str, object]] = (
@@ -9475,7 +9513,9 @@ class Dataset:
             result = (
                 arranged(fresh, preserved)
                 if rule is None
-                else rule.arrange(fresh, preserved, committed, listed, arranged)
+                else rule.arrange(
+                    fresh, preserved, committed, listed, arranged, carried=carried
+                )
             )
             result.notes.extend(kept_names)
             result.entries.update(note.entry for note in kept_names)
@@ -9483,30 +9523,43 @@ class Dataset:
 
         def arrange(
             committed: Sequence[Mapping[str, object]], listed: ListedOutputs
-        ) -> tuple[MediaArrangement, list[Move]]:
+        ) -> tuple[MediaArrangement, list[Move], list[Mapping[str, object]], set[int]]:
             unclaimed = [row for row in committed if not self._row_claimed(row, claim)]
             known = self._stored_paths(committed)
-            moved = (
-                []
-                if absent_claim is None
-                else self._rows_that_can_have_moved(
-                    unclaimed, self._rows_at_new_paths(dedup, known), absent_claim
-                )
+            moved, kept_rows = self._rows_that_can_have_moved(
+                committed,
+                dedup,
+                known,
+                claim=claim,
+                unscanned_claim=unscanned_claim,
+                pruned=prune_unsourced,
             )
             # A new row can be named otherwise beside an old one, so it is
             # arranged without the rows that it replaces.
+            carried: list[Mapping[str, object]] = []
             while True:
-                result = arrange_without(committed, listed, unclaimed, moved)
+                result = arrange_without(
+                    committed, listed, unclaimed, moved, carried=carried
+                )
                 if not moved:
-                    return result, []
+                    return result, [], [], kept_rows
                 moves = moved_rows(
                     moved,
                     self._rows_at_new_paths(result.fresh, known),
                     assigned=not reassign,
                 )
-                if len(moves) == len(moved):
-                    return result, moves
-                moved = [move.old for move in moves]
+                if len(moves) != len(moved):
+                    moved, carried = [move.old for move in moves], []
+                    continue
+                # A moved file keeps its place in the clip order: the path that
+                # replaces the old one is given its order.
+                places: list[Mapping[str, object]] = [
+                    {**move.old, "abs_path": move.new["abs_path"]} for move in moves
+                ]
+                if carried or not reassign:
+                    return result, moves, places, kept_rows
+                # Arranged once more, to note these as clips their entries had.
+                carried = places
 
         listed = self._listed_outputs(
             lambda listed: arrange(_read_media_index(out_csv), listed)[0]
@@ -9514,10 +9567,7 @@ class Dataset:
 
         def merge(base: pd.DataFrame) -> IndexBuild[_MediaMerge]:
             committed = index_records(base)
-            arranged, moves = arrange(committed, listed)
-            # A moved file keeps its place in the clip order: the path that
-            # replaces the old one is given its order.
-            carried = [{**move.old, "abs_path": move.new["abs_path"]} for move in moves]
+            arranged, moves, carried, kept_rows = arrange(committed, listed)
             prior_order = build_prior_order(
                 [*committed, *carried], resolve=self._media_file_path
             )
@@ -9529,7 +9579,7 @@ class Dataset:
             # discarding how many centimetres its pixels are than it licenses
             # discarding the file.
             self._keep_calibration(fresh, committed)
-            replaced = _moved_notes(moves, assigned=not reassign)
+            replaced = moved_notes(moves, assigned=not reassign, reported=kept_rows)
             refuse_merged_store_recordings(
                 fresh,
                 beside=preserved,
@@ -12168,12 +12218,18 @@ class Dataset:
         camera records one value. A recording that grows by a store or a
         sequence then keeps each camera's scale.
 
+        Failing all of these, a fresh row takes the calibration of the committed
+        rows of its entry, camera and ``video_uuid``, when those that record one
+        agree. A copy of a file, and a file at a new path, then take the scale of
+        that content.
+
         Returns:
             How many rows kept a calibration.
         """
         by_key: dict[MediaRowKey, str] = {}
         by_file: dict[str, set[str]] = {}
         by_camera: dict[tuple[str, str], set[str]] = {}
+        by_content: dict[tuple[tuple[str, str], str, str], set[str]] = {}
         for row in committed:
             key = self._stored_row_key(row)
             if key is None:
@@ -12181,6 +12237,8 @@ class Dataset:
             value = read_link_cell(row, "cm_per_pixel")
             if value:
                 by_key[key] = value
+                if (content := content_key(row)) is not None:
+                    by_content.setdefault(content, set()).add(value)
             by_file.setdefault(key.abs_path, set()).add(value)
             recording_camera = self._continuous_camera(row)
             if recording_camera is not None:
@@ -12196,6 +12254,8 @@ class Dataset:
             recording_camera = self._continuous_camera(row)
             if not prior and recording_camera is not None:
                 prior = _one_value(by_camera.get(recording_camera))
+            if not prior and (content := content_key(row)) is not None:
+                prior = _one_value(by_content.get(content))
             if not prior:
                 continue
             row["cm_per_pixel"] = prior
@@ -12227,27 +12287,55 @@ class Dataset:
 
     def _rows_that_can_have_moved(
         self,
-        unclaimed: Sequence[Mapping[str, object]],
-        new: Sequence[Mapping[str, object]],
-        absent_claim: Callable[[], ScanClaim],
-    ) -> list[Mapping[str, object]]:
-        """The rows of *unclaimed* whose file a row of *new* can be.
+        committed: Sequence[Mapping[str, object]],
+        scanned: Sequence[dict[str, object]],
+        known: Collection[str],
+        *,
+        claim: ScanClaim,
+        unscanned_claim: Callable[[], ScanClaim] | None,
+        pruned: bool,
+    ) -> tuple[list[Mapping[str, object]], set[int]]:
+        """The rows of *committed* whose file a row of *scanned* can be.
 
-        Their content is the content of a new row, an absent source claims them
-        and their files do not exist. The sources are asked only when a content
-        matches, and a file only when a source claims its row.
+        Their ``video_uuid`` is that of a scanned row at a path that is not among
+        the *known* ones, their files do not exist, and the write drops them or
+        a source that the scan does not search covers them. The write drops a row
+        that *claim* covers and whose path no scanned row has, and with *pruned*
+        every row that it does not cover. A file is asked for only where the
+        content of its row matches, and the sources that the scan does not search
+        only for a row whose file is gone.
+
+        Returns:
+            The rows, and the ``id`` of each that the scan would have kept, had
+            its file not moved.
         """
+        new = self._rows_at_new_paths(scanned, known)
         contents = {media_row_uuid(row) for row in new} - {""}
-        found = [row for row in unclaimed if media_row_uuid(row) in contents]
+        found = [row for row in committed if media_row_uuid(row) in contents]
         if not found:
-            return []
-        claim = absent_claim()
-        return [
-            row
-            for row in found
-            if self._row_claimed(row, claim)
-            and _file_is_gone(self.resolve_path(read_link_cell(row, "abs_path")))
-        ]
+            return [], set()
+        paths = self._stored_paths(scanned)
+        unscanned: ScanClaim | None = None
+        moved: list[Mapping[str, object]] = []
+        kept_rows: set[int] = set()
+        for row in found:
+            claimed = self._row_claimed(row, claim)
+            if claimed:
+                key = self._stored_row_key(row)
+                if key is None or key.abs_path in paths:
+                    continue
+            if not _file_is_gone(self.resolve_path(read_link_cell(row, "abs_path"))):
+                continue
+            if not claimed:
+                if unscanned is None and unscanned_claim is not None:
+                    unscanned = unscanned_claim()
+                kept = unscanned is not None and self._row_claimed(row, unscanned)
+                if kept:
+                    kept_rows.add(id(row))
+                elif not pruned:
+                    continue
+            moved.append(row)
+        return moved, kept_rows
 
     def _stored_row_key(self, row: Mapping[str, object]) -> MediaRowKey | None:
         """Return *row*'s key with its stored path fully resolved, ``None`` without one."""
@@ -13860,7 +13948,8 @@ class Dataset:
         Raises:
             FileNotFoundError: If *entries* are given and the originals index does
                 not exist.
-            ValueError: If the clocks index holds a damaged number cell.
+            ValueError: If the clocks index cannot be used
+                (:func:`~mosaic.core.pipeline.clock_index.read_clock_rows`).
             DirectIndexWriteRefused: If a batch attempt runs the build.
         """
         wanted = set(multi_camera_entries(self) if entries is None else entries)
@@ -13982,14 +14071,18 @@ class Dataset:
         divided: dict[str, dict[str, OrderFacts] | UnplacedSequence] = {}
         members: dict[tuple[str, str], _MemberPlacement] = {}
 
+        def rated(rows: pd.DataFrame) -> list[MediaFacts]:
+            return [media(row_mapping(row)).rated_facts() for _, row in rows.iterrows()]
+
         def route(sequence: str, rows: pd.DataFrame) -> ResolvedMedia:
+            """The media of an earlier member, whose error names its transcode."""
             cells = [row_mapping(row) for _, row in rows.iterrows()]
             try:
-                facts = [media(row).rated_facts() for row in cells]
+                facts = rated(rows)
             except AnalysisDerivativeMissingError as error:
                 entry = (str(cells[0]["group"]), sequence)
                 message = f"{error}. Run `{transcode_command(self, entry)}` first"
-                raise MediaProbeError(message) from error
+                raise AnalysisDerivativeMissingError(message) from error
             return ResolvedMedia(
                 paths=[self.resolve_path(str(row["abs_path"])) for row in cells],
                 facts=facts,
@@ -14010,8 +14103,8 @@ class Dataset:
             member = (group, block.camera)
             if member not in members:
                 members[member] = reading._member_placement(df, *member, route, tracks)
-            own = route(block.sequence, block.rows).facts
-            return members[member].place(block.sequence, own)
+            # The caller of an entry's own rows names their transcode.
+            return members[member].place(block.sequence, rated(block.rows))
 
         def first_frame(reading: Dataset, block: _ScopedMediaRows) -> int:
             placed = placement(reading, block)
@@ -14450,8 +14543,8 @@ class Dataset:
         *checksum_workers* is the threads that read files for their checksums, a
         throughput setting: it enters no manifest field and no identifier, and
         the rows and digests equal those of one worker. The scan plans its rows
-        (:meth:`_plan_raw_rows`), then checksums and writes them
-        (:meth:`_commit_raw_rows`).
+        (:meth:`_plan_raw_rows`), checksums them (:meth:`_with_digests`) and
+        writes them (:meth:`_commit_raw_rows`).
 
         Raises:
             ValueError: *checksum_workers* is below 1.

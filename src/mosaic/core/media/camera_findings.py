@@ -168,9 +168,8 @@ def _moved_message(
             said += f", and keeps its cm_per_pixel {kept} where the old row had {old}"
         each.append(said)
     return (
-        f"{len(notes)} row(s) of a file that is gone, of an absent source, were "
-        "replaced by the row of the same content in the same entry and camera: "
-        + "; ".join(each)
+        f"{len(notes)} row(s) of a file that is gone were replaced by the row of "
+        "the same content in the same entry and camera: " + "; ".join(each)
     )
 
 

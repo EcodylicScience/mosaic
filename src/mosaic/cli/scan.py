@@ -132,7 +132,8 @@ def scan_command(
     pattern that matches no file are warned of on stderr, and listed under
     ``findings`` with ``--json``, each naming its source. The rows of a source
     whose path is missing, whose folder contains nothing at all or cannot be
-    listed stay in the index. An unmounted share leaves such a path. An empty
+    listed stay in the index, except the row of a file that a media scan finds
+    at a new path (`file_moved`). An unmounted share leaves such a path. An empty
     folder is warned of only where the index has rows of the source.
 
     ``--prune-unsourced`` with ``--kind`` naming a kind that no source feeds any

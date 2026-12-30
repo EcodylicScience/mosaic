@@ -232,14 +232,20 @@ importing `mosaic.tracking` registers none.
   that kind refuses before any write. A rescan does not claim a row below an absent
   source that is nested in it (`Unclaimed`). An empty folder is a finding only where
   `source_claim` covers an index row. No scan prunes a label series, so the finding of a
-  series source names `sources remove --drop-rows`. The one row of an absent source that
-  a media scan drops is the row of a file that moved: the source's claim covers it, its
-  file does not exist, and a new row of the same entry, camera and `video_uuid` is at a
+  series source names `sources remove --drop-rows`. A media file moved where the file of a
+  row does not exist and a new row of the same entry, camera and `video_uuid` is at a
   path that the index does not have, one for one, and none where the choice would be a
-  guess (`core/media/moved_rows.py`). The dropped row's scale and assigned identity go to
-  the new one. A restricted scan asks a source it left out only when a content matches.
-  A labels scan drops nothing and reports `entry_also_kept`, and a tracks scan refuses
-  the move (`tests/core/test_moved_files.py`, `tests/core/media/test_moved_rows.py`). A
+  guess (`core/media/moved_rows.py`). The old row is one that the write drops, or one of
+  a source that the scan does not search (absent, or left out by `only`), which is dropped
+  for it, and no other such row is. A present source that is left out covers its directory
+  or its listed files without a walk. Its
+  clip order, scale and assigned identity go to the new row. A restricted scan asks a
+  source it left out only when a content matches. `file_moved` notes a move from a
+  source that the scan does not search, and one whose two rows have different scales.
+  A labels scan drops nothing and reports `entry_also_kept`. A tracks scan refuses the
+  move of a format that keeps one file per sequence, and for a format that merges several
+  keeps both rows and reports `entry_also_kept` where the old file is gone
+  (`tests/core/test_moved_files.py`, `tests/core/media/test_moved_rows.py`). A
   tracks source and a labels source
   without `series` own the paths below their directory that their `SourceFileFilter`
   accepts, plus the resolved target of each file their walk finds, so a symlink to
@@ -316,7 +322,8 @@ importing `mosaic.tracking` registers none.
 - A scan and `write_media_index` (its directory, file-list and division scopes, and so
   `rearrange_media`) keep a row's `cm_per_pixel` by its row key, then by its
   file when every row of the file agrees, then by the divided recording and camera
-  when every row of those agrees (`Dataset._keep_calibration`). `media_calibration`
+  when every row of those agrees, and then by entry, camera and `video_uuid` when the
+  rows that have a scale agree (`Dataset._keep_calibration`). `media_calibration`
   refuses two scales in one camera, and cameras that differ without `camera=`
   (`tests/core/media/test_media_calibration.py`).
 - A scan reports what it drops as `ScanFinding`s (`scan_findings.py`): `scan_media`,

@@ -320,7 +320,8 @@ than that without asking the user.
 - A scan replaces the rows its sources claim and keeps every other row. A files source
   (`mosaic sources add --file ...`) claims only the paths it lists, and indexes each
   that exists, whatever its suffix. A source whose path is missing, or whose folder is
-  empty or cannot be listed, keeps its rows through a scan. No scan prunes a label series:
+  empty or cannot be listed, keeps its rows through a scan, except the row of a file that
+  a media scan finds at a new path (`file_moved`). No scan prunes a label series:
   `mosaic sources remove --kind labels --id ID --drop-rows` drops the rows of its source
   and removes the source's declaration.
 - Cameras that record one entry: synchronized Motif stores share a `synchronizationuuid`
