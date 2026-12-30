@@ -86,6 +86,9 @@ if TYPE_CHECKING:
         ResultColumn as ResultColumn,
         TracksColumn as TracksColumn,
     )
+    from mosaic.core.pipeline.types.views import (
+        CameraViews as CameraViews,
+    )
 
 _MODULE_OF: Final[dict[str, str]] = {
     "JsonValue": "mosaic.core.json_value",
@@ -140,6 +143,7 @@ _MODULE_OF: Final[dict[str, str]] = {
     "Result": "mosaic.core.pipeline.types.results",
     "ResultColumn": "mosaic.core.pipeline.types.results",
     "TracksColumn": "mosaic.core.pipeline.types.results",
+    "CameraViews": "mosaic.core.pipeline.types.views",
 }
 """The module that defines each public name."""
 
@@ -155,6 +159,7 @@ __all__ = [
     "BodyLengthResult",
     "BodyScaleResult",
     "COLUMNS",
+    "CameraViews",
     "ClosesResources",
     "Columns",
     "DefinitionModel",

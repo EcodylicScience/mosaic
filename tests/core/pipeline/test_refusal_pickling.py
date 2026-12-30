@@ -335,3 +335,13 @@ def test_a_tool_failure_survives_a_trip_through_a_process_worker() -> None:
         assert type(restored) is type(error)
         assert str(restored) == str(error)
         assert failed_tool_streams(restored) == failed_tool_streams(error)
+
+
+def test_a_view_missing_refusal_survives_pickle_with_its_reason() -> None:
+    error = Refusal("entry g__s has no table for camera b", reason="view_missing")
+
+    restored = _round_trip(error)
+
+    assert "view_missing" in get_args(RefusalReason.__value__)
+    assert (type(restored), restored.reason) == (Refusal, "view_missing")
+    assert str(restored) == str(error)

@@ -92,6 +92,7 @@ type RefusalReason = Literal[
     "camera_unknown",
     "calibration_mismatch",
     "clock_missing",
+    "view_missing",
 ]
 """The reasons a :class:`Refusal` can name. A closed set on purpose.
 
@@ -215,6 +216,9 @@ come from more than one calibration. The ``detail`` of a size difference has
 mixed calibrations has ``group`` and ``sequence``, those of the entry, and
 ``keys``, which maps each camera to the ``[group, sequence]`` that its calibration
 is stored under.
+
+``view_missing`` is an entry that lacks a table for a camera that the views of a
+feature name (``CameraViews``). It is one entry's failure, not the run's.
 
 Not every error that declines work is a :class:`Refusal`. The rest exit 1 and
 name no reason: among them a tracker's refusal of an entry's media before its

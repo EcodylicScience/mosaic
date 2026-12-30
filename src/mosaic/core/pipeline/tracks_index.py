@@ -60,6 +60,7 @@ from mosaic.core.pipeline.entry_keys import (
 from mosaic.core.pipeline.verified_view import index_present, refused_opens
 from mosaic.core.pose_columns import pose_column_pairs
 from mosaic.core.pipeline.types.data_config import COLUMNS
+from mosaic.core.pipeline.types.views import CameraViews
 from mosaic.core.pipeline.parquet_reader import (
     FooterColumn,
     read_footer,
@@ -248,6 +249,7 @@ __all__ = [
     "rows_with_tables",
     "storage_to_write",
     "select_variant_rows",
+    "select_view_rows",
     "tail_allowance",
     "variant_candidate_rows",
     "variant_entry_rows",
@@ -1278,6 +1280,54 @@ def select_variant_rows(df: pd.DataFrame, run_id: str | None = None) -> pd.DataF
         if len(variants) > 1:
             raise AmbiguousTracksVariant(entry, sorted(variants))
     return candidates
+
+
+def select_view_rows(df: pd.DataFrame, views: CameraViews) -> pd.DataFrame:
+    """Reduce a tracks frame to one row per ``(group, sequence, camera)`` of *views*.
+
+    Each camera takes the rows of the variant that *views* names for it, as
+    :func:`select_variant_rows` does for a named variant. The rows come in sorted
+    camera order with every column of *df*, so :func:`row_tables` can open them.
+    An entry that a camera's variant lacks has no row for that camera.
+
+    The ``camera`` cell of each row is checked against the camera that names its
+    variant. The caller fills a blank cell from the row's source first
+    (:meth:`TracksCameras.of`), since a variant named explicitly keeps its rows of
+    unknown camera, and an index rewritten by a release without the column lacks
+    it.
+
+    Raises:
+        ValueError: A camera of *views* names a feature run, a row's ``camera``
+            cell names another camera, or a row's cell is blank.
+    """
+    selected: list[pd.DataFrame] = []
+    for camera, variant in views.ordered():
+        if not isinstance(variant, str):
+            msg = (
+                f"camera {camera!r} names a feature run, which selects no tracks "
+                "row. Name a tracks variant for each camera."
+            )
+            raise ValueError(msg)
+        rows = select_variant_rows(df, variant)
+        for row in index_records(rows):
+            cell = text_cell(row.get(_CAMERA))
+            if cell == camera:
+                continue
+            found = (
+                f"tracks variant {variant!r} holds a row of entry "
+                f"({row['group']!r}, {row['sequence']!r})"
+            )
+            if cell:
+                msg = f"{found} that names camera {cell!r}, listed under camera {camera!r}"
+            else:
+                msg = (
+                    f"{found} whose camera is unknown, so it cannot be read as camera "
+                    f"{camera!r}. Run `mosaic reconcile --apply`, or track the camera "
+                    "again."
+                )
+            raise ValueError(msg)
+        selected.append(rows)
+    return pd.concat(selected, ignore_index=True)
 
 
 def variant_entry_rows(ds: Dataset, run_id: str | None, entry: Entry) -> pd.DataFrame:
