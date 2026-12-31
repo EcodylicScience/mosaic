@@ -294,6 +294,15 @@ def _plan(plan: PlanPage) -> str:
         if plan.cautions
         else ""
     )
+    estimated = [step.estimate for step in plan.steps if step.estimate is not None]
+    figures = sum(1 for item in estimated if item.memory_bytes is not None)
+    gaps = sum(1 for item in estimated if item.memory_reason or item.runtime_reason)
+    estimates = (
+        f" {len(estimated)} step(s) are estimated, {figures} with a memory figure "
+        f"and {gaps} with a gap and its reason."
+        if estimated
+        else ""
+    )
     narrowed = [
         f"{step.step} to {step.coverage.target}"
         for step in plan.steps
@@ -354,7 +363,7 @@ def _plan(plan: PlanPage) -> str:
     )
     return (
         f"The plan covers {plan.scope_size} entries in {shown}: "
-        f"{_names(steps)}.{paging}{done}{narrowing}{deferred}{problems}{cautions}"
+        f"{_names(steps)}.{paging}{done}{estimates}{narrowing}{deferred}{problems}{cautions}"
         f"{unended}"
         f"{cleanup} "
         f"Its fingerprint is {plan.fingerprint}: pass it to submit_pipeline to "

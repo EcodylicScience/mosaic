@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import time
+from collections.abc import Generator
 from pathlib import Path
 from typing import Final
 
@@ -44,6 +46,21 @@ _HEADER: Final = "step\ttype\truns\trun_id\tstatus\tcoverage\tlane\treason"
 _ESTIMATE_HEADER: Final = (
     "step\ttype\truns\trun_id\tstatus\tcoverage\tlane\tmemory\ttime\treason"
 )
+
+
+def _set_zone(monkeypatch: pytest.MonkeyPatch, zone: str) -> None:
+    """Make *zone*, a POSIX ``TZ`` value, the local time zone."""
+    monkeypatch.setenv("TZ", zone)
+    time.tzset()
+
+
+@pytest.fixture(autouse=True)
+def utc_days(monkeypatch: pytest.MonkeyPatch) -> Generator[None]:
+    """Read the day of a last run in UTC, whatever zone the machine is in."""
+    _set_zone(monkeypatch, "UTC0")
+    yield
+    monkeypatch.undo()
+    time.tzset()
 
 
 def _dataset(tmp_path: Path, *, tracklets: bool = True) -> Dataset:
@@ -148,11 +165,11 @@ def test_a_complete_step_has_dashes_and_no_note_and_a_fit_names_its_rows(
         for line in result.stderr.splitlines()
         if line.startswith("note: step 'templates':")
     ]
-    assert (
-        "the fit read 160 rows, and this step reads 160. A fit time is not scaled."
-        in note
+    assert note.startswith(
+        "note: step 'templates': the last fit had other settings. The fit read "
+        "160 rows, and this step reads 160. A fit time is not scaled. No "
+        "calculated memory: extract-templates has no formula. The last run "
     )
-    assert "No time for the entries: the last run had other settings." in note
 
 
 def test_the_table_is_unchanged_without_the_flag(
@@ -198,7 +215,9 @@ def test_a_refused_plan_prints_the_estimates_of_its_other_steps(
     steps = {
         step["step"]: step["estimate"] for step in json.loads(result.stdout)["steps"]
     }
-    assert steps["speed"]["memory_reason"].startswith("the plan refuses it: ")
+    assert steps["speed"]["memory_reason"] == (
+        "the plan refuses this step, and its problems say why"
+    )
     assert steps["templates"]["memory_reason"] == (
         "it reads step 'speed', which still has work to do"
     )
@@ -238,34 +257,44 @@ def test_a_caution_is_printed_with_the_free_memory(
     assert "this machine has 1 B free now" in caution
 
 
+_OTHER: Final = "the last run had other settings"
+_WAITS: Final = "it reads step 'a', which still has work to do"
+_LAST: Final = "The last run finished on 2026-01-02."
+
+
 def _wire(
     *,
     memory_bytes: int | None = None,
     fit_seconds: float | None = None,
     apply_seconds: float | None = None,
     workers: int | None = 8,
-    machine: str = "",
+    rows: int | None = None,
+    fit_rows: int | None = None,
+    same_params: bool = True,
+    memory_reason: str = "",
+    runtime_reason: str = "",
+    finished_at: str = "2026-01-02T03:04:05+00:00",
 ) -> StepEstimateWire:
     last_run = LastRunWire(
         run_id="run",
-        finished_at="2026-01-02T03:04:05+00:00",
-        same_params=False,
-        rows=4_300_000,
+        finished_at=finished_at,
+        same_params=same_params,
+        rows=fit_rows,
         wall_seconds=None,
         peak_rss_bytes=None,
         workers=workers,
         parallel_mode="",
-        machine=machine,
+        machine="",
     )
     return StepEstimateWire(
-        rows=None,
+        rows=rows,
         memory_bytes=memory_bytes,
         memory_source=None if memory_bytes is None else "calculated",
         memory_bound=None if memory_bytes is None else "at_least",
-        memory_reason="",
+        memory_reason=memory_reason,
         fit_seconds=fit_seconds,
         apply_seconds=apply_seconds,
-        runtime_reason="",
+        runtime_reason=runtime_reason,
         last_run=last_run,
     )
 
@@ -273,7 +302,10 @@ def _wire(
 @pytest.mark.parametrize(
     ("seconds", "text"),
     [
-        (0.2, "0 s"),
+        (0.0, "0 s"),
+        (0.2, "under 1 s"),
+        (0.9, "under 1 s"),
+        (1.0, "1 s"),
         (89.0, "89 s"),
         (90.0, "2 min"),
         (3300.0, "55 min"),
@@ -299,8 +331,101 @@ def test_the_cells_join_a_fit_and_the_entries_and_mark_a_lower_bound() -> None:
     )
 
 
-def test_a_note_names_other_settings_and_leaves_an_unknown_machine_out() -> None:
-    assert estimate_note(_wire(fit_seconds=3300.0)) == (
-        "the last fit had other settings. A fit time is not scaled. "
-        "The last run finished on 2026-01-02."
-    )
+@pytest.mark.parametrize(
+    ("estimate", "sentences"),
+    [
+        pytest.param(
+            _wire(
+                fit_seconds=60.0,
+                rows=1_200_000,
+                fit_rows=4_300_000,
+                same_params=False,
+                runtime_reason=_OTHER,
+            ),
+            "the last fit had other settings. The fit read 4,300,000 rows, and "
+            "this step reads 1,200,000. A fit time is not scaled. ",
+            id="a fit with other settings",
+        ),
+        pytest.param(
+            _wire(fit_seconds=60.0, rows=10, fit_rows=10, apply_seconds=1.0),
+            "the fit read 10 rows, and this step reads 10. A fit time is not scaled. ",
+            id="a fit with equal settings",
+        ),
+        pytest.param(
+            _wire(
+                fit_seconds=60.0,
+                same_params=False,
+                memory_reason=_WAITS,
+                runtime_reason=f"{_WAITS}; {_OTHER}",
+            ),
+            "the last fit had other settings. A fit time is not scaled. No "
+            f"calculated memory, and no time for the entries: {_WAITS}. ",
+            id="a waiting fit with other settings",
+        ),
+        pytest.param(
+            _wire(
+                same_params=False,
+                memory_reason=_WAITS,
+                runtime_reason=f"{_WAITS}; {_OTHER}",
+            ),
+            "the last run had other settings. No calculated memory or time: "
+            f"{_WAITS}. ",
+            id="a waiting step with other settings",
+        ),
+        pytest.param(
+            _wire(same_params=False, memory_reason=_WAITS, runtime_reason=_WAITS),
+            f"no calculated memory or time: {_WAITS}. ",
+            id="settings that are not known",
+        ),
+        pytest.param(
+            _wire(rows=10, same_params=False, runtime_reason=_OTHER),
+            f"no time: {_OTHER}. ",
+            id="a ready step with other settings",
+        ),
+        pytest.param(_wire(rows=10, apply_seconds=1.0), "", id="nothing is missing"),
+        pytest.param(
+            _wire(apply_seconds=1.0, memory_reason="m"),
+            "no calculated memory: m. ",
+            id="memory alone",
+        ),
+        pytest.param(
+            _wire(apply_seconds=1.0, runtime_reason="t"),
+            "no fit time: t. ",
+            id="no fit time",
+        ),
+        pytest.param(_wire(runtime_reason="t."), "no time: t. ", id="no time"),
+        pytest.param(
+            _wire(memory_reason="m", runtime_reason="t"),
+            "no calculated memory: m. No time: t. ",
+            id="two reasons",
+        ),
+        pytest.param(
+            _wire(fit_seconds=60.0, memory_reason="m", runtime_reason="t"),
+            "a fit time is not scaled. No calculated memory: m. No time for the "
+            "entries: t. ",
+            id="two reasons beside a fit",
+        ),
+        pytest.param(
+            _wire(memory_bytes=1, apply_seconds=1.0, memory_reason="m"),
+            "no calculated memory: m. ",
+            id="beside a figure",
+        ),
+    ],
+)
+def test_a_note_says_each_thing_that_is_missing(
+    estimate: StepEstimateWire, sentences: str
+) -> None:
+    last = _LAST if sentences else "the last run finished on 2026-01-02."
+
+    assert estimate_note(estimate) == f"{sentences}{last}"
+
+
+def test_the_day_of_the_last_run_is_the_local_day(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Fourteen hours ahead of UTC.
+    _set_zone(monkeypatch, "XXX-14")
+
+    note = estimate_note(_wire(finished_at="2026-01-02T23:04:05+00:00"))
+
+    assert note == "the last run finished on 2026-01-03."

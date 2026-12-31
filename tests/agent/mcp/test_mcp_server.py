@@ -212,7 +212,12 @@ def test_the_shared_tools_are_listed_in_order_with_compact_resolving_schemas(
         assert tool.annotations.open_world_hint is False
         for schema in (tool.input_schema, tool.output_schema):
             size = len(json.dumps(schema, separators=(",", ":")))
-            assert size < MAX_SCHEMA_BYTES, (tool.name, size)
+            advice = (
+                f"a schema of {tool.name} takes {size} of {MAX_SCHEMA_BYTES} "
+                "bytes. Shorten its descriptions first. Raise MAX_SCHEMA_BYTES "
+                "only with a stated reason."
+            )
+            assert size < MAX_SCHEMA_BYTES, advice
             assert schema["type"] == "object"
             unresolved = [ref for ref in _refs(schema) if not _resolves(schema, ref)]
             assert unresolved == [], (tool.name, unresolved)

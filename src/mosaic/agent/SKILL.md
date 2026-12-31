@@ -2347,6 +2347,7 @@ project directory, or `mosaic agent install --desktop` for Claude Desktop
   25) and then `cursor`, the previous page's `next_cursor`, until `next_cursor` is
   empty, and show the user every page. Every page carries the whole plan's fingerprint;
   `problems`, `cautions` and the other plan-level blocks are on the first page only.
+  With `estimate: true`, page with `limit` about 20.
 - `entries` takes `[group, sequence]` pairs, `{"entries": [...]}`, `{"groups": [...],
   "sequences": [...]}` or `{"selection": "<name>"}` (a saved selection, alone in its
   object), and `step_entries` narrows single steps by step id in the same forms. An item

@@ -40,7 +40,7 @@ from ..memory_need import (
 from ..params_facts import params_identity_digest
 from ..parquet_reader import ParquetFooterMemo, memoized_footers
 from ..resolve import resolve_references
-from .input_size import StepEntryFiles, step_entry_files
+from .input_size import ManifestMemo, StepEntryFiles, step_entry_files
 from .last_run import LastRun, LastRuns, NoLastRun, RunSearch
 from .plan import asked_of
 from .resolve import build_step_feature
@@ -56,10 +56,19 @@ if TYPE_CHECKING:
     from ..types import Feature
     from .plan import Plan, PlannedStep
 
-__all__ = ["FILE_LIMIT", "PlanEstimates", "machine_text", "plan_estimates"]
+__all__ = [
+    "FILE_LIMIT",
+    "OTHER_SETTINGS",
+    "PlanEstimates",
+    "machine_text",
+    "plan_estimates",
+]
 
 FILE_LIMIT: Final = 2000
 """The input files that one call reads the footers of."""
+
+OTHER_SETTINGS: Final = "the last run had other settings"
+"""The part of a ``runtime_reason`` that says the last run's params are known to differ."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -164,6 +173,7 @@ def plan_estimates(
             },
         )
         counted: set[Path] = set()
+        manifests = ManifestMemo(ds)
         for planned in looked_at:
             step = found[planned.step_id]
             asked = planned.step_id in wanted
@@ -181,7 +191,13 @@ def plan_estimates(
                 inputs = _Rows(None, waiting or unresolved)
             else:
                 inputs = _input_rows(
-                    ds, planned, plan, step.feature, counted, opened=asked
+                    ds,
+                    planned,
+                    plan,
+                    step.feature,
+                    counted,
+                    manifests,
+                    opened=asked,
                 )
             if asked:
                 fit = _due_fit(ds, planned)
@@ -191,8 +207,14 @@ def plan_estimates(
                     need = _memory_need(ds, planned, step.feature, inputs, fit)
                 if isinstance(need, MemoryNeed):
                     needs[planned.step_id] = need
+                # Without a digest the step's params are not known, so nothing
+                # is known of how the last run's differ.
                 estimates[planned.step_id] = _estimate(
-                    inputs, last_runs.find(planned.step_id, digest), fit, need
+                    inputs,
+                    last_runs.find(planned.step_id, digest),
+                    fit,
+                    need,
+                    compared=digest is not None,
                 )
     return PlanEstimates(steps=estimates, cautions=_memory_cautions(needs))
 
@@ -214,7 +236,8 @@ def _estimable(planned: PlannedStep, plan: Plan) -> _Estimable | str:
         return "it is an op, which has no estimate"
     for problem in plan.problems:
         if problem.step == planned.step_id:
-            return f"the plan refuses it: {problem.message}"
+            # The problem is in the plan's problems, and can be long.
+            return "the plan refuses this step, and its problems say why"
     try:
         feature = build_step_feature(planned.spec)
     except Exception as exc:
@@ -299,6 +322,7 @@ def _input_rows(
     plan: Plan,
     feature: Feature,
     counted: set[Path],
+    manifests: ManifestMemo,
     *,
     opened: bool,
 ) -> _Rows:
@@ -313,6 +337,8 @@ def _input_rows(
         plan: Its plan.
         feature: The step's feature.
         counted: The files of the steps before this one.
+        manifests: The manifests of the call, shared by steps that read the
+            same files.
         opened: Whether the footers are read. A step that is not asked for has
             its files counted and no more.
     """
@@ -320,7 +346,13 @@ def _input_rows(
     if emptied:
         return _Rows(None, emptied_parent_message(planned.step_id, emptied[0]))
     try:
-        found = step_entry_files(ds, planned, asked_of(planned, plan), feature=feature)
+        found = step_entry_files(
+            ds,
+            planned,
+            asked_of(planned, plan),
+            feature=feature,
+            manifests=manifests,
+        )
     except Exception as exc:
         return _Rows(None, _failure("its input files cannot be listed", exc))
     # A missing table leaves its entry out, so it is named before what is left.
@@ -502,8 +534,14 @@ def _estimate(
     found: LastRun | NoLastRun,
     fit: _Fit,
     need: MemoryNeed | UnknownMemoryNeed,
+    *,
+    compared: bool,
 ) -> StepEstimateWire:
-    """The estimate of a step from its input rows, last run, fit and memory need."""
+    """The estimate of a step from its input rows, last run, fit and memory need.
+
+    *compared* says whether the step's params could be compared with those of the
+    last run.
+    """
     calculated = need.n_bytes if isinstance(need, MemoryNeed) else None
     bound = need.bound if isinstance(need, MemoryNeed) else None
     memory_reason = need.because if isinstance(need, UnknownMemoryNeed) else ""
@@ -521,7 +559,7 @@ def _estimate(
         )
     cost = found.cost
     fit_seconds = cost.fit_seconds if fit.due and cost.fit_seconds > 0 else None
-    apply_seconds, apply_reason = _apply_seconds(inputs, found)
+    apply_seconds, apply_reason = _apply_seconds(inputs, found, compared=compared)
     # A fit time of 0 is not known: an attempt that fitted, was started again
     # under its id and only applied describes its last process.
     fit_reason = fit.unreadable
@@ -554,16 +592,22 @@ def _joined(*reasons: str) -> str:
     return "; ".join(reason for reason in reasons if reason)
 
 
-def _apply_seconds(inputs: _Rows, last: LastRun) -> tuple[float | None, str]:
+def _apply_seconds(
+    inputs: _Rows, last: LastRun, *, compared: bool
+) -> tuple[float | None, str]:
     """The time for the rows of *inputs* at the rate of *last*, or why it is unknown."""
     rows = inputs.rows
-    if rows is None:
-        return None, inputs.reason
     cost = last.cost
+    settings = ""
     if not last.same_params:
         if cost.params_digest is None:
-            return None, "the last run's log records no settings"
-        return None, "the last run had other settings"
+            settings = "the last run's log records no settings"
+        else:
+            settings = OTHER_SETTINGS
+    if rows is None:
+        return None, _joined(inputs.reason, settings if compared else "")
+    if settings:
+        return None, settings
     rate = cost.rows_per_second
     if not cost.rows_measured or not rate:
         return None, "the last run measured no rows"

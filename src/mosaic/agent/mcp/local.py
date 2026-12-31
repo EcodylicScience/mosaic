@@ -1015,6 +1015,9 @@ class LocalBackend:
     def _plan_recipe(self, args: PlanRecipeInput) -> PlanPage:
         from mosaic.core.pipeline.graph import (
             assume_added_cautions,
+            fingerprint_digest,
+            plan_estimates,
+            plan_fingerprint,
             plan_wire,
             plan_with_cleanup,
             plan_open_requests,
@@ -1066,6 +1069,16 @@ class LocalBackend:
             if plan.cleanup is not None
             else ((), 0)
         )
+        digest = fingerprint_digest(plan_fingerprint(plan))
+        step_ids = [step.step_id for step in plan.steps]
+        window = _page_window(step_ids, digest, args.limit, args.cursor)
+        estimates = None
+        if args.estimate:
+            # The first page holds every warning, so it estimates every step. A
+            # later page asks for its own, which leaves their figures as they were.
+            later = args.cursor is not None and args.limit is not None
+            wanted = step_ids[window.start : window.stop] if later else None
+            estimates = plan_estimates(dataset, plan, wanted)
         wire = plan_wire(
             plan,
             missing_sample=PLAN_MISSING_SAMPLE,
@@ -1078,8 +1091,9 @@ class LocalBackend:
             extra_cautions=assume_added_cautions(
                 recipe, plan, args.assume_added, scope=scope
             ),
+            estimates=estimates,
         )
-        return _plan_page(wire, args.limit, args.cursor)
+        return _plan_page(wire, window, first=args.cursor is None)
 
     def _submit_pipeline(self, args: SubmitPipelineInput) -> SubmittedPipeline:
         from mosaic.core.pipeline.graph.serialize import unknown_camera_wire
@@ -1999,41 +2013,50 @@ def _page[T](
     return page, json.dumps(list(key(page[-1]))) if more else None
 
 
-def _plan_page(wire: PlanWire, limit: int | None, cursor: str | None) -> PlanPage:
-    """Return the window of *wire*'s steps that starts after *cursor*.
+def _page_window(
+    step_ids: Sequence[str], digest: str, limit: int | None, cursor: str | None
+) -> range:
+    """Return the positions of the steps that a page after *cursor* holds.
 
     The cursor is ``[last step id, digest]``, because a plan lists its steps in
     topological order and not in a sortable one. The digest is the part of the
     fingerprint that names the plan (``fingerprint_digest``), so a cursor stays
-    good while another request finishes a step the plan shares. Every page carries the whole plan's fingerprint. The first page
-    carries the plan-level blocks and a later page leaves them empty.
+    good while another request finishes a step the plan shares.
 
     Raises:
         ToolFailure: *cursor* names no step of this plan, or was written for a
             plan with another digest.
+    """
+    start = 0
+    if cursor is not None:
+        parts = _cursor_key(cursor)
+        if len(parts) != 2 or parts[0] not in step_ids or parts[1] != digest:
+            raise ToolFailure(invalid_cursor(cursor))
+        start = step_ids.index(parts[0]) + 1
+    total = len(step_ids)
+    return range(start, total if limit is None else min(start + limit, total))
+
+
+def _plan_page(wire: PlanWire, window: range, *, first: bool) -> PlanPage:
+    """Return the steps of *wire* at the positions of *window*.
+
+    Every page carries the whole plan's fingerprint. The first page carries the
+    plan-level blocks and a later page leaves them empty.
     """
     from mosaic.core.pipeline.graph import fingerprint_digest
 
     from .outputs import PlanPage, PlanPageStep
 
     digest = fingerprint_digest(wire.fingerprint)
-
-    start = 0
-    if cursor is not None:
-        parts = _cursor_key(cursor)
-        ids = [step.step for step in wire.steps]
-        if len(parts) != 2 or parts[0] not in ids or parts[1] != digest:
-            raise ToolFailure(invalid_cursor(cursor))
-        start = ids.index(parts[0]) + 1
-    stop = len(wire.steps) if limit is None else start + limit
-    more = stop < len(wire.steps)
-    first = cursor is None
+    more = window.stop < len(wire.steps)
     return PlanPage(
         recipe_digest=wire.recipe_digest,
         fingerprint=wire.fingerprint,
         scope_size=wire.scope_size,
         complete=wire.complete,
-        steps=tuple(PlanPageStep.of(step) for step in wire.steps[start:stop]),
+        steps=tuple(
+            PlanPageStep.of(step) for step in wire.steps[window.start : window.stop]
+        ),
         problems=wire.problems if first else (),
         cautions=wire.cautions if first else (),
         open_requests=wire.open_requests if first else (),
@@ -2043,7 +2066,9 @@ def _plan_page(wire: PlanWire, limit: int | None, cursor: str | None) -> PlanPag
         parallel=wire.parallel if first else None,
         locked_steps=wire.locked_steps if first else (),
         steps_total=len(wire.steps),
-        next_cursor=(json.dumps([wire.steps[stop - 1].step, digest]) if more else None),
+        next_cursor=(
+            json.dumps([wire.steps[window.stop - 1].step, digest]) if more else None
+        ),
     )
 
 

@@ -7,7 +7,7 @@ from __future__ import annotations
 import os
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Final
+from typing import Final, TypedDict
 
 import pytest
 
@@ -22,11 +22,22 @@ from mosaic.core.pipeline.graph import (
     plan_pipeline,
     run_pipeline,
 )
+from mosaic.core.pipeline.graph import input_size as input_size_module
 from mosaic.core.pipeline.graph.wire import StepEstimateWire
+from mosaic.core.pipeline.input_join import InputJoin
+from mosaic.core.pipeline._utils import ResolvedScope
+from mosaic.core.pipeline.manifest import Manifest
 from mosaic.tracking import register_ops
 from mosaic.core.pipeline.parquet_reader import read_footer
 from mosaic.core.pipeline.run import run_feature
 from mosaic.core.pipeline.tracks_index import read_tracks_index
+from mosaic.core.pipeline.types import (
+    CameraViews,
+    Inputs,
+    InputsLike,
+    Result,
+    TrackInputs,
+)
 from mosaic.core.scope import Scope
 from tests.helpers import (
     CANARY_NAME,
@@ -232,3 +243,199 @@ def test_the_inputs_of_a_linked_dataset_are_counted_and_its_runs_are_not_searche
     assert estimate.rows == _track_rows(source, CONVERTED_ENTRIES[1][1])
     assert estimate.last_run is None
     assert estimate.runtime_reason == "no earlier run"
+
+
+# --- one manifest for steps that read the same files ----------------------
+
+
+def _count_manifests(monkeypatch: pytest.MonkeyPatch) -> list[None]:
+    """Record each manifest that an estimate builds."""
+    built: list[None] = []
+    real = input_size_module.build_manifest
+
+    def counted(
+        ds: Dataset,
+        inputs: InputsLike,
+        scope: Scope | None = None,
+        *,
+        tracks_run_id: str | None = None,
+        stack: bool = False,
+        join: InputJoin | None = None,
+        views: CameraViews | None = None,
+    ) -> tuple[Manifest, ResolvedScope]:
+        built.append(None)
+        return real(
+            ds,
+            inputs,
+            scope,
+            tracks_run_id=tracks_run_id,
+            stack=stack,
+            join=join,
+            views=views,
+        )
+
+    monkeypatch.setattr(input_size_module, "build_manifest", counted)
+    return built
+
+
+def _stack(step_id: str, half: int, **fields: JsonValue) -> Mapping[str, JsonValue]:
+    return {
+        "id": step_id,
+        "type": "feature",
+        "feature": "temporal-stack",
+        "inputs": [{"step": "speed"}],
+        "params": {"half": half},
+        **fields,
+    }
+
+
+def test_steps_over_the_same_files_build_one_manifest(
+    tracked: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recipe = _recipe(
+        _SPEED, _stack("first", 5), _stack("second", 10), _stack("third", 15)
+    )
+    _ = run_pipeline(tracked, _recipe(_SPEED))
+    plan = plan_pipeline(tracked, recipe)
+    built = _count_manifests(monkeypatch)
+
+    estimates = plan_estimates(tracked, plan).steps
+
+    assert len(built) == 1
+    assert {step.rows for step in estimates.values()} == {_track_rows(tracked, *SIZES)}
+    # Each step still counts its own columns from the shared files.
+    figures = [step.memory_bytes for step in estimates.values()]
+    assert None not in figures and len(set(figures)) == 3
+    _ = plan_estimates(tracked, plan)
+    assert len(built) == 2, "a manifest must not outlive its call"
+
+
+def test_a_step_with_another_scope_builds_its_own_manifest(
+    tracked: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recipe = _recipe(
+        _SPEED,
+        _stack("whole", 5),
+        _stack("narrow", 5),
+    )
+    _ = run_pipeline(tracked, _recipe(_SPEED))
+    plan = plan_pipeline(
+        tracked, recipe, step_scopes={"narrow": Scope(entries=[("", "seq_b")])}
+    )
+    built = _count_manifests(monkeypatch)
+
+    estimates = plan_estimates(tracked, plan).steps
+
+    assert len(built) == 2
+    assert estimates["whole"].rows == _track_rows(tracked, *SIZES)
+    assert estimates["narrow"].rows == _track_rows(tracked, "seq_b")
+
+
+def test_a_step_with_a_filter_shares_the_files_and_keeps_its_own_figures(
+    tracked: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recipe = _recipe(
+        _SPEED,
+        _stack("whole", 5),
+        _stack("filtered", 5, run={"filter_start_frame": 2}),
+    )
+    _ = run_pipeline(tracked, _recipe(_SPEED))
+    plan = plan_pipeline(tracked, recipe)
+    built = _count_manifests(monkeypatch)
+
+    estimates = plan_estimates(tracked, plan).steps
+
+    assert len(built) == 1
+    assert estimates["whole"].memory_bytes is not None
+    assert estimates["filtered"].memory_bytes is None
+    assert "filter drops rows" in estimates["filtered"].memory_reason
+
+
+def test_steps_over_two_runs_of_a_step_build_two_manifests(
+    tracked: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    other: Mapping[str, JsonValue] = {
+        **_SPEED,
+        "id": "slower",
+        "params": {"step_size": 2},
+    }
+    recipe = _recipe(
+        _SPEED,
+        other,
+        _stack("first", 5),
+        {**_stack("second", 5), "inputs": [{"step": "slower"}]},
+    )
+    _ = run_pipeline(tracked, _recipe(_SPEED, other))
+    plan = plan_pipeline(tracked, recipe)
+    built = _count_manifests(monkeypatch)
+
+    estimates = plan_estimates(tracked, plan).steps
+
+    assert len(built) == 2
+    assert set(estimates) == {"first", "second"}
+
+
+class _BuildArguments(TypedDict, total=False):
+    """The arguments of :meth:`ManifestMemo.build`."""
+
+    inputs: InputsLike
+    target: list[Entry]
+    tracks_run_id: str | None
+    stack: bool
+    join: InputJoin | None
+    views: CameraViews | None
+
+
+@pytest.mark.parametrize(
+    "changed",
+    [
+        {},
+        {"inputs": Inputs((Result(feature="speed", run_id="0.1-b"),))},
+        {"inputs": Inputs((Result(feature="other", run_id="0.1-a"),))},
+        {"inputs": Inputs(("tracks",))},
+        {"inputs": TrackInputs((Result(feature="speed", run_id="0.1-a"),))},
+        {"target": [("g", "y")]},
+        {"tracks_run_id": "trex.0.1-b"},
+        {"stack": True},
+        {"join": InputJoin()},
+        {"join": InputJoin(missing="refuse")},
+        {"views": CameraViews({"a": "trex.0.1-a", "b": "trex.0.1-b"})},
+        {"views": CameraViews({"a": "trex.0.1-a", "c": "trex.0.1-b"})},
+        {"views": CameraViews({"a": "trex.0.1-a", "b": "trex.0.1-c"})},
+    ],
+)
+def test_a_manifest_is_shared_only_by_calls_that_agree_in_every_argument(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, changed: _BuildArguments
+) -> None:
+    built: list[None] = []
+
+    def counted(*_arguments: object, **_keywords: object) -> tuple[object, object]:
+        built.append(None)
+        return {}, object()
+
+    monkeypatch.setattr(input_size_module, "build_manifest", counted)
+    memo = input_size_module.ManifestMemo(make_dataset(tmp_path / "ds"))
+
+    def build(arguments: _BuildArguments) -> None:
+        asked: _BuildArguments = {
+            "inputs": Inputs((Result(feature="speed", run_id="0.1-a"),)),
+            "target": [("g", "x")],
+            "tracks_run_id": None,
+            "stack": False,
+            "join": None,
+            "views": None,
+            **arguments,
+        }
+        _ = memo.build(
+            asked["inputs"],
+            asked["target"],
+            tracks_run_id=asked["tracks_run_id"],
+            stack=asked["stack"],
+            join=asked["join"],
+            views=asked["views"],
+        )
+
+    build({})
+    build(changed)
+
+    assert len(built) == (2 if changed else 1)

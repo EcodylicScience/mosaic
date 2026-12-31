@@ -981,6 +981,16 @@ class PlanRecipeInput(ToolInput):
     labels_run_ids: PlanLabelsRunIds = None
     pins: Pins = None
     applies_request_id: AppliesRequestId = None
+    estimate: bool = Field(
+        default=False,
+        description=(
+            "Add the expected rows, memory and time of each step that still "
+            "computes something, and a memory caution where its run would be "
+            "refused for lack of memory here. Until the steps above a step have "
+            "run, its rows, calculated memory and the time of its entries stay "
+            "blank. Page an estimated plan with limit about 20."
+        ),
+    )
     limit: PageSize | None = Field(
         default=None,
         description=(
@@ -995,6 +1005,13 @@ class PlanRecipeInput(ToolInput):
     def _pins_or_an_apply(self) -> Self:
         refuse_pins_beside_apply(self.pins, self.applies_request_id)
         return self
+
+    @override
+    def whole_result_advice(self) -> str:
+        """Return that an estimated page is smaller without its estimates."""
+        if self.estimate:
+            return "If limit 1 is refused too, leave out estimate."
+        return ""
 
 
 class SubmitPipelineInput(ToolInput):
@@ -2190,7 +2207,10 @@ TOOLS: Final[tuple[ToolSpec, ...]] = (
             "saved the recipe, which an inline submit_pipeline or a patch_recipe "
             "call with no ops does; planning saves nothing. A plan of "
             "about 40 steps or more is refused as too large: page it with limit "
-            "(about 25) and cursor, and show the user every page."
+            "(about 25) and cursor, and show the user every page. Before a costly "
+            "fit, pass estimate true and page with limit about 20. Plan again "
+            "after the steps above the fit have run, and act on a memory caution "
+            "before submitting."
         ),
         input_model=PlanRecipeInput,
         output=ModelRef("mosaic.agent.mcp.outputs", "PlanPage"),

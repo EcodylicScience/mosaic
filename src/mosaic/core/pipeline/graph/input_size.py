@@ -66,8 +66,13 @@ if TYPE_CHECKING:
 
     from mosaic.core.dataset import Dataset
     from mosaic.core.pipeline.types.feature import Feature
+    from mosaic.core.pipeline.types.inputs import InputsLike
+    from mosaic.core.pipeline.types.results import Result
+    from mosaic.core.pipeline.types.views import CameraViews
 
     from .._utils import ResolvedScope
+    from ..input_join import InputJoin
+    from ..manifest import Manifest
     from .model import Request
     from .plan import Plan, PlannedStep
 
@@ -443,6 +448,92 @@ class StepEntryFiles:
     missing: tuple[Path, ...] = ()
 
 
+type _Read = str | tuple[str, str | None]
+"""What one input or view reads: ``"tracks"`` or a variant, or a run reference."""
+
+
+@dataclass(frozen=True, slots=True)
+class _ManifestKey:
+    """Every argument of :meth:`ManifestMemo.build`, as far as a manifest reads it.
+
+    Attributes:
+        inputs: Each input in declared order.
+        track_input: Whether the inputs are read as track-shaped, which the class
+            of the inputs says.
+        target: The entries.
+        tracks_run_id: The tracks variant of the step.
+        stack: Whether the inputs are stacked.
+        join: The declared merge.
+        views: Each camera and what it reads, ``None`` without views.
+    """
+
+    inputs: tuple[_Read, ...]
+    track_input: bool
+    target: tuple[Entry, ...]
+    tracks_run_id: str | None
+    stack: bool
+    join: InputJoin | None
+    views: tuple[tuple[str, _Read], ...] | None
+
+
+def _read(item: str | Result[str]) -> _Read:
+    return item if isinstance(item, str) else (item.feature, item.run_id)
+
+
+class ManifestMemo:
+    """The manifests built over one dataset, one for each set of arguments.
+
+    Steps that read the same files of the same entries share a manifest, which
+    nothing may change. A memo lasts for one call that reads many steps: it does
+    not see a dataset that changes afterwards. A build that raises is not kept.
+    """
+
+    def __init__(self, ds: Dataset) -> None:
+        self._ds = ds
+        self._built: dict[_ManifestKey, tuple[Manifest, ResolvedScope]] = {}
+
+    def build(
+        self,
+        inputs: InputsLike,
+        target: Collection[Entry],
+        *,
+        tracks_run_id: str | None,
+        stack: bool,
+        join: InputJoin | None,
+        views: CameraViews | None,
+    ) -> tuple[Manifest, ResolvedScope]:
+        """Return :func:`~mosaic.core.pipeline.manifest.build_manifest` over *target*.
+
+        *inputs* and *views* are read as pinned, so resolve their references
+        before the call.
+        """
+        entries = sorted(target)
+        key = _ManifestKey(
+            inputs=tuple(_read(item) for item in inputs.root),
+            track_input=getattr(type(inputs), "_track_input", False),
+            target=tuple(entries),
+            tracks_run_id=tracks_run_id,
+            stack=stack,
+            join=join,
+            views=None
+            if views is None
+            else tuple((camera, _read(view)) for camera, view in views.ordered()),
+        )
+        built = self._built.get(key)
+        if built is None:
+            built = build_manifest(
+                self._ds,
+                inputs,
+                Scope(entries=entries),
+                tracks_run_id=tracks_run_id,
+                stack=stack,
+                join=join,
+                views=views,
+            )
+            self._built[key] = built
+        return built
+
+
 def step_entry_sizes(
     ds: Dataset, planned: PlannedStep, target: Collection[Entry], *, feature: Feature
 ) -> StepEntrySizes:
@@ -469,7 +560,12 @@ def step_entry_sizes(
 
 
 def step_entry_files(
-    ds: Dataset, planned: PlannedStep, target: Collection[Entry], *, feature: Feature
+    ds: Dataset,
+    planned: PlannedStep,
+    target: Collection[Entry],
+    *,
+    feature: Feature,
+    manifests: ManifestMemo | None = None,
 ) -> StepEntryFiles:
     """Return the input files of each entry of *target* that the step's inputs hold.
 
@@ -485,6 +581,8 @@ def step_entry_files(
         ds: The dataset, which may be opened read-only.
         planned: The feature step, as its plan resolved it.
         target: The entries to find.
+        manifests: The manifests of the call over *ds*, for a caller that reads
+            many steps. Without one the step's manifest is built here.
         feature: The step's feature, built from ``planned.spec``. It is changed
             in place (:func:`~mosaic.core.pipeline.resolve.resolve_references`):
             each unpinned reference in its params, in ``feature.inputs`` and in
@@ -507,11 +605,11 @@ def step_entry_files(
         ds, feature, unchecked_models=type(feature.params).model_fields
     )
     views = views_of(feature)
+    memo = ManifestMemo(ds) if manifests is None else manifests
     try:
-        manifest, resolved = build_manifest(
-            ds,
+        manifest, resolved = memo.build(
             feature.inputs,
-            Scope(entries=sorted(target)),
+            target,
             tracks_run_id=planned.spec.tracks_run_id,
             stack=stacks_inputs(feature),
             join=planned.spec.join,

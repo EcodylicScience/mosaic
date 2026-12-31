@@ -33,6 +33,11 @@ the MCP server behind `mosaic agent serve`. The user documentation is
   keep the adapter to addressing, paging and the confirmation gate.
 - A failure returns the error envelope (`core/pipeline/error_envelope.py`). Dataset
   content (notes, tags, names, error text) is returned in typed fields only.
+- `plan_recipe` calls `plan_estimates` only when `estimate` is true, outside the cache
+  lock. The first page estimates every step, so that it holds every memory caution. A
+  later page estimates its own steps, with the figures that the first page was based
+  on. `submit_pipeline` computes none
+  (`tests/agent/mcp/test_plan_recipe_estimate.py`).
 - `get_inventory` returns `InventoryPage` (`mcp/outputs.py`), which counts the two
   camera summaries of `InventoryWire` and names `CAMERA_SUMMARY_SAMPLE` entries of
   each, none for a `ref`, since `limit`, `status_not` and `ref` do not narrow them.

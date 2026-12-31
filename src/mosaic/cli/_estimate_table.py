@@ -6,18 +6,24 @@ that says why a figure is missing and which earlier run was measured.
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import TYPE_CHECKING
 
 from mosaic.byte_sizes import format_size
 
 if TYPE_CHECKING:
-    from mosaic.core.pipeline.graph.wire import StepEstimateWire
+    from mosaic.core.pipeline.graph.wire import LastRunWire, StepEstimateWire
 
 __all__ = ["duration_text", "estimate_note", "memory_cell", "time_cell"]
 
 
 def duration_text(seconds: float) -> str:
-    """*seconds* as seconds below 90 s, minutes below 90 min, else hours."""
+    """*seconds* as seconds below 90 s, minutes below 90 min, else hours.
+
+    A time above 0 and below 1 s is ``under 1 s``.
+    """
+    if 0 < seconds < 1:
+        return "under 1 s"
     if seconds < 90:
         return f"{seconds:.0f} s"
     if seconds < 90 * 60:
@@ -52,40 +58,64 @@ def time_cell(estimate: StepEstimateWire | None) -> str:
 def estimate_note(estimate: StepEstimateWire) -> str:
     """What the two cells leave out, ``""`` when that is nothing.
 
-    It says why a figure is missing, that the last run had other settings, the
-    rows that a fit read and those of this step, and when and on which machine
-    the last run finished.
+    It says that the last run had other settings, the rows that a fit read and
+    those of this step, why a figure is missing, and on which local day and
+    machine the last run finished.
     """
+    # The estimate that is given here has loaded this module already.
+    from mosaic.core.pipeline.graph.estimates import OTHER_SETTINGS
+
     last = estimate.last_run
+    fits = estimate.fit_seconds is not None
+    runtime = estimate.runtime_reason
     sentences: list[str] = []
-    if last is not None and estimate.fit_seconds is not None:
-        # With other rows unknown, no reason for a time says so.
-        if not last.same_params and estimate.rows is None:
-            sentences.append("The last fit had other settings.")
+    # Said first beside a fit time and unknown rows, and then not again among the
+    # reasons. A ready step without a fit time has it as its reason.
+    if OTHER_SETTINGS in runtime and (fits or estimate.rows is None):
+        sentences.append(f"The last {'fit' if fits else 'run'} had other settings.")
+        runtime = (
+            ""
+            if runtime == OTHER_SETTINGS
+            else runtime.replace(f"; {OTHER_SETTINGS}", "", 1)
+        )
+    if fits and last is not None:
         if last.rows is not None and estimate.rows is not None:
             sentences.append(
                 f"The fit read {last.rows:,} rows, and this step reads "
                 f"{estimate.rows:,}."
             )
         sentences.append("A fit time is not scaled.")
-    elif last is not None and not last.same_params and estimate.rows is None:
-        sentences.append("The last run had other settings.")
-    sentences.extend(_missing(estimate))
+    sentences.extend(_missing(estimate, runtime))
     if last is not None:
         where = f" on {last.machine}" if last.machine else ""
-        day = last.finished_at[:10]
-        sentences.append(f"The last run finished on {day}{where}.")
+        sentences.append(f"The last run finished on {_local_day(last)}{where}.")
     text = " ".join(sentences)
     return text[:1].lower() + text[1:]
 
 
-def _missing(estimate: StepEstimateWire) -> list[str]:
-    """A sentence for each reason why a figure is missing."""
-    memory, runtime = estimate.memory_reason, estimate.runtime_reason
+def _local_day(last: LastRunWire) -> str:
+    """The day on which *last* finished, in the local time zone."""
+    try:
+        return datetime.fromisoformat(last.finished_at).astimezone().date().isoformat()
+    except ValueError:  # a run-log may hold a time that does not read
+        return last.finished_at
+
+
+def _missing(estimate: StepEstimateWire, runtime: str) -> list[str]:
+    """A sentence for each reason why a figure is missing.
+
+    *runtime* is what is left to say of why a time is unknown.
+    """
+    memory = estimate.memory_reason
     no_fit = estimate.fit_seconds is None
     no_apply = estimate.apply_seconds is None
-    if memory and memory == runtime and no_fit and no_apply:
-        return [_sentence("No calculated memory or time", memory)]
+    if memory and memory == runtime and no_apply:
+        what = (
+            "No calculated memory or time"
+            if no_fit
+            else "No calculated memory, and no time for the entries"
+        )
+        return [_sentence(what, memory)]
     sentences = [_sentence("No calculated memory", memory)] if memory else []
     if runtime:
         if no_fit and no_apply:

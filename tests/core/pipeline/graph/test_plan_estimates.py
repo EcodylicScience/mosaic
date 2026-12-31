@@ -326,6 +326,53 @@ def test_a_step_below_unfinished_work_has_no_rows_and_still_shows_its_last_run(
     assert estimate.fit_seconds == fitted.fit_seconds > 0
 
 
+@pytest.mark.parametrize(
+    ("digest", "said"),
+    [
+        pytest.param("same", "", id="the same settings"),
+        pytest.param("another", "; the last run had other settings", id="other"),
+        pytest.param(
+            None, "; the last run's log records no settings", id="not recorded"
+        ),
+        pytest.param("unresolved", "", id="inputs that do not resolve"),
+    ],
+)
+def test_a_waiting_step_says_of_settings_only_what_is_known(
+    tracked: Dataset,
+    monkeypatch: pytest.MonkeyPatch,
+    digest: str | None,
+    said: str,
+) -> None:
+    recipe = _recipe(
+        _step("speed", "speed-angvel"),
+        _step("stack", "temporal-stack", inputs=[{"step": "speed"}]),
+    )
+    if digest in ("same", "unresolved"):
+        recorded = step_params_digest(tracked, recipe, "stack")
+    else:
+        recorded = digest
+    _ = _log(
+        tracked,
+        1,
+        storage="temporal-stack__from__speed-angvel__from__tracks",
+        version="0.9",
+        digest=recorded,
+    )
+    plan = _planned(tracked, recipe)
+    if digest == "unresolved":
+
+        def unresolvable(*_: object, **__: object) -> None:
+            raise ValueError("gone")
+
+        monkeypatch.setattr(estimates_module, "resolve_references", unresolvable)
+
+    estimate = _estimate(tracked, plan, "stack")
+
+    waits = "it reads step 'speed', which still has work to do"
+    assert estimate.memory_reason == waits
+    assert estimate.runtime_reason == f"{waits}{said}"
+
+
 def test_work_above_is_found_through_a_complete_step(tracked: Dataset) -> None:
     four = Scope(entries=[("", sequence) for sequence in SIZES])
     steps = (
@@ -379,7 +426,9 @@ def test_a_step_the_plan_refuses_has_a_reason_in_both_fields(tracked: Dataset) -
 
     estimate = _estimate(tracked, plan)
 
-    reason = f"the plan refuses it: {problem.message}"
+    # The problem itself is in the plan's problems and the step's reason.
+    reason = "the plan refuses this step, and its problems say why"
+    assert problem.message
     assert estimate.memory_reason == estimate.runtime_reason == reason
     assert estimate.rows is None
     assert estimate.last_run is None
@@ -603,6 +652,10 @@ def test_a_reference_that_work_above_has_still_to_write_is_not_the_same_params(
 
     assert estimate.last_run is not None
     assert not estimate.last_run.same_params
+    # The step's params are not known, so nothing says how the last run's differ.
+    assert estimate.runtime_reason == (
+        "it reads step 'speed', which still has work to do"
+    )
 
 
 def test_a_run_over_its_whole_scope_is_found_by_its_record(
