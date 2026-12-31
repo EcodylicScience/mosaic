@@ -8,6 +8,53 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
+## Unreleased: an Ultralytics run fails on a video that it cannot read to its end
+
+No run id, version or file format changes.
+
+Fixed:
+
+- Tracking with `ultralytics`, `infer-pose` and `infer-points` lost an error from reading
+  a video. A missing or damaged video then gave a short or empty tracks table, and the
+  run finished. The run now stops with an error at that video, as it does with `prefetch`
+  off. No table is published for the entry, and the entries after it are not computed.
+  Repair the video, or leave the entry out of the scope, and run again.
+- The error was lost when frames were prefetched and `batch_size` was above 1. Both are
+  the defaults, and `infer-pose` and `infer-points` always prefetch.
+- Tracking with `ultralytics` had this since v0.17.0, the first release with it.
+  `infer-pose` and `infer-points` had it in v0.11.0 too.
+
+After the upgrade, find the short tables:
+
+- `mosaic measure-tracks --manifest dataset.yaml` lists each table whose run read fewer
+  frames than its media holds. Look for run ids that start with `ultralytics.`,
+  `infer-pose.` or `infer-points.`. The line gives both counts. Add `--apply` to record
+  the counts first for tables that have none. The number of frames read can be recorded
+  only while the run directory of the table under `_tracking/` exists.
+- `mosaic describe --raw` lists the same tables, and `mosaic inventory` notes them. Their
+  status stays `complete`.
+- Under `start_frame`, `end_frame`, `frame_step` or `max_frames`, or on a media variant
+  that trims or drops frames, `media_frames` is blank and these commands list nothing.
+  The `frames_read` column of `tracks/index.csv` still holds the number of frames read.
+  Compare it with the frames that you asked for, or compute the entry again.
+- Tables with run ids `infer-pose.0.1-` and `infer-points.0.1-` (v0.11.0) have no count
+  of frames read, and these commands do not list them. Compute those entries again.
+
+Then repair the video, and compute the entries again:
+
+- Tracking: a plain run keeps the short table, and so does `--republish`. Run
+  `mosaic track ultralytics` with `--overwrite`, the `--set` values of the first run and
+  `--entries group:sequence`.
+- `infer-pose` and `infer-points`: a plain `mosaic run --kind` with the same `--params`
+  predicts again and replaces the table.
+- Check that the run id printed is the one of the short table. For a run made before
+  0.31.0 that left `imgsz` out, give `imgsz` 640. An `infer-pose` or `infer-points` table
+  of version 0.4 or older cannot be replaced: the new table gets a new run id, so point
+  the steps that read the old one to it.
+- A feature computed from a short table is computed again on its next run. Until then
+  `mosaic inventory` shows it as `complete-but-drifted`. Also run again anything else
+  that you made from such a table.
+
 ## 0.35.0: recipe steps with their own scope, feature definitions with helper files that read another run's table, camera clocks and stored calibrations, ethogram files, a history of renamed ids, scorings compared by the revision a step reads, and pair and group measures that no longer join different animals or absent frames
 
 ### A step's results are compared with the scoring revision it reads
