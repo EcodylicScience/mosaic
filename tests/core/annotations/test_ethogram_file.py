@@ -334,6 +334,136 @@ def test_a_free_set_pair_rule_is_the_same_as_none() -> None:
     assert stated == ethogram
 
 
+def test_a_change_to_the_constraints_given_does_not_reach_the_definition() -> None:
+    options: list[JsonValue] = ["left", "right"]
+    constraints: dict[str, JsonValue] = {"options": options}
+    ethogram = replace(
+        _empty(),
+        modifiers=(EthogramModifier("Side", None, "categorical", constraints),),
+        timeline_events=(
+            replace(_event("Phase"), type="categorical", type_constraints=constraints),
+        ),
+    )
+    before = ethogram_file_payload(ethogram)
+
+    options.append("left")
+    constraints["junk"] = 1
+
+    assert ethogram_file_payload(ethogram) == before
+    assert read_ethogram_file(before) == ethogram
+
+
+@pytest.mark.parametrize(("bound", "equal"), [(1, 1.0), (0.0, -0.0)])
+def test_equal_bounds_of_a_float_are_written_alike(bound: float, equal: float) -> None:
+    def payload(low: float) -> bytes:
+        modifier = EthogramModifier("Speed", None, "float", {"min": low})
+        return ethogram_file_payload(replace(_empty(), modifiers=(modifier,)))
+
+    assert payload(bound) == payload(equal)
+
+
+# ------------------------------------------------------------------ which rule holds
+
+
+def _two_types(
+    *pairs: tuple[str, str],
+    within: PerType[ExclusivityRule] = FREE,
+    with_unset: PerType[ExclusivityRule] = FREE,
+    between: PerType[ExclusivityRule] = FREE,
+) -> EthogramDefinition:
+    """Two sets with the same rules, each with an interval and a point behavior.
+
+    ``Free i`` and ``Free p`` are in no set and come first in display order.
+    """
+    return replace(
+        _empty(),
+        sets=(
+            _set("A", within=within, with_unset=with_unset),
+            _set("B", within=within, with_unset=with_unset),
+        ),
+        behaviors=(
+            _behavior("Free i"),
+            _behavior("Free p", type="point"),
+            _behavior("A1 i", set="A"),
+            _behavior("A2 i", set="A"),
+            _behavior("A1 p", type="point", set="A"),
+            _behavior("A2 p", type="point", set="A"),
+            _behavior("B i", set="B"),
+            _behavior("B p", type="point", set="B"),
+            _behavior("Late i"),
+            _behavior("Late p", type="point"),
+        ),
+        set_pair_rules=(
+            SetPairRule(("A", "B"), "interval", between.interval),
+            SetPairRule(("A", "B"), "point", between.point),
+        ),
+        exclusive_pairs=pairs,
+    )
+
+
+INTERVAL_ONLY: PerType[ExclusivityRule] = PerType("per_pair", "exclusive")
+POINT_ONLY: PerType[ExclusivityRule] = PerType("exclusive", "per_pair")
+
+type BlockBuilder = Callable[
+    [tuple[str, str], PerType[ExclusivityRule]], EthogramDefinition
+]
+
+BLOCKS: dict[str, tuple[BlockBuilder, tuple[str, str]]] = {
+    "two members of a set": (
+        lambda pair, rules: _two_types(pair, within=rules),
+        ("A1", "A2"),
+    ),
+    "no set and a member": (
+        lambda pair, rules: _two_types(pair, with_unset=rules),
+        ("Free", "A1"),
+    ),
+    "a member and no set": (
+        lambda pair, rules: _two_types(pair, with_unset=rules),
+        ("A1", "Late"),
+    ),
+    "members of two sets": (
+        lambda pair, rules: _two_types(pair, between=rules),
+        ("A1", "B"),
+    ),
+}
+
+
+@pytest.mark.parametrize("block", BLOCKS)
+@pytest.mark.parametrize(
+    ("suffix", "allowing", "refusing"),
+    [("i", INTERVAL_ONLY, POINT_ONLY), ("p", POINT_ONLY, INTERVAL_ONLY)],
+)
+def test_a_pair_follows_the_rule_of_its_sets_and_its_type(
+    block: str,
+    suffix: str,
+    allowing: PerType[ExclusivityRule],
+    refusing: PerType[ExclusivityRule],
+) -> None:
+    build, (first, second) = BLOCKS[block]
+    pair = (f"{first} {suffix}", f"{second} {suffix}")
+
+    ethogram = build(pair, allowing)
+
+    assert ethogram.exclusive_pairs == (pair,)
+    assert read_ethogram_file(ethogram_file_payload(ethogram)) == ethogram
+    with pytest.raises(ValueError, match="the rule for the two is exclusive"):
+        _ = build(pair, refusing)
+
+
+def test_all_exclusive_of_one_type_leaves_the_other_its_pairs_and_rules() -> None:
+    rules: PerType[ExclusivityRule] = PerType("exclusive", "per_pair")
+    point_rule = SetPairRule(("A", "B"), "point", "per_pair")
+    ethogram = replace(
+        _two_types(within=rules, with_unset=rules),
+        all_exclusive=PerType(interval=True, point=False),
+        set_pair_rules=(point_rule,),
+        exclusive_pairs=(("A1 p", "B p"),),
+    )
+
+    assert ethogram.set_pair_rules == (point_rule,)
+    assert ethogram.exclusive_pairs == (("A1 p", "B p"),)
+
+
 # ------------------------------------------------------------------ what is allowed
 
 
@@ -438,7 +568,22 @@ REFUSED: dict[str, tuple[Callable[[], object], str]] = {
             behaviors=(_behavior("Rear", shortcut="d"),),
             timeline_events=(_event("Door", shortcut="d"),),
         ),
-        "shortcut 'd'",
+        "shortcut 'd' is used by the behavior 'Rear' and the timeline event 'Door'",
+    ),
+    "color of an event that shares a behavior's name": (
+        lambda: replace(
+            _empty(),
+            behaviors=(_behavior("Door"),),
+            timeline_events=(_event("Door", color=""),),
+        ),
+        "timeline event 'Door' has a blank color",
+    ),
+    "a bound too large for a float": (
+        lambda: replace(
+            _empty(),
+            modifiers=(EthogramModifier("Speed", None, "float", {"min": 10**400}),),
+        ),
+        "modifier 'Speed'",
     ),
     "unknown set": (
         lambda: replace(_empty(), behaviors=(_behavior("Rear", set="A"),)),

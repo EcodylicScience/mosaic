@@ -27,9 +27,10 @@ share one check.
 
 from __future__ import annotations
 
+import copy
 import json
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import ClassVar, Final, Literal
 
@@ -227,15 +228,22 @@ class EthogramDefinition:
         _check_names("behavior", [item.name for item in self.behaviors])
         _check_names("modifier", [item.name for item in self.modifiers])
         _check_names("timeline event", [item.name for item in self.timeline_events])
-        scored = (*self.behaviors, *self.timeline_events)
-        for item in scored:
+        scored = (
+            *(("behavior", item) for item in self.behaviors),
+            *(("timeline event", item) for item in self.timeline_events),
+        )
+        for kind, item in scored:
             if not item.color.strip():
-                msg = f"{item.name!r} has a blank color"
+                msg = f"the {kind} {item.name!r} has a blank color"
                 raise ValueError(msg)
-        _check_shortcuts((item.name, item.shortcut) for item in self.sets)
-        _check_shortcuts((item.name, item.shortcut) for item in scored)
-        for item in (*self.modifiers, *self.timeline_events):
-            _check_constraints(item)
+        _check_shortcuts(("set", item.name, item.shortcut) for item in self.sets)
+        _check_shortcuts((kind, item.name, item.shortcut) for kind, item in scored)
+        modifiers = tuple(_with_own_constraints("modifier", m) for m in self.modifiers)
+        timeline_events = tuple(
+            _with_own_constraints("timeline event", e) for e in self.timeline_events
+        )
+        object.__setattr__(self, "modifiers", modifiers)
+        object.__setattr__(self, "timeline_events", timeline_events)
         self._check_sets()
         set_pair_rules = self._ordered_set_pair_rules()
         object.__setattr__(self, "set_pair_rules", set_pair_rules)
@@ -375,27 +383,45 @@ def _check_names(kind: str, names: Sequence[str]) -> None:
         seen.add(folded)
 
 
-def _check_shortcuts(items: Iterable[tuple[str, str | None]]) -> None:
-    """Refuse a shortcut that is not one character, and one that two *items* share."""
+def _check_shortcuts(items: Iterable[tuple[str, str, str | None]]) -> None:
+    """Refuse a shortcut that is not one character, and one that two *items* share.
+
+    Args:
+        items: The kind, name and shortcut of each item.
+    """
     owners: dict[str, str] = {}
-    for name, shortcut in items:
+    for kind, name, shortcut in items:
         if shortcut is None:
             continue
+        owner = f"the {kind} {name!r}"
         if len(shortcut) != 1:
-            msg = f"{name!r} has the shortcut {shortcut!r}, which is not one character"
+            msg = f"{owner} has the shortcut {shortcut!r}, which is not one character"
             raise ValueError(msg)
         if shortcut in owners:
-            msg = f"the shortcut {shortcut!r} is used by {owners[shortcut]!r} and {name!r}"
+            msg = f"the shortcut {shortcut!r} is used by {owners[shortcut]} and {owner}"
             raise ValueError(msg)
-        owners[shortcut] = name
+        owners[shortcut] = owner
 
 
-def _check_constraints(item: EthogramModifier | EthogramTimelineEvent) -> None:
+def _with_own_constraints[ItemT: (EthogramModifier, EthogramTimelineEvent)](
+    kind: str, item: ItemT
+) -> ItemT:
+    """*item* with checked constraints that no caller holds, in one form.
+
+    A bound of a ``float`` attribute becomes a float, and a negative zero becomes
+    zero, so that equal bounds are written alike.
+    """
+    constraints = copy.deepcopy(dict(item.type_constraints))
     try:
-        validate_constraints(item.type, item.type_constraints)
-    except ValueError as exc:
-        msg = f"{item.name!r}: {exc}"
+        validate_constraints(item.type, constraints)
+        if item.type == "float":
+            for key, bound in constraints.items():
+                if isinstance(bound, (int, float)):
+                    constraints[key] = float(bound) + 0.0
+    except (ValueError, OverflowError) as exc:
+        msg = f"the {kind} {item.name!r}: {exc}"
         raise ValueError(msg) from exc
+    return replace(item, type_constraints=constraints)
 
 
 # --- Writing ---------------------------------------------------------------------
