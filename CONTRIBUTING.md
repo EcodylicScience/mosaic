@@ -214,12 +214,12 @@ rename therefore rewrites its references in the same change.
 `main` and on pull requests. The six test jobs install the `test` dependency group.
 
 - `test`: `-m "not slow and not tracker and not identity and not feral and not
-  lightning_action and not hidra"`, split into three shards that run in parallel as
-  `test (shard K/3)`. Each passes `--shard=K/3`. To reproduce one locally, run the
+  lightning_action and not hidra"`, split into four shards that run in parallel as
+  `test (shard K/4)`. Each passes `--shard=K/4`. To reproduce one locally, run the
   same `-m` expression with that option:
 
   ```bash
-  pytest -m "not slow and not tracker and not identity and not feral and not lightning_action and not hidra" --shard=2/3
+  pytest -m "not slow and not tracker and not identity and not feral and not lightning_action and not hidra" --shard=2/4
   ```
 
   The shard count is in the matrix and in the `--shard` denominator, which

@@ -33,17 +33,17 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # The selection is about 28000 tests, too many for one four-vCPU runner inside
-  # an hour, so it is split into three shards that run in parallel. `--shard=K/3`
+  # The selection is about 47000 tests, too many for one four-vCPU runner inside
+  # an hour, so it is split into four shards that run in parallel. `--shard=K/4`
   # keeps the tests whose node id hashes to shard K (`tests/helpers/shards.py`),
   # so the shards are disjoint, together run the whole selection, and do not
   # depend on `-m`, `-k` or the xdist workers. A change of the shard count is a
   # change of the matrix and of the `--shard` denominator together;
-  # `tests/meta/test_pytest_config.py` checks that they agree. The slowest shard's
-  # tests took 26 minutes on run 50804285840 and another passed 30 minutes, so 45
-  # minutes leaves room for growth.
+  # `tests/meta/test_pytest_config.py` checks that they agree. The whole
+  # selection took 97 minutes on run 52934585623, about 24 a shard. On that run one
+  # of three shards reached 45 minutes on a slow runner, so 45 leaves room for one.
   test:
-    name: test (shard ${{ matrix.shard }}/3)
+    name: test (shard ${{ matrix.shard }}/4)
     if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -51,7 +51,7 @@ jobs:
       # A failing shard must not cancel the others: each reports its own failures.
       fail-fast: false
       matrix:
-        shard: [1, 2, 3]
+        shard: [1, 2, 3, 4]
     steps:
       # mosaic-media resolves from PyPI, so nothing here needs the sibling to
       # install. It is checked out and installed editable anyway, over the
@@ -139,8 +139,8 @@ jobs:
         # `tests/meta/test_pytest_config.py` holds the workflows to that partition.
         #
         # `--shard` then keeps this shard's part of that selection. To run it
-        # locally, pass the same `-m` expression and `--shard=K/3`.
-        run: uv run --no-sync pytest -q -m "not slow and not tracker and not identity and not feral and not lightning_action and not hidra" --shard=${{ matrix.shard }}/3 --durations=25
+        # locally, pass the same `-m` expression and `--shard=K/4`.
+        run: uv run --no-sync pytest -q -m "not slow and not tracker and not identity and not feral and not lightning_action and not hidra" --shard=${{ matrix.shard }}/4 --durations=25
 
   # The identity tests need torch and timm, via the `deep-learning` extra, which
   # nothing else

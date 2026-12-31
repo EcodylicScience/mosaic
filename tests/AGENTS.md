@@ -18,7 +18,7 @@ The placement, import and conftest rules are "Where a test goes" in
 - `--shard=K/N` (`tests/helpers/shards.py`, registered in `tests/conftest.py`) keeps
   the tests whose node id hashes to shard K of N, and deselects the rest. The hash
   depends on the id alone, so the shards are disjoint under any `-m` or `-k` and
-  across xdist workers. CI's `test` job runs `--shard=K/3` for K in 1 to 3. Under
+  across xdist workers. CI's `test` job runs `--shard=K/4` for K in 1 to 4. Under
   xdist the deselected count is not in the summary. Add `-n0` to see it.
 - Warnings are errors, every `xfail` is strict, and an empty parametrize fails
   collection (`[tool.pytest.ini_options]` in `pyproject.toml`).
