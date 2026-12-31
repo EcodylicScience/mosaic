@@ -8,7 +8,9 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
-## Unreleased: fix the comparison of a step's results with the scoring revision it reads
+## 0.35.0: recipe steps with their own scope, feature definitions with helper files that read another run's table, camera clocks and stored calibrations, ethogram files, a history of renamed ids, scorings compared by the revision a step reads, and pair and group measures that no longer join different animals or absent frames
+
+### A step's results are compared with the scoring revision it reads
 
 No run id, feature version, op version or file format changes. A step that reads a
 revision of a behavior scoring is compared with the revision or payload it reads. It was
@@ -40,7 +42,7 @@ After the upgrade:
 - A plan over a payload or an older revision can have a new fingerprint and must then be
   reviewed again. So must a retirement whose keepers record an older revision.
 
-## Unreleased: ethogram file
+### Ethogram file
 
 Nothing on disk moves, and no command writes the file.
 
@@ -50,7 +52,7 @@ Nothing on disk moves, and no command writes the file.
   are by name, so the file means the same in every database. `EthogramDefinition` refuses
   an ethogram that contradicts itself, on reading and on writing.
 
-## Unreleased: a feature definition may read another run's table
+### A feature definition may read another run's table
 
 No run id, feature version, recorded digest or golden line moves. Built-in features
 compute the same outputs. Sidecar format version 6 is new, and a feature index gains the
@@ -91,7 +93,7 @@ An older toolkit on the same dataset has three effects:
   new run id, or run `mosaic reconcile` with this toolkit, which finds it when the older
   one recorded the rename.
 
-## Unreleased: reconcile follows a run that applies a definition's fit
+### `reconcile` follows a run that applies a definition's fit
 
 No run id, feature version or golden line moves. The change reaches a run of a feature
 definition that applies a fit given as its `model`.
@@ -104,7 +106,7 @@ definition that applies a fit given as its `model`.
 A run that an earlier `mosaic reconcile --apply` already moved to such an id is not
 repaired.
 
-## Unreleased: recipe step scopes, and none for a pinned step
+### Recipe step scopes, and none for a pinned step
 
 No recipe digest, run id, feature version, op version or file format of an existing recipe
 changes. One plan changes its fingerprint: a plan with a step scope on a pinned step.
@@ -160,7 +162,7 @@ Changed:
   refusal names the file and says to run `mosaic convert-tracks` before importing the tags
   again.
 
-## Unreleased: camera clocks
+### Camera clocks
 
 No run id, recipe hash, op version, feature version, entry name or golden line moves.
 A dataset is saved at manifest version 11 once a media source declares a `clock`, and an
@@ -215,7 +217,7 @@ older mosaic refuses to open that version. Other datasets keep their version. Th
   `entry_also_kept`, and the conversion of the entry fails on the missing file.
   `mosaic scan --kind tracks --prune-unsourced` drops the old rows.
 
-## Unreleased: a pair filter covers every overlap neighbor a run reads
+### A pair filter covers every overlap neighbor a run reads
 
 `temporal-stack` moves from version 0.8 to 0.9. All of its run ids move, among them the
 golden lines `temporal-stack/*`, and its stored runs are stale. Values change only in
@@ -229,7 +231,7 @@ the same runs under its old run id: run it again with `overwrite`.
   now filtered by its own nearest-neighbor table, as in a run that has it as an entry.
   `mosaic pipeline verify` read the neighbor the same way and is fixed too.
 
-## Unreleased: the tracklets answer is that of the tracks row a run reads
+### The tracklets answer is that of the tracks row a run reads
 
 No run id, feature version or golden line moves. `collective-motion-metrics`,
 `local-order-metrics` and `roi-occupancy` ask whether the ids of an entry follow animals
@@ -251,7 +253,7 @@ A stored run over such an entry keeps its id and its old values: run it again wi
   place of its variants, and optionally the variants that the run resolved. It refuses
   an entry with two variants as the run does.
 
-## Unreleased: no id is matched from an overlap neighbor without tracklets
+### No id is matched from an overlap neighbor without tracklets
 
 `collective-motion-metrics` moves from version 0.3 to 0.4 and `local-order-metrics` from
 0.2 to 0.3. All of their run ids move, among them the golden lines
@@ -271,7 +273,7 @@ follow animals or whose answer is unknown.
   neighbors that an overlapped run reads, beside those of its own entries. This affects
   both features.
 
-## Unreleased: resample-tracks and assign-arenas require their source tracks
+### `resample-tracks` and `assign-arenas` require their source tracks
 
 No run id or tracks variant of a run that names its source moves, and no op version,
 feature version, recipe hash, entry name or file format changes. The golden lines of
@@ -313,7 +315,7 @@ runs without a source are replaced by lines of named sources.
   op's source tables or their camera. `graph.resolve.tracks_reference_field` replaces
   `graph.model.tracks_variant_field`.
 
-## Unreleased: reconcile keeps a history of renamed ids
+### `reconcile` keeps a history of renamed ids
 
 No run id, recipe hash, op version, feature version, entry name, index column or golden
 line moves. A dataset gains a file, `.mosaic/reconcile/renames.json`, at its first rename,
@@ -370,7 +372,7 @@ and reconcile adds lines to run logs.
   `identity_shift_recompute` and stays.
 - Renames made before this change, or by an older release, are not in the history.
 
-## Unreleased: local-order-metrics takes no velocity heading without tracklets
+### `local-order-metrics` takes no velocity heading without tracklets
 
 `local-order-metrics` moves from version 0.1 to 0.2. All of its run ids move, among
 them the golden lines `local-order-metrics/*`. Values change only for velocity headings
@@ -382,7 +384,7 @@ on tracks whose index rows record `carries_tracklets` false and, under
   under velocity headings, as in `collective-motion-metrics`. Orientation headings,
   distances, neighbor counts and shells are unchanged.
 
-## Unreleased: pair-interaction-filter writes each frame of a pair once
+### `pair-interaction-filter` writes each frame of a pair once
 
 `pair-interaction-filter` moves from `0.3` to `0.4`. Its run ids move, and so do those
 of everything computed from its runs. Two golden lines move, both
@@ -396,7 +398,7 @@ name or file format moves.
 - The rows differ only where padded segments overlapped. The default settings write the
   same rows as before.
 
-## Unreleased: arhmm reads a missing value as the column mean
+### `arhmm` reads a missing value as the column mean
 
 `arhmm` with `standardize: false` and `series: "entry"` read a missing value as 0 in the
 column's unit. It reads the mean of the column's finite values, as it does with
@@ -411,7 +413,7 @@ column's unit. It reads the mean of the column's finite values, as it does with
 - A stored model without `fill_means` still loads. It reads a missing value as 0 and
   warns, and the run that applies it keeps its id.
 
-## Unreleased: replaced videos are noticed by extract-frames and by a tracker's rerun
+### Replaced videos are noticed by `extract-frames` and by a tracker's rerun
 
 No run id, recipe hash, op version, feature version, entry name or golden line moves,
 and no file changes its format.
@@ -439,7 +441,7 @@ and no file changes its format.
 - Known limit: a TRex run that detects no individual in the new video publishes no
   table, so the table of the old video stays and the inventory reports the drift.
 
-## Unreleased: reconcile reads a resampled, arena or identity variant as current
+### `reconcile` reads a resampled, arena or identity variant as current
 
 No run id, recipe hash, op version, feature version, entry name or golden line moves,
 and no file changes its format.
@@ -456,7 +458,7 @@ and no file changes its format.
 - A variant whose source variant moves does not take a new id for that. Its reason
   names the move, and a new run from the moved source makes a new variant.
 
-## Unreleased: load_values keeps unmatched rows and adds tags
+### `load_values` keeps unmatched rows and adds tags
 
 No run id, recipe hash, op version, feature version, entry name or golden line moves,
 and no row that `load_values` returned before changes.
@@ -469,7 +471,7 @@ and no row that `load_values` returned before changes.
 - New: `load_values` issues one `RowsUnmatchedWarning` per call when a join leaves rows
   out, with the source, the rows and the entries. It left them out without a word before.
 
-## Unreleased: helper files of a feature definition
+### Helper files of a feature definition
 
 No identifier, index column or name on disk of an existing definition moves: no digest,
 run id, sidecar or golden line. A version stored with helper files adds a folder
@@ -498,7 +500,7 @@ sidecar of format version 5. A toolkit before this release refuses such a versio
   `mosaic features describe` prints a message instead of a traceback for a definition
   it cannot read or a digest that matches two versions.
 
-## Unreleased: a job that ends no longer deletes the claim of the next job of its id
+### A job that ends no longer deletes the claim of the next job of its id
 
 No identifier, index column or name on disk moves.
 
@@ -512,7 +514,7 @@ No identifier, index column or name on disk moves.
   later jobs of the id refuse with `execution_running`. `mosaic release --execution-id
   ID` on that host frees it.
 
-## Unreleased: claims that a holder releases while another run takes them
+### Claims that a holder releases while another run takes them
 
 No identifier, index column or name on disk moves.
 
@@ -530,7 +532,7 @@ No identifier, index column or name on disk moves.
 - Fixed: a run could fail with `FileExistsError` or `FileNotFoundError` on a claim
   directory that the previous holder removed at the same moment.
 
-## Unreleased: pair-wavelet no longer joins across absent frames
+### `pair-wavelet` no longer joins across absent frames
 
 `pair-wavelet` moves from `0.4` to `0.5`. Its run ids move, and so do those of
 everything computed from its runs. Four golden lines move, all `pair-wavelet/*`. No
@@ -562,7 +564,7 @@ other feature version, recipe hash, op version, entry name or file format moves,
   This holds for tables without absent frames too, because the version moves. Values
   differ only where frames are absent, which on a table of every n-th frame is every row.
 
-## Unreleased: heading_source auto warns about rows without an ANGLE
+### `heading_source: auto` warns about rows without an ANGLE
 
 No run id, recipe hash, op version, feature version, entry name or golden line moves,
 no file changes its format, and no value changes.
@@ -574,7 +576,7 @@ no file changes its format, and no value changes.
   headings from the direction of travel instead, which needs ids that follow one
   individual over time.
 
-## Unreleased: a scoring no longer counts unconverted training files as held out
+### A scoring no longer counts unconverted training files as held out
 
 No run id, recipe hash, op version, feature version, entry name, schema or golden line
 moves. Where a group of the held-out entries holds other entries too, the evaluations are
@@ -613,7 +615,7 @@ a scoring refusal. A warning names the held-out entries that have no label, whic
 evaluation counts, and another the held-out labels of an entry that is not held out,
 because the held-out tracks lack it or a study file took its name.
 
-## Unreleased: an index that could not be opened is not taken for an empty one
+### An index that could not be opened is not taken for an empty one
 
 No run id, recipe hash, op version, feature version, entry name or golden line moves,
 and no file changes its format.
@@ -649,7 +651,7 @@ and no file changes its format.
   the file again, or to remove the index first. It now says that the content is not
   known and to run the command again. Every other read error keeps its advice.
 
-## Unreleased: label-statistics reads pairs and finds its states
+### `label-statistics` reads pairs and finds its states
 
 No existing run id, recipe hash, op version, feature version, entry name or golden line
 moves, and no existing output changes, except the run id of one kind of feature
@@ -687,7 +689,7 @@ definition (below).
   a summary by bin or arena and reads them beside a table of individuals. The run refuses
   it as before.
 
-## Unreleased: stored camera calibrations
+### Stored camera calibrations
 
 No run id, recipe hash, op version, feature version, entry name or golden line moves.
 
