@@ -561,6 +561,51 @@ def test_a_release_whose_token_cannot_be_created_is_reported_and_keeps_the_claim
     assert _tokens(ds) == []
 
 
+def test_a_token_that_cannot_be_filled_without_hard_links_does_not_block_the_claim(
+    ds: Dataset, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def full(fd: int, *_args: object, **_named: object) -> None:
+        os.close(fd)
+        raise OSError(errno.ENOSPC, "no space left on device")
+
+    with monkeypatch.context() as patched:
+
+        def no_hard_links(_source: Path, _target: Path) -> None:
+            patched.setattr(os, "fdopen", full)
+            raise OSError(errno.EOPNOTSUPP, "operation not supported")
+
+        with _job(ds):
+            held = _claim_of(ds)
+            assert held is not None
+            patched.setattr(os, "link", no_hard_links)
+
+    assert "no space left on device" in capsys.readouterr().err
+    assert _claim_of(ds) == held
+    assert _tokens(ds) == []
+    taker = _peer(os.getpid() + 1)
+    assert take_over(_runs(ds), held, taker, claim_name=CLAIM) == "mine"
+
+
+def test_an_interrupt_after_the_delete_of_a_release_spares_the_next_claim(
+    ds: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    unlink = Path.unlink
+    following = _peer(os.getpid() + 1)
+
+    def delete_then_interrupt(path: Path, missing_ok: bool = False) -> None:
+        unlink(path, missing_ok=missing_ok)
+        if path.name == CLAIM:
+            _write_claim(ds, following)
+            raise KeyboardInterrupt
+
+    with monkeypatch.context() as patched:
+        with pytest.raises(KeyboardInterrupt):
+            with _job(ds):
+                patched.setattr(Path, "unlink", delete_then_interrupt)
+
+    assert _claim_of(ds) == following
+
+
 def test_a_release_that_cannot_delete_the_claim_leaves_it_to_a_later_taker(
     ds: Dataset, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

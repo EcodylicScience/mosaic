@@ -17,7 +17,8 @@ half an hour after the claim was last refreshed, and is refused with the
 out.
 
 The same holds for a claim whose taker died between creating its takeover token
-and removing the dead claim, which every later taker reads as live. The command
+and removing the dead claim, which every later taker reads as live, and for the
+process claim of a job that was killed while it released it. The command
 frees the given execution's process claim (``.mosaic/runs/<id>.process``), the
 export claims it holds under ``media/claims``, and its run roots. It leaves the
 takeover tokens, which a taker with a stale view must still find, and need no

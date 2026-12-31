@@ -558,14 +558,15 @@ def create_exclusive(path: Path, text: str) -> bool:
     whose first reply was lost.
     """
     temp, fd = _open_temp_beside(path)
-    with os.fdopen(fd, "w", encoding="utf-8") as handle:
-        _ = handle.write(text)
     try:
-        os.link(temp, path)
-    except FileExistsError:
-        return os.stat(temp).st_nlink == 2
-    except OSError:
-        return _create_then_fill(path, text)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            _ = handle.write(text)
+        try:
+            os.link(temp, path)
+        except FileExistsError:
+            return os.stat(temp).st_nlink == 2
+        except OSError:
+            return _create_then_fill(path, text)
     finally:
         temp.unlink(missing_ok=True)
     return True
@@ -617,13 +618,21 @@ def _directory_was_removed(exc: OSError) -> bool:
 
 
 def _create_then_fill(path: Path, text: str) -> bool:
-    """Create *path* with ``O_CREAT | O_EXCL``, then write *text* to it."""
+    """Create *path* with ``O_CREAT | O_EXCL``, then write *text* to it.
+
+    A file that could not be filled is removed again, because an empty claim or token
+    would stand for a holder that never took anything.
+    """
     try:
         fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o666)
     except FileExistsError:
         return False
-    with os.fdopen(fd, "w", encoding="utf-8") as handle:
-        _ = handle.write(text)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            _ = handle.write(text)
+    except BaseException:
+        path.unlink(missing_ok=True)
+        raise
     return True
 
 
@@ -731,8 +740,10 @@ def release_unless_taken(work_dir: Path, held: InflightMarker, claim_name: str) 
     The token stays, as a taker's does. A taker that still sees *held* after the
     release would otherwise create the token and unlink the claim of the next
     holder. It is removed when the claim could not be, so that a later taker can
-    take the claim over. A process killed between the token and the delete leaves
-    both, which ``mosaic release`` frees.
+    take the claim over. A process killed or interrupted between the token and the
+    delete leaves both, which ``mosaic release`` frees. An interrupt does not delete
+    again: it can arrive once the claim is gone, and the token does not keep another
+    process from creating a new claim then.
 
     A commit reads a token in an entry's directory as a second writer of its
     output, so this is for a claim file that is not a directory's own marker.
@@ -751,8 +762,9 @@ def release_unless_taken(work_dir: Path, held: InflightMarker, claim_name: str) 
     """
     if not _create_takeover_token(work_dir, held, held, claim_name):
         return False
+    claim = inflight_marker_path(work_dir, claim_name=claim_name)
     try:
-        inflight_marker_path(work_dir, claim_name=claim_name).unlink(missing_ok=True)
+        claim.unlink(missing_ok=True)
     except OSError:
         _takeover_token_path(work_dir, held, claim_name).unlink(missing_ok=True)
         raise
