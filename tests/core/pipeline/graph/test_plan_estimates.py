@@ -45,7 +45,6 @@ from mosaic.core.pipeline.graph.estimates import machine_text
 from mosaic.core.pipeline.graph.wire import LastRunWire, StepEstimateWire
 from mosaic.core.pipeline.input_size import read_entry_footers
 from mosaic.core.pipeline.manifest import build_manifest
-from mosaic.core.pipeline.params_facts import params_identity_digest
 from mosaic.core.pipeline.run import run_feature
 from mosaic.core.pipeline.tracks_index import read_tracks_index, tracks_index_path
 from mosaic.core.pipeline.types import Inputs, Result
@@ -59,14 +58,10 @@ from tests.helpers import (
     chain_recipe,
     chain_with_sibling_recipe,
     converting_recipe,
-    entry_end_line,
     make_dataset,
     mark_as_source,
-    run_id_line,
     run_speed,
-    started_line,
     tree_snapshot,
-    write_run_log,
     GLOBAL_NAME,
     GLOBAL_SOURCE,
     MINIMAL_NAME,
@@ -74,6 +69,8 @@ from tests.helpers import (
     add_track_sequences,
     defined_dataset,
     observed,
+    step_params_digest,
+    write_measured_run,
 )
 
 VARIANT: Final = "convert-trex.0.2-1111111111"
@@ -150,8 +147,7 @@ def _planned(dataset: Dataset, recipe: Recipe | None = None) -> Plan:
 
 
 def _digest(dataset: Dataset, step_id: str = "speed") -> str:
-    spec = _planned(dataset).step(step_id).spec
-    return params_identity_digest(build_step_feature(spec).params)
+    return step_params_digest(dataset, chain_recipe(), step_id)
 
 
 def _log(
@@ -169,41 +165,20 @@ def _log(
     computed: bool = True,
     machine: dict[str, object] | None = None,
 ) -> str:
-    """Write the log of a finished attempt that computed *rows* in *seconds*."""
-    execution_id = f"01J{number:023d}"
-    started = {
-        **started_line(batch=batch, rows_file="", at=LONG_AGO),
-        "target": storage,
-        "machine": machine or {"cpu_model": PROCESSOR, "usable_cpus": 4},
-    }
-    resources: dict[str, object] = {
-        "t": LONG_AGO,
-        "ev": "resources",
-        "feature_version": version,
-        "apply_wall_seconds": seconds,
-        "wall_seconds": 3.0,
-        "workers": 2,
-        "parallel_mode": "thread",
-        "peak_rss_bytes": peak,
-        "fit_seconds": fit_seconds,
-    }
-    if digest is not None:
-        resources["params_digest"] = digest
-    end = entry_end_line("seq_a")
-    if computed:
-        end = {**end, "in_flight": 1, "input_rows": rows}
-    _ = write_run_log(
+    return write_measured_run(
         dataset.base_dir,
-        execution_id,
-        [
-            started,
-            run_id_line(f"run-{number}"),
-            end,
-            resources,
-            {"t": LONG_AGO, "ev": "finished"},
-        ],
+        number,
+        storage=storage,
+        version=version,
+        digest=digest,
+        rows=rows,
+        seconds=seconds,
+        batch=batch,
+        peak=peak,
+        fit_seconds=fit_seconds,
+        computed=computed,
+        machine=machine,
     )
-    return execution_id
 
 
 def _cost(dataset: Dataset, execution_id: str) -> RunCost:

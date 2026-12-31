@@ -462,7 +462,8 @@ class TemporalStackingFeature:
 
         The check counts the rows of the merged, filtered table, and each pair
         perspective of a pair table on its own. The rows that a footer records
-        are those only for a single unfiltered input of individuals.
+        are those only for a single unfiltered input of individuals, loaded
+        without neighbor rows.
         """
         if step.several_inputs:
             return UnknownMemoryNeed(

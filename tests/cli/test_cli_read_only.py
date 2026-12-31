@@ -756,6 +756,13 @@ CLI_READS: dict[str, CliArguments] = {
     "notes show": lambda _: ["notes", "show"],
     "pipeline list": lambda _: ["pipeline", "list", "--limit", "1"],
     "pipeline plan": lambda f: ["pipeline", "plan", "--recipe", f"@{f.recipe_path}"],
+    "pipeline plan --estimate": lambda f: [
+        "pipeline",
+        "plan",
+        "--recipe",
+        f"@{f.recipe_path}",
+        "--estimate",
+    ],
     "pipeline plan of a definition": lambda f: [
         "pipeline",
         "plan",
@@ -1006,6 +1013,13 @@ CLI_READS_OF_A_DEFINITION_FIT: dict[str, DefinitionFitArguments] = {
         "plan",
         "--recipe",
         f"@{f.recipe_path}",
+    ],
+    "pipeline plan --estimate": lambda f: [
+        "pipeline",
+        "plan",
+        "--recipe",
+        f"@{f.recipe_path}",
+        "--estimate",
     ],
     "pipeline plan --pin": lambda f: [
         "pipeline",

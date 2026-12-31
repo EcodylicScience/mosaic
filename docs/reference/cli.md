@@ -1475,7 +1475,10 @@ feature storages, and the fingerprint then covers the ones removable. It
 also lists the saved recipes whose requests wrote runs, and ``--retire
 <digest>`` judges the runs of one of them too, in any storage.
 ``--assume-added GROUP`` notes which steps would refit, and which would
-only re-score, if that group joined the dataset. It writes nothing.
+only re-score, if that group joined the dataset. ``--estimate`` adds what
+each step that still computes something is expected to cost, and a caution
+for one that would probably be refused for lack of memory on this machine.
+It writes nothing.
 
 **Usage**:
 
@@ -1501,6 +1504,7 @@ $ mosaic pipeline plan [OPTIONS]
 * `--pin STEP=RUN_ID`: Serve a fitted step from this finished run instead of running it (repeatable; STEP is a step of the recipe that fits over its scope, RUN_ID the run of its storage). The steps below it derive their identity from the run. Recorded on the request a submission makes: give it to the plan and again to the submission. Not with --applies-request.
 * `--refit STEP`: Fit this feature step again under its run id, though its inputs did not change (repeatable). Each entry it is asked for is then computed from the new fit. Not for a step that applies a model, or one given --pin. Recorded on the request a submission makes: give it to the plan and again to the submission.
 * `--applies-request REQUEST_ID`: Reuse the fit of this finished request of the dataset over other entries. Its fitted steps are pinned to the runs it made, those steps and the steps they read are locked, and the tracks variant is its own: leave --tracks-run-id unset, since another variant is refused. Refused when a locked step differs from that request's recipe. Recorded on the request a submission makes: give it to the plan and again to the submission. Not with --pin.
+* `--estimate`: Estimate the rows, memory and time of each step that still computes something, from its input files and its earlier runs. The table gets a memory and a time column.
 * `--json`: Emit as a JSON object.
 * `--help`: Show this message and exit.
 

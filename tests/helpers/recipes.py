@@ -438,6 +438,15 @@ def chain_recipe() -> Recipe:
     return Recipe.model_validate(CHAIN_RECIPE)
 
 
+def step_params_digest(dataset: Dataset, recipe: Recipe, step_id: str) -> str:
+    """The digest of the params of *step_id*, as a run of the step records it."""
+    from mosaic.core.pipeline.graph import build_step_feature, plan_pipeline
+    from mosaic.core.pipeline.params_facts import params_identity_digest
+
+    spec = plan_pipeline(dataset, recipe).step(step_id).spec
+    return params_identity_digest(build_step_feature(spec).params)
+
+
 def request_of_invalid_recipe(ds: Dataset, request: Request) -> Request:
     """*request*, naming a saved recipe that no longer validates.
 

@@ -358,3 +358,73 @@ def zero_fill_line(path: Path, needle: str, *, occurrence: int = 0) -> None:
         start += len(line) + 1
     msg = f"{path} has no line {occurrence} holding {needle!r}"
     raise AssertionError(msg)
+
+
+def write_measured_run(
+    base_dir: Path,
+    number: int,
+    *,
+    storage: str,
+    version: str,
+    digest: str | None,
+    rows: int = 160,
+    seconds: float = 2.0,
+    batch: str = "",
+    peak: int = 5_000_000,
+    fit_seconds: float = 0.0,
+    computed: bool = True,
+    machine: dict[str, object] | None = None,
+) -> str:
+    """Write the log of a finished attempt that computed *rows* in *seconds*.
+
+    Args:
+        base_dir: The dataset root.
+        number: Orders the attempts: a higher number is a newer one.
+        storage: The feature storage that the attempt names.
+        version: The feature version it recorded.
+        digest: The params digest it recorded, ``None`` for none.
+        rows: The input rows of the one entry it computed.
+        seconds: How long it applied them.
+        batch: The rows batch it wrote in.
+        peak: Its peak memory, in bytes.
+        fit_seconds: How long it fitted.
+        computed: Whether it computed the entry, or only ended it.
+        machine: The machine facts of its ``started`` line.
+
+    Returns:
+        The attempt's execution id.
+    """
+    execution_id = f"01J{number:023d}"
+    started = {
+        **started_line(batch=batch, rows_file="", at=LONG_AGO),
+        "target": storage,
+        "machine": machine or {"cpu_model": "a processor", "usable_cpus": 4},
+    }
+    resources: dict[str, object] = {
+        "t": LONG_AGO,
+        "ev": "resources",
+        "feature_version": version,
+        "apply_wall_seconds": seconds,
+        "wall_seconds": 3.0,
+        "workers": 2,
+        "parallel_mode": "thread",
+        "peak_rss_bytes": peak,
+        "fit_seconds": fit_seconds,
+    }
+    if digest is not None:
+        resources["params_digest"] = digest
+    end = entry_end_line("seq_a")
+    if computed:
+        end = {**end, "in_flight": 1, "input_rows": rows}
+    _ = write_run_log(
+        base_dir,
+        execution_id,
+        [
+            started,
+            run_id_line(f"run-{number}"),
+            end,
+            resources,
+            {"t": LONG_AGO, "ev": "finished"},
+        ],
+    )
+    return execution_id

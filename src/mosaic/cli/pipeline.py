@@ -89,6 +89,7 @@ from mosaic.core.pipeline.graph.status import MAX_WAIT_SECONDS
 from mosaic.core.pipeline.ops import ScopeRefused
 from mosaic.core.pipeline.refusal import Refusal
 from mosaic.core.pipeline.tracks_index import unknown_camera_message
+from mosaic.cli._estimate_table import estimate_note, memory_cell, time_cell
 from mosaic.cli._render import (
     excluded_entry_lines,
     render_step_type_detail,
@@ -115,7 +116,9 @@ if TYPE_CHECKING:
         RetirableRecipeWire,
     )
     from mosaic.core.pipeline.generations import IndexGenerationStale
+    from mosaic.core.pipeline.graph.estimates import PlanEstimates
     from mosaic.core.pipeline.graph.input_size import StepInputSizeWire
+    from mosaic.core.pipeline.graph.wire import StepEstimateWire
     from mosaic.core.pipeline.refusal import StepRefused
     from mosaic.core.pipeline.verified_view import ReadNotYetVerified
     from mosaic.core.pipeline.verify import VerifyReport
@@ -353,6 +356,19 @@ and for mosaic-api. This command offers one flag and it is spelled ``--entry``.
 """
 
 
+EstimateOption = Annotated[
+    bool,
+    typer.Option(
+        "--estimate",
+        help=(
+            "Estimate the rows, memory and time of each step that still computes "
+            "something, from its input files and its earlier runs. The table gets "
+            "a memory and a time column."
+        ),
+    ),
+]
+
+
 def recipe_document(argument: str) -> object:
     """Return the JSON document that the ``--recipe`` argument names.
 
@@ -542,6 +558,7 @@ def plan_command(
     pin: PinOption = None,
     refit: RefitOption = None,
     applies_request: AppliesRequestOption = None,
+    estimate: EstimateOption = False,
     as_json: JsonOption = False,
 ) -> None:
     """Resolve a recipe against a dataset: identities, coverage, what is left.
@@ -572,11 +589,15 @@ def plan_command(
     also lists the saved recipes whose requests wrote runs, and ``--retire
     <digest>`` judges the runs of one of them too, in any storage.
     ``--assume-added GROUP`` notes which steps would refit, and which would
-    only re-score, if that group joined the dataset. It writes nothing.
+    only re-score, if that group joined the dataset. ``--estimate`` adds what
+    each step that still computes something is expected to cost, and a caution
+    for one that would probably be refused for lack of memory on this machine.
+    It writes nothing.
     """
     from mosaic.core.pipeline.graph import (
         RecipeRefused,
         assume_added_cautions,
+        plan_estimates,
         plan_wire,
         plan_open_requests,
         plan_with_cleanup,
@@ -617,7 +638,10 @@ def plan_command(
                 )
         except RecipeRefused as refusal:
             if as_json:
-                emit_json(plan_wire(refusal.plan).model_dump(mode="json"))
+                with stdout_to_stderr():
+                    estimates = plan_estimates(ds, refusal.plan) if estimate else None
+                wire = plan_wire(refusal.plan, estimates=estimates)
+                emit_json(wire.model_dump(mode="json"))
                 raise typer.Exit(code=1) from refusal
             fail(str(refusal))
         except ClassifiedError as error:
@@ -636,8 +660,11 @@ def plan_command(
             if plan.cleanup is not None
             else ((), 0)
         )
+        with stdout_to_stderr():
+            estimates = plan_estimates(ds, plan) if estimate else None
         _emit_plan(
             plan,
+            estimates=estimates,
             open_requests=unended,
             retirable=retirable,
             retirable_omitted=omitted,
@@ -2239,6 +2266,7 @@ def _emit_plan(
     retirable: "tuple[RetirableRecipeWire, ...]" = (),
     retirable_omitted: int = 0,
     extra_cautions: "tuple[Problem, ...]" = (),
+    estimates: "PlanEstimates | None" = None,
     as_json: bool,
 ) -> None:
     """Render a plan as its fingerprint and a table, or as the JSON an API serves.
@@ -2246,7 +2274,8 @@ def _emit_plan(
     Each of the plan's cautions, those *extra_cautions* add and of *open_requests*
     is noted below the table, and so is each step's narrowing and the refit of
     each step whose fit is due one, followed by the *retirable* recipes of a plan
-    asked for a cleanup.
+    asked for a cleanup. With *estimates*, the table has a memory and a time
+    column, and a note says what they leave out.
     """
     from mosaic.core.pipeline.graph import plan_wire
     from mosaic.core.pipeline.graph.source_cautions import conversions_line
@@ -2257,11 +2286,19 @@ def _emit_plan(
         retirable=retirable,
         retirable_omitted=retirable_omitted,
         extra_cautions=extra_cautions,
+        estimates=estimates,
     )
     if as_json:
         emit_json(wire.model_dump(mode="json"))
         return
     typer.echo(f"plan {wire.fingerprint}")
+    figures: Mapping[str, StepEstimateWire] = (
+        {} if estimates is None else estimates.steps
+    )
+    columns = ["step", "type", "runs", "run_id", "status", "coverage", "lane"]
+    if estimates is not None:
+        columns += ["memory", "time"]
+    columns.append("reason")
     rows = [
         {
             "step": planned.step_id,
@@ -2271,13 +2308,13 @@ def _emit_plan(
             "status": planned.status,
             "coverage": _coverage_cell(planned),
             "lane": planned.lane,
+            "memory": memory_cell(figures.get(planned.step_id)),
+            "time": time_cell(figures.get(planned.step_id)),
             "reason": _reason_cell(planned),
         }
         for planned in plan.steps
     ]
-    render_table(
-        rows, ["step", "type", "runs", "run_id", "status", "coverage", "lane", "reason"]
-    )
+    render_table(rows, columns)
     if wire.locked_steps:
         typer.echo(f"locked: {', '.join(wire.locked_steps)}")
     if line := conversions_line(plan):
@@ -2296,6 +2333,9 @@ def _emit_plan(
             )
         if planned.refit is not None:
             log(f"refit: step {planned.step_id!r}: {planned.refit.note()}")
+        figure = figures.get(planned.step_id)
+        if figure is not None and (note := estimate_note(figure)):
+            log(f"note: step {planned.step_id!r}: {note}")
     if wire.cleanup is not None:
         superseded = [run for step in wire.steps for run in step.superseded]
         if superseded:
