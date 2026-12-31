@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import shutil
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import ClassVar, Final
@@ -37,6 +37,7 @@ from mosaic.core.pipeline.graph import (
     BoundRef,
     Plan,
     Recipe,
+    RecipeInvalid,
     Request,
     ReviewedPlan,
     execute_step,
@@ -74,6 +75,7 @@ from tests.helpers import (
     GLOBAL_NAME,
     GLOBAL_SOURCE,
     IN_BOUT_NAME,
+    OPTIONAL_IN_BOUT_SOURCE,
     IN_BOUT_SOURCE,
     MINIMAL_NAME,
     MINIMAL_SOURCE,
@@ -1247,14 +1249,16 @@ RESAMPLE_STEP: Final = {
 
 
 def _in_bout_recipe(
-    bouts: Mapping[str, object], *others: Mapping[str, object]
+    bouts: Mapping[str, object],
+    *others: Mapping[str, object],
+    inputs: Sequence[str] = ("tracks",),
 ) -> Recipe:
     """The steps *others*, and a step ``d`` of ``in-bout`` given *bouts*."""
     marking = {
         "id": "d",
         "type": "feature",
         "feature": IN_BOUT_SLUG,
-        "inputs": ["tracks"],
+        "inputs": list(inputs),
         "params": {"bouts": dict(bouts)},
     }
     return Recipe.model_validate({"schema_version": 1, "steps": [*others, marking]})
@@ -1313,6 +1317,31 @@ def test_a_literal_reference_without_a_run_id_is_refused_by_validation(
         "one run, named by its run id: give run_id, or reference the step that "
         'computes it as {"step": ...}'
     )
+
+
+@pytest.mark.parametrize("written", ["literal", "step"])
+def test_a_reference_of_a_step_without_inputs_is_a_problem(
+    tmp_path: Path, written: str
+) -> None:
+    ds = defined_dataset(
+        tmp_path,
+        {BOUTS_NAME: BOUTS_SOURCE, IN_BOUT_NAME: OPTIONAL_IN_BOUT_SOURCE},
+    )
+    others: list[Mapping[str, object]] = []
+    reference: dict[str, object] = {"step": "bouts"}
+    if written == "step":
+        others.append(BOUTS_STEP)
+    else:
+        reference = _naming(_bouts_run(ds))
+    recipe = _in_bout_recipe(reference, *others, inputs=())
+
+    (problem,) = _validated(ds, recipe)
+
+    assert (problem.step, problem.where) == ("d", "params.bouts")
+    assert "Take the referred run as an input" in problem.message
+    with pytest.raises(RecipeInvalid) as invalid:
+        _ = plan_pipeline(ds, recipe)
+    assert invalid.value.problems == (problem,)
 
 
 def test_a_reference_to_an_op_step_is_the_one_problem_of_its_step(

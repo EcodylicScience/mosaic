@@ -220,7 +220,8 @@ that it has not finished.
   built-in's `Result` field is, and the step waits for the one it names. Validation
   refuses a `{"step": ...}` there that names an op step
   (`_definition_op_reference_problems`), since an op does not write a feature table. It
-  also refuses literal params without a run id (`_definition_reference_problems`).
+  also refuses literal params without a run id, and every reference of a step without
+  inputs (`_definition_reference_problems`).
   Whether a named run exists is the plan's question, asked of a literal and of a bound
   or pinned step through the lookups (`_definition_reference_run_problems`, `plan.py`),
   where an unreachable link is a `link_unreachable` problem. A reference to a step the

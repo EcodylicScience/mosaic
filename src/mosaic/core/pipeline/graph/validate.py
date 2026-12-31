@@ -170,6 +170,7 @@ from ..definitions.fit_run import (
     is_apply_text,
     other_feature_text,
     other_version_text,
+    reference_without_inputs_text,
     unpinned_reference_text,
     unpinned_text,
 )
@@ -1643,11 +1644,22 @@ def _definition_op_reference_problems(
 def _definition_reference_problems(
     step: FeatureStepSpec, name: str, feature: Feature
 ) -> list[Problem]:
-    """A definition's run reference, written as literal params, without a run id.
+    """A run reference that the step cannot hold, or one written without a run id.
 
-    A reference to a step is given its run by the substitution. Whether a named
-    run exists is a plan's question, which reads the dataset.
+    A step that takes no inputs holds none. Otherwise a reference to a step is
+    given its run by the substitution, and literal params name their run.
+    Whether a named run exists is a plan's question, which reads the dataset.
     """
+    if feature.inputs.is_empty:
+        definition = _definition_name(name)
+        return [
+            Problem(
+                step.id,
+                f"params.{field_name}",
+                reference_without_inputs_text(definition, field_name),
+            )
+            for field_name in definition_run_references(feature)
+        ]
     substituted = params_step_refs(step.params)
     definition = _definition_name(name)
     return [

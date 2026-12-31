@@ -8,8 +8,8 @@ refused, and the refusal names the fits it could name.
 A params field typed ``Result | None`` names a run of another feature, whose
 output table the definition reads. It is refused without a run id, and also when
 no dataset read holds the run or an output of it. A run that settled with no rows
-by rule is accepted. :func:`read_run_references` reads the tables of an accepted
-run for each entry.
+by rule is accepted. A step that takes no inputs may not name one.
+:func:`read_run_references` reads the tables of an accepted run for each entry.
 
 Every read goes through the lookup of ``ds.lookup_order("features")``: a run that
 a linked dataset holds is a candidate, written ``<run_id> (link <link id>)``.
@@ -34,6 +34,8 @@ from mosaic.core.pipeline.definitions.loader import (
 )
 from mosaic.core.pipeline.definitions.store import (
     MODEL_FIELD,
+    DefinitionFinding,
+    DefinitionInvalid,
     DefinitionModelMissing,
     DefinitionModelRefused,
     DefinitionReferenceMissing,
@@ -68,7 +70,9 @@ __all__ = [
     "other_version_text",
     "param_runs_cell",
     "read_run_references",
+    "reference_without_inputs_text",
     "refuse_missing_reference_files",
+    "refuse_reference_without_inputs",
     "refuse_rows_behind_offline_links",
     "refuse_unpinned_model",
     "refuse_unpinned_reference",
@@ -373,6 +377,43 @@ def _other_feature(
         run_id,
         "other_feature",
         other_feature_text(name, feature, storage),
+    )
+
+
+def refuse_reference_without_inputs(feature: Feature) -> None:
+    """Refuse a definition that takes no inputs and names a run in its params.
+
+    Such a run resolves no entry, so its fit records no referred table and does
+    not notice that the referred run was computed again. It returns for a
+    built-in feature, a definition with inputs and one whose references are all
+    unset.
+
+    Args:
+        feature: The feature about to be resolved.
+
+    Raises:
+        DefinitionInvalid: One ``params_reference`` finding for each set reference.
+    """
+    definition = definition_ref_of(type(feature))
+    if definition is None or not feature.inputs.is_empty:
+        return
+    name = definition.name
+    findings = [
+        DefinitionFinding(
+            "params_reference", field, reference_without_inputs_text(name, field)
+        )
+        for field in definition_run_references(feature)
+    ]
+    if findings:
+        raise DefinitionInvalid(name, findings)
+
+
+def reference_without_inputs_text(name: str, field: str) -> str:
+    """The sentence for a run reference of a step that takes no inputs."""
+    return (
+        f"def:{name}'s {field!r} names a run, and this step takes no inputs, so it "
+        "would not notice that run being computed again. Take the referred run as "
+        "an input"
     )
 
 

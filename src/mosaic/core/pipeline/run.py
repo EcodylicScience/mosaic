@@ -83,6 +83,7 @@ from .definitions.fit_run import (
     read_run_references,
     refuse_missing_reference_files,
     refuse_rows_behind_offline_links,
+    refuse_reference_without_inputs,
     refuse_unpinned_model,
     refuse_unpinned_reference,
     refuse_unusable_fit_run,
@@ -2825,6 +2826,7 @@ def _refuse_unusable_references(
     root unwritten. A built-in feature returns without a read.
 
     Raises:
+        DefinitionInvalid: A run reference is set on a step that takes no inputs.
         DefinitionReferenceMissing: A run reference has no run id, or names a run
             that no dataset holds or that wrote no output.
         DefinitionModelMissing: The model names no run, a run no dataset holds, or
@@ -2834,6 +2836,7 @@ def _refuse_unusable_references(
         LinkUnreachableError: A link that provides features is unreachable and
             may hold the run or the fit named.
     """
+    refuse_reference_without_inputs(feature)
     refuse_unpinned_reference(ds, feature)
     refuse_unusable_reference_runs(ds, feature)
     applied = applied_definition(feature)

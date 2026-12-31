@@ -28,6 +28,7 @@ from mosaic.core.pipeline.definitions.fit_run import refuse_unusable_reference_r
 from mosaic.core.pipeline.definitions.loader import definition_run_references
 from mosaic.core.pipeline.definitions.scope import definition_scope
 from mosaic.core.pipeline.definitions.store import (
+    DefinitionInvalid,
     DefinitionReferenceMissing,
     DefinitionReferenceMissingReason,
 )
@@ -72,6 +73,7 @@ from tests.helpers import (
     GLOBAL_NAME,
     GLOBAL_SOURCE,
     IN_BOUT_NAME,
+    OPTIONAL_IN_BOUT_SOURCE,
     IN_BOUT_SOURCE,
     IN_BOUT_STORAGE,
     Bout,
@@ -243,6 +245,55 @@ def test_a_model_and_a_built_in_have_no_run_reference(tmp_path: Path) -> None:
 
     assert definition_run_references(applying) == {}
     assert definition_run_references(SourceReader({"feature": "b"})) == {}
+
+
+# --- a definition that takes no inputs ------------------------------------------------
+
+
+def _optional_in_bout(ds: Dataset, inputs: list[str], **params: object) -> Feature:
+    with definition_scope(ds, load=True):
+        return build_feature(SLUG, inputs, params)
+
+
+@pytest.mark.parametrize("pinned", [True, False], ids=["pinned", "unpinned"])
+def test_a_reference_is_refused_where_a_run_of_no_inputs_starts(
+    tmp_path: Path, pinned: bool
+) -> None:
+    ds = _dataset(tmp_path, OPTIONAL_IN_BOUT_SOURCE)
+    events = write_events(ds, VALUES)
+    reference = _naming(events) if pinned else {"feature": EVENTS}
+    feature = _optional_in_bout(ds, [], bouts=reference)
+    before = _features(ds)
+
+    for start in (
+        lambda: run_feature(ds, feature, track=False),
+        lambda: resolve_references(ds, feature),
+    ):
+        with pytest.raises(DefinitionInvalid) as caught:
+            _ = start()
+        (finding,) = caught.value.findings
+        assert (finding.check, finding.field) == ("params_reference", "bouts")
+        assert "Take the referred run as an input" in finding.message
+    assert caught.value.error_reason() == "definition_invalid"
+    assert _features(ds) == before
+
+
+def test_no_inputs_and_an_unset_reference_are_accepted(tmp_path: Path) -> None:
+    ds = _dataset(tmp_path, OPTIONAL_IN_BOUT_SOURCE)
+
+    result = run_feature(ds, _optional_in_bout(ds, []), track=False)
+
+    assert result.run_id is not None
+
+
+def test_a_reference_beside_an_optional_input_is_accepted(tmp_path: Path) -> None:
+    ds = _dataset(tmp_path, OPTIONAL_IN_BOUT_SOURCE)
+    events = write_events(ds, VALUES)
+
+    feature = _optional_in_bout(ds, ["tracks"], bouts=_naming(events))
+    result = run_feature(ds, feature, track=False)
+
+    assert not result.failed_entries
 
 
 # --- an unpinned reference -----------------------------------------------------------

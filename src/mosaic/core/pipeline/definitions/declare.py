@@ -477,6 +477,8 @@ def declare_class(
     prerequisites = _prerequisites(cls, findings)
     inputs = _inputs(cls, findings)
     params_model, params = _ParamsWalker(findings).params(cls)
+    if inputs is not None and inputs.require == "empty" and params_model is not None:
+        _references_without_inputs(params_model, findings)
     if findings.found or params_model is None or inputs is None:
         raise DefinitionInvalid(name, findings.found)
     flags_record = _record_or_findings(Flags, flags, findings)
@@ -922,6 +924,24 @@ def _is_run_reference(annotation: object) -> bool:
         get_origin(annotation) in (Union, types.UnionType)
         and frozenset(get_args(annotation)) == _REFERENCE_MEMBERS
     )
+
+
+def _references_without_inputs(params: type[Params], findings: _Findings) -> None:
+    """Refuse each run reference of *params*, in a class that takes no inputs.
+
+    A run of such a class resolves no entry, so its fit records no referred
+    table. ``fits`` does not limit the rule: a fit runs whenever ``load_state``
+    returns ``False``, declared or not.
+    """
+    for name, info in params.model_fields.items():
+        if name != MODEL_FIELD and _is_run_reference(info.annotation):
+            findings.add(
+                "params_reference",
+                name,
+                f"{name} names a run of another feature, and Inputs takes no inputs "
+                '(_require = "empty"), so a change to that run would go unnoticed. '
+                "Take the referred run as an input",
+            )
 
 
 def _is_toolkit_model(model: type) -> TypeIs[type[DeclaredModel]]:

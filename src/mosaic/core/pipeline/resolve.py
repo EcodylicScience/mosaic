@@ -78,7 +78,11 @@ from typing import TYPE_CHECKING
 
 from ._views import feature_references, unnamed_view
 from .applied_model import refuse_applied_model
-from .definitions.fit_run import refuse_unpinned_model, refuse_unpinned_reference
+from .definitions.fit_run import (
+    refuse_reference_without_inputs,
+    refuse_unpinned_model,
+    refuse_unpinned_reference,
+)
 from .track_universe import current_run_id
 from .types import Feature, Result
 from .types.feature import PinsFromDataset
@@ -162,6 +166,7 @@ def resolve_references(
             providing features is unreachable.
     """
     refuse_unpinned_model(ds, feature)
+    refuse_reference_without_inputs(feature)
     refuse_unpinned_reference(ds, feature)
     refuse_applied_model(ds, feature, unchecked=unchecked_models)
     unnamed = unnamed_view(feature)

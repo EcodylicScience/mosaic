@@ -91,7 +91,9 @@ are in `graph/AGENTS.md`.
   not check a reference that names the run of a fit they are still to run. A
   definition's run reference (a top-level `Result | None` field) is the second
   exception: `refuse_unpinned_reference` (`definitions/fit_run.py`) refuses an unpinned
-  one at the start of `resolve_references`, naming the runs it could name.
+  one at the start of `resolve_references`, naming the runs it could name. A definition
+  that takes no inputs names no run at all (`refuse_reference_without_inputs`): its fit
+  would record no referred table, whether or not the class declares `fits`.
 - **A lock the filesystem refuses raises `IndexLockUnsupported`**
   (`core/pipeline/index_lock.py`) and is not degraded to an unlocked write
   (`tests/core/pipeline/test_index_lock_capability.py`). The lock is a POSIX record lock

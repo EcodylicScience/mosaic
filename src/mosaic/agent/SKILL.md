@@ -1536,7 +1536,9 @@ The rules are in https://ecodylicscience.github.io/mosaic/concepts/tracks/.
     With `overlap_frames` or a series read, look up the table by each row's `group` and
     `sequence`, and do not let the output of one entry depend on marks made on another
     entry's rows: a change of that entry's table is not noticed. State in the table's
-    docstring whether a bout's `stop` frame is included. A reference without a run id,
+    docstring whether a bout's `stop` frame is included. A step without inputs may not
+    name a run (`definition_invalid`; take the run as an input instead). A reference
+    without a run id,
     to an absent run or to a run without output is refused with
     `definition_reference_missing` (`unpinned`, candidates in `detail.candidates`;
     `missing`; `no_output`), and an entry without a row while a features link is offline

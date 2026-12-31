@@ -53,6 +53,8 @@ definition name of the same constant (``MINIMAL_NAME`` for ``MINIMAL_SOURCE``):
   reports the training entries of its fit and reads their referred tables,
   whatever its stream holds.
 
+The inputs of ``OPTIONAL_IN_BOUT_SOURCE`` may be left empty.
+
 ``noting_loaded_entries`` lists the entries that later runs load.
 ``plan_refused`` plans a recipe the dataset cannot run, refusing and not.
 ``settled_bouts_dataset`` makes a run of ``BOUTS_SOURCE`` that settled with no
@@ -103,6 +105,7 @@ from tests.helpers.tracks import (
 )
 
 __all__ = [
+    "OPTIONAL_IN_BOUT_SOURCE",
     "noting_loaded_entries",
     "UNDECLARED_BOUT_TOTAL_SOURCE",
     "SCOPE_FREE_BOUT_TOTAL_SOURCE",
@@ -551,6 +554,19 @@ class InBout(MyPerSequenceFeature):
         return out
 '''
 
+
+OPTIONAL_IN_BOUT_SOURCE: Final = IN_BOUT_SOURCE.replace(
+    "from mosaic.core.pipeline.types import Result\n",
+    "from mosaic.core.pipeline.types import Inputs, Result, TrackInput\n",
+    1,
+).replace(
+    "    class Params(Params):\n",
+    "    class Inputs(Inputs[TrackInput | Result]):\n"
+    '        _require = "any"\n\n'
+    "    class Params(Params):\n",
+    1,
+)
+"""``IN_BOUT_SOURCE`` whose inputs may be left empty."""
 
 REPLACED_OP: Final = "assign-arenas"
 """The built-in op that ``OP_REPLACEMENT`` and ``OP_REMOVAL`` change."""

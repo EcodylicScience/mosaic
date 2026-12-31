@@ -18,6 +18,8 @@ column `consumed_param_runs`.
   a feature run whose output table it reads. A recipe names a step
   (`{"step": "<id>"}`), and elsewhere the field is `{"feature": "<storage>", "run_id":
   "<run id>"}`. `load_state` receives a map from each entry to its table in that run.
+  A step that takes no inputs may not name a run: take the run as an input. A class with
+  `_require = "empty"` and such a field is refused where it is defined.
 - New: the refusal `definition_reference_missing` (reasons `unpinned`, `missing`,
   `no_output`). Mosaic does not fill in a reference with the newest run. An entry
   without a row while a link that provides features is offline is refused with

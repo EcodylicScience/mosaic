@@ -85,7 +85,7 @@ from mosaic.core.pipeline.run import run_feature
 from mosaic.core.pipeline.run_tables import declared_run_tables
 from mosaic.core.pipeline.types import DependencyLookup
 from mosaic.core.pipeline.types.data_config import PoseConfig
-from mosaic.core.pipeline.types.inputs import Inputs as InputsBase
+from mosaic.core.pipeline.types.inputs import InputRequire, Inputs as InputsBase
 from mosaic.core.pipeline.types.artifacts import ArtifactSpec
 from mosaic.core.pipeline.types.inputs import TrackInput
 from mosaic.core.pipeline.types.labels import GroundTruthLabelsSource, LabelsSource
@@ -1224,6 +1224,33 @@ def test_a_declared_reference_is_written_at_format_six(
     sidecar = declare_source(source.encode("utf-8"), IN_BOUT_NAME, helpers)
 
     assert sidecar.format_version == 6
+    _assert_reference_record(sidecar, "bouts")
+
+
+class NoInputs(InputsBase[Result]):
+    _require: ClassVar[InputRequire] = "empty"
+
+
+class OptionalInputs(InputsBase[Result]):
+    _require: ClassVar[InputRequire] = "any"
+
+
+@pytest.mark.parametrize("fits", [True, ABSENT], ids=["fits", "no fits"])
+def test_a_reference_is_refused_in_a_class_that_takes_no_inputs(fits: object) -> None:
+    cls = feature(Inputs=NoInputs, Params=TwoReferenceParams, fits=fits)
+
+    findings = _reference_findings(cls)
+
+    assert [(check, field) for check, field, _ in findings] == [
+        ("params_reference", "bouts"),
+        ("params_reference", "scale"),
+    ]
+    assert all("Take the referred run as an input" in text for _, _, text in findings)
+
+
+def test_a_reference_is_admitted_in_a_class_whose_inputs_are_optional() -> None:
+    sidecar = declare(feature(Inputs=OptionalInputs, Params=ReferenceParams))
+
     _assert_reference_record(sidecar, "bouts")
 
 
