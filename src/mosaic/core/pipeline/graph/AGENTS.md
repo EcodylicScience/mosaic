@@ -1068,6 +1068,41 @@ that it has not finished.
   `_plan_cautions` words one caution naming five steps and counting the rest. It is outside the
   wire, the fingerprint and plan equality (`test_pipeline_plan.py`).
 
+## Estimates
+
+- `plan_estimates` (`estimates.py`) reads a finished plan and writes nothing, takes no
+  lock and does not import a definition. A missing or broken file gives a reason and no
+  error. Only a caller that asks calls it: a plan without it opens the same files and
+  has the same JSON, and neither a submission nor the fingerprint covers an estimate
+  (`test_plan_estimates.py`). `plan_wire(estimates=...)` places the figures and the
+  cautions.
+- A step that is complete, bound, pinned, unread or emptied gets no estimate. A step
+  waits while a step reached through `data_parents` computes something, and then has no
+  rows, calculated memory or time for its entries. `_memory_need` asks the feature's
+  `memory_need` hook (`core/pipeline/memory_need.py`), and `_due_fit` says whether a run
+  would fit (`test_plan_estimates_memory.py`).
+- `last_run.py` picks the earlier attempt: finished, no cache hit and no probe, with an
+  entry fitted or computed, of the feature version, and for a definition of the same
+  digest. Its `params.json` records the step's frame range, time range, overlap and join
+  (`RowsRead`), because footer rows do not show a filter and the params digest covers
+  none of the four. A step that fits or depends on its scope finds candidates through
+  `fit_scope.json` of the runs in its index, any other step through the first lines of
+  the newest run-logs (`test_last_run.py`).
+- The reads are bounded: `FILE_LIMIT` input files, `FIRST_LINE_LOGS` first lines,
+  `LOGS_READ_PER_STORAGE` whole logs and `COUNTED_RUNS` counted runs per step, and
+  `FIT_RUNS_READ` fit records per version. They are spent in plan order up to the last
+  wanted step. A step therefore has the same figures and reasons on every page. A new
+  limit is a count and not a time, because a time limit changes the answer from call to
+  call.
+- A `because` of a hook is a lowercase fragment without a final period, unless it starts
+  with a name in its own spelling. The reasons of `estimates.py` have the same form,
+  because the note of the CLI puts them inside a sentence.
+- One call builds each manifest once (`ManifestMemo`, `input_size.py`). Its key holds
+  every argument of `build_manifest` that a manifest reads: the inputs and whether they
+  are track-shaped, the entries, the tracks variant, stacking, the join and the views. A
+  new argument of `ManifestMemo.build` joins the key
+  (`test_step_input_size.py`).
+
 ## Running a step
 
 - `execute_step` (`step.py`) is the step body that `mosaic run --graph-request <rid>

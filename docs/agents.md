@@ -230,7 +230,7 @@ by that first `create`.
 | `validate_recipe`, `suggest_steps` | A recipe checked against the step types, and the steps or inputs that may be added |
 | `manage_dataset` | Creates a dataset, declares or removes a source of raw files, scans the sources, sets the dataset's tags, imports or lists its [sequence tags](dataset.md#sequence-tags), inside the roots you allow, or, when you allow [feature definitions](#feature-definitions), defines one. `save_selection` keeps a set of entries as a [saved selection](#saved-selections). Reports the dataset's `next_steps` |
 | `patch_recipe` | A recipe changed by edits (add, remove or replace a step, set a param) and saved in the dataset, so the other tools take its digest instead of the document. Its validation report lists only the cautions the edits added, and counts the ones the base recipe already held (`cautions_unchanged`). `validate_recipe` gives the full list, with a caution that several steps share said once |
-| `plan_recipe` | A recipe resolved against a dataset: each step's run id, status and coverage, the plan's cautions, and its fingerprint. `assume_added` names groups to treat as added, and the cautions then say which steps would fit again. With `cleanup: superseded`, the superseded runs of its storages and the saved recipes that `retire` can reclaim runs from. Its `recipe_digest` names the recipe by digest only once the dataset has saved it, which an inline `submit_pipeline` or a `patch_recipe` call with no `ops` does; planning saves nothing. The parallelism a submission may ask for, with the host's processors and memory |
+| `plan_recipe` | A recipe resolved against a dataset: each step's run id, status and coverage, the plan's cautions, and its fingerprint. `assume_added` names groups to treat as added, and the cautions then say which steps would fit again. With `cleanup: superseded`, the superseded runs of its storages and the saved recipes that `retire` can reclaim runs from. Its `recipe_digest` names the recipe by digest only once the dataset has saved it, which an inline `submit_pipeline` or a `patch_recipe` call with no `ops` does; planning saves nothing. The parallelism a submission may ask for, with the host's processors and memory. With `estimate: true`, the [estimates](#estimates) of its steps |
 | `submit_pipeline` | Plans a recipe, or checks it against a reviewed plan's fingerprint, submits it and starts it in the background. Its result counts the steps by status and lists the first few to compute. With `cleanup: superseded`, removes the superseded runs afterwards, and with `retire` the runs that retired recipes wrote. Takes `workers` and `parallel_mode` within your limits |
 | `get_request_status`, `list_activity` | How far a request got, and the dataset's requests and attempts, or only those that changed `since` an earlier read. Each step's workers and peak memory. `get_request_status` can wait for a step to end |
 | `cancel_request` | Stops a request's running step and records the rest cancelled |
@@ -327,6 +327,29 @@ under its digest, so a later edit changes nothing that was submitted. Without th
 the path form is refused with `roots_not_configured`.
 Conversion is a recipe step too: `convert-tracks` and `convert-labels` convert the raw
 files a scan recorded.
+
+### Estimates
+
+With `estimate: true`, each step of a `plan_recipe` page that still computes something
+has a key `estimate`. A number is null when it is unknown.
+
+| Field | Meaning |
+| --- | --- |
+| `rows` | Input rows of the entries still to compute |
+| `memory_bytes`, `memory_source` | The memory figure, `calculated` from the input or `measured` in the last run. A measured figure is not scaled |
+| `memory_bound` | `about` or `at_least`, for a calculated figure. `at_least` is a lower bound |
+| `memory_reason` | Why there is no calculated figure |
+| `fit_seconds`, `apply_seconds` | The time of the last fit and the time for the entries still to compute. A fit time is not scaled, and `fit_seconds` is null also when no fit is due |
+| `runtime_reason` | Why a time is unknown |
+| `last_run` | The run that was measured, or null: `run_id`, `finished_at`, `same_params`, `rows`, `wall_seconds`, `peak_rss_bytes`, `workers`, `parallel_mode`, `machine` |
+
+Only a run over the same frames or times, with the same overlap and join, counts as the
+last run.
+
+The first page estimates every step and therefore contains every memory caution. [What a
+step will
+cost](guides/pipelines/run-and-see-what-ran.md#what-a-step-will-cost-and-a-probe-of-it)
+says which figures there are, when they are blank and what a caution means.
 
 ### Datasets made by the agent
 

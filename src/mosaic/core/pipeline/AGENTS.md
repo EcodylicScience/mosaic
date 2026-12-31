@@ -93,6 +93,11 @@ are in `graph/AGENTS.md`.
   (`abs_path` and `source_abs_path`), the feature and label series lookups `abs_path`,
   and the frames lookup `abs_path` and `video_abs_path`. A new indexed path column joins
   its lookup's tuple (`tests/core/pipeline/test_linked_rows.py`).
+- **One rule says whether a step needs too much memory.** `exceeds_memory_share`
+  (`memory_limit.py`, `MEMORY_SHARE`) is used by the run's check
+  (`check_memory_headroom`) and by the caution of a plan estimate. A memory
+  threshold of a step is not written a second time
+  (`tests/core/pipeline/test_memory_limit.py`).
 - **`link_unreachable` is a refusal reason** (`LinkUnreachableError`). A plan problem at
   that `where` refuses a submission, and a step planned again at its start refuses
   itself alone (`graph/AGENTS.md`, "Planning"). It is raised where an offline link

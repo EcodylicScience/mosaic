@@ -985,10 +985,10 @@ class PlanRecipeInput(ToolInput):
         default=False,
         description=(
             "Add the expected rows, memory and time of each step that still "
-            "computes something, and a memory caution where its run would be "
-            "refused for lack of memory here. Until the steps above a step have "
-            "run, its rows, calculated memory and the time of its entries stay "
-            "blank. Page an estimated plan with limit about 20."
+            "computes something, and a memory caution where its run would "
+            "probably be refused for lack of memory here. Until the steps above "
+            "a step have run, its rows, calculated memory and the time of its "
+            "entries stay blank. Page an estimated plan with limit about 20."
         ),
     )
     limit: PageSize | None = Field(
@@ -2208,9 +2208,10 @@ TOOLS: Final[tuple[ToolSpec, ...]] = (
             "call with no ops does; planning saves nothing. A plan of "
             "about 40 steps or more is refused as too large: page it with limit "
             "(about 25) and cursor, and show the user every page. Before a costly "
-            "fit, pass estimate true and page with limit about 20. Plan again "
-            "after the steps above the fit have run, and act on a memory caution "
-            "before submitting."
+            "fit, pass estimate true and page with limit about 20. For figures that "
+            "need the steps above the fit, submit, once the user agrees, a recipe of "
+            "only those with the same entries, then plan the full one again. Act on a "
+            "memory caution before submitting."
         ),
         input_model=PlanRecipeInput,
         output=ModelRef("mosaic.agent.mcp.outputs", "PlanPage"),

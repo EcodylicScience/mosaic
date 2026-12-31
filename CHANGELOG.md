@@ -60,6 +60,36 @@ Changed:
   scoring before the join or to use converted labels, and no longer only to name
   `tracks_run_id`.
 
+## Unreleased: memory and time estimates in a plan
+
+### A plan can say what each step is expected to cost
+
+No digest, run id, feature version, op version, plan fingerprint or file format moves. A
+plan that is not asked for estimates has the same JSON as before and opens the same
+files.
+
+- New: `mosaic pipeline plan --estimate` adds the columns `memory` and `time`, and a
+  note per step that says why a figure is missing.
+- New: the argument `estimate` of the MCP tool `plan_recipe`.
+- New: `mosaic.core.pipeline.graph.plan_estimates(ds, plan, steps=None)`, and the
+  argument `estimates` of `plan_wire`.
+- New: the key `estimate` of a step in a plan, left out when not asked and for a step
+  that computes nothing.
+- New: a caution at a step whose calculated memory figure is above 80% of the free
+  memory of the machine that plans. It refuses nothing.
+
+Changed:
+
+- The schemas of `plan_recipe` contain the argument and the key, and `MAX_SCHEMA_BYTES`
+  of `mosaic.agent.mcp.spec` rises from 9469 to 10040. The schema of `PlanWire` gains the
+  optional key. The description of the tool and the plan prompt of the server mention
+  estimates.
+
+After the upgrade:
+
+- A toolkit older than this one refuses a plan with the key `estimate` when it parses
+  it. Ask for estimates only where every reader of the plan has this release.
+
 ## 0.35.1: an Ultralytics run fails on a video that it cannot read to its end
 
 No run id, version or file format changes.

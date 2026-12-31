@@ -82,8 +82,10 @@ Build a mosaic pipeline on dataset {arguments["dataset"]} for this goal:
    and lane, which steps are already complete, and the plan's cautions. A plan
    of about 40 steps or more is refused as too large: call again with limit
    (about 25) and the cursor of each page, and show every page. Before a
-   costly fit, plan with estimate true (limit about 20), and again after the
-   steps above the fit have run. Act on a memory caution before submitting.
+   costly fit, plan with estimate true (limit about 20). For figures that need
+   the steps above the fit, submit, once the user agrees, a recipe of only
+   those with the same entries, then plan the full one again. Act on a memory
+   caution before submitting.
 5. Stop and ask the user to approve the plan. Do not call submit_pipeline until
    they agree. Set confirm only when the user agreed to the conditions that a
    confirmation_required refusal lists. After confirmation_unanswered or

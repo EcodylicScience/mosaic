@@ -323,6 +323,112 @@ core, and `--workers 1` with one of them is refused.
 
 ### What a step will cost, and a probe of it
 
+Start with the estimates of the plan:
+
+```bash
+mosaic pipeline plan -m dataset.yaml --recipe @recipe.json --estimate
+```
+
+`--estimate` adds a `memory` and a `time` column for each step that still computes
+something. Use it before a step that may need much memory or time, such as a classifier
+fit. It reads the footers of the step's input files and the records of earlier runs. For
+a classifier that is to fit, it also reads the `label` and `split` columns of the
+templates file (`xgboost`) or the provenance table of the templates (the sequence
+classifiers). It writes nothing. An assistant passes `estimate: true` to `plan_recipe`.
+In Python, `plan_wire(plan, estimates=plan_estimates(ds, plan))` gives each such step
+the key `estimate`, with both functions from `mosaic.core.pipeline.graph`.
+
+In this example, `speed`, `stack` and `templates` ran over two sequences, a third was
+added, and `speed` has run over it. The free memory was set to 1.0 GB to show the
+caution. The other columns, two cautions about the scope and one about a missing column
+are left out, and long lines are wrapped:
+
+```text
+step       status    memory               time
+speed      complete  -                    -
+stack      partial   938.3 MB calculated  4 s (1 worker)
+templates  absent    641.5 MB measured    under 1 s fit + under 1 s (1 worker)
+clusters   absent    -                    -
+
+caution: step 'stack' memory: stacking 3 columns over 216,000 rows would take about
+  938.3 MB at its peak. The run refuses more than 80% of the free memory, and this
+  machine has 1.0 GB free now. Another machine may have more. Narrow the input, or
+  lower half or pool_stats.
+note: step 'stack': the last run finished on 2026-12-31 on Intel(R) Core(TM)
+  i9-14900K, 32 CPUs.
+note: step 'templates': the fit read 432,000 rows, and this step reads 648,000. A fit
+  time is not scaled. No calculated memory: extract-templates has no formula. The last
+  run finished on 2026-12-31 on Intel(R) Core(TM) i9-14900K, 32 CPUs.
+note: step 'clusters': no calculated memory: it reads step 'templates', which still
+  has work to do. No time: no earlier run.
+```
+
+The note under the table says why a figure is missing and which run was measured.
+
+**Memory** is one of two figures:
+
+- `calculated` comes from the step's input, for `xgboost`, `temporal-stack`,
+  `sequence-classifier` and `multi-head-classifier`. It is what the run's own memory
+  check counts, not the whole process or several workers at once. The classifiers have
+  one only when a fit is due. `at least` marks a lower bound, as for
+  `multi-head-classifier`, and the need can be larger. `temporal-stack` has no figure
+  with a frame or time filter, with `pair_filter`, on a pair table, with several inputs,
+  or with neighbor rows (`overlap_frames`).
+- `measured` is the peak of the last run. It is not scaled to this input. It shows when
+  there is no calculated figure. It stays blank when the last run fitted and no fit is
+  due, or when that run may be one of several attempts, such as a task of a job array.
+
+**Time** comes from the last run of the step in this dataset that finished, computed or
+fitted an entry, and was no probe and no cache hit. Only a run over the same frames or
+times, with the same overlap and join, counts. A run with the same params wins over a
+newer one with others. Only runs of the same feature version count, and for a
+[feature definition](../../agents.md#feature-definitions) only runs of the same code.
+Runs of linked datasets are not searched. A run over entries that you named counts. A
+run on another machine counts, and the note names the machine. Times of another machine
+are not converted.
+
+- `fit` is the time of the last fit. The time is not scaled, and other settings, such as
+  more states or iterations of `arhmm`, can change it much.
+- The other figure is the time for the entries still to compute, at the rate of the last
+  run and with the number of workers it shows. It needs a run with the same params over
+  at least a tenth of these rows. It is also blank when that run may be one of several
+  attempts.
+
+**At first, figures are blank.** While a step above has work to do, the rows, the
+calculated memory and the time of the entries stay blank. Such a step can still show
+measured memory and a fit time. A conversion, a tracker, a training and a step that the
+plan refuses show `-`.
+
+`pipeline run` and `submit` have no option that stops at a step. To get the figures of a
+costly fit without running it, run or submit a recipe that holds only the steps above
+it, with the same request scope, variants, pins and binds, and the step scopes of the
+steps it keeps. Then plan the full recipe again. When both recipes cover the same
+entries, the finished steps have the same run ids and read `complete`. A tracker, an
+`infer-*` step or a conversion elsewhere in the full recipe can add entries. Name the
+entries in the request scope to keep them the same. Check that the steps above the fit
+read `complete` before you submit.
+
+A step that the plan reads as complete gets no estimate and no caution, also below a
+step that will change its input. The run may then fit it again.
+
+**The memory warning** is a caution for a calculated figure above 80% of the memory that
+is free on the machine that plans. A measured figure does not warn. The warning does not
+refuse anything. The check of the run decides, on the machine that runs. A step without
+a warning can still be too large. There is no warning when the figure is blank or
+measured, when the free memory cannot be read, or for memory that the check does not
+count. The two sequence classifiers also check again once their data is loaded.
+
+A caution means that the run would probably be refused on this machine. Free memory, use
+a machine with more, or follow its advice, which changes what the step computes, and
+plan again.
+
+One call reads the footers of at most 2,000 input files, the first line of 500 run-logs,
+10 whole logs per feature output folder and the fit records of 500 runs of a version,
+and compares at most 5 runs of a step. The limits are spent in plan order, up to the
+last step asked for. A step past the file limit says so in its note.
+
+For one step of a submitted request, `input-size` and a probe give more detail:
+
 ```bash
 mosaic pipeline input-size -m dataset.yaml --request <request id> --step <step> --json
 mosaic run -m dataset.yaml --graph-request <request id> --step <step> \

@@ -71,6 +71,13 @@ the estimate, the validation and the decision to enqueue. It never skips a step 
 never enters a downstream job's payload — every step resolves its own identity at its
 own start. A submitted identifier is a prediction, not an instruction.
 
+On request, a plan also [estimates what each step
+costs](../guides/pipelines/run-and-see-what-ran.md#what-a-step-will-cost-and-a-probe-of-it).
+The fingerprint does not cover the estimates, and a submission computes none. A
+calculated memory figure above 80% of the free memory adds a caution. The caution
+depends on the free memory of the machine that plans, and it does not refuse a plan or a
+submission.
+
 ## A graph that converts its own data
 
 A `convert-tracks` or `convert-labels` step names the variant it writes from its

@@ -2348,6 +2348,24 @@ project directory, or `mosaic agent install --desktop` for Claude Desktop
   empty, and show the user every page. Every page carries the whole plan's fingerprint;
   `problems`, `cautions` and the other plan-level blocks are on the first page only.
   With `estimate: true`, page with `limit` about 20.
+- Before a costly fit, plan with `estimate: true`. While a step above the fit has work
+  to do, the rows, calculated memory and time for the entries of the fit are blank. To
+  get them without running the fit, submit, once the user agrees, a recipe that holds
+  only the steps above it, with the same `entries`, variants, `pins` and `bind`, and the
+  `step_entries` of the steps it keeps. Wait, then plan the full recipe again. The
+  finished steps are cache hits when both recipes cover the same entries. A tracker, an
+  `infer-*` step or a conversion elsewhere in the full recipe can add some, so name
+  `entries` then. Check that the steps above the fit read `complete` before you submit.
+- A step that reads as complete gets no estimate and no caution, even below a step that
+  will change its input, although the run may then fit it again.
+- A memory caution of an estimate means that the run would probably be refused for lack
+  of memory on this machine. Act on it before you submit. Its advice changes what the
+  step computes. Propose it to the user and plan again with what they accept, or tell
+  the user to free memory or use a machine with more. The caution does not refuse the
+  plan. A step without a caution can still be too large. Only a `calculated` figure
+  warns. A `calculated` figure with `at_least` is a lower bound.
+- `fit_seconds` is the time of the last fit. It is not scaled, and other settings can
+  change it much. Say so when you report it, with `last_run.same_params`.
 - `entries` takes `[group, sequence]` pairs, `{"entries": [...]}`, `{"groups": [...],
   "sequences": [...]}` or `{"selection": "<name>"}` (a saved selection, alone in its
   object), and `step_entries` narrows single steps by step id in the same forms. An item

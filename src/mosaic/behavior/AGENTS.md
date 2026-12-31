@@ -143,6 +143,14 @@ own environments.
   known camera is refused with `camera_unknown`
   (`tests/behavior/visualization_library/test_media_camera.py`,
   `tests/behavior/feature_library/test_feral_feature.py`).
+- **A memory check and its `memory_need` use one function.** A feature that refuses a
+  run for lack of memory and can work out the figure before it runs has one private
+  function that returns a `MemoryNeed` (`core/pipeline/memory_need.py`). The run's check
+  passes its `n_bytes`, `what` and `advice` to `check_memory_headroom`, and
+  `memory_need` uses the same function. Where the plan cannot know a part, `memory_need`
+  leaves it out and sets `bound` to `at_least`. The hook is internal: no package
+  `__all__`, `Feature` docstring or docs page names it
+  (`tests/behavior/feature_library/test_feature_memory_need.py`).
 
 ## Relating individuals
 
