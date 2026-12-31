@@ -30,6 +30,7 @@ from mosaic.runlog import (
     list_runs,
     read_entry_error_keys,
     read_entry_errors,
+    read_first_lines,
     read_machine,
     read_parents_dropped,
     read_run,
@@ -1898,3 +1899,165 @@ def test_the_last_appended_run_id_wins_and_the_times_stay(tmp_path: Path) -> Non
         before["status"],
         before["finished_at"],
     )
+
+
+def _started(base: Path, execution_id: str) -> None:
+    with _log(base, execution_id) as log:
+        log.started(kind="feature", target="speed")
+
+
+def _first_ids(base: Path, *, limit: int = 10, max_bytes: int = 4096) -> list[str]:
+    lines = read_first_lines(run_log_dir(base), limit=limit, max_bytes=max_bytes)
+    return [line.execution_id for line in lines]
+
+
+def test_the_first_lines_come_newest_first_up_to_the_limit(tmp_path: Path) -> None:
+    # Written newest first, so an order by modification time differs.
+    with _log(tmp_path, "01C") as log:
+        log.started(kind="extract-frames", target="frames")
+    with _log(tmp_path, "01B") as log:
+        log.started(
+            kind="feature",
+            target="speed",
+            machine=MachineFacts(logical_cpus=8),
+            rows_batch="01BATCH",
+        )
+        log.finished()
+    _started(tmp_path, "01A")
+
+    lines = read_first_lines(run_log_dir(tmp_path), limit=2, max_bytes=4096)
+
+    assert [dataclasses.astuple(line) for line in lines] == [
+        ("01C", "extract-frames", "frames", "", False),
+        ("01B", "feature", "speed", "01BATCH", True),
+    ]
+
+
+def test_a_first_line_over_the_byte_limit_is_left_out(tmp_path: Path) -> None:
+    _started(tmp_path, "01A")
+    _started(tmp_path, "01B")
+    with _log(tmp_path, "01C") as log:
+        log.started(kind="feature", target="x" * 5000)
+
+    assert _first_ids(tmp_path, limit=2) == ["01B"]
+
+
+def test_a_log_that_starts_with_another_event_is_left_out(tmp_path: Path) -> None:
+    _started(tmp_path, "01A")
+    with _log(tmp_path, "01B") as log:
+        log.set_total(3)
+        log.started(kind="feature", target="speed")
+
+    assert _first_ids(tmp_path, limit=1) == []
+    assert _first_ids(tmp_path) == ["01A"]
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        b"",
+        b'{"ev": "started", "kind": "feature"}',
+        b'{"ev": "started", "kind": "fea',
+        b"{broken\n",
+        b"[1, 2]\n",
+        b'{"ev": "started", "target": "\xff"}\n',
+        b'\n{"ev": "started"}\n',
+    ],
+    ids=[
+        "empty",
+        "unterminated",
+        "torn",
+        "not-json",
+        "not-object",
+        "not-utf-8",
+        "blank",
+    ],
+)
+def test_a_first_line_that_cannot_be_read_is_left_out(
+    tmp_path: Path, content: bytes
+) -> None:
+    _started(tmp_path, "01A")
+    _ = run_log_path(tmp_path, "01B").write_bytes(content)
+
+    assert _first_ids(tmp_path, limit=1) == []
+    assert _first_ids(tmp_path) == ["01A"]
+
+
+def test_a_log_that_cannot_be_opened_is_left_out(tmp_path: Path) -> None:
+    _started(tmp_path, "01A")
+    run_log_path(tmp_path, "01B").mkdir()
+
+    assert _first_ids(tmp_path, limit=1) == []
+    assert _first_ids(tmp_path) == ["01A"]
+
+
+def test_only_logs_use_up_the_limit_of_first_lines(tmp_path: Path) -> None:
+    _started(tmp_path, "01A")
+    _started(tmp_path, "01B")
+    for name in (
+        "01C.process",
+        "01C.process.taken-0123abcd",
+        "01C.trex.log",
+        "01C.tmp",
+    ):
+        _ = (run_log_dir(tmp_path) / name).write_text('{"ev": "started"}\n')
+
+    assert _first_ids(tmp_path, limit=2) == ["01B", "01A"]
+
+
+def test_no_more_than_the_byte_limit_is_read_of_a_log(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with _log(tmp_path, "01A") as log:
+        log.started(kind="feature", target="x" * 20_000)
+    _started(tmp_path, "01B")
+    real_open, real_read = os.open, os.read
+    opened: dict[int, str] = {}
+    openings: list[str] = []
+    read_bytes: dict[str, int] = {}
+
+    def recording_open(path: str | Path, flags: int) -> int:
+        descriptor = real_open(path, flags)
+        opened[descriptor] = Path(path).stem
+        openings.append(Path(path).stem)
+        return descriptor
+
+    def recording_read(descriptor: int, count: int) -> bytes:
+        data = real_read(descriptor, count)
+        if (name := opened.get(descriptor)) is not None:
+            read_bytes[name] = read_bytes.get(name, 0) + len(data)
+        return data
+
+    with monkeypatch.context() as patched:
+        patched.setattr(os, "open", recording_open)
+        patched.setattr(os, "read", recording_read)
+        ids = _first_ids(tmp_path, max_bytes=512)
+
+    assert ids == ["01B"]
+    assert openings == ["01B", "01A"]
+    assert read_bytes["01A"] == 512
+    assert read_bytes["01B"] <= 512
+
+
+def test_a_log_deleted_after_the_listing_is_left_out(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _started(tmp_path, "01A")
+    _started(tmp_path, "01B")
+    real_open = os.open
+
+    def open_after_deleting(path: str | Path, flags: int) -> int:
+        if Path(path).name == "01B.jsonl":
+            Path(path).unlink()
+        return real_open(path, flags)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(os, "open", open_after_deleting)
+        ids = _first_ids(tmp_path, limit=1)
+
+    assert ids == []
+    assert not run_log_path(tmp_path, "01B").exists()
+
+
+def test_a_missing_directory_gives_no_first_lines(tmp_path: Path) -> None:
+    assert _first_ids(tmp_path / "none") == []

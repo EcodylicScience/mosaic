@@ -9,13 +9,14 @@ from pathlib import Path
 
 import pytest
 
-from mosaic.run_cost import RunCost, read_run_cost
+from mosaic.run_cost import RunCost, read_run_cost, run_cost_from_read
 from mosaic.runlog import (
     EntryMeasure,
     InFlightLevel,
     JsonlRunLog,
     MachineFacts,
     ResourceReport,
+    parse_run_records,
     run_log_dir,
     run_log_path,
 )
@@ -989,3 +990,21 @@ def test_the_attempt_scalars_span_both_phases_and_the_phase_scalars_the_last(
     assert cost.largest_entry_rows == 200
     assert cost.seconds_per_row == pytest.approx(4.0 / 200)
     assert cost.alone_cpu_per_wall_second == pytest.approx(3.0 / 4.0)
+
+
+def test_a_cost_from_records_equals_the_cost_read_from_the_log(tmp_path: Path) -> None:
+    with _log(tmp_path, "READ") as log:
+        log.started(kind="feature", target="speed")
+        log.resources(_report())
+        log.on_entry_end(1, 1, "g__a", measure=_measure(100, 2.0, 1, cpu=1.5))
+        log.finished()
+    path = run_log_path(tmp_path, "READ")
+    with path.open("a") as handle:
+        _ = handle.write('{"ev": "torn')
+
+    cost = run_cost_from_read("READ", parse_run_records(path.read_bytes()))
+
+    assert cost == _read(tmp_path, "READ")
+    assert cost is not None
+    assert (cost.entries_measured, cost.skipped_lines) == (1, 1)
+    assert run_cost_from_read("NONE", parse_run_records(b"")) is None

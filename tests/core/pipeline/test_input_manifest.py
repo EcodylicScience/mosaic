@@ -29,6 +29,7 @@ from mosaic.core.pipeline.loading import (
     UnmatchedRows,
 )
 from mosaic.core.pipeline.manifest import (
+    FileSpecs,
     Manifest,
     ManifestEntry,
     UnrunFeatureInput,
@@ -37,6 +38,7 @@ from mosaic.core.pipeline.manifest import (
     verify_overlap_supported,
 )
 from mosaic.core.pipeline.stored_table import StoredTable
+from mosaic.core.pipeline.table_reference import TableReference
 from mosaic.core.pipeline.types import (
     Inputs,
     LoadSpec,
@@ -561,7 +563,7 @@ def _build_three_seq_manifest(
         paths[name] = path
         extents[name] = (start, start + n_frames - 1)
 
-    def specs(name: str) -> list[tuple[StoredTable, LoadSpec]]:
+    def specs(name: str) -> FileSpecs:
         return stored_specs(paths[name])
 
     def entry(index: int) -> ManifestEntry:
@@ -882,7 +884,7 @@ def test_one_stacked_input_is_the_input_itself(tmp_path: Path):
 def _pairs_and_individuals_manifest(tmp_path: Path) -> dict[str, ManifestEntry]:
     """Three contiguous sequences, each read as pair rows beside individual rows."""
     manifest = _build_three_seq_manifest(tmp_path, n_ids=2)
-    pair_specs: dict[str, tuple[StoredTable, LoadSpec]] = {}
+    pair_specs: dict[str, tuple[TableReference, LoadSpec]] = {}
     for key, entry in manifest.items():
         tracks = pd.read_parquet(entry.file_specs[0][0].path)
         frames = sorted(int(frame) for frame in tracks["frame"].unique())

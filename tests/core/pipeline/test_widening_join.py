@@ -29,13 +29,11 @@ from mosaic.core.pipeline.loading import (
     UnmatchedRows,
     load_entry_data,
 )
-from mosaic.core.pipeline.manifest import ManifestEntry, iter_manifest
+from mosaic.core.pipeline.manifest import FileSpecs, ManifestEntry, iter_manifest
 from mosaic.core.pipeline.run import AllEntriesFailed, run_feature
-from mosaic.core.pipeline.stored_table import StoredTable
 from mosaic.core.pipeline.types import (
     DependencyLookup,
     InputStream,
-    LoadSpec,
     Result,
 )
 from mosaic.core.pipeline.feature_levels import EmitsLevel
@@ -261,7 +259,7 @@ def test_a_neighbor_without_individual_rows_gives_no_context(tmp_path: Path) -> 
     names = ("s1", "s2", "s3")
     frames = 4
     manifest: dict[str, ManifestEntry] = {}
-    specs: dict[str, list[tuple[StoredTable, LoadSpec]]] = {}
+    specs: dict[str, FileSpecs] = {}
     for index, name in enumerate(names):
         start = index * frames
         pairs = tmp_path / f"{name}.pairs.parquet"

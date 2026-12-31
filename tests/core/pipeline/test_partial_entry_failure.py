@@ -34,10 +34,10 @@ from mosaic.core.dataset import Dataset
 from mosaic.core.helpers import make_entry_key
 from mosaic.core.pipeline.feature_levels import EmitsLevel
 from mosaic.core.pipeline.input_join import InputJoin
-from mosaic.core.pipeline.manifest import ManifestEntry, iter_manifest
+from mosaic.core.pipeline.manifest import FileSpecs, ManifestEntry, iter_manifest
 from mosaic.core.pipeline.ops import run_op
 from mosaic.core.pipeline.run import AllEntriesFailed, run_feature
-from mosaic.core.pipeline.stored_table import StoredTable
+from mosaic.core.pipeline.table_reference import TableReference
 from mosaic.core.pipeline.types import (
     DependencyLookup,
     Inputs,
@@ -430,8 +430,8 @@ def test_a_neighbor_without_per_entry_rows_gives_no_context(tmp_path: Path) -> N
     """The entry is reported, and its neighbor reads it as an absent neighbor."""
     names = ("s1", "s2", "s3")
     frames = 10
-    tracks: dict[str, tuple[StoredTable, LoadSpec]] = {}
-    totals: dict[str, tuple[StoredTable, LoadSpec]] = {}
+    tracks: dict[str, tuple[TableReference, LoadSpec]] = {}
+    totals: dict[str, tuple[TableReference, LoadSpec]] = {}
     for index, name in enumerate(names):
         tracks_path = tmp_path / f"{name}.tracks.parquet"
         track_table(
@@ -443,7 +443,7 @@ def test_a_neighbor_without_per_entry_rows_gives_no_context(tmp_path: Path) -> N
         pd.DataFrame({"total": [1.0] * rows}).to_parquet(totals_path)
         (totals[name],) = stored_specs(totals_path)
 
-    def specs(name: str) -> list[tuple[StoredTable, LoadSpec]]:
+    def specs(name: str) -> FileSpecs:
         return [tracks[name], totals[name]]
 
     manifest: dict[str, ManifestEntry] = {}

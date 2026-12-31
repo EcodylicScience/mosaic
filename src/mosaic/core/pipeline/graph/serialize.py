@@ -68,6 +68,7 @@ if TYPE_CHECKING:
     from mosaic.core.scope import Scope
 
     from .cleanup import CleanupPlan, SupersededRun
+    from .estimates import PlanEstimates
     from .model import CleanupPolicy
     from .retire import RetirementPlan
     from .status import RequestSummaryWire, RetirableRecipeWire
@@ -101,6 +102,7 @@ def plan_wire(
     retirable_omitted: int = 0,
     parallel: ParallelLimits | None = None,
     extra_cautions: tuple[Problem, ...] = (),
+    estimates: PlanEstimates | None = None,
 ) -> PlanWire:
     """Serialize *plan* with a structured reason and a bounded coverage summary.
 
@@ -133,6 +135,10 @@ def plan_wire(
         extra_cautions: Cautions a caller worked out beyond the plan's own, such
             as what ``assume_added`` found. They follow the plan's cautions and
             join no field of the wire.
+        estimates: What :func:`~.estimates.plan_estimates` returned for *plan*.
+            Each step that it names reports its estimate, and its cautions go
+            between the plan's own and *extra_cautions*. The fingerprint depends
+            on neither.
     """
     superseded = _superseded_by_step(plan.cleanup)
     default = None if parallel is None else parallel.settings_for()
@@ -147,6 +153,15 @@ def plan_wire(
         )
         for planned in plan.steps
     )
+    estimate_cautions: tuple[Problem, ...] = ()
+    if estimates is not None:
+        steps = tuple(
+            step.model_copy(update={"estimate": estimates.steps[step.step]})
+            if step.step in estimates.steps
+            else step
+            for step in steps
+        )
+        estimate_cautions = estimates.cautions
     return PlanWire(
         recipe_digest=plan.recipe_digest,
         fingerprint=plan_fingerprint(plan),
@@ -154,7 +169,11 @@ def plan_wire(
         complete=plan.is_complete,
         steps=steps,
         problems=plan.problems,
-        cautions=(*_plan_cautions(plan, steps), *extra_cautions),
+        cautions=(
+            *_plan_cautions(plan, steps),
+            *estimate_cautions,
+            *extra_cautions,
+        ),
         open_requests=open_requests,
         cleanup=_cleanup_wire(plan.cleanup, retired_sample),
         retirable=retirable,

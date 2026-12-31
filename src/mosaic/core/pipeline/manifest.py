@@ -213,6 +213,9 @@ class ResolvedInput:
             ``consumed_param_runs``), for the feature resolver only.
         run_id: The upstream run a feature input resolved to, ``""`` for the
             tracks resolver and for a run that is not there.
+        tables_missing: The tables of the selector's entries that have an index
+            row and no file, sorted. An entry with another table on disk is not
+            among them.
     """
 
     entries: set[tuple[str, str]]
@@ -232,6 +235,7 @@ class ResolvedInput:
     )
     root_compositions: Mapping[Entry, str] = field(default_factory=dict[Entry, str])
     run_id: str = ""
+    tables_missing: tuple[Path, ...] = ()
 
 
 class UnrunFeatureInput(FileNotFoundError):
@@ -574,6 +578,7 @@ def build_manifest(
     # view of a camera over a variant reads that variant's here.
     per_input_tracks: list[Mapping[tuple[str, str], str] | None] = []
     per_input_sources: list[tuple[str, str] | None] = []
+    tables_missing: list[Path] = []
     # A tracks input's declared-root part is blank.
     per_input_roots: list[Mapping[Entry, str]] = []
     view_schemas: list[Mapping[Entry, TableSchema]] = []
@@ -636,6 +641,7 @@ def build_manifest(
             per_input_tracks.append(input_result.tracks_compositions)
             per_input_sources.append((item.feature, input_result.run_id))
             per_input_roots.append(input_result.root_compositions)
+        tables_missing.extend(input_result.tables_missing)
         per_input_entries.append(input_result.entries)
         per_input_paths.append(input_result.path_map)
         per_input_paths_all.append(input_result.path_map_all)
@@ -781,6 +787,7 @@ def build_manifest(
         feature_inputs=tuple(feature_inputs),
         entries_left_out=entries_left_out,
         unknown_camera=unknown_camera,
+        tables_missing=tuple(tables_missing),
     )
 
     # Neighbors are the adjacent members of a divided recording
@@ -1568,10 +1575,13 @@ class _TracksTable:
 
 def _tables_on_disk(
     ds: Dataset, df: pd.DataFrame
-) -> tuple[list[_TracksTable], list[Path]]:
-    """Split the rows of *df* into the tables that exist and the paths without one."""
+) -> tuple[list[_TracksTable], list[tuple[Entry, Path]]]:
+    """Split the rows of *df* into the tables that exist and those without a file.
+
+    The second list holds the entry and the path of each row that names no file.
+    """
     tables: list[_TracksTable] = []
-    missing: list[Path] = []
+    missing: list[tuple[Entry, Path]] = []
     # The columns are read straight off the row rather than through ``.get``: the
     # reader projects onto the typed schema, so each is always present and an index
     # predating one carries "" rather than lacking it.
@@ -1580,7 +1590,7 @@ def _tables_on_disk(
     cameras = [reader.of(row) for row in rows]
     for row, table, camera in zip(rows, row_tables(ds, rows), cameras, strict=True):
         if not table.exists():
-            missing.append(table.path)
+            missing.append(((row["group"], row["sequence"]), table.path))
             continue
         tables.append(
             _TracksTable(
@@ -1750,7 +1760,7 @@ def _resolve_tracks(
     if missing and not all_entries:
         print(
             f"[manifest] all {len(missing)} tracks row(s) resolve to missing "
-            f"files; first: {missing[0]}. A moved or synced dataset needs "
+            f"files; first: {missing[0][1]}. A moved or synced dataset needs "
             "ds.make_portable() / ds.rewrite_index_paths().",
             file=sys.stderr,
         )
@@ -1778,6 +1788,13 @@ def _resolve_tracks(
         {entry: schema_by_entry[entry] for entry in scoped},
         {entry: camera_by_entry[entry] for entry in scoped},
         {entry: variants for entry, variants in unread.items() if selected(entry)},
+        tables_missing=tuple(
+            sorted(
+                path
+                for entry, path in missing
+                if selected(entry) and entry not in scoped
+            )
+        ),
     )
 
 
@@ -2088,10 +2105,12 @@ def _resolve_feature(
 
     scoped: set[tuple[str, str]] = set()
     path_map: dict[tuple[str, str], tuple[TableReference, LoadSpec]] = {}
+    absent: list[tuple[Entry, Path]] = []
     for _, row in df.iterrows():
         entry = (row["group"], row["sequence"])
         table = _result_table(ds, row)
         if not table.exists():
+            absent.append((entry, table.path))
             continue
         scoped.add(entry)
         path_map[entry] = (table, ParquetLoadSpec())
@@ -2104,6 +2123,9 @@ def _resolve_feature(
         tracks_compositions=tracks_read,
         root_compositions=roots_read,
         run_id=run_id,
+        tables_missing=tuple(
+            sorted(path for entry, path in absent if entry not in scoped)
+        ),
     )
 
 

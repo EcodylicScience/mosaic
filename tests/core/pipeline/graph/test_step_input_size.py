@@ -18,6 +18,8 @@ from mosaic.cli import app
 from mosaic.core.dataset import Dataset
 from mosaic.core.entry import Entry, entry_token, parse_entry_tokens
 from mosaic.core.json_value import JsonValue
+from mosaic.core.pipeline import parquet_reader, stored_table
+from mosaic.core.pipeline._utils import ResolvedScope
 from mosaic.core.pipeline.graph import (
     BoundRef,
     Recipe,
@@ -33,12 +35,16 @@ from mosaic.core.pipeline.graph import input_size as input_size_module
 from mosaic.core.pipeline.graph.input_size import (
     EntryRowsWire,
     StepInputSizeWire,
+    step_entry_files,
     step_entry_sizes,
+    step_feature,
     step_input_size,
 )
 from mosaic.core.pipeline.params_facts import params_identity_digest
+from mosaic.core.pipeline.parquet_reader import ParquetFooter
 from mosaic.core.pipeline.input_size import (
     NO_COVARIATES,
+    footer_files,
     manifest_input_sizes,
     tracks_covariates,
 )
@@ -65,6 +71,7 @@ from tests.helpers import (
     sidecar_recipe,
     track_table,
     trex_step_variant,
+    count_property_reads,
 )
 
 VARIANT = "convert-trex.0.2-1111111111"
@@ -638,6 +645,102 @@ def test_a_declared_step_is_sized_over_the_entries_of_input_zero(
 
     assert undeclared == {("", "seq_a"), ("", "seq_b")}
     assert declared == {("", sequence) for sequence in SIZES}
+
+
+def test_the_files_of_a_step_are_known_without_opening_a_footer(
+    tracked: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recipe = chain_recipe()
+    request = submit_request(tracked, recipe).request
+    _ = execute_step(tracked, request, "speed")
+    plan = plan_pipeline(tracked, recipe)
+    entries = [("", sequence) for sequence in SIZES]
+
+    def refuse(path: Path) -> ParquetFooter:
+        msg = f"the footer of {path} was opened"
+        raise AssertionError(msg)
+
+    monkeypatch.setattr(stored_table, "read_footer", refuse)
+    monkeypatch.setattr(parquet_reader, "read_footer", refuse)
+    monkeypatch.setattr(parquet_reader, "parse_footer", refuse)
+
+    for step_id in ("speed", "templates"):
+        planned = plan.step(step_id)
+        feature = step_feature(planned, tolerate_failure=False)
+        assert feature is not None
+        found = step_entry_files(tracked, planned, entries, feature=feature)
+
+        assert found.reason == ""
+        assert found.resolved is not None
+        assert sorted(found.entries) == sorted(entries)
+        assert len(footer_files(found.entries.values())) == len(SIZES)
+        with pytest.raises(AssertionError, match="was opened"):
+            _ = step_entry_sizes(tracked, planned, entries, feature=feature)
+
+
+def test_the_entry_map_of_a_step_is_built_once(
+    tracked: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    planned = plan_pipeline(tracked, chain_recipe()).step("speed")
+    feature = step_feature(planned, tolerate_failure=False)
+    assert feature is not None
+    reads = count_property_reads(monkeypatch, ResolvedScope, "entry_map")
+
+    found = step_entry_files(
+        tracked, planned, [("", sequence) for sequence in SIZES], feature=feature
+    )
+
+    assert len(found.entries) == len(SIZES)
+    assert len(reads) == 1
+
+
+def test_a_track_input_over_a_run_opens_one_output_of_it_beside_the_files(
+    tracked: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recipe = Recipe.model_validate(
+        {
+            "name": "smoothed",
+            "steps": [
+                {
+                    "id": "smooth",
+                    "type": "feature",
+                    "feature": "trajectory-smooth",
+                    "inputs": ["tracks"],
+                },
+                {
+                    "id": "speed",
+                    "type": "feature",
+                    "feature": "speed-angvel",
+                    "inputs": [{"step": "smooth"}],
+                },
+            ],
+        }
+    )
+    request = submit_request(tracked, recipe).request
+    _ = execute_step(tracked, request, "smooth")
+    planned = plan_pipeline(tracked, recipe).step("speed")
+    feature = step_feature(planned, tolerate_failure=False)
+    assert feature is not None
+    opened: list[Path] = []
+    read_footer = parquet_reader.read_footer
+
+    def record(path: Path) -> ParquetFooter:
+        opened.append(path)
+        return read_footer(path)
+
+    monkeypatch.setattr(stored_table, "read_footer", record)
+    monkeypatch.setattr(parquet_reader, "read_footer", record)
+    asked = [("", "seq_c"), ("", "seq_d")]
+
+    found = step_entry_files(tracked, planned, asked, feature=feature)
+
+    assert found.reason == ""
+    assert sorted(found.entries) == asked
+    counted = footer_files(found.entries.values())
+    assert len(counted) == len(asked)
+    [sample] = set(opened)
+    assert sample not in counted
+    assert {path.parent for path in counted} == {sample.parent}
 
 
 # --- one camera of an entry with several -----------------------------------------

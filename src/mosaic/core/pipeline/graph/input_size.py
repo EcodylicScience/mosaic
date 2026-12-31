@@ -36,12 +36,12 @@ from ..input_size import (
     EntryCovariates,
     EntryInputSize,
     by_rows,
-    manifest_input_sizes,
+    entry_input_size,
     step_tracks_variants,
     tracks_covariates,
 )
 from ..loading import resolve_sequence_identity, stacks_inputs
-from ..manifest import UnrunFeatureInput, build_manifest
+from ..manifest import ManifestEntry, UnrunFeatureInput, build_manifest
 from ..parent_commits import after_batches_from_environment, await_parent_batches
 from ..params_facts import params_equal_defaults, params_identity_digest
 from ..resolve import resolve_references
@@ -62,6 +62,7 @@ from .step_preflight import (
 
 if TYPE_CHECKING:
     from collections.abc import Collection
+    from pathlib import Path
 
     from mosaic.core.dataset import Dataset
     from mosaic.core.pipeline.types.feature import Feature
@@ -72,10 +73,14 @@ if TYPE_CHECKING:
 
 __all__ = [
     "EntryRowsWire",
+    "StepEntryFiles",
     "StepEntrySizes",
     "StepInputSizeWire",
+    "step_entry_files",
     "step_entry_sizes",
+    "step_feature",
     "step_input_size",
+    "unready",
 ]
 
 
@@ -294,13 +299,13 @@ def _step_input_size(ds: Dataset, request: Request, step_id: str) -> StepInputSi
             asked = asked_with_failing(planned, plan, failing)
     target = step_target(planned, plan)
 
-    reason = "" if planned.unread else _unready(planned, plan)
+    reason = "" if planned.unread else unready(planned, plan)
     # A step with every entry left out has nothing to measure, so no feature is
     # built for it.
     feature = (
         None
         if planned.emptied
-        else _step_feature(planned, tolerate_failure=bool(reason))
+        else step_feature(planned, tolerate_failure=bool(reason))
     )
     measured = StepEntrySizes(sizes={}, resolved=None, reason=reason)
     if feature is not None and not reason and not planned.unread:
@@ -351,7 +356,7 @@ def _step_input_size(ds: Dataset, request: Request, step_id: str) -> StepInputSi
     )
 
 
-def _step_feature(planned: PlannedStep, *, tolerate_failure: bool) -> Feature | None:
+def step_feature(planned: PlannedStep, *, tolerate_failure: bool) -> Feature | None:
     """Return the feature a feature step runs, or ``None`` for an op step.
 
     Args:
@@ -390,7 +395,7 @@ def _covariates(
     )
 
 
-def _unready(planned: PlannedStep, plan: Plan) -> str:
+def unready(planned: PlannedStep, plan: Plan) -> str:
     """Why *planned* has no inputs to measure before any is read, or ``""``."""
     if planned.kind == "op":
         return f"step {planned.step_id!r} is an op, which reads no input table"
@@ -418,6 +423,26 @@ class StepEntrySizes:
     reason: str
 
 
+@dataclass(frozen=True, slots=True)
+class StepEntryFiles:
+    """The input files of a step per entry, before any of them is read.
+
+    Attributes:
+        entries: Each entry the step's inputs hold, with its manifest entry.
+        resolved: What the inputs resolved to, or ``None`` wherever *reason* is
+            set.
+        reason: Why the files are not known, ``""`` when they are.
+        missing: The tables that an index names for entries of the target and no
+            file holds (``ResolvedScope.tables_missing``). *entries* lacks their
+            files.
+    """
+
+    entries: dict[Entry, ManifestEntry]
+    resolved: ResolvedScope | None
+    reason: str
+    missing: tuple[Path, ...] = ()
+
+
 def step_entry_sizes(
     ds: Dataset, planned: PlannedStep, target: Collection[Entry], *, feature: Feature
 ) -> StepEntrySizes:
@@ -433,10 +458,49 @@ def step_entry_sizes(
         The sizes keyed by entry and what the inputs resolved to, or the reason
         they could not be read.
     """
+    found = step_entry_files(ds, planned, target, feature=feature)
+    return StepEntrySizes(
+        sizes={
+            entry: entry_input_size(files) for entry, files in found.entries.items()
+        },
+        resolved=found.resolved,
+        reason=found.reason,
+    )
+
+
+def step_entry_files(
+    ds: Dataset, planned: PlannedStep, target: Collection[Entry], *, feature: Feature
+) -> StepEntryFiles:
+    """Return the input files of each entry of *target* that the step's inputs hold.
+
+    The files are not read for their rows and columns, so a caller can count them
+    before it opens one (:func:`~mosaic.core.pipeline.input_size.footer_files`).
+    Some footers are read all the same, to learn whether a run writes tracks. A
+    feature that declares ``TrackInputs`` and reads a feature result, and a view
+    over a run, open one output of that run, and of each track-producing run
+    behind a track-shaped one. That output may belong to an entry outside
+    *target*.
+
+    Args:
+        ds: The dataset, which may be opened read-only.
+        planned: The feature step, as its plan resolved it.
+        target: The entries to find.
+        feature: The step's feature, built from ``planned.spec``. It is changed
+            in place (:func:`~mosaic.core.pipeline.resolve.resolve_references`):
+            each unpinned reference in its params, in ``feature.inputs`` and in
+            its views over runs is pinned, and a feature that declares
+            ``pin_from_dataset`` sets its params fields that name dataset state.
+            Nothing is pinned for a step that reads no inputs or an empty
+            *target*.
+
+    Returns:
+        The manifest entries keyed by entry and what the inputs resolved to, or
+        the reason they are not known.
+    """
     if reads_no_entries(feature):
-        return _unmeasured(f"step {planned.step_id!r} reads no inputs")
+        return _unfound(f"step {planned.step_id!r} reads no inputs")
     if not target:
-        return _unmeasured(f"step {planned.step_id!r} covers no entries yet")
+        return _unfound(f"step {planned.step_id!r} covers no entries yet")
     # The inputs alone are read here, so no model is asked for. The fit that a
     # params reference names need not have run.
     _ = resolve_references(
@@ -454,28 +518,29 @@ def step_entry_sizes(
             views=views,
         )
     except UnrunFeatureInput as exc:
-        return _unmeasured(
-            f"an input of step {planned.step_id!r} is not written: {exc}"
-        )
+        return _unfound(f"an input of step {planned.step_id!r} is not written: {exc}")
     except ValueError as exc:
         # The views are refused, and the attempt of the step refuses with this.
         if views is None:
             raise
-        return _unmeasured(str(exc))
+        return _unfound(str(exc))
     if not manifest:
-        return _unmeasured(
-            f"the inputs of step {planned.step_id!r} hold none of its entries"
+        return _unfound(
+            f"the inputs of step {planned.step_id!r} hold none of its entries",
+            missing=resolved.tables_missing,
         )
-    return StepEntrySizes(
-        sizes={
-            resolve_sequence_identity(key, resolved.entry_map): size
-            for key, size in manifest_input_sizes(manifest).items()
+    entry_map = resolved.entry_map
+    return StepEntryFiles(
+        entries={
+            resolve_sequence_identity(key, entry_map): files
+            for key, files in manifest.items()
         },
         resolved=resolved,
         reason="",
+        missing=resolved.tables_missing,
     )
 
 
-def _unmeasured(reason: str) -> StepEntrySizes:
-    """Return the sizes of a step whose inputs could not be read, for *reason*."""
-    return StepEntrySizes(sizes={}, resolved=None, reason=reason)
+def _unfound(reason: str, *, missing: tuple[Path, ...] = ()) -> StepEntryFiles:
+    """Return the files of a step whose inputs are not known, for *reason*."""
+    return StepEntryFiles(entries={}, resolved=None, reason=reason, missing=missing)

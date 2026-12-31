@@ -3140,6 +3140,88 @@ def _run_log_names(run_dir: Path) -> list[str]:
     return sorted((path.stem for path in run_dir.glob("*.jsonl")), reverse=True)
 
 
+@dataclass(frozen=True, slots=True)
+class FirstLine:
+    """What the ``started`` event at the start of a run-log names.
+
+    Attributes:
+        execution_id: The attempt.
+        kind: Its job kind, such as ``feature``.
+        target: What it ran.
+        rows_batch: The batch it records its index rows in, ``""`` for an attempt
+            that records them itself.
+        names_machine: Whether the event carries a ``machine``, which only the
+            process that runs a job writes.
+    """
+
+    execution_id: str
+    kind: str
+    target: str
+    rows_batch: str
+    names_machine: bool
+
+
+def read_first_lines(
+    run_dir: Path | str, *, limit: int, max_bytes: int
+) -> list[FirstLine]:
+    """Read the first line of each of the newest run-logs, newest first.
+
+    Each log is opened once and at most *max_bytes* of it are read. A log gives no
+    item, and still counts toward *limit*, when its first line does not end within
+    those bytes, is not a JSON object or is not a ``started`` event, and when the
+    log cannot be opened or read, as one deleted after the listing cannot.
+
+    Args:
+        run_dir: The run-log directory.
+        limit: The most logs to read.
+        max_bytes: The most bytes to read of each, the newline that ends the line
+            included.
+
+    Returns:
+        One item per log whose first line could be read, none for a missing
+        directory.
+    """
+    lines: list[FirstLine] = []
+    for name in _run_log_names(Path(run_dir))[:limit]:
+        line = _first_line(Path(run_dir) / f"{name}.jsonl", max_bytes)
+        for record in parse_run_records(line).records[:1]:
+            if record_text(record, "ev") != "started":
+                continue
+            lines.append(
+                FirstLine(
+                    execution_id=name,
+                    kind=record_text(record, "kind"),
+                    target=record_text(record, "target"),
+                    rows_batch=record_text(record, "rows_batch"),
+                    names_machine=is_record(record.get("machine")),
+                )
+            )
+    return lines
+
+
+def _first_line(path: Path, max_bytes: int) -> bytes:
+    """The first line of *path*, empty unless it ends within *max_bytes*.
+
+    The file is read through its descriptor, so that nothing past the limit is
+    read ahead.
+    """
+    head = b""
+    try:
+        descriptor = os.open(path, os.O_RDONLY)
+        try:
+            while b"\n" not in head and len(head) < max_bytes:
+                chunk = os.read(descriptor, max_bytes - len(head))
+                if not chunk:
+                    break
+                head += chunk
+        finally:
+            os.close(descriptor)
+    except OSError:
+        return b""
+    line, newline, _ = head.partition(b"\n")
+    return line if newline else b""
+
+
 def read_runs_by_run_id(run_dir: Path | str, run_id: str) -> list[RunLogSnapshot]:
     """Read all attempts that produced (or targeted) a given content ``run_id``."""
     return [r for r in read_runs(run_dir) if r["run_id"] == run_id]

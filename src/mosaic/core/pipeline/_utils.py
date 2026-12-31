@@ -172,6 +172,10 @@ class ResolvedScope:
     ``tracks_schemas``; ``""`` for a blank cell. ``run_feature`` passes these to
     ``DriftReads.input_cameras`` as the cameras of the run's ``tracks`` input.
     Never hashed."""
+    tables_missing: tuple[Path, ...] = ()
+    """The tables that an index names for entries of ``selector`` and no file
+    holds, input by input. An input that names one holds no table of its entry,
+    so the entry may be left out of ``entries``. Never hashed."""
     track_spaces: frozenset[TrackSpace] = frozenset()
     """The :data:`~mosaic.core.spaces.TrackSpace` of every track-shaped table this
     run reads: the recorded schema's space for a ``"tracks"`` input, and

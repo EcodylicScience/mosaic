@@ -204,7 +204,7 @@ __all__ = [
 SHARED_TOOL_LIMIT: Final = 16
 """The most tools the shared set may declare. Each tool costs a model context."""
 
-MAX_SCHEMA_BYTES: Final = 9469
+MAX_SCHEMA_BYTES: Final = 10040
 """The most bytes of compact JSON that one tool's input or output schema takes."""
 
 MAX_PAGE_SIZE: Final = 150

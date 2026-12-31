@@ -8,7 +8,9 @@ from pathlib import Path
 import pandas as pd
 import pytest
 
+from mosaic.core.pipeline._loaders import ParquetLoadSpec
 from mosaic.core.pipeline._utils import ResolvedScope
+from mosaic.core.pipeline.converted_table import ConvertedOnRead
 from mosaic.core.pipeline.input_size import (
     NO_COVARIATES,
     EntryCovariates,
@@ -16,11 +18,15 @@ from mosaic.core.pipeline.input_size import (
     by_rows,
     entry_covariates,
     entry_input_size,
+    footer_files,
     manifest_input_sizes,
+    read_entry_footers,
     step_tracks_variants,
     tracks_covariates,
 )
 from mosaic.core.pipeline.manifest import ManifestEntry
+from mosaic.core.pipeline.parquet_reader import FooterColumn
+from mosaic.core.pipeline.source_cells import table_columns_cell
 from mosaic.core.pipeline.tracks_index import backfill_frame_extents
 from tests.helpers import (
     CONVERTED_ENTRIES,
@@ -98,6 +104,99 @@ def test_entries_go_largest_first_and_ties_go_by_group_then_sequence() -> None:
         ("g2", "a"),
         ("g0", "z"),
     ]
+
+
+# --- the footers of an entry ------------------------------------------------
+
+
+def _converted(tmp_path: Path, *, table_columns: str, n_rows: int = 5) -> ManifestEntry:
+    """An entry whose one table is converted on read, and whose raw file is absent."""
+    table = ConvertedOnRead(
+        path=tmp_path / "converted.parquet",
+        entry=("", "a"),
+        variant="convert-x.0.1-cccccccccc",
+        source=tmp_path / "absent.raw",
+        n_rows=n_rows,
+        table_columns=table_columns,
+        table_digest="digest",
+    )
+    return ManifestEntry(file_specs=[(table, ParquetLoadSpec())])
+
+
+def test_a_table_that_cannot_be_read_is_named_beside_the_rows_of_the_others(
+    tmp_path: Path,
+) -> None:
+    broken = tmp_path / "broken.parquet"
+    broken.write_bytes(b"not a parquet file")
+    absent = tmp_path / "absent.parquet"
+    readable = _table(tmp_path / "a.parquet", rows=6, columns=2)
+    neighbor = _table(tmp_path / "n.parquet", rows=1000, columns=9)
+    entry = ManifestEntry(
+        file_specs=stored_specs(broken, absent, readable),
+        prev_file_specs=stored_specs(neighbor),
+    )
+
+    read = read_entry_footers(entry)
+
+    assert read.rows == 6
+    assert read.columns is not None
+    assert [column.name for column in read.columns] == ["c0", "c1"]
+    assert [table.path for table in read.unreadable] == [broken, absent]
+    assert all(table.reason for table in read.unreadable)
+    assert footer_files([entry]) == {broken, absent, readable}
+
+
+def test_the_columns_of_an_entry_keep_their_names_and_kinds(tmp_path: Path) -> None:
+    first = tmp_path / "a.parquet"
+    pd.DataFrame({"frame": [0, 1], "speed": [0.5, 1.5]}).to_parquet(first)
+    second = tmp_path / "b.parquet"
+    pd.DataFrame({"label": ["x", "y", "z"]}).to_parquet(second)
+
+    read = read_entry_footers(ManifestEntry(file_specs=stored_specs(first, second)))
+
+    assert read.rows == 5
+    assert read.columns is not None
+    assert [(column.name, column.kind) for column in read.columns] == [
+        ("frame", "integer"),
+        ("speed", "floating"),
+        ("label", "string"),
+    ]
+    assert read.unreadable == ()
+
+
+def test_a_table_converted_on_read_counts_no_file(tmp_path: Path) -> None:
+    columns = (FooterColumn("frame", "integer", "int64"),)
+    entry = _converted(tmp_path, table_columns=table_columns_cell(columns))
+    stored = _table(tmp_path / "a.parquet", rows=3, columns=1)
+    beside = ManifestEntry(file_specs=stored_specs(stored))
+
+    read = read_entry_footers(entry)
+
+    assert (read.rows, read.columns, read.unreadable) == (5, columns, ())
+    assert footer_files([entry, beside, beside]) == {stored}
+
+
+def test_a_columns_cell_that_does_not_parse_is_named_and_still_fails_input_size(
+    tmp_path: Path,
+) -> None:
+    entry = _converted(tmp_path, table_columns="not json")
+
+    read = read_entry_footers(entry)
+
+    [(table, _spec)] = entry.file_specs
+    assert [unreadable.path for unreadable in read.unreadable] == [table.path]
+    assert "table_columns" in read.unreadable[0].reason
+    assert read.rows == 0
+    with pytest.raises(ValueError, match="table_columns"):
+        _ = entry_input_size(entry)
+
+
+def test_a_blank_columns_cell_gives_rows_and_no_columns(tmp_path: Path) -> None:
+    read = read_entry_footers(_converted(tmp_path, table_columns="", n_rows=7))
+
+    assert read.rows == 7
+    assert read.columns is None
+    assert read.unreadable == ()
 
 
 # --- the covariates of an entry ---------------------------------------------

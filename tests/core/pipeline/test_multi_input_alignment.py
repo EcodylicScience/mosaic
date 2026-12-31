@@ -44,8 +44,9 @@ from mosaic.core.pipeline import (
     entity_level_of,
     stored_table,
 )
+from mosaic.core.pipeline.manifest import FileSpecs
 from mosaic.core.pipeline.stored_table import StoredTable
-from mosaic.core.pipeline.types import JoblibLoadSpec, LoadSpec
+from mosaic.core.pipeline.types import JoblibLoadSpec
 from mosaic.core.pipeline.loading import (
     BroadcastRowsMissing,
     EntryRowsMissing,
@@ -381,9 +382,7 @@ def test_a_global_input_still_broadcasts_under_the_flag() -> None:
     assert "order" in merged.columns
 
 
-def _specs(
-    tmp_path: Path, tables: list[pd.DataFrame]
-) -> list[tuple[StoredTable, LoadSpec]]:
+def _specs(tmp_path: Path, tables: list[pd.DataFrame]) -> FileSpecs:
     paths: list[Path] = []
     for position, table in enumerate(tables):
         path = tmp_path / f"{position}.parquet"

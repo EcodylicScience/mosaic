@@ -22,6 +22,7 @@ from mosaic.runlog import (
     TERMINAL_STATUSES,
     FlightSpan,
     MachineFacts,
+    RunRecordsRead,
     error_fields,
     fold_run_records,
     is_record,
@@ -315,7 +316,22 @@ def read_run_cost(run_dir: Path | str, execution_id: str) -> RunCost | None:
     Returns:
         Its cost, ``None`` for a missing or empty log.
     """
-    read = read_run_log(run_dir, execution_id)
+    return run_cost_from_read(execution_id, read_run_log(run_dir, execution_id))
+
+
+def run_cost_from_read(execution_id: str, read: RunRecordsRead) -> RunCost | None:
+    """What one attempt cost, from a run-log that is already read.
+
+    For a caller that also folds a snapshot of the same records, so that it reads
+    the log once.
+
+    Args:
+        execution_id: The attempt the records belong to.
+        read: Its log, as :func:`mosaic.runlog.read_run_log` returns it.
+
+    Returns:
+        Its cost, ``None`` for no records.
+    """
     records = read.records
     snapshot = fold_run_records(execution_id, records)
     if snapshot is None:

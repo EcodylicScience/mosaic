@@ -13,14 +13,15 @@ from pathlib import Path
 
 import pytest
 
-from mosaic.core.pipeline._loaders import LoadSpec, ParquetLoadSpec
+from mosaic.core.pipeline._loaders import ParquetLoadSpec
+from mosaic.core.pipeline.manifest import FileSpecs
 from mosaic.core.pipeline.parquet_reader import ParquetFooter
 from mosaic.core.pipeline.stored_table import StoredTable
 
 __all__ = ["answer_from_copies", "move_tables", "stored_specs"]
 
 
-def stored_specs(*paths: Path) -> list[tuple[StoredTable, LoadSpec]]:
+def stored_specs(*paths: Path) -> FileSpecs:
     """The file specs of parquet tables at *paths*, in their order."""
     return [(StoredTable(path), ParquetLoadSpec()) for path in paths]
 

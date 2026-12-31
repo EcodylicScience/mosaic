@@ -5,6 +5,8 @@ Rows are the proxy a run's memory estimate is learned against
 entries start in and a report of a step's input size all count them by this one
 rule: the footer rows of the entry's own input files, its neighbors left out. No
 table is read. A file whose footer cannot be read counts nothing.
+:func:`read_entry_footers` reads the same footers for a caller that has to know
+which tables could not be read and what columns the others hold.
 
 The other covariates of an entry's work (ids and pair frames per frame, frames,
 keypoints, frame rate) come from its tracks index row and the media index, so no
@@ -13,15 +15,17 @@ table is opened for them either. A covariate that cannot be read is ``None``.
 
 from __future__ import annotations
 
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from mosaic.core.entry import Entry
 
 from ._utils import ResolvedScope
+from .converted_table import ConvertedOnRead
 from .manifest import Manifest, ManifestEntry, tracks_variants_read
-from .parquet_reader import ParquetUnreadable
+from .parquet_reader import FooterColumn, ParquetUnreadable
 from .tracks_index import (
     AmbiguousTracksVariant,
     CellRow,
@@ -45,11 +49,15 @@ if TYPE_CHECKING:
 __all__ = [
     "NO_COVARIATES",
     "EntryCovariates",
+    "EntryFooters",
     "EntryInputSize",
+    "UnreadableTable",
     "by_rows",
     "entry_covariates",
     "entry_input_size",
+    "footer_files",
     "manifest_input_sizes",
+    "read_entry_footers",
     "step_tracks_variants",
     "tracks_covariates",
 ]
@@ -93,6 +101,87 @@ def entry_input_size(entry: ManifestEntry) -> EntryInputSize:
 def manifest_input_sizes(manifest: Manifest) -> dict[str, EntryInputSize]:
     """Return :func:`entry_input_size` of every entry, keyed as *manifest* is."""
     return {key: entry_input_size(entry) for key, entry in manifest.items()}
+
+
+@dataclass(frozen=True, slots=True)
+class UnreadableTable:
+    """An input table whose footer cannot be read.
+
+    Attributes:
+        path: The table.
+        reason: Why it cannot be read.
+    """
+
+    path: Path
+    reason: str
+
+
+@dataclass(frozen=True, slots=True)
+class EntryFooters:
+    """What the footers of one entry's input files say.
+
+    Attributes:
+        rows: The rows summed over the readable tables, neighbors left out.
+        columns: The columns of the readable tables, one table after another in
+            declared order, or ``None`` where a tracks row records none for a
+            table that is converted on read.
+        unreadable: Each table that could not be read, in declared order.
+    """
+
+    rows: int
+    columns: tuple[FooterColumn, ...] | None
+    unreadable: tuple[UnreadableTable, ...]
+
+
+def read_entry_footers(entry: ManifestEntry) -> EntryFooters:
+    """Read the footers of *entry*'s input files.
+
+    A table that is converted on read answers from its index row, and no file of
+    it is opened.
+
+    Args:
+        entry: The manifest entry. Its neighbors' files are not read.
+
+    Returns:
+        The rows and columns of the readable tables, and the unreadable ones.
+    """
+    rows = 0
+    columns: list[FooterColumn] = []
+    columns_known = True
+    unreadable: list[UnreadableTable] = []
+    for table, _spec in entry.file_specs:
+        try:
+            footer = table.footer()
+        except ParquetUnreadable as error:
+            unreadable.append(UnreadableTable(table.path, str(error.__cause__)))
+            continue
+        except (OSError, ValueError) as error:
+            # A ValueError is a table_columns cell that does not parse.
+            unreadable.append(UnreadableTable(table.path, str(error)))
+            continue
+        rows += footer.n_rows
+        columns.extend(footer.columns)
+        if isinstance(table, ConvertedOnRead) and not footer.columns:
+            columns_known = False
+    return EntryFooters(
+        rows=rows,
+        columns=tuple(columns) if columns_known else None,
+        unreadable=tuple(unreadable),
+    )
+
+
+def footer_files(entries: Iterable[ManifestEntry]) -> frozenset[Path]:
+    """Return the files that reading the footers of *entries* opens.
+
+    Neighbors' files are left out, and so is a table that is converted on read,
+    whose footer is its index row. No file is examined.
+    """
+    return frozenset(
+        table.path
+        for entry in entries
+        for table, _spec in entry.file_specs
+        if not isinstance(table, ConvertedOnRead)
+    )
 
 
 def by_rows(rows: Mapping[Entry, int]) -> list[Entry]:

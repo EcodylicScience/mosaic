@@ -39,11 +39,13 @@ from pydantic import Field
 from mosaic.core.json_value import JsonValue
 from mosaic.core.scope import Scope
 from mosaic.core.spaces import TrackSpace
+from mosaic.core.strict_model import is_none
 
 from ..column_contract import PairRead
 from ..inventory.wire import CoverageWire, RefitWire
 from ..ops import ScopeTakes
 from ..feature_levels import EmitsLevel
+from ..memory_need import MemoryBound
 from .compatibility import Declaration, Reach
 from .model import CleanupPolicy, GraphModel, StepStatus
 from .status import RequestSummaryWire, RetirableRecipeWire
@@ -70,6 +72,8 @@ __all__ = [
     "InputCandidate",
     "InputCandidates",
     "InsertReport",
+    "LastRunWire",
+    "MemorySource",
     "NeedStatus",
     "NotRetiredRecipeWire",
     "ParallelWire",
@@ -85,6 +89,7 @@ __all__ = [
     "RetirementPlanWire",
     "StalledWire",
     "SupersededRunWire",
+    "StepEstimateWire",
     "StepTypeDetail",
     "StillNeeded",
     "UnmetStatus",
@@ -865,6 +870,68 @@ class RetirementPlanWire(GraphModel):
     runs: tuple[SupersededRunWire, ...] = ()
 
 
+type MemorySource = Literal["calculated", "measured"]
+"""Where the memory figure of an estimate comes from."""
+
+
+class LastRunWire(GraphModel):
+    """The earlier attempt that an estimate was taken from.
+
+    A number is ``None`` when its run-log does not record it.
+
+    Attributes:
+        run_id: The run it computed.
+        finished_at: When it finished, as an ISO time.
+        same_params: Whether it ran with the params of the step.
+        rows: The input rows it computed, or those its fit read, ``None`` when
+            that is not known.
+        wall_seconds: How long the attempt took.
+        peak_rss_bytes: The peak memory of the attempt.
+        workers: How many entries it computed at once.
+        parallel_mode: ``thread`` or ``process``, ``""`` when not recorded.
+        machine: The processor's model and count, ``""`` when neither is known.
+    """
+
+    run_id: str
+    finished_at: str
+    same_params: bool
+    rows: int | None
+    wall_seconds: float | None
+    peak_rss_bytes: int | None
+    workers: int | None
+    parallel_mode: str
+    machine: str
+
+
+class StepEstimateWire(GraphModel):
+    """What a step that still computes something is expected to cost.
+
+    A number is ``None`` when it is unknown.
+
+    Attributes:
+        rows: The input rows of the entries still to compute, summed over files.
+        memory_bytes: The memory figure.
+        memory_source: Where the memory figure comes from, ``None`` without one.
+        memory_bound: How a calculated figure relates to the need.
+        memory_reason: Why there is no calculated figure, also beside a measured
+            one.
+        fit_seconds: The time of the last fit. ``None`` also when no fit is due.
+        apply_seconds: The time for the entries still to compute.
+        runtime_reason: Why a time is unknown, ``""`` when none is.
+        last_run: The attempt that was measured.
+    """
+
+    rows: int | None
+    memory_bytes: int | None
+    memory_source: MemorySource | None
+    memory_bound: MemoryBound | None
+    memory_reason: str
+    fit_seconds: float | None
+    apply_seconds: float | None
+    runtime_reason: str
+    last_run: LastRunWire | None
+
+
 class PlannedStepFields(GraphModel):
     """One step of a plan, less how it names a refit.
 
@@ -906,6 +973,8 @@ class PlannedStepFields(GraphModel):
         unread: Whether no step that runs reads this one, because every step below
             it is bound to a run or is itself unread. It is not computed, so
             ``asked`` is 0 and its run is not among the runs the request computes.
+        estimate: The rows, memory and time of the step, when the plan was asked
+            for estimates and the step computes something. Left out otherwise.
     """
 
     step: str
@@ -931,6 +1000,7 @@ class PlannedStepFields(GraphModel):
     workers: int = 1
     pairs: PairRead | None = None
     unread: bool = False
+    estimate: StepEstimateWire | None = Field(default=None, exclude_if=is_none)
 
 
 class PlannedStepWire(PlannedStepFields):

@@ -291,6 +291,7 @@ if TYPE_CHECKING:
         intended_scope as intended_scope,
         media_universe as media_universe,
     )
+    from .estimates import plan_estimates
     from .serialize import (
         LARGE_SCOPE_ENTRIES as LARGE_SCOPE_ENTRIES,
         cleanup_fingerprint_parts as cleanup_fingerprint_parts,
@@ -676,6 +677,7 @@ _MODULE_OF: Final[dict[str, str]] = {
     "fingerprint_digest": ".serialize",
     "plan_fingerprint": ".serialize",
     "plan_matches_fingerprint": ".serialize",
+    "plan_estimates": ".estimates",
     "plan_wire": ".serialize",
     "FAILED_ENTRY_SAMPLE": ".status",
     "ExcludedEntryWire": ".status",
@@ -1172,6 +1174,7 @@ __all__ = [
     "pinned_run_complete",
     "pipelines_root",
     "plan_cleanup",
+    "plan_estimates",
     "plan_fingerprint",
     "plan_matches_fingerprint",
     "plan_open_requests",
