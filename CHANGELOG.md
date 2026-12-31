@@ -8,6 +8,38 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
+## Unreleased: fix the comparison of a step's results with the scoring revision it reads
+
+No run id, feature version, op version or file format changes. A step that reads a
+revision of a behavior scoring is compared with the revision or payload it reads. It was
+compared with the latest revision.
+
+Fixed:
+
+- A recipe step that reads an older revision of a scoring was answered with the results
+  of a newer one. It now computes the entries whose events differ.
+- A run that named an older revision applied a fit made from a newer one. It now fits
+  again, or is refused with `LinkedFitDrifted` when a linked dataset holds the fit.
+- A fit over an older revision was fitted again at each run while a newer one existed,
+  or refused with `LinkedFitDrifted` when a linked dataset holds it. It is now served.
+- A plan over `series_payloads` did not show the drift that the write of the payload
+  causes, so its fingerprint did not match the plan after the write.
+- The notebook `Pipeline` compared a step whose reference names an older revision with
+  the latest one, and served it the results of the latest.
+
+Changed:
+
+- `Pipeline.status`, `load`, `run` and `clean` raise a `TypeError` for a step whose run
+  arguments hold `scoring_revisions`. A cached step ignored the argument, and one that
+  computed raised a `TypeError`. Name the revision in the labels reference instead.
+
+After the upgrade:
+
+- Results of a request that named an older revision may be those of a newer one. Submit
+  it again to compute them.
+- A plan over a payload or an older revision can have a new fingerprint and must then be
+  reviewed again. So must a retirement whose keepers record an older revision.
+
 ## Unreleased: ethogram file
 
 Nothing on disk moves, and no command writes the file.

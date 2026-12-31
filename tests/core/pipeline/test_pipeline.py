@@ -16,6 +16,7 @@ import pytest
 
 from mosaic.behavior.feature_library import (
     ExtractTemplates,
+    LabelStatistics,
     SpeedAngvel,
     TrajectorySmooth,
 )
@@ -28,6 +29,7 @@ from mosaic.core.pipeline.index import (
     feature_run_root,
 )
 from mosaic.core.pipeline.input_join import InputJoin
+from mosaic.core.pipeline.ops import IdentityDeferred
 from mosaic.core.pipeline.run import run_feature
 from mosaic.core.pipeline.run_log import read_runs, run_log_dir
 from mosaic.core.pipeline.types import InputStream
@@ -36,15 +38,22 @@ from mosaic.core.scope import Scope, camera_scope_refusal
 from tests.helpers import (
     BinnedRows,
     EchoFeature,
+    FittingRevisionReader,
     SidecarFeature,
     add_track_sequences,
     add_tracks_variant,
+    assert_tree_unchanged,
     convert_tracks_from_raw,
     converted_source,
     copy_of,
+    event_set,
     make_dataset,
     reconvert_entry,
+    scored_tracks,
     templates_pipeline,
+    tree_snapshot,
+    with_shorter_chase,
+    write_revision,
 )
 
 
@@ -578,3 +587,182 @@ def test_a_cached_step_refuses_a_scope_that_names_a_camera(
             pipe.load(ds)
 
     assert str(caught.value) == camera_scope_refusal("speed-angvel", camera, "refuses")
+
+
+# --- A step that names a scoring revision ----------------------------------------
+
+SCORING = "7"
+
+type ScoringReader = type[LabelStatistics] | type[FittingRevisionReader]
+
+
+def _reader_pipeline(
+    reader: ScoringReader,
+    *,
+    revision: int | None = None,
+    over_speed: bool = False,
+) -> Pipeline:
+    """One step over the scoring, whose reference names *revision*."""
+    reference: dict[str, object] = {"key": SCORING}
+    if revision is not None:
+        reference["revision"] = revision
+    params: dict[str, object] = {"labels": {"revisions": [reference]}}
+    pipe = Pipeline()
+    if over_speed:
+        _ = pipe.add(FeatureStep("speed", SpeedAngvel, {}))
+    inputs = ["speed"] if over_speed else []
+    return pipe.add(FeatureStep("reader", reader, params, inputs))
+
+
+def _scored(tmp_path: Path, *, results_of: int) -> Dataset:
+    """Two revisions of the scoring, with both readers run over *results_of*."""
+    ds = scored_tracks(tmp_path / "scored")
+    _ = write_revision(ds, SCORING, event_set(sequences=2))
+    if results_of == 1:
+        _ = _reader_pipeline(LabelStatistics).run(ds)
+        _ = _reader_pipeline(FittingRevisionReader).run(ds)
+    _ = write_revision(ds, SCORING, with_shorter_chase(event_set(sequences=2)))
+    if results_of == 2:
+        _ = _reader_pipeline(LabelStatistics).run(ds)
+        _ = _reader_pipeline(FittingRevisionReader).run(ds)
+    return ds
+
+
+SCORING_READERS = pytest.mark.parametrize(
+    "reader", [LabelStatistics, FittingRevisionReader]
+)
+
+
+@SCORING_READERS
+def test_a_pipeline_serves_the_results_of_the_revision_it_names(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    reader: ScoringReader,
+) -> None:
+    ds = _scored(tmp_path, results_of=1)
+    pipe = _reader_pipeline(reader, revision=1)
+
+    status = pipe.status(ds)
+
+    assert list(status["cached"]) == [True]
+    assert list(status["drift"]) == [""]
+    assert list(status["refit"]) == [""]
+    _ = capsys.readouterr()
+    assert set(pipe.load(ds)) == {"reader"}
+    loaded = capsys.readouterr().out
+    assert "Drift" not in loaded
+    assert "Refit" not in loaded
+    _ = pipe.run(ds)
+    assert "(cached)" in capsys.readouterr().out
+
+
+@SCORING_READERS
+def test_a_pipeline_computes_the_revision_it_names_over_the_results_of_a_newer_one(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    reader: ScoringReader,
+) -> None:
+    ds = _scored(tmp_path, results_of=2)
+    pipe = _reader_pipeline(reader, revision=1)
+    fits = reader is FittingRevisionReader
+
+    before = pipe.status(ds)
+    _ = capsys.readouterr()
+    result = pipe.run(ds)["reader"]
+
+    assert list(before["drift"]) == [2 if fits else 1]
+    assert bool(before["refit"][0]) is fits
+    assert "(cached)" not in capsys.readouterr().out
+    assert list(pipe.status(ds)["drift"]) == [""]
+    if fits:
+        root = feature_run_root(ds, result.feature, result.run_id or "")
+        assert (root / "revisions.json").read_text() == "[1]"
+
+
+def test_a_revision_that_a_callback_writes_is_read_by_the_step_after_it(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    ds = _scored(tmp_path, results_of=2)
+    pipe = Pipeline()
+
+    def save(dataset: Dataset, _results: object) -> None:
+        edited = with_shorter_chase(event_set(sequences=2), end_frame=10)
+        assert write_revision(dataset, SCORING, edited).revision == 3
+
+    _ = pipe.add(CallbackStep("save", save))
+    params: dict[str, object] = {"labels": {"revisions": [{"key": SCORING}]}}
+    _ = pipe.add(FeatureStep("reader", LabelStatistics, params))
+
+    _ = pipe.run(ds)
+
+    assert "(cached)" not in capsys.readouterr().out
+    assert list(_reader_pipeline(LabelStatistics).status(ds)["drift"]) == [""]
+
+
+@SCORING_READERS
+def test_a_pipeline_over_an_unknown_tracks_variant_serves_no_other_revision(
+    tmp_path: Path, reader: ScoringReader
+) -> None:
+    ds = _scored(tmp_path, results_of=2)
+    results = _reader_pipeline(reader, over_speed=True).run(ds)
+    speed = results["speed"]
+    (feature_run_root(ds, speed.feature, speed.run_id or "") / "params.json").unlink()
+    pipe = _reader_pipeline(reader, revision=1, over_speed=True)
+
+    status = pipe.status(ds).set_index("step")
+
+    assert status["run_id"]["reader"] == results["reader"].run_id
+    assert status["drift"]["reader"] == (2 if reader is FittingRevisionReader else 1)
+    assert bool(status["refit"]["reader"]) is (reader is FittingRevisionReader)
+    with pytest.raises(ValueError, match="tracks variant is not known yet"):
+        _ = pipe.run(ds)
+
+
+@pytest.mark.parametrize("call", ["status", "load", "run", "clean"])
+def test_a_reference_to_a_revision_that_does_not_exist_raises(
+    tmp_path: Path, call: str
+) -> None:
+    ds = _scored(tmp_path, results_of=1)
+    pipe = _reader_pipeline(LabelStatistics, revision=9)
+    before = tree_snapshot(ds.get_root("features"))
+
+    with pytest.raises(IdentityDeferred, match="9"):
+        _call(pipe, call, ds)
+
+    assert_tree_unchanged(ds.get_root("features"), before)
+
+
+@pytest.mark.parametrize("by_default", [False, True], ids=["step", "defaults"])
+@pytest.mark.parametrize("call", ["status", "load", "run", "clean"])
+def test_scoring_revisions_in_the_run_arguments_are_refused(
+    tmp_path: Path, call: str, by_default: bool
+) -> None:
+    ds = _scored(tmp_path, results_of=1)
+    named: dict[str, object] = {"scoring_revisions": {SCORING: 1}}
+    ran: list[str] = []
+    pipe = Pipeline(named if by_default else None)
+    _ = pipe.add(CallbackStep("before", lambda _ds, _results: ran.append("before")))
+    params: dict[str, object] = {"labels": {"revisions": [{"key": SCORING}]}}
+    step = FeatureStep("reader", LabelStatistics, params)
+    if not by_default:
+        step.run_kwargs = named
+    _ = pipe.add(step)
+    before = tree_snapshot(ds.get_root("features"))
+
+    with pytest.raises(TypeError, match=r"'reader': scoring_revisions .* reference"):
+        _call(pipe, call, ds)
+
+    assert ran == []
+    assert_tree_unchanged(ds.get_root("features"), before)
+
+
+def _call(pipe: Pipeline, call: str, ds: Dataset) -> None:
+    """Call the method of *pipe* that *call* names, with a clean that deletes."""
+    if call == "clean":
+        _ = pipe.clean(ds, dry_run=False)
+    elif call == "run":
+        _ = pipe.run(ds)
+    elif call == "load":
+        _ = pipe.load(ds)
+    else:
+        _ = pipe.status(ds)

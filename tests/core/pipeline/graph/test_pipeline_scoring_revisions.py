@@ -11,21 +11,26 @@ from the request reads it whichever revision is indexed later.
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
+from copy import deepcopy
 from dataclasses import replace
 from pathlib import Path
 from typing import Final
 
+import pandas as pd
 import pytest
 
 from mosaic.core.annotations.behavior_events import (
     BEHAVIOR_SERIES,
     BehaviorEventSet,
+    BehaviorIndividual,
     behavior_events_payload,
 )
 from mosaic.core.dataset import Dataset
-from mosaic.core.entry import Entry
+from mosaic.core.entry import Entry, make_entry_key
 from mosaic.core.json_value import JsonValue
+from mosaic.core.manifest import DatasetLink
+from mosaic.core.pipeline.artifact_kinds import LinkedKind
 from mosaic.core.pipeline.feature_levels import EmitsLevel
 from mosaic.core.pipeline.graph import (
     CleanupPolicy,
@@ -36,7 +41,9 @@ from mosaic.core.pipeline.graph import (
     Request,
     RetirementKeeper,
     build_step_feature,
+    execute_step,
     load_request,
+    plan_fingerprint,
     plan_pipeline,
     plan_retirement,
     plan_with_cleanup,
@@ -45,22 +52,35 @@ from mosaic.core.pipeline.graph import (
     run_pipeline,
     submit_request,
 )
+from mosaic.core.pipeline.graph.plan import asked_of
+from mosaic.core.pipeline.graph.step import SettleDeclined
 from mosaic.core.pipeline.graph.store import save_request
-from mosaic.core.pipeline.index import feature_run_root
+from mosaic.core.pipeline.index import DriftReads, feature_run_root
+from mosaic.core.pipeline.inventory import ArtifactRef, InventoryCache
+from mosaic.core.pipeline.inventory.wire import RefitWire, refit_wire
 from mosaic.core.pipeline.label_series_index import LabelSeriesTamperedError
+from mosaic.core.pipeline.param_runs import RunReference
+from mosaic.core.pipeline.plan_reads import PlanReads
 from mosaic.core.pipeline.run import run_feature
 from mosaic.core.scope import Scope
 from tests.helpers import (
-    FIRST_VARIANT,
+    TREX_STEP,
     FittingRevisionReader,
-    add_tracks_table,
-    add_tracks_variant,
+    ScopedFittingRevisionReader,
+    add_feature_run,
+    assert_tree_unchanged,
     event_set,
     index_a_second_origin,
     make_dataset,
+    recipe_of,
     registered_features,
-    track_table,
+    scored_event,
+    scored_tracks,
+    tracked_camera_dataset,
+    tree_snapshot,
+    trex_step_variant,
     with_edited_modifier,
+    with_shorter_chase,
     write_revision,
 )
 
@@ -68,6 +88,7 @@ FIRST: Final[Entry] = ("", "day1-cage3")
 SECOND: Final[Entry] = ("g1", "day2-cage1")
 KEY: Final = "7"
 CHASE: Final = 11
+GROOM: Final = 13
 
 
 class UnidentifiedFeature(FittingRevisionReader):
@@ -77,13 +98,6 @@ class UnidentifiedFeature(FittingRevisionReader):
     fits = False
     consumed_roots: tuple[str, ...] = ()
     emits: EmitsLevel = "unidentified"
-
-
-class ScopedFittingRevisionReader(FittingRevisionReader):
-    """The same reader, scope dependent, so its identity covers each entry's links."""
-
-    name = "prov-scoped-revision-reader"
-    scope_dependent = True
 
 
 type Edit = Callable[[BehaviorEventSet], BehaviorEventSet]
@@ -166,10 +180,7 @@ def readers() -> Iterator[None]:
 @pytest.fixture
 def bare(tmp_path: Path) -> Dataset:
     """A dataset of two entries' tracks, with no revision of any scoring."""
-    ds = make_dataset(tmp_path / "project", name="project")
-    add_tracks_variant(ds, FIRST_VARIANT, FIRST[1], std_format="mosaic_v1")
-    add_tracks_table(ds, FIRST_VARIANT, track_table(*SECOND), std_format="mosaic_v1")
-    return ds
+    return scored_tracks(tmp_path / "project")
 
 
 @pytest.fixture
@@ -572,6 +583,479 @@ def test_a_plan_with_cleanup_plans_the_revisions_it_is_given(ds: Dataset) -> Non
 
     assert _run_ids(planned) == _run_ids(first)
     assert planned.scorings_read == {KEY: 1}
+
+
+# --- The drift of a plan ---------------------------------------------------------
+#
+# The second revision here moves the end of one event. A scope-free reader keeps its
+# run id over it, so one run holds the results of either revision.
+
+STATISTICS: Final = "label-statistics"
+FITTER: Final = FittingRevisionReader.name
+READERS: Final = pytest.mark.parametrize("feature", [STATISTICS, FITTER])
+ORIGINAL: Final = event_set(sequences=2)
+EDITED: Final = with_shorter_chase(ORIGINAL)
+SPEED_STEP: Final[dict[str, JsonValue]] = {
+    "id": "speed",
+    "type": "feature",
+    "feature": "speed-angvel",
+    "inputs": ["tracks"],
+}
+
+type Measured = tuple[str, tuple[Entry, ...], RefitWire | None, Scope]
+
+
+def _measured(plan: Plan, step_id: str = "reader") -> Measured:
+    """The status, the drift, the refit and the asked entries of a step."""
+    planned = plan.step(step_id)
+    return planned.status, planned.drift, planned.refit, planned.spec.entries
+
+
+def _assert_served(plan: Plan, step_id: str = "reader") -> None:
+    planned = plan.step(step_id)
+    assert (planned.status, planned.drift, planned.refit) == ("complete", (), None)
+    assert planned.is_complete
+
+
+def _payload(events: BehaviorEventSet) -> dict[tuple[str, str], bytes]:
+    return {(BEHAVIOR_SERIES, KEY): behavior_events_payload(events)}
+
+
+def _reference(revision: int, **reference: JsonValue) -> list[JsonValue]:
+    return [{"key": KEY, "revision": revision, **reference}]
+
+
+def _run_root(ds: Dataset, plan: Plan, step_id: str = "reader") -> Path:
+    planned = plan.step(step_id)
+    return feature_run_root(ds, planned.storage_name, planned.run_id or "")
+
+
+def _statistics(ds: Dataset, plan: Plan, step_id: str = "reader") -> pd.DataFrame:
+    root = _run_root(ds, plan, step_id)
+    return pd.read_parquet(root / f"{make_entry_key(*SECOND)}.parquet")
+
+
+def _revisions_fitted(ds: Dataset, plan: Plan) -> list[int]:
+    return json.loads((_run_root(ds, plan) / "revisions.json").read_text())
+
+
+def _write_edited(ds: Dataset) -> None:
+    assert write_revision(ds, KEY, EDITED).revision == 2
+
+
+def _assert_holds_revision(
+    ds: Dataset, plan: Plan, feature: str, revision: int, of_first: Dataset
+) -> None:
+    """The run of *plan* holds the results of *revision*, ``of_first`` those of 1."""
+    if feature == FITTER:
+        assert _revisions_fitted(ds, plan) == [revision]
+        return
+    first = _statistics(of_first, plan_pipeline(of_first, _recipe(_step(feature))))
+    assert _statistics(ds, plan).equals(first) is (revision == 1)
+
+
+@pytest.fixture
+def of_first(tmp_path: Path) -> Dataset:
+    """Another dataset, with the results of both readers over revision 1 alone."""
+    ds = scored_tracks(tmp_path / "first")
+    _ = write_revision(ds, KEY, ORIGINAL)
+    for feature in (STATISTICS, FITTER):
+        _ = run_pipeline(ds, _recipe(_step(feature)))
+    return ds
+
+
+@READERS
+def test_a_payload_gives_the_drift_and_the_fingerprint_of_the_plan_after_its_write(
+    ds: Dataset, feature: str
+) -> None:
+    recipe = _recipe(_step(feature))
+    first = run_pipeline(ds, recipe)
+
+    before = plan_pipeline(ds, recipe, series_payloads=_payload(EDITED))
+    _write_edited(ds)
+    after = plan_pipeline(ds, recipe)
+
+    assert _run_ids(before) == {"reader": first.outcomes[0].run_id}
+    status, drift, refit, asked = _measured(before)
+    assert status == "complete-but-drifted"
+    assert drift == ((SECOND,) if feature == STATISTICS else (FIRST, SECOND))
+    assert (refit is not None) is (feature == FITTER)
+    assert asked.entries == list(drift)
+    assert _measured(after) == _measured(before)
+    assert plan_fingerprint(after) == plan_fingerprint(before)
+
+
+@READERS
+@pytest.mark.parametrize("named", ["argument", "request", "reference"])
+def test_results_of_the_revision_that_a_plan_names_read_complete_while_a_newer_exists(
+    ds: Dataset, feature: str, named: str
+) -> None:
+    recipe = _recipe(_step(feature))
+    first = submit_request(ds, recipe)
+    _ = run_pipeline(ds, recipe, request=first.request)
+    _write_edited(ds)
+
+    if named == "argument":
+        plan = plan_pipeline(ds, recipe, scoring_revisions={KEY: 1})
+    elif named == "request":
+        plan = plan_pipeline(ds, recipe, request=first.request)
+    else:
+        plan = plan_pipeline(ds, _recipe(_step(feature, revisions=_reference(1))))
+    latest = plan_pipeline(ds, recipe)
+
+    assert _run_ids(plan) == _run_ids(latest)
+    _assert_served(plan)
+    assert latest.step("reader").status == "complete-but-drifted"
+
+
+@READERS
+def test_a_request_of_an_older_revision_computes_it_over_the_results_of_a_newer_one(
+    ds: Dataset, of_first: Dataset, feature: str
+) -> None:
+    recipe = _recipe(_step(feature))
+    request = submit_request(ds, recipe).request
+    assert request.scoring_revisions == {KEY: 1}
+    _write_edited(ds)
+    _ = run_pipeline(ds, recipe)
+    planned = plan_pipeline(ds, recipe, request=request)
+    assert _run_ids(planned) == _run_ids(plan_pipeline(ds, recipe))
+    _assert_holds_revision(ds, planned, feature, 2, of_first)
+    before = tree_snapshot(ds.base_dir)
+
+    with pytest.raises(SettleDeclined) as declined:
+        _ = execute_step(ds, request, "reader", settle_only=True)
+
+    assert declined.value.reason == "would_compute"
+    assert_tree_unchanged(ds.base_dir, before)
+    assert planned.step("reader").status == "complete-but-drifted"
+
+    done = run_pipeline(ds, recipe, request=request)
+
+    assert done.outcomes[0].state == "ran"
+    assert done.outcomes[0].run_id == planned.step("reader").run_id
+    _assert_holds_revision(ds, planned, feature, 1, of_first)
+    _assert_served(plan_pipeline(ds, recipe, request=request))
+
+
+@READERS
+@pytest.mark.parametrize("settle_only", [False, True])
+def test_a_step_of_a_request_that_records_the_revision_of_its_results_is_served(
+    ds: Dataset, feature: str, settle_only: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recipe = _recipe(_step(feature))
+    _ = run_pipeline(ds, recipe)
+    request = submit_request(ds, recipe).request
+    _write_edited(ds)
+
+    def fit(*_args: object) -> None:
+        raise AssertionError("the step was fitted again")
+
+    monkeypatch.setattr(FittingRevisionReader, "fit", fit)
+
+    outcome = execute_step(ds, request, "reader", settle_only=settle_only)
+
+    assert outcome.state == "cached"
+
+
+def test_a_run_that_read_a_linked_origin_drifts_for_a_payload_that_differs(
+    ds: Dataset,
+) -> None:
+    other = index_a_second_origin(ds, BEHAVIOR_SERIES)
+    recipe = _recipe(_step(STATISTICS, revisions=[{"key": KEY, "origin_uuid": other}]))
+    _ = run_pipeline(ds, recipe)
+
+    same = plan_pipeline(ds, recipe, series_payloads=_payload(ORIGINAL))
+    changed = plan_pipeline(ds, recipe, series_payloads=_payload(EDITED))
+
+    _assert_served(same)
+    assert _run_ids(changed) == _run_ids(same)
+    assert changed.step("reader").drift == (SECOND,)
+
+
+def _forget_the_tracks_variant(ds: Dataset, plan: Plan) -> None:
+    """Remove the record of the run that the reader reads, which names its variant."""
+    (_run_root(ds, plan, "speed") / "params.json").unlink()
+
+
+def test_an_unknown_variant_with_no_revision_named_keeps_the_inventorys_drift(
+    ds: Dataset,
+) -> None:
+    recipe = _over_speed(STATISTICS)
+    _ = run_pipeline(ds, recipe)
+    _forget_the_tracks_variant(ds, plan_pipeline(ds, recipe))
+    _write_edited(ds)
+
+    plan = plan_pipeline(ds, recipe)
+
+    record = InventoryCache(ds).get().record(_artifact(plan))
+    assert record is not None
+    assert record.drift == (SECOND,)
+    assert (plan.step("reader").drift, plan.step("reader").refit) == (
+        record.drift,
+        record.refit,
+    )
+
+
+def test_an_unknown_variant_compares_with_the_revision_that_a_linked_origin_names(
+    ds: Dataset,
+) -> None:
+    _write_edited(ds)
+    other = index_a_second_origin(ds, BEHAVIOR_SERIES)
+    recipe = _recipe(
+        SPEED_STEP,
+        _step(
+            STATISTICS,
+            inputs=({"step": "speed"},),
+            revisions=_reference(1, origin_uuid=other),
+        ),
+    )
+    _ = run_pipeline(ds, recipe)
+    _forget_the_tracks_variant(ds, plan_pipeline(ds, recipe))
+
+    plan = plan_pipeline(ds, recipe)
+
+    _assert_served(plan)
+
+
+def test_an_unknown_variant_compares_with_the_reference_before_the_argument(
+    ds: Dataset,
+) -> None:
+    recipe = _recipe(
+        SPEED_STEP,
+        _step(STATISTICS, inputs=({"step": "speed"},), revisions=_reference(1)),
+    )
+    _ = run_pipeline(ds, recipe)
+    _forget_the_tracks_variant(ds, plan_pipeline(ds, recipe))
+    _write_edited(ds)
+
+    _assert_served(plan_pipeline(ds, recipe, scoring_revisions={KEY: 2}))
+
+
+def _with_a_mismatched_link(
+    ds: Dataset, other: Path, provides: LinkedKind = "features"
+) -> Dataset:
+    """*ds* read again, with a link to *other* whose path holds another dataset."""
+    linked = make_dataset(other, name="other")
+    link = DatasetLink(id="other", path=str(linked.base_dir), provides=(provides,))
+    _ = ds.add_link(link)
+    for child in linked.base_dir.iterdir():
+        if child.is_file():
+            child.unlink()
+    _ = make_dataset(linked.base_dir, name="impostor")
+    return Dataset(manifest_path=ds.manifest_path).load()
+
+
+@READERS
+@pytest.mark.parametrize("call", ["plan", "request", "run"])
+def test_a_mismatched_link_costs_no_plan_and_no_cached_run_of_a_reading_step(
+    ds: Dataset, tmp_path: Path, feature: str, call: str
+) -> None:
+    recipe = _recipe(_step(feature))
+    request = submit_request(ds, recipe).request
+    _ = run_pipeline(ds, recipe, request=request)
+    fresh = _with_a_mismatched_link(ds, tmp_path / "other")
+
+    if call == "run":
+        assert run_pipeline(fresh, recipe).outcomes[0].state == "cached"
+    elif call == "request":
+        _assert_served(plan_pipeline(fresh, recipe, request=request))
+    else:
+        _assert_served(plan_pipeline(fresh, recipe))
+
+
+def test_a_referred_table_that_a_mismatched_link_may_hold_shows_no_drift(
+    ds: Dataset, tmp_path: Path
+) -> None:
+    _ = add_feature_run(ds, "bouts", "0.1-1111111111", [FIRST])
+    references = [RunReference("bouts", "bouts", "0.1-1111111111")]
+    alone = PlanReads(ds).drift_reads().param_runs_now(references, SECOND)
+
+    fresh = _with_a_mismatched_link(ds, tmp_path / "other")
+
+    assert alone != ""
+    assert PlanReads(fresh).drift_reads().param_runs_now(references, SECOND) == ""
+
+
+def test_a_mismatched_link_that_provides_no_features_hides_no_drift_of_a_table(
+    ds: Dataset, tmp_path: Path
+) -> None:
+    _ = add_feature_run(ds, "bouts", "0.1-1111111111", [FIRST])
+    references = [RunReference("bouts", "bouts", "0.1-1111111111")]
+    alone = PlanReads(ds).drift_reads().param_runs_now(references, SECOND)
+
+    fresh = _with_a_mismatched_link(ds, tmp_path / "other", "label-series")
+
+    assert PlanReads(fresh).drift_reads().param_runs_now(references, SECOND) == alone
+
+
+def _artifact(plan: Plan, step_id: str = "reader") -> ArtifactRef:
+    artifact = plan.step(step_id).artifact
+    assert artifact is not None
+    return artifact
+
+
+def test_a_changed_link_of_one_cameras_variant_drifts_that_cameras_step_alone(
+    tmp_path: Path,
+) -> None:
+    entry: Entry = ("g", "s1")
+    ds = tracked_camera_dataset(tmp_path / "cameras", {entry: "ab"})
+    variants = {
+        camera: trex_step_variant(ds, entry, camera=camera) for camera in ("a", "b")
+    }
+
+    def linked(second: int) -> BehaviorEventSet:
+        individual = BehaviorIndividual(
+            id=21,
+            links={variants["a"]: (0,), variants["b"]: (second,)},
+            scored=(0, 30),
+        )
+        sequence = replace(
+            ORIGINAL.sequences[1],
+            group=entry[0],
+            sequence=entry[1],
+            individuals=(individual,),
+            events=(scored_event(21, GROOM, 0, 20),),
+        )
+        return replace(ORIGINAL, sequences=(sequence,))
+
+    _ = write_revision(ds, KEY, linked(0))
+    reader = _step(STATISTICS)
+    recipe = recipe_of(TREX_STEP, {**reader, "tracks": {"step": "trex"}})
+    for camera, variant in variants.items():
+        done = run_pipeline(ds, _recipe(reader), tracks_run_id=variant)
+        planned = plan_pipeline(ds, recipe).step(f"reader@{camera}")
+        assert planned.run_id == done.outcomes[0].run_id
+
+    plan = plan_pipeline(ds, recipe, series_payloads=_payload(linked(1)))
+
+    assert plan.step("reader@a").drift == ()
+    assert plan.step("reader@b").drift == (entry,)
+
+
+def test_an_edit_outside_a_recipe_scope_drifts_and_asks_for_no_entry(
+    ds: Dataset,
+) -> None:
+    ds.set_splits("train", [SECOND[0]])
+    whole = _recipe(_step(STATISTICS))
+    scoped = _recipe({**_step(STATISTICS), "scope": {"roles": ["train"]}})
+    _ = run_pipeline(ds, whole)
+    outside = with_shorter_chase(ORIGINAL, FIRST, end_frame=150)
+
+    beside = plan_pipeline(ds, scoped, series_payloads=_payload(outside))
+    inside = plan_pipeline(ds, scoped, series_payloads=_payload(EDITED))
+
+    assert _run_ids(beside) == _run_ids(plan_pipeline(ds, whole))
+    planned = beside.step("reader")
+    assert planned.drift == (FIRST,)
+    assert planned.drift_work == ()
+    assert planned.is_complete
+    assert inside.step("reader").drift == (SECOND,)
+    assert asked_of(inside.step("reader"), inside) == (SECOND,)
+
+    assert write_revision(ds, KEY, outside).revision == 2
+    done = run_pipeline(ds, scoped)
+
+    assert done.outcomes[0].state == "cached"
+
+
+def _three_readers() -> Recipe:
+    return _recipe(
+        _step(STATISTICS),
+        _step(FITTER, step_id="fitter"),
+        _step(ScopedFittingRevisionReader.name, step_id="scoped"),
+    )
+
+
+def test_the_steps_that_read_revisions_share_the_index_reads_of_one_plan(
+    ds: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recipe = _three_readers()
+    _ = run_pipeline(ds, recipe)
+    held = InventoryCache(ds)
+    _ = held.get()
+    built: list[None] = []
+    initialize = DriftReads.__init__
+
+    def counted(
+        self: DriftReads,
+        ds: Dataset,
+        *,
+        mismatched_links: Sequence[DatasetLink] = (),
+        compositions: dict[Entry, dict[str, str]] | None = None,
+    ) -> None:
+        built.append(None)
+        initialize(
+            self, ds, mismatched_links=mismatched_links, compositions=compositions
+        )
+
+    monkeypatch.setattr(DriftReads, "__init__", counted)
+
+    plan = plan_pipeline(ds, recipe, inventory=held, revalidate=False)
+
+    assert plan.is_complete
+    assert len(built) == 1
+
+
+def test_a_plan_leaves_the_records_of_a_held_inventory_as_they_were(
+    ds: Dataset,
+) -> None:
+    recipe = _three_readers()
+    _ = run_pipeline(ds, recipe)
+    held = InventoryCache(ds)
+    before = deepcopy(held.get().records)
+
+    plan = plan_pipeline(ds, recipe, inventory=held, series_payloads=_payload(EDITED))
+
+    assert plan.step("reader").drift == (SECOND,)
+    assert held.get().records == before
+
+
+@READERS
+def test_a_payload_equal_to_the_latest_revision_gives_no_drift(
+    ds: Dataset, feature: str
+) -> None:
+    recipe = _recipe(_step(feature))
+    _ = run_pipeline(ds, recipe)
+
+    _assert_served(plan_pipeline(ds, recipe, series_payloads=_payload(ORIGINAL)))
+
+
+@READERS
+def test_a_payload_that_edits_a_category_the_step_does_not_read_gives_no_drift(
+    ds: Dataset, feature: str
+) -> None:
+    recipe = _recipe(_step(feature))
+    _ = run_pipeline(ds, recipe)
+    first, second = ORIGINAL.sequences
+    moved = tuple(
+        replace(event, start_frame=21, end_frame=21) if event.point else event
+        for event in first.events
+    )
+    assert moved != first.events
+    edited = replace(ORIGINAL, sequences=(replace(first, events=moved), second))
+
+    _assert_served(plan_pipeline(ds, recipe, series_payloads=_payload(edited)))
+
+
+@READERS
+@pytest.mark.parametrize("edited", [False, True])
+def test_a_plan_that_names_no_revision_measures_what_the_inventory_does(
+    ds: Dataset, feature: str, edited: bool
+) -> None:
+    recipe = _recipe(_step(feature))
+    _ = run_pipeline(ds, recipe)
+    if edited:
+        _write_edited(ds)
+
+    plan = plan_pipeline(ds, recipe)
+
+    record = InventoryCache(ds).get().record(_artifact(plan))
+    assert record is not None
+    planned = plan.step("reader")
+    assert (planned.status, planned.drift) == (record.status, record.drift)
+    assert planned.refit == (
+        None if record.refit is None else refit_wire(record.refit, asked=False)
+    )
 
 
 # --- A retirement keeper ---------------------------------------------------------

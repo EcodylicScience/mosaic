@@ -9,7 +9,7 @@ reader can open.
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
 from typing import ClassVar, Final
@@ -50,6 +50,7 @@ from mosaic.core.pipeline.label_controls import LABEL_CONTROL_FIELDS
 from mosaic.core.pipeline.label_series import LabelRevisionRef
 from mosaic.core.pipeline.labels_source import (
     ResolvedLabelsSource,
+    behavior_cells_now,
     labels_kinds_read,
     resolve_labels_source,
 )
@@ -71,6 +72,7 @@ from mosaic.core.scope import Scope
 from tests.helpers import (
     FIRST_VARIANT,
     SECOND_VARIANT,
+    FittingRevisionReader,
     LabelsClassifier,
     PlainFeature,
     RunMode,
@@ -1072,6 +1074,75 @@ def test_a_status_read_reports_the_edited_entry_stale(run_ds: Dataset) -> None:
     stale = _inventoried(run_ds, feature, result.run_id or "")
     assert stale.drift == (FIRST,)
     assert stale.status == "complete-but-drifted"
+
+
+@pytest.mark.parametrize("kind", [StampingReader, FittingRevisionReader])
+def test_drifted_entries_measures_the_cells_it_is_given_over_a_newer_revision(
+    run_ds: Dataset, kind: type[StampingReader | FittingRevisionReader]
+) -> None:
+    feature = kind(params={FIELD: {"revisions": [{"key": KEY}]}})
+    result = run_feature(run_ds, feature, track=False)
+    run_id = result.run_id or ""
+    recorded = _cells_of(run_ds, _first_record(run_ds))
+    write_revision(run_ds, KEY, _longer_chase(event_set(sequences=2)))
+    params = read_run_params(feature_run_root(run_ds, result.feature, run_id)).params
+    fits = kind is FittingRevisionReader
+
+    def as_recorded(entries: Collection[Entry]) -> Mapping[Entry, str]:
+        return {entry: recorded[entry] for entry in entries}
+
+    def other_second(entries: Collection[Entry]) -> Mapping[Entry, str]:
+        return {**as_recorded(entries), SECOND: "other"}
+
+    same = drifted_entries(
+        run_ds, result.feature, run_id, params, behavior_now=as_recorded
+    )
+    other = drifted_entries(
+        run_ds, result.feature, run_id, params, behavior_now=other_second
+    )
+    latest = drifted_entries(run_ds, result.feature, run_id, params)
+
+    assert same == ()
+    assert other == ((FIRST, SECOND) if fits else (SECOND,))
+    assert latest == ((FIRST, SECOND) if fits else (FIRST,))
+
+
+def test_the_labels_that_an_identity_read_are_those_of_the_revision_named(
+    run_ds: Dataset,
+) -> None:
+    read: dict[str, ResolvedLabelsSource] = {}
+
+    _, resolved = resolve_feature_identity(
+        run_ds,
+        _stamping(),
+        scope=Scope(entries=[FIRST, SECOND]),
+        tracks_run_id=FIRST_VARIANT,
+        scoring_revisions={KEY: 1},
+        labels_read=read,
+    )
+
+    assert [(found.key, found.revision) for found in read[FIELD].reads] == [(KEY, 1)]
+    assert resolved.label_revisions == read[FIELD].terms
+
+
+def test_the_cells_now_need_the_tracks_variant_of_every_source(run_ds: Dataset) -> None:
+    read: dict[str, ResolvedLabelsSource] = {}
+    _ = resolve_feature_identity(
+        run_ds,
+        _stamping(),
+        scope=Scope(entries=[FIRST, SECOND]),
+        tracks_run_id=FIRST_VARIANT,
+        labels_read=read,
+    )
+    source = read[FIELD]
+    unknown = replace(source, tracks_variant=None)
+
+    behavior_now = behavior_cells_now([source])
+
+    assert behavior_now is not None
+    assert behavior_now([FIRST, SECOND]) == _cells_of(run_ds, _first_record(run_ds))
+    assert behavior_cells_now([source, unknown]) is None
+    assert behavior_cells_now([replace(source, reads=())]) is None
 
 
 def test_a_revision_written_after_the_resolution_is_not_read(run_ds: Dataset) -> None:

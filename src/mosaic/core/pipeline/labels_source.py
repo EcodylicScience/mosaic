@@ -17,7 +17,7 @@ for each entry the run reads, all from that one resolution.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from functools import cached_property
 from pathlib import Path
@@ -34,7 +34,9 @@ from mosaic.core.annotations.behavior_events import (
 from mosaic.core.entry import Entry, make_entry_key
 from mosaic.core.pipeline._utils import LabelRevisionTerm, ResolvedScope
 from mosaic.core.pipeline.behavior_reads import (
+    BehaviorCompositionRead,
     behavior_cell,
+    behavior_compositions,
     behavior_root_problem,
     dataset_part,
     entry_part,
@@ -83,6 +85,7 @@ __all__ = [
     "RevisionRead",
     "RevisionsSourceRefused",
     "behavior_cells",
+    "behavior_cells_now",
     "behavior_payload_entries",
     "behavior_records",
     "is_labels_source",
@@ -90,6 +93,7 @@ __all__ = [
     "labels_sources",
     "labels_terms",
     "reads_revisions",
+    "recorded_cells_now",
     "resolve_labels_source",
     "resolve_labels_sources",
     "resolve_run_labels",
@@ -972,6 +976,81 @@ def behavior_cells(
         )
         for entry in entries
     }
+
+
+def behavior_cells_now(
+    resolved: Iterable[ResolvedLabelsSource],
+) -> Callable[[Collection[Entry]], Mapping[Entry, str]] | None:
+    """The function that builds the ``behavior`` cells of a run over *resolved* now.
+
+    A run and :func:`recorded_cells_now` compare what a run recorded with these
+    cells, so each compares with the revision or payload that its step resolved and
+    not with the latest revision.
+
+    Returns:
+        :func:`behavior_cells` over the sources that read revisions. ``None`` when no
+        source reads one, and when the tracks variant of one is not known, because
+        such a source has no parts to build a cell from.
+    """
+    sources = tuple(source for source in resolved if source.reads)
+    if not sources or any(source.tracks_variant is None for source in sources):
+        return None
+    return lambda entries: behavior_cells(sources, entries)
+
+
+def recorded_cells_now(
+    ds: Dataset,
+    read: BehaviorCompositionRead,
+    resolved: Iterable[ResolvedLabelsSource],
+    stand_in: Callable[[str], int | BehaviorEventSet | None] | None = None,
+) -> Callable[[Collection[Entry]], Mapping[Entry, str]] | None:
+    """The function that builds the ``behavior`` cells that a stored run has now.
+
+    A plan and a notebook pipeline measure a stored run with it. The cells come from
+    the sources that the step resolved (:func:`behavior_cells_now`). They come from
+    the run's own records instead, over the events of those sources, where a source
+    has no known tracks variant, and where the records differ in more than the
+    revision, because a pin can name a run of other params.
+
+    Args:
+        ds: The dataset whose ``behavior`` series is read.
+        read: What the run recorded of each revision it read.
+        resolved: The labels sources of the step. Empty for a step without an identity.
+        stand_in: Gives the revision number or the events to read for a recorded key
+            that none of *resolved* reads. ``None``, and an answer of ``None``, read
+            the latest revision.
+
+    Returns:
+        The function, or ``None`` when no recorded read has a given revision, so that
+        each is compared with the latest.
+    """
+    sources = tuple(resolved)
+    of_step = behavior_cells_now(sources)
+    if of_step is not None and _controls(behavior_records(sources)) == (
+        _controls(read.records)
+    ):
+        return of_step
+    given: dict[tuple[str, str], int | BehaviorEventSet] = {
+        (found.origin_uuid, found.key): found.events
+        for source in sources
+        for found in source.reads
+    }
+    if stand_in is not None:
+        held = {key for _, key in given}
+        for key in {record.key for record in read.records} - held:
+            events = stand_in(key)
+            if events is not None:
+                given[ds.uuid or "", key] = events
+    if not any((record.origin_uuid, record.key) in given for record in read.records):
+        return None
+    return lambda entries: behavior_compositions(ds, read, entries, given=given)
+
+
+def _controls(records: Iterable[BehaviorReadRecord]) -> list[dict[str, object]]:
+    """What *records* hold beside the revision read and the dataset that saved it."""
+    return [
+        record.model_dump(exclude={"origin_uuid", "revision"}) for record in records
+    ]
 
 
 def labels_terms(resolved: Iterable[ResolvedLabelsSource]) -> LabelsTerms:

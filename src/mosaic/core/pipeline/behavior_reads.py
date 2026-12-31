@@ -266,19 +266,28 @@ class BehaviorCompositionRead:
 
 
 def behavior_compositions(
-    ds: Dataset, read: BehaviorCompositionRead, entries: Iterable[Entry]
+    ds: Dataset,
+    read: BehaviorCompositionRead,
+    entries: Iterable[Entry],
+    *,
+    given: Mapping[tuple[str, str], int | BehaviorEventSet] | None = None,
 ) -> dict[Entry, str]:
     """The ``behavior`` cell of each of *entries*, rebuilt from the record alone.
 
     The functions are those a run builds its own cell with, over the latest revision
-    of each recorded origin. An entry that a payload lacks has the part of no events,
-    and a recorded category that the latest ethogram lacks changes the dataset part.
+    of each recorded origin, or over what *given* holds for it. An entry that a
+    payload lacks has the part of no events, and a recorded category that the ethogram
+    read lacks changes the dataset part.
     It writes nothing and raises nothing.
 
     Args:
         ds: The dataset whose ``behavior`` series is read.
         read: The records to rebuild.
         entries: The entries to build the cell of.
+        given: The revision number, or the events, to read in place of the latest
+            revision, by ``(origin_uuid, key)``. A record of another origin keeps
+            the latest revision of its own, since a revision that a dataset writes
+            replaces none of a dataset it links.
 
     Returns:
         A cell for each entry: ``""`` when a revision does not resolve, its file does
@@ -287,8 +296,16 @@ def behavior_compositions(
     wanted = list(entries)
     resolved: list[tuple[BehaviorReadRecord, BehaviorEventSet]] = []
     for record in read.records:
-        events = _cached_behavior_events(
-            ds, LabelRevisionRef(key=record.key, origin_uuid=record.origin_uuid)
+        named = (given or {}).get((record.origin_uuid, record.key))
+        events = (
+            named
+            if isinstance(named, BehaviorEventSet)
+            else _cached_behavior_events(
+                ds,
+                LabelRevisionRef(
+                    key=record.key, origin_uuid=record.origin_uuid, revision=named
+                ),
+            )
         )
         if events is None:
             return dict.fromkeys(wanted, "")

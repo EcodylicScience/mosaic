@@ -1660,18 +1660,25 @@ are in `graph/AGENTS.md`.
   (`tests/core/pipeline/test_tracks_source_staleness.py`, `test_tag_reads.py`).
 - `behavior` is the third root outside `SourceRoot`: the digest of the sorted
   `[key, part digest]` pairs of the behavior revisions a run reads, for one entry
-  (`behavior_cell`, `behavior_reads.py`). A part joins the dataset part (the
-  categories read, each id, name and scope) and the entry part (the sequence's
-  `fps`, each individual's links under the run's tracks variant and its `scored` span,
-  and the events of the categories read without their modifiers).
-  `_scope.behavior_reads` holds a `BehaviorReadRecord` for each revision and source a
-  run read, and
+  (`behavior_cell`, `behavior_reads.py`). A part joins the dataset part (the categories
+  read, each id, name and scope) and the entry part (the sequence's `fps`, each
+  individual's links under the run's tracks variant and its `scored` span, and the
+  events of the categories read without their modifiers). `_scope.behavior_reads` holds
+  a `BehaviorReadRecord` for each revision and source a run read, and
   `RunParams.behavior_composition_read()` rebuilds the cell from it over the latest
   revision of the recorded origin, through the functions the run builds its own cell
-  with. A revision that does not resolve gives a blank cell, and a run that reads no
-  revision has none. `_scope_term` leaves the root out beside `tags`. The module
-  imports no `behavior` module, and a read writes nothing
-  (`tests/core/pipeline/test_behavior_reads.py`).
+  with. `mosaic inventory`, which names no revision, compares with that latest one. A
+  plan, a run's check of its fit and `Pipeline` compare with the revision or payload
+  that the step resolved: `behavior_cells_now` (`labels_source.py`) builds the cells
+  that `fit_drift` and `drifted_entries` take as `behavior_now`. A plan and `Pipeline`
+  call it through `recorded_cells_now`, which reads the run's record instead
+  (`behavior_compositions(given=)`) for a step without an identity, an unknown tracks
+  variant and a pin to a run of other params. The record is read over the events that
+  the step resolved, and in a plan over the given revision or payload of a recorded key
+  that no resolved source holds, except for a record of a linked origin. A revision that
+  does not resolve gives a blank cell, and a run that reads no revision has none.
+  `_scope_term` leaves the root out beside `tags`. The module imports no `behavior`
+  module, and a read writes nothing (`tests/core/pipeline/test_behavior_reads.py`).
 - `clocks` is the fourth root outside `SourceRoot`: an entry's clock digest
   (`clocks_compositions`, `clock_index.py`), over each camera's kind, clock id, offsets,
   rate, first frame, frame count, session start and payload digest. It is read only

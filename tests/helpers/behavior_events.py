@@ -25,6 +25,7 @@ from mosaic.core.annotations.behavior_events import (
 )
 from mosaic.core.annotations.projection import write_scoring_revision
 from mosaic.core.dataset import Dataset
+from mosaic.core.entry import Entry
 from mosaic.core.pipeline.label_series_index import SeriesRevision
 from mosaic.core.revision_labels import (
     RevisionLabels,
@@ -32,6 +33,7 @@ from mosaic.core.revision_labels import (
     selected_categories,
 )
 from tests.helpers.datasets import make_dataset
+from tests.helpers.tracks import add_tracks_table, add_tracks_variant, track_table
 
 __all__ = [
     "BEHAVIOR_ETHOGRAM",
@@ -51,7 +53,9 @@ __all__ = [
     "linked_individual",
     "revision_source",
     "scored_event",
+    "scored_tracks",
     "with_edited_modifier",
+    "with_shorter_chase",
     "write_converted",
     "write_revision",
 ]
@@ -202,6 +206,40 @@ def with_edited_modifier(events: BehaviorEventSet) -> BehaviorEventSet:
     event, *others = first.events
     edited = replace(first, events=(replace(event, modifiers={"5": "low"}), *others))
     return replace(events, sequences=(edited, *rest))
+
+
+def with_shorter_chase(
+    events: BehaviorEventSet,
+    entry: Entry = ("g1", "day2-cage1"),
+    *,
+    end_frame: int = 20,
+) -> BehaviorEventSet:
+    """*events* with the first event of *entry*, a chase, ended at *end_frame*.
+
+    The edit keeps the run id of a scope-free reader and moves the cell of *entry*
+    alone. The chase of the second sequence lies in the frames that
+    :func:`scored_tracks` writes, so a reader's output changes with it.
+    """
+
+    def edited(sequence: BehaviorSequence) -> BehaviorSequence:
+        if (sequence.group, sequence.sequence) != entry:
+            return sequence
+        first, *rest = sequence.events
+        return replace(sequence, events=(replace(first, end_frame=end_frame), *rest))
+
+    return replace(events, sequences=tuple(edited(item) for item in events.sequences))
+
+
+def scored_tracks(base: Path) -> Dataset:
+    """A dataset at *base* of the tracks of both sequences of :func:`event_set`.
+
+    The tables are of ``FIRST_VARIANT``, and no scoring has a revision.
+    """
+    ds = make_dataset(base, name="project")
+    add_tracks_variant(ds, FIRST_VARIANT, "day1-cage3", std_format="mosaic_v1")
+    second = track_table("g1", "day2-cage1")
+    add_tracks_table(ds, FIRST_VARIANT, second, std_format="mosaic_v1")
+    return ds
 
 
 def write_revision(ds: Dataset, key: str, events: BehaviorEventSet) -> SeriesRevision:

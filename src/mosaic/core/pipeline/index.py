@@ -966,6 +966,8 @@ class DriftReads:
         mismatched_links: The links providing features that *ds* leaves out
             because their path holds another dataset. Each may hold the row
             that :meth:`param_runs_now` does not find.
+        compositions: Every entry's :func:`~.sequence_index.recorded_compositions`,
+            for a caller that holds them, or ``None`` to read them on first use.
     """
 
     def __init__(
@@ -975,6 +977,7 @@ class DriftReads:
         *,
         strict: bool = False,
         mismatched_links: Sequence[DatasetLink] = (),
+        compositions: dict[Entry, dict[str, str]] | None = None,
     ) -> None:
         self._ds: Dataset = ds
         self._feature_frame: Callable[[Path], pd.DataFrame] = feature_frame
@@ -988,7 +991,7 @@ class DriftReads:
         self._held: dict[tuple[str, ...], frozenset[Entry]] = {}
         self._arena_lookup: ArenaLookup | None = None
         self._clock_digests: Mapping[Entry, str] | None = None
-        self._recorded: dict[Entry, dict[str, str]] | None = None
+        self._recorded: dict[Entry, dict[str, str]] | None = compositions
         self._fit_states: dict[FitReference, str] = {}
         self._upstream_params: dict[tuple[str, str], RunParams | None] = {}
         self._asked: dict[tuple[str, str], frozenset[Entry]] = {}
@@ -1905,6 +1908,8 @@ def drifted_entries(
     run_params: RunParams | None,
     reads: DriftReads | None = None,
     fit_drifted: bool | None = None,
+    *,
+    behavior_now: Callable[[Collection[Entry]], Mapping[Entry, str]] | None = None,
 ) -> tuple[tuple[str, str], ...]:
     """Entries whose sources moved since this run recorded what it consumed.
 
@@ -1998,6 +2003,8 @@ def drifted_entries(
             them for this call alone.
         fit_drifted: Whether the run's fit has drifted, for a caller that
             measured it with :func:`fit_drift`, or ``None`` to measure it here.
+        behavior_now: As in :func:`fit_drift`, which reads it too when this call
+            measures the fit.
 
     Returns:
         The drifted entries, sorted.
@@ -2010,7 +2017,9 @@ def drifted_entries(
     if not entries:
         return ()
     if fit_drifted is None:
-        fit = fit_drift(ds, feature_name, run_id, run_params, shared)
+        fit = fit_drift(
+            ds, feature_name, run_id, run_params, shared, behavior_now=behavior_now
+        )
         fit_drifted = fit is not None and fit.drifted
     if fit_drifted:
         return tuple(entries)
@@ -2020,6 +2029,7 @@ def drifted_entries(
         run_params,
         entries,
         recorded_roots={entry: roots for entry, (roots, _) in recorded_roots.items()},
+        behavior_cells=None if behavior_now is None else behavior_now(entries),
     )
 
     neighbors_of = _neighbors_now(shared, run_params, recorded_reads, entries)
@@ -2156,10 +2166,11 @@ def current_entry_cells(
             the origin the run read. A table that does not resolve gives a
             blank ``tags`` part.
         behavior_cells: Each entry's ``behavior`` cell, which replaces the read of
-            the revisions, for a caller that holds them already. ``None`` rebuilds
-            the cell from the reads *run_params* records, when ``behavior`` is among
-            the roots in play, over the latest revision of each recorded origin. A
-            revision that does not resolve gives a blank ``behavior`` part.
+            the revisions, for a caller that holds them already or compares with
+            another revision than the latest. ``None`` rebuilds the cell from the
+            reads *run_params* records, when ``behavior`` is among the roots in play,
+            over the latest revision of each recorded origin. A revision that does not
+            resolve gives a blank ``behavior`` part.
 
     Returns:
         The cells of each of *entries*, and the entries the run's inputs still
@@ -2357,6 +2368,8 @@ def fit_drift(
     run_id: str,
     run_params: RunParams | None,
     reads: DriftReads | None = None,
+    *,
+    behavior_now: Callable[[Collection[Entry]], Mapping[Entry, str]] | None = None,
 ) -> FitDrift | None:
     """Compare the inputs a run's fit recorded with what the dataset holds now.
 
@@ -2394,6 +2407,10 @@ def fit_drift(
         reads: The index reads shared with other calls, or ``None`` to read
             them for this call alone. Strict reads raise for a record that
             cannot be read.
+        behavior_now: Builds the ``behavior`` cell of each entry it is given over
+            the revisions that the caller resolved, or ``None`` to compare with the
+            latest revision of each recorded origin. An inventory gives none, since
+            it names no revision to compare with.
 
     Returns:
         The drift, or ``None`` when no dataset holds a readable record of the
@@ -2437,7 +2454,13 @@ def fit_drift(
     dropped: set[Entry] = set()
     if record.inputs and run_params is not None:
         recorded = {(item.group, item.sequence): item.cells for item in record.inputs}
-        cells_now, held = current_entry_cells(shared, run_params, sorted(recorded))
+        fitted = sorted(recorded)
+        cells_now, held = current_entry_cells(
+            shared,
+            run_params,
+            fitted,
+            behavior_cells=None if behavior_now is None else behavior_now(fitted),
+        )
         for entry, was in recorded.items():
             if entry not in held:
                 if not run_params.scope.scope_dependent:

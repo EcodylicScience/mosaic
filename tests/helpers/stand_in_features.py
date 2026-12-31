@@ -909,6 +909,13 @@ class FittingRevisionReader:
         return df
 
 
+class ScopedFittingRevisionReader(FittingRevisionReader):
+    """The same reader, scope dependent, so its identity covers each entry's links."""
+
+    name = "prov-scoped-revision-reader"
+    scope_dependent = True
+
+
 LABELS_CLASSIFIER_STEP: dict[str, JsonValue] = {
     "id": "classifier",
     "type": "feature",

@@ -15,7 +15,8 @@ from __future__ import annotations
 
 import json
 import shutil
-from collections.abc import Iterable, Mapping
+from collections.abc import Collection, Iterable, Mapping
+from contextlib import AbstractContextManager
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
@@ -23,6 +24,7 @@ from typing import TYPE_CHECKING, Final
 import pytest
 from pydantic import Field
 
+import mosaic.core.pipeline.run as run_module
 from mosaic.core.annotations.behavior_events import (
     BehaviorEventSet,
     BehaviorSequence,
@@ -41,6 +43,7 @@ from mosaic.core.pipeline.feature_levels import EmitsLevel
 from mosaic.core.pipeline.fit_scope import (
     FIT_SCOPE_NAME,
     CannotFitAgain,
+    LinkedFitDrifted,
     FitEntryInputs,
     FitReferenceInput,
     FitScope,
@@ -69,6 +72,7 @@ from mosaic.core.pipeline.inventory.params import (
     read_run_params,
 )
 from mosaic.core.pipeline.label_series import LabelRevisionRef
+from mosaic.core.pipeline.markers import InflightMarker
 from mosaic.core.pipeline.run import run_feature
 from mosaic.core.pipeline.tag_reads import TagCompositionRead, tag_compositions
 from mosaic.core.pipeline.types import (
@@ -2465,10 +2469,10 @@ class _RevisionFitter(FittingFeature):
     class Params(Params):
         labels: GroundTruthLabelsSource = Field(default_factory=GroundTruthLabelsSource)
 
-    def __init__(self, control: FitControl) -> None:
+    def __init__(self, control: FitControl, revision: int | None = None) -> None:
         super().__init__(control)
         self.params = self.Params.from_overrides(
-            {"labels": {"revisions": [{"key": SCORING}]}}
+            {"labels": {"revisions": [{"key": SCORING, "revision": revision}]}}
         )
 
 
@@ -2594,3 +2598,132 @@ def test_a_fit_records_the_revision_its_run_resolved(tracked: Dataset) -> None:
     drift = _drift(tracked, fitted)
     assert drift is not None
     assert drift.moved == (("", "seq_a"),)
+
+
+def test_fit_drift_measures_the_cells_it_is_given_over_a_newer_revision(
+    tracked: Dataset,
+) -> None:
+    _ = write_revision(tracked, SCORING, _scoring())
+    fitted = run_feature(tracked, _RevisionFitter(FitControl()), track=False)
+    recorded = _recorded_cells(tracked, fitted)
+    _ = write_revision(tracked, SCORING, _scoring(first_end=90))
+    run_id = fitted.run_id or ""
+    params = read_linked_run_params(tracked, fitted.feature, run_id).params
+    asked: list[Entry] = []
+
+    def as_recorded(entries: Collection[Entry]) -> Mapping[Entry, str]:
+        asked.extend(entries)
+        return {entry: recorded[entry] for entry in entries}
+
+    def other_second(entries: Collection[Entry]) -> Mapping[Entry, str]:
+        return {**as_recorded(entries), ("", "seq_b"): "other"}
+
+    same = fit_drift(tracked, fitted.feature, run_id, params, behavior_now=as_recorded)
+    assert asked == list(BOTH)
+    other = fit_drift(
+        tracked, fitted.feature, run_id, params, behavior_now=other_second
+    )
+    latest = fit_drift(tracked, fitted.feature, run_id, params)
+
+    assert same is not None and other is not None and latest is not None
+    assert not same.drifted
+    assert other.moved == (("", "seq_b"),)
+    assert latest.moved == (("", "seq_a"),)
+
+
+def test_a_run_that_names_the_revision_of_its_fit_is_not_fitted_again(
+    tracked: Dataset,
+) -> None:
+    control = FitControl()
+    _ = write_revision(tracked, SCORING, _scoring())
+    fitted = run_feature(tracked, _RevisionFitter(control), track=False)
+    _ = write_revision(tracked, SCORING, _scoring(first_end=90))
+
+    again = run_feature(tracked, _RevisionFitter(control, 1), track=False)
+
+    assert again.run_id == fitted.run_id
+    assert control.fits == 1
+
+
+def test_a_run_that_names_an_older_revision_than_its_fit_is_fitted_again(
+    tracked: Dataset,
+) -> None:
+    control = FitControl()
+    _ = write_revision(tracked, SCORING, _scoring())
+    first = _behavior_cells_of_first_revision(tracked)
+    _ = write_revision(tracked, SCORING, _scoring(first_end=90))
+    fitted = run_feature(tracked, _RevisionFitter(control), track=False)
+    assert _recorded_cells(tracked, fitted) != first
+
+    again = run_feature(tracked, _RevisionFitter(control, 1), track=False)
+
+    assert again.run_id == fitted.run_id
+    assert control.fits == 2
+    assert _recorded_cells(tracked, again) == first
+
+
+def test_a_linked_fit_over_the_revision_that_a_run_names_is_served(
+    tracked: Dataset, tmp_path: Path
+) -> None:
+    control = FitControl()
+    _ = write_revision(tracked, SCORING, _scoring())
+    fitted = run_feature(tracked, _RevisionFitter(control), track=False)
+    _ = write_revision(tracked, SCORING, _scoring(first_end=90))
+    copy = copy_of(tracked, tmp_path / "copy")
+
+    again = run_feature(copy, _RevisionFitter(control, 1), track=False)
+
+    assert again.run_id == fitted.run_id
+    assert control.fits == 1
+
+
+def test_a_linked_fit_over_a_newer_revision_than_a_run_names_is_refused(
+    tracked: Dataset, tmp_path: Path
+) -> None:
+    control = FitControl()
+    _ = write_revision(tracked, SCORING, _scoring())
+    _ = write_revision(tracked, SCORING, _scoring(first_end=90))
+    _ = run_feature(tracked, _RevisionFitter(control), track=False)
+    copy = copy_of(tracked, tmp_path / "copy")
+
+    with pytest.raises(LinkedFitDrifted, match="1 moved"):
+        _ = run_feature(copy, _RevisionFitter(control, 1), track=False)
+
+    assert control.fits == 1
+
+
+def test_a_drifted_fit_that_a_peer_fitted_on_the_named_revision_is_loaded_under_the_claim(
+    tracked: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    control = FitControl()
+    peer_control = FitControl()
+    _ = write_revision(tracked, SCORING, _scoring())
+    _ = write_revision(tracked, SCORING, _scoring(first_end=90))
+    fitted = run_feature(tracked, _RevisionFitter(FitControl()), track=False)
+    claimed = run_module.held_run_root
+    peers: list[Result] = []
+
+    def held_run_root(
+        ds: Dataset,
+        execution_id: str,
+        run_root: Path,
+        kind: str,
+        idle_seconds: float,
+        *,
+        doing: str,
+    ) -> AbstractContextManager[InflightMarker]:
+        if not peers:
+            monkeypatch.setattr(run_module, "held_run_root", claimed)
+            peers.append(
+                run_feature(tracked, _RevisionFitter(peer_control, 1), track=False)
+            )
+        return claimed(ds, execution_id, run_root, kind, idle_seconds, doing=doing)
+
+    monkeypatch.setattr(run_module, "held_run_root", held_run_root)
+
+    again = run_feature(tracked, _RevisionFitter(control, 1), track=False)
+
+    assert [peer.run_id for peer in peers] == [fitted.run_id]
+    assert again.run_id == fitted.run_id
+    assert peer_control.fits == 1
+    assert control.fits == 0

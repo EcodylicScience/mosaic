@@ -59,7 +59,9 @@ What each run read is recorded beside it and compared with the present. A featur
 whose tracks, declared roots or upstream runs changed reads `complete-but-drifted`, and
 so does a run that reads a fit fitted again under its run id, or a
 [feature definition](../guides/analysis/write-your-own-feature.md#read-another-runs-table)
-whose referred table changed. The next `run_feature`, `mosaic run` or recipe
+whose referred table changed. The inventory compares a run that
+read a behavior scoring with the scoring's latest revision, while a plan compares it
+with the revision that the plan reads. The next `run_feature`, `mosaic run` or recipe
 rerun recomputes those entries and serves the rest. A tracker run
 over re-transcoded media reports `complete-but-drifted`, and so does an `extract-frames`
 run whose video was replaced. A feature run whose rows

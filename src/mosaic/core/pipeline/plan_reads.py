@@ -21,6 +21,8 @@ from typing import TYPE_CHECKING, Final
 
 from mosaic.core.track_converter import get_track_converter
 
+from .index import DriftReads
+from .inventory.scan import links_providing_features, without_mismatched_links
 from .manifest import tracks_variants_for
 from .sequence_index import recorded_compositions
 from ..stored_paths import user_path
@@ -86,12 +88,28 @@ class PlanReads:
         self._facts: dict[str, ConversionFacts] = {}
         self._installed: dict[tuple[str, str], bool] = {}
         self._records: dict[str, VariantSidecar | None] = {}
+        self._drift_reads: DriftReads | None = None
 
     def compositions(self) -> dict[Entry, dict[str, str]]:
         """Every entry's :func:`~.sequence_index.recorded_compositions`."""
         if self._compositions is None:
             self._compositions = recorded_compositions(self._ds)
         return self._compositions
+
+    def drift_reads(self) -> DriftReads:
+        """The index reads of every run that the plan measures the drift of.
+
+        They leave out each link whose path holds another dataset, as an inventory
+        does, so such a link costs its own runs and not the plan.
+        """
+        if self._drift_reads is None:
+            reading, mismatches = without_mismatched_links(self._ds)
+            self._drift_reads = DriftReads(
+                reading,
+                mismatched_links=links_providing_features(mismatches),
+                compositions=self.compositions(),
+            )
+        return self._drift_reads
 
     def tracks_index(self) -> pd.DataFrame:
         """The tracks index, as :func:`~.tracks_index.tracks_rows` reads it."""

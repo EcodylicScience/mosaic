@@ -232,6 +232,7 @@ from .fit_scope import (
 from .labels_source import (
     ResolvedLabelsSource,
     behavior_cells,
+    behavior_cells_now,
     behavior_payload_entries,
     behavior_records,
     is_labels_source,
@@ -2200,6 +2201,7 @@ def resolve_feature_identity(
     scoring_revisions: Mapping[str, int] | None = None,
     scoring_payloads: Mapping[str, bytes] | None = None,
     reads: PlanReads | None = None,
+    labels_read: dict[str, ResolvedLabelsSource] | None = None,
 ) -> tuple[str, ResolvedScope]:
     """What a run of *feature* over *scope* will be called, without running it.
 
@@ -2252,6 +2254,9 @@ def resolve_feature_identity(
             names none for it.
         reads: The compositions and tracks variants that the other steps of a
             plan read too, or ``None`` to read them for this call.
+        labels_read: Takes the labels sources that the identity was resolved from,
+            by params field, for a caller that measures the drift of the run over
+            the revisions they read. ``None`` for any other caller.
 
     Returns:
         The ``run_id`` and the ``ResolvedScope`` it was computed from, so a
@@ -2325,7 +2330,7 @@ def resolve_feature_identity(
             # of this runs, so the term is exact rather than predicted.
             compositions=compositions,
         )
-    _ = resolve_run_labels(
+    labels = resolve_run_labels(
         ds,
         feature,
         resolved,
@@ -2333,6 +2338,8 @@ def resolve_feature_identity(
         scoring_revisions=scoring_revisions,
         scoring_payloads=scoring_payloads,
     )
+    if labels_read is not None:
+        labels_read.update(labels)
     tags = feature_tag_read(ds, feature, tag_revision, tag_payload)
     if tags is not None:
         resolved.label_revisions = (*resolved.label_revisions, tags[1])
@@ -2688,6 +2695,7 @@ def _check_fit_inputs(
     storage: str,
     run_id: str,
     states_now: Mapping[str, str],
+    labels: Mapping[str, ResolvedLabelsSource],
     *,
     announce: bool = True,
 ) -> FitDrift | None:
@@ -2706,6 +2714,8 @@ def _check_fit_inputs(
         run_id: The run.
         states_now: The fit-state digest of each fit the run reads, by field,
             as :func:`_current_fit_states` reads it.
+        labels: The labels sources that the run resolved, by field. A fit over
+            another revision than they read has drifted, whichever is the latest.
         announce: Whether a drifted fit prints the line that says it is fitted
             again.
 
@@ -2723,7 +2733,12 @@ def _check_fit_inputs(
         return None
     reads = DriftReads(ds, strict=True)
     drift = fit_drift(
-        ds, storage, run_id, _prior_run_params(ds, storage, run_id), reads
+        ds,
+        storage,
+        run_id,
+        _prior_run_params(ds, storage, run_id),
+        reads,
+        behavior_now=behavior_cells_now(labels.values()),
     )
     if drift is None or not drift.drifted:
         return drift
@@ -4314,7 +4329,7 @@ def _run_feature_impl(
         None
         if asked_refit
         else _check_fit_inputs(
-            ds, feature, storage_feature_name, run_id, fit_states_now
+            ds, feature, storage_feature_name, run_id, fit_states_now, labels
         )
     )
     fit_again = asked_refit or (drift is not None and drift.drifted)
@@ -4752,6 +4767,7 @@ def _run_feature_impl(
                         storage_feature_name,
                         run_id,
                         fit_states_now,
+                        labels,
                         announce=False,
                     )
                     fit_again = drift is not None and drift.drifted

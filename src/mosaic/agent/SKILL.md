@@ -2030,7 +2030,9 @@ https://ecodylicscience.github.io/mosaic/guides/tracking/train-a-pose-model/.
   "behavior", "revisions": [{"key": "<scoring id>"}], "categories": [<ids>]}`
   (`GroundTruthLabelsSource` with `revisions`). A reference without `revision` reads the
   latest indexed one when the request is planned, and the submitted request keeps it
-  (`Request.scoring_revisions`, `Plan.scorings_read`). `categories` lists interval
+  (`Request.scoring_revisions`, `Plan.scorings_read`). A plan compares results with the
+  revision it reads and the inventory with the latest, so a step can read complete in a
+  plan and `complete-but-drifted` in the inventory. `categories` lists interval
   categories by the API's ids, and unset reads all of them. Twelve features read
   revisions: `calibrate-probabilities`, `evaluate-labels`, `event-response`,
   `extract-labeled-templates`, `fit-label-map`, `label-statistics`, `lightning-action`,

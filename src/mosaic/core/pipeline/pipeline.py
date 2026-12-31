@@ -16,6 +16,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable, Mapping
 from copy import deepcopy
 from dataclasses import dataclass, field
+from functools import partial
 from typing import TYPE_CHECKING, Final, cast
 
 import pandas as pd
@@ -42,6 +43,13 @@ from .index import (
     refit_summary,
 )
 from .inventory.params import read_linked_run_params
+from .labels_source import (
+    ResolvedLabelsSource,
+    labels_sources,
+    reads_revisions,
+    recorded_cells_now,
+    resolve_labels_sources,
+)
 from .resolve import resolve_references
 from .run import entries_failing_output_check, resolve_feature_identity
 from .types import Feature, Inputs, Result, TrackLike
@@ -222,14 +230,32 @@ class _RunDrift:
     refit: str
 
 
-def _run_drift(dataset: Dataset, storage: str, run_id: str) -> _RunDrift:
-    """What moved under a run, read once for its entries and its fit."""
+type _LabelsNow = Callable[[], Mapping[str, ResolvedLabelsSource]]
+
+
+def _run_drift(
+    dataset: Dataset, storage: str, run_id: str, labels_now: _LabelsNow | None
+) -> _RunDrift:
+    """What moved under a run, read once for its entries and its fit.
+
+    *labels_now* resolves the labels sources of the step, and is ``None`` for a step
+    that reads no scoring revision. The run is compared with the revisions they read
+    when this is called, so a revision that a callback wrote is seen.
+    """
     params = read_linked_run_params(dataset, storage, run_id).params
     reads = DriftReads(dataset)
-    fit = fit_drift(dataset, storage, run_id, params, reads)
+    read = None if params is None else params.behavior_composition_read()
+    behavior_now = (
+        None
+        if labels_now is None or read is None
+        else recorded_cells_now(dataset, read, labels_now().values())
+    )
+    fit = fit_drift(dataset, storage, run_id, params, reads, behavior_now=behavior_now)
     due = fit is not None and fit.drifted
     return _RunDrift(
-        entries=drifted_entries(dataset, storage, run_id, params, reads, due),
+        entries=drifted_entries(
+            dataset, storage, run_id, params, reads, due, behavior_now=behavior_now
+        ),
         refit=refit_summary(fit) if fit is not None and due else "",
     )
 
@@ -289,6 +315,7 @@ class Pipeline:
         self.default_run_kwargs: dict = default_run_kwargs or {}
         self._footers: ParquetFooterMemo = ParquetFooterMemo()
         self._covered: dict[str, frozenset[Entry]] = {}
+        self._labels_now: dict[str, _LabelsNow] = {}
 
     # -- step registration --------------------------------------------------
 
@@ -314,6 +341,23 @@ class Pipeline:
 
     # -- cache resolution ---------------------------------------------------
 
+    def _refuse_scoring_revisions(self) -> None:
+        """Refuse a feature step whose run arguments hold ``scoring_revisions``.
+
+        ``run_feature`` takes no such argument, so a cached step would be served over
+        another revision than the one named.
+        """
+        for step in self.steps:
+            if not isinstance(step, FeatureStep):
+                continue
+            if "scoring_revisions" in {**self.default_run_kwargs, **step.run_kwargs}:
+                msg = (
+                    f"step {step.name!r}: scoring_revisions is not a run argument of "
+                    "a Pipeline step. Name the revision in the labels reference of "
+                    'its params: {"key": ..., "revision": ...}'
+                )
+                raise TypeError(msg)
+
     def _resolve_step_cache(self, dataset: Dataset) -> list[dict]:
         """Compute expected run_ids and check cache state for all steps.
 
@@ -331,9 +375,16 @@ class Pipeline:
 
         It predicts in the definition scope of *dataset*, nested in its caller's,
         and loads no definition.
+
+        Raises:
+            TypeError: The run arguments of a step hold ``scoring_revisions``.
+            IdentityDeferred: A step's reference names a scoring revision that does
+                not exist.
         """
+        self._refuse_scoring_revisions()
         with definition_scope(dataset, load=False):
             self._covered = {}
+            self._labels_now = {}
             mock_results: dict[str, Result] = {}
             stale_steps: set[str] = set()
             resolved: list[dict] = []
@@ -479,18 +530,29 @@ class Pipeline:
                     feature,
                     unchecked_models=_fields_naming(feature, mock_results.values()),
                 )
-                expected_run_id, _ = resolve_feature_identity(
+                labels_run_id = _as_run_id(kwargs.get("labels_run_id"))
+                expected_run_id, identified = resolve_feature_identity(
                     dataset,
                     feature,
                     scope=Scope(entries=sorted(target)),
                     tracks_run_id=_as_run_id(kwargs.get("tracks_run_id")),
-                    labels_run_id=_as_run_id(kwargs.get("labels_run_id")),
+                    labels_run_id=labels_run_id,
                     frame_start=frame_start,
                     frame_end=frame_end,
                     overlap_frames=step_overlap,
                     time_window=time_window,
                     join=step_join,
                 )
+                if any(
+                    reads_revisions(source) for _, source in labels_sources(feature)
+                ):
+                    self._labels_now[step.name] = partial(
+                        resolve_labels_sources,
+                        dataset,
+                        feature,
+                        labels_run_id=labels_run_id,
+                        scope=identified,
+                    )
 
                 # Check the cache on disk. A step is cached only when the run is
                 # complete for its target scope, and a non-empty run is not enough.
@@ -549,7 +611,13 @@ class Pipeline:
     # -- public API ---------------------------------------------------------
 
     def status(self, dataset: Dataset) -> pd.DataFrame:
-        """Show pipeline status: which steps are cached, their run_ids."""
+        """Show pipeline status: which steps are cached, their run_ids.
+
+        Raises:
+            TypeError: The run arguments of a step hold ``scoring_revisions``.
+            IdentityDeferred: A step's reference names a scoring revision that does
+                not exist.
+        """
         resolved = self._resolve_step_cache(dataset)
         rows = []
 
@@ -613,7 +681,12 @@ class Pipeline:
             # entries' sources moved. A drifted run is complete and loadable,
             # and `run` recomputes the drifted entries.
             drift = (
-                _run_drift(dataset, info["storage_name"], expected)
+                _run_drift(
+                    dataset,
+                    info["storage_name"],
+                    expected,
+                    self._labels_now.get(step.name),
+                )
                 if (expected := str(info["expected_run_id"]))
                 else _RunDrift(entries=(), refit="")
             )
@@ -635,7 +708,13 @@ class Pipeline:
         return pd.DataFrame(rows)
 
     def load(self, dataset: Dataset) -> dict[str, Result]:
-        """Populate ``self.results`` from cached runs on disk (no execution)."""
+        """Populate ``self.results`` from cached runs on disk (no execution).
+
+        Raises:
+            TypeError: The run arguments of a step hold ``scoring_revisions``.
+            IdentityDeferred: A step's reference names a scoring revision that does
+                not exist.
+        """
         resolved = self._resolve_step_cache(dataset)
         self.results = {}
         loaded: list[str] = []
@@ -659,7 +738,10 @@ class Pipeline:
                 # loading it keeps a comparison across source revisions
                 # possible. `run` recomputes the drifted entries.
                 moved = _run_drift(
-                    dataset, info["storage_name"], str(info["expected_run_id"])
+                    dataset,
+                    info["storage_name"],
+                    str(info["expected_run_id"]),
+                    self._labels_now.get(step.name),
                 )
                 if moved.entries:
                     drifted.append((step.name, len(moved.entries)))
@@ -705,6 +787,9 @@ class Pipeline:
         Raises:
             ValueError: *force_from* is not a step, or a name in *refit* is not a
                 feature step.
+            TypeError: The run arguments of a step hold ``scoring_revisions``.
+            IdentityDeferred: A step's reference names a scoring revision that does
+                not exist.
         """
         resolved = self._resolve_step_cache(dataset)
         cached_map: dict[str, dict] = {
@@ -759,7 +844,7 @@ class Pipeline:
                 )
                 run_id = cached.run_id or ""
                 if not _run_drift(
-                    dataset, cached.feature, run_id
+                    dataset, cached.feature, run_id, self._labels_now.get(step.name)
                 ).entries and not self._fails_output_check(
                     dataset, step, cached.feature, run_id
                 ):
@@ -857,6 +942,9 @@ class Pipeline:
         Raises:
             DatasetLockHeld: A deleting run while ``reconcile --apply`` holds the
                 dataset lock. A dry run takes no lock.
+            TypeError: The run arguments of a step hold ``scoring_revisions``.
+            IdentityDeferred: A step's reference names a scoring revision that does
+                not exist.
         """
         if dry_run:
             return self._clean(dataset, dry_run=True)

@@ -9,12 +9,18 @@ scoring:
 {"labels": {"kind": "behavior", "revisions": [{"key": "7"}], "categories": [1, 2]}}
 ```
 
-- **`key` is the scoring's id.** A reference without `revision` reads the latest revision
-  indexed when the run is planned, and a submitted request keeps the revision its plan
-  read. A scoring saved afterwards changes neither the run nor its labels. `revision`
-  names a number, and `origin_uuid` chooses between two datasets that saved revisions
-  under one key. A new request for a later revision recomputes the entries with changed
-  events. A fit that read one is fitted again. `evaluate-labels`,
+- **`key` is the scoring's id.** A reference without `revision` reads the latest
+  revision indexed when the run is planned, and a submitted request keeps the revision
+  its plan read. A scoring saved afterwards changes neither the run nor its labels.
+  `revision` names a number, and `origin_uuid` chooses between two datasets that saved
+  revisions under one key. A new request for a later revision recomputes the entries
+  with changed events. A fit that read one is fitted again. A request that keeps an
+  older revision reads complete over the results of that revision while a newer one
+  exists. `mosaic inventory` compares with the latest revision and reports the same run
+  as `complete-but-drifted`. A notebook `Pipeline` takes the revision from the
+  reference alone and refuses `scoring_revisions` in a step's run arguments. For a
+  `revision` that does not exist, its `run`, `status`, `load` and `clean` raise
+  `IdentityDeferred`, and nothing is computed or deleted. `evaluate-labels`,
   `extract-labeled-templates` and `fit-label-map` compute each entry from their whole
   scope. Any changed entry runs them again.
 - **`categories` lists the interval categories to learn, by the API's ids.** Unset reads

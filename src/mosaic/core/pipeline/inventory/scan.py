@@ -111,6 +111,7 @@ __all__ = [
     "existing_tracks_records",
     "feature_run_target",
     "inventory",
+    "links_providing_features",
     "narrow_target",
     "narrowed_camera_summaries",
     "reportable_universe",
@@ -1029,7 +1030,18 @@ def _without_mismatched_links(
         if (linked_kind := LINKED_KIND.get(kind)) is not None
         and linked_kind in link.provides
     )
-    return reading, tuple(link for link, _ in mismatches if "features" in link.provides)
+    return reading, links_providing_features(mismatches)
+
+
+def links_providing_features(
+    mismatches: Iterable[tuple[DatasetLink, LinkMismatchError]],
+) -> tuple[DatasetLink, ...]:
+    """The links of *mismatches* that provide features.
+
+    Each may hold the row of a referred run that a reader without them does not find
+    (:meth:`~mosaic.core.pipeline.index.DriftReads.param_runs_now`).
+    """
+    return tuple(link for link, _ in mismatches if "features" in link.provides)
 
 
 def without_mismatched_links(

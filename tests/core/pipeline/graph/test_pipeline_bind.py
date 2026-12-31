@@ -15,7 +15,13 @@ from typing import get_args
 
 import pytest
 
+from mosaic.core.annotations.behavior_events import (
+    BEHAVIOR_SERIES,
+    behavior_events_payload,
+)
 from mosaic.core.dataset import Dataset
+from mosaic.core.entry import Entry
+from mosaic.core.json_value import JsonValue
 from mosaic.core.pipeline.artifact_kinds import ARTIFACT_STATUSES
 from mosaic.core.pipeline.graph import (
     BoundRef,
@@ -25,6 +31,7 @@ from mosaic.core.pipeline.graph import (
     RecipeRefusedAtStep,
     Request,
     execute_step,
+    plan_fingerprint,
     plan_pipeline,
     record_step_ended,
     save_request,
@@ -46,11 +53,16 @@ from tests.helpers import (
     CONVERT_TRACKS_STEP,
     add_tracks_variant,
     chain_recipe,
+    event_set,
+    index_a_second_origin,
     invoke_json,
     make_dataset,
     run_speed,
+    scored_tracks,
     speed_recipe,
+    with_shorter_chase,
     write_driver_lease,
+    write_revision,
 )
 
 SPEED_STORAGE = "speed-angvel__from__tracks"
@@ -500,3 +512,97 @@ def test_a_driver_that_refuses_a_stale_bind_blocks_the_step_below_it(
     assert record is not None
     assert record["status"] == "failed"
     assert "bind.speed" in record["error_json"]
+
+
+# --- A bound step over a scoring -------------------------------------------------
+
+SCORING = "7"
+EDITED_ENTRY: Entry = ("g1", "day2-cage1")
+
+
+def _scored_recipe(**bound_reference: JsonValue) -> Recipe:
+    """Two steps that read one scoring, the step ``bound`` over the interval chases."""
+
+    def step(
+        step_id: str, reference: dict[str, JsonValue], categories: JsonValue
+    ) -> dict[str, JsonValue]:
+        labels: dict[str, JsonValue] = {
+            "revisions": [reference],
+            "categories": categories,
+        }
+        return {
+            "id": step_id,
+            "type": "feature",
+            "feature": "label-statistics",
+            "inputs": ["tracks"],
+            "params": {"labels": labels},
+        }
+
+    return Recipe.model_validate(
+        {
+            "schema_version": 1,
+            "name": "scored",
+            "steps": [
+                step("bound", {"key": SCORING, **bound_reference}, [11]),
+                step("other", {"key": SCORING}, [11, 13]),
+            ],
+        }
+    )
+
+
+def _bound_reader(ds: Dataset, recipe: Recipe) -> dict[str, BoundRef]:
+    """Run *recipe*, and bind its step ``bound`` to its run."""
+    _ = run_pipeline(ds, recipe)
+    planned = plan_pipeline(ds, recipe).step("bound")
+    run_id = planned.run_id or ""
+    return {"bound": BoundRef(feature=planned.storage_name, run_id=run_id)}
+
+
+def test_a_bound_run_drifts_alike_before_and_after_the_write_of_a_payload(
+    tmp_path: Path,
+) -> None:
+    ds = scored_tracks(tmp_path / "scored")
+    _ = write_revision(ds, SCORING, event_set(sequences=2))
+    recipe = _scored_recipe()
+    bind = _bound_reader(ds, recipe)
+    edited = with_shorter_chase(event_set(sequences=2))
+    payloads = {(BEHAVIOR_SERIES, SCORING): behavior_events_payload(edited)}
+
+    before = plan_pipeline(ds, recipe, bind=bind, series_payloads=payloads)
+    _ = write_revision(ds, SCORING, edited)
+    after = plan_pipeline(ds, recipe, bind=bind)
+
+    assert before.step("bound").status == "bound"
+    assert before.step("bound").drift == (EDITED_ENTRY,)
+    assert after.step("bound").drift == (EDITED_ENTRY,)
+    assert plan_fingerprint(after) == plan_fingerprint(before)
+    submitted = submit_request(
+        ds, recipe, bind=bind, expect_plan=plan_fingerprint(before)
+    )
+    assert submitted.plan.step("bound").drift == (EDITED_ENTRY,)
+
+
+def test_a_bound_run_that_read_a_linked_origin_shows_no_drift_for_a_payload(
+    tmp_path: Path,
+) -> None:
+    ds = scored_tracks(tmp_path / "scored")
+    _ = write_revision(ds, SCORING, event_set(sequences=2))
+    recipe = _scored_recipe()
+    other = index_a_second_origin(ds, BEHAVIOR_SERIES)
+    linked = _scored_recipe(origin_uuid=other)
+    own = Recipe.model_validate(
+        {
+            **recipe.model_dump(mode="json"),
+            "steps": [linked.steps[0].model_dump(mode="json")],
+        }
+    )
+    bind = _bound_reader(ds, own)
+    edited = with_shorter_chase(event_set(sequences=2))
+    payloads = {(BEHAVIOR_SERIES, SCORING): behavior_events_payload(edited)}
+
+    before = plan_pipeline(ds, own, bind=bind, series_payloads=payloads)
+    assert write_revision(ds, SCORING, edited).revision == 2
+    after = plan_pipeline(ds, own, bind=bind)
+
+    assert before.step("bound").drift == ()
+    assert after.step("bound").drift == ()

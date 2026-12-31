@@ -639,7 +639,10 @@ that it has not finished.
   `tag_revision` does and joins `retirement_fingerprint`. Each is left out of a file
   while empty. A labels source with `revisions` that the step refuses, or whose input
   rows name no individual, is a problem at `params.<field>` of the step, and a revision
-  not yet indexed leaves the step unresolved (`test_pipeline_scoring_revisions.py`).
+  not yet indexed leaves the step unresolved. The drift of a planned step follows the
+  revision or payload it reads and not the latest revision (`_over_revisions_read`), so
+  the plan over a payload and the plan after its write have one fingerprint
+  (`test_pipeline_scoring_revisions.py`).
 - `refuse_mixed_schemas` (`step_preflight.py`) runs in `plan_pipeline` before the walk
   when `refuse` is set, and in `execute_step` for the starting step alone (`only`). A
   step answers for the variant it reads and no other. With no variant, a feature step

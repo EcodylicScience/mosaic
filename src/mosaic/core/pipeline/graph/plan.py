@@ -55,7 +55,11 @@ from collections import Counter
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, ClassVar, Final, Literal, cast
 
-from mosaic.core.annotations.behavior_events import BEHAVIOR_SERIES
+from mosaic.core.annotations.behavior_events import (
+    BEHAVIOR_SERIES,
+    BehaviorEventSet,
+    read_behavior_events,
+)
 from mosaic.core.dataset import LinkUnreachableError, unnamed_file_selected
 from mosaic.core.entry import CameraEntry, entry_token
 from mosaic.core.filter_bounds import TimeWindow
@@ -120,7 +124,13 @@ from ..inventory.model import (
 )
 from ..artifact_kinds import LINKED_KIND, ArtifactKind
 from ..fit_scope import fitted_by
-from ..index import FitDrift, feature_run_root, feature_run_roots
+from ..index import (
+    FitDrift,
+    drifted_entries,
+    feature_run_root,
+    feature_run_roots,
+    fit_drift,
+)
 from ..inventory.scan import (
     converted_entries,
     inventory as scan_inventory,
@@ -144,9 +154,11 @@ from ..label_series import TAG_TABLE_KEY, TAGS_SERIES, LabelRevisionRef
 from ..resolve import resolve_references
 from ..labels_index import AmbiguousLabelsVariant, labels_rows
 from ..labels_source import (
+    ResolvedLabelsSource,
     RevisionsSourceRefused,
     labels_kinds_read,
     labels_sources,
+    recorded_cells_now,
     reads_revisions,
     scoring_revisions_read,
 )
@@ -1289,11 +1301,16 @@ class _ScoringSource:
         given: The revision to read for each key, from the call and the request.
         payloads: The events not yet written, by scoring key.
         read: The revision each step has read for a key it names without one.
+        parsed: The events of each payload that :meth:`stand_in` parsed, ``None``
+            for one that does not parse.
     """
 
     given: Mapping[str, int]
     payloads: Mapping[str, bytes]
     read: dict[str, int] = field(default_factory=dict[str, int])
+    parsed: dict[str, BehaviorEventSet | None] = field(
+        default_factory=dict[str, "BehaviorEventSet | None"]
+    )
 
     @property
     def revisions(self) -> dict[str, int]:
@@ -1304,6 +1321,24 @@ class _ScoringSource:
         """Keep the revisions that a step read, for the steps after it."""
         for key, revision in found.items():
             _ = self.read.setdefault(key, revision)
+
+    def stand_in(self, key: str) -> int | BehaviorEventSet | None:
+        """The revision given for *key*, else the events of its payload.
+
+        It measures a run that recorded a key no resolved source of its step holds, so
+        what other steps read as the latest revision is not among the answers. ``None``
+        for a key with neither, and for a payload that does not parse, which the step
+        that reads it is refused for.
+        """
+        revision = self.given.get(key)
+        if revision is not None:
+            return revision
+        if key in self.payloads and key not in self.parsed:
+            try:
+                self.parsed[key] = read_behavior_events(self.payloads[key])
+            except ValueError:
+                self.parsed[key] = None
+        return self.parsed.get(key)
 
 
 @dataclass(slots=True)
@@ -1340,6 +1375,10 @@ class _Resolution:
     """What this dataset refuses in the step, found by resolving its identity."""
     ambiguous_labels: AmbiguousLabelsVariant | None = None
     """The entry of two labeled variants the step's labels met, when it met one."""
+    labels_sources: Mapping[str, ResolvedLabelsSource] = field(
+        default_factory=dict[str, ResolvedLabelsSource]
+    )
+    """The labels sources the identity was resolved from, by params field."""
 
 
 def _op_reads_unpinned(planned: PlannedStep) -> bool:
@@ -1506,14 +1545,23 @@ def plan_pipeline(
             neither *scoring_revisions* nor the request gives one. The plan is
             then of a revision that is not written yet, and ``scorings_read``
             holds no revision of the key. A key with no revision and no payload
-            leaves the steps reading it with no identity yet.
+            leaves the steps reading it with no identity yet. The drift of a step
+            that reads the payload is the drift it has once the payload is written.
         scoring_revisions: The revision to read for each scoring key that a labels
             source names without a ``revision``, by key. ``None`` falls back to
             the request's. A key that both name reads the argument's, and a key
             neither names reads a payload of *series_payloads*, then the latest
             indexed revision. It decides the identity of each step reading the
             scoring, and the plan records the revision each step read in
-            ``scorings_read``.
+            ``scorings_read``. The drift of a step that reads a scoring compares its
+            run with the revision or payload that the step reads. A bound step, and
+            a pinned one whose labels do not resolve, has no source to read it from.
+            Its run is compared with the revision given here or by the request, else
+            with the payload, of each key it recorded, also where the step's own
+            reference names another ``revision``. So is a pin to a run that read
+            another scoring, for that scoring's key. That drift is shown and never
+            computed. A recorded read of a linked dataset is then compared with the
+            latest revision there, which no write of this dataset changes.
         currency_of: The op steps asked whether the tables they wrote are still
             current (:func:`_op_currency`), which reads every source table of a
             chained op. ``None`` asks every such step. A step that runs asks
@@ -3456,6 +3504,7 @@ def _plan_step(
     bound = bind.get(step.id)
     if bound is not None and isinstance(step, FeatureStepSpec):
         return _bound_step(
+            ds,
             recipe,
             step,
             bound,
@@ -3465,6 +3514,8 @@ def _plan_step(
             parents=parents,
             declared=declared,
             view_fed=view_fed,
+            scorings=scorings,
+            reads=reads,
         )
 
     inherited = _inherited_deferral(step, planned)
@@ -3601,6 +3652,17 @@ def _plan_step(
     pinned = _pinned_view(pinned_inv, base.artifact, target)
     if pinned is not None:
         view = pinned
+    record = _feature_record(
+        pinned_inv if pinned is not None and pinned_inv is not None else inv,
+        base.artifact,
+    )
+    if record is not None:
+        view = _over_revisions_read(
+            view, record, resolution.labels_sources, scorings, reads
+        )
+        if pinned is None:
+            status = reclassify(replace(record, drift=view.drift), view.coverage)
+            view = replace(view, status=status)
     return replace(
         base,
         parents=parents,
@@ -3656,7 +3718,56 @@ def _covers_its_entries(step: Step, planned: PlannedStep) -> bool:
     return op_cls is not None and op_cls.scope_dependent
 
 
+def _feature_record(inv: DatasetInventory, ref: ArtifactRef | None) -> AnyRecord | None:
+    """The record of the feature run *ref*, ``None`` for any other artifact."""
+    return inv.record(ref) if isinstance(ref, FeatureRunRef) else None
+
+
+def _over_revisions_read(
+    view: ArtifactView,
+    record: AnyRecord,
+    labels: Mapping[str, ResolvedLabelsSource],
+    scorings: _ScoringSource,
+    reads: PlanReads,
+) -> ArtifactView:
+    """*view* with the drift of its run over the revisions that the step reads.
+
+    An inventory compares each run with the latest revision, because it names no
+    other. The run of a step that reads an older revision or a payload is compared
+    with that one, by the calls that the inventory measures with.
+
+    Args:
+        view: The step's view, whose drift and refit are the inventory's.
+        record: The record of the step's run.
+        labels: The labels sources that the step resolved, by params field. Empty for
+            a bound step and a step without an identity.
+        scorings: The revisions and payloads that the plan is given.
+        reads: The index reads that every step of the plan shares. The run is measured
+            on their dataset, which leaves out a link whose path holds another one.
+
+    Returns:
+        The view with the measured drift and refit. *view* itself for a run that read
+        no revision, and where nothing names another revision than the latest.
+    """
+    read = None if record.params is None else record.params.behavior_composition_read()
+    if read is None:
+        return view
+    shared = reads.drift_reads()
+    ds = shared.dataset
+    behavior_now = recorded_cells_now(ds, read, labels.values(), scorings.stand_in)
+    if behavior_now is None:
+        return view
+    name, run_id, params = record.name, record.run_id, record.params
+    fit = fit_drift(ds, name, run_id, params, shared, behavior_now=behavior_now)
+    refit = fit if fit is not None and fit.drifted else None
+    drift = drifted_entries(
+        ds, name, run_id, params, shared, refit is not None, behavior_now=behavior_now
+    )
+    return replace(view, drift=drift, refit=refit)
+
+
 def _bound_step(
+    ds: Dataset,
     recipe: Recipe,
     step: FeatureStepSpec,
     bound: BoundRef,
@@ -3667,6 +3778,8 @@ def _bound_step(
     parents: tuple[str, ...],
     declared: Declaration,
     view_fed: Collection[str],
+    scorings: _ScoringSource,
+    reads: PlanReads,
 ) -> PlannedStep:
     """The record of a feature step that the submission binds to a run.
 
@@ -3676,11 +3789,16 @@ def _bound_step(
     the step's target, which the steps that read it entry by entry are asked to
     find whole. Its spec is the one the step would run, so its storage name is
     the one :func:`_bind_problems` compares the bind's with. Its reach is
-    ``undeclared``, because the params of the pinned run are not the recipe's.
+    ``undeclared``, because the params of the pinned run are not the recipe's. Its
+    drift is measured from what the pinned run recorded, over the revisions and
+    payloads of *scorings* (:func:`_over_revisions_read`).
     """
     spec = resolve_step_spec(recipe, step.id, resolved)
     pinned = FeatureRunRef(name=bound.feature, run_id=bound.run_id)
     view = coverage_against(inv, pinned, target)
+    record = inv.record(pinned)
+    if record is not None:
+        view = _over_revisions_read(view, record, {}, scorings, reads)
     return PlannedStep(
         step_id=step.id,
         kind="feature",
@@ -5433,6 +5551,7 @@ def _resolve_feature_step(
             problems=unidentified,
         )
 
+    labels_read: dict[str, ResolvedLabelsSource] = {}
     try:
         run_id, identified = resolve_feature_identity(
             ds,
@@ -5458,6 +5577,7 @@ def _resolve_feature_step(
             scoring_revisions=scorings.revisions,
             scoring_payloads=scorings.payloads,
             reads=reads,
+            labels_read=labels_read,
         )
     except RevisionsSourceRefused as refused:
         problem = Problem(step.id, f"params.{refused.field}", str(refused))
@@ -5518,6 +5638,7 @@ def _resolve_feature_step(
         scope_dependent=scope_dependent,
         fits=fits,
         reach=reach,
+        labels_sources=labels_read,
     )
 
 

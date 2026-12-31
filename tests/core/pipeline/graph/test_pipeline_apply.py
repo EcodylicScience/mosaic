@@ -9,10 +9,15 @@ that differs from the named request's recipe is refused.
 from __future__ import annotations
 
 import json
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
 
+from mosaic.core.annotations.behavior_events import (
+    BEHAVIOR_SERIES,
+    behavior_events_payload,
+)
 from mosaic.core.dataset import Dataset
 from mosaic.core.json_value import JsonValue
 from mosaic.core.pipeline.graph import (
@@ -22,6 +27,7 @@ from mosaic.core.pipeline.graph import (
     StepRefused,
     execute_step,
     load_request,
+    plan_fingerprint,
     plan_pipeline,
     plan_wire,
     request_path,
@@ -33,7 +39,19 @@ from mosaic.core.pipeline.graph import (
 from mosaic.core.pipeline.tracks_index import read_tracks_index
 from mosaic.core.scope import Scope
 from mosaic.runlog import read_run, run_log_dir
-from tests.helpers import CONVERT_TRACKS_STEP, calms21_dataset, shift_feature_run
+from tests.helpers import (
+    CONVERT_TRACKS_STEP,
+    SECOND_VARIANT,
+    ScopedFittingRevisionReader,
+    add_tracks_variant,
+    calms21_dataset,
+    event_set,
+    registered_features,
+    scored_tracks,
+    shift_feature_run,
+    with_shorter_chase,
+    write_revision,
+)
 
 TRAIN = Scope(groups=["train"])
 TEST = Scope(groups=["test"])
@@ -434,3 +452,129 @@ def _attempt_run_id(ds: Dataset, request: Request, step_id: str) -> str:
     snapshot = read_run(run_log_dir(ds.base_dir), request.execution_of(step_id))
     assert snapshot is not None
     return snapshot["run_id"]
+
+
+# --- a pinned fit over a scoring -----------------------------------------------
+
+SCORING = "7"
+
+
+def _reader(**labels: JsonValue) -> Recipe:
+    return _recipe(
+        {
+            "id": "reader",
+            "type": "feature",
+            "feature": ScopedFittingRevisionReader.name,
+            "inputs": ["tracks"],
+            "params": {"labels": {"revisions": [{"key": SCORING}], **labels}},
+        }
+    )
+
+
+@pytest.fixture
+def scored(tmp_path: Path) -> Iterator[Dataset]:
+    """Two entries of tracks, with the first revision of a scoring of both."""
+    ds = scored_tracks(tmp_path / "scored")
+    _ = write_revision(ds, SCORING, event_set(sequences=2))
+    with registered_features(ScopedFittingRevisionReader):
+        yield ds
+
+
+def _fitted(ds: Dataset, recipe: Recipe) -> Request:
+    run = run_pipeline(ds, recipe)
+    return load_request(ds.base_dir, run.request_id)
+
+
+def test_an_apply_that_names_the_revision_of_its_fit_reads_no_drift(
+    scored: Dataset,
+) -> None:
+    recipe = _reader()
+    fit = _fitted(scored, recipe)
+    _ = write_revision(scored, SCORING, with_shorter_chase(event_set(sequences=2)))
+
+    planned = plan_pipeline(
+        scored,
+        recipe,
+        applies_request_id=fit.request_id,
+        scoring_revisions=fit.scoring_revisions,
+    ).step("reader")
+
+    assert fit.scoring_revisions == {SCORING: 1}
+    assert planned.run_id == _attempt_run_id(scored, fit, "reader")
+    assert (planned.status, planned.drift, planned.refit) == ("complete", (), None)
+
+
+def test_an_apply_that_names_no_revision_shows_the_drift_of_its_pinned_fit(
+    scored: Dataset,
+) -> None:
+    recipe = _reader()
+    fit = _fitted(scored, recipe)
+    _ = write_revision(scored, SCORING, with_shorter_chase(event_set(sequences=2)))
+
+    planned = plan_pipeline(scored, recipe, applies_request_id=fit.request_id).step(
+        "reader"
+    )
+
+    assert planned.status == "complete"
+    assert planned.drift == (("", "day1-cage3"), ("g1", "day2-cage1"))
+    assert planned.refit is not None
+
+
+def test_a_pinned_step_without_an_identity_drifts_alike_before_and_after_a_write(
+    scored: Dataset,
+) -> None:
+    recipe = _reader()
+    fit = _fitted(scored, recipe)
+    pins = {"reader": _attempt_run_id(scored, fit, "reader")}
+    add_tracks_variant(scored, SECOND_VARIANT, "day1-cage3", std_format="mosaic_v1")
+    edited = with_shorter_chase(event_set(sequences=2))
+    payloads = {(BEHAVIOR_SERIES, SCORING): behavior_events_payload(edited)}
+
+    unedited = plan_pipeline(scored, recipe, pins=pins, refuse=False)
+    before = plan_pipeline(
+        scored, recipe, pins=pins, series_payloads=payloads, refuse=False
+    )
+    _ = write_revision(scored, SCORING, edited)
+    after = plan_pipeline(scored, recipe, pins=pins, refuse=False)
+
+    assert unedited.step("reader").drift == ()
+    assert before.step("reader").status == "complete"
+    assert before.step("reader").drift == (("", "day1-cage3"), ("g1", "day2-cage1"))
+    assert plan_fingerprint(after) == plan_fingerprint(before)
+
+
+def test_a_pin_to_a_run_of_another_scoring_drifts_alike_before_and_after_a_write(
+    scored: Dataset,
+) -> None:
+    other = "8"
+    _ = write_revision(scored, other, event_set(sequences=2))
+    fit = _fitted(scored, _reader(revisions=[{"key": other}]))
+    pins = {"reader": _attempt_run_id(scored, fit, "reader")}
+    recipe = _reader()
+    edited = with_shorter_chase(event_set(sequences=2))
+    payloads = {(BEHAVIOR_SERIES, other): behavior_events_payload(edited)}
+
+    unedited = plan_pipeline(scored, recipe, pins=pins)
+    before = plan_pipeline(scored, recipe, pins=pins, series_payloads=payloads)
+    _ = write_revision(scored, other, edited)
+    after = plan_pipeline(scored, recipe, pins=pins)
+
+    assert unedited.step("reader").drift == ()
+    assert before.step("reader").drift == (("", "day1-cage3"), ("g1", "day2-cage1"))
+    assert plan_fingerprint(after) == plan_fingerprint(before)
+
+
+def test_a_pin_to_a_run_of_other_categories_is_measured_over_what_that_run_read(
+    scored: Dataset,
+) -> None:
+    fit = _fitted(scored, _reader(categories=[11, 13]))
+    pins = {"reader": _attempt_run_id(scored, fit, "reader")}
+    narrowed = _reader(categories=[11])
+    edited = with_shorter_chase(event_set(sequences=2))
+    payloads = {(BEHAVIOR_SERIES, SCORING): behavior_events_payload(edited)}
+
+    pinned = plan_pipeline(scored, narrowed, pins=pins)
+    changed = plan_pipeline(scored, narrowed, pins=pins, series_payloads=payloads)
+
+    assert (pinned.step("reader").drift, pinned.step("reader").refit) == ((), None)
+    assert changed.step("reader").drift == (("", "day1-cage3"), ("g1", "day2-cage1"))

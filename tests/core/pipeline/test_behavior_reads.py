@@ -19,6 +19,7 @@ import pytest
 
 from mosaic.core import revision_labels
 from mosaic.core.annotations.behavior_events import (
+    BEHAVIOR_SERIES,
     BehaviorCategory,
     BehaviorEventSet,
     BehaviorIndividual,
@@ -57,6 +58,7 @@ from tests.helpers import (
     SECOND_VARIANT,
     PlainFeature,
     event_set,
+    index_a_second_origin,
     modules_loaded_by,
     write_revision,
     write_run_params,
@@ -496,6 +498,30 @@ def _huddle_edit(events: BehaviorEventSet) -> BehaviorEventSet:
         )
 
     return _edit_sequence(events, FIRST, change)
+
+
+@pytest.mark.parametrize("as_events", [False, True], ids=["revision", "events"])
+def test_a_given_revision_replaces_the_latest_for_its_own_origin_alone(
+    ds: Dataset, as_events: bool
+) -> None:
+    first = write_revision(ds, KEY, _scoring())
+    _ = write_revision(ds, KEY, _longer_groom(_scoring()))
+    other = index_a_second_origin(ds, BEHAVIOR_SERIES)
+    given: Mapping[tuple[str, str], int | BehaviorEventSet] = {
+        (first.origin_uuid, KEY): _scoring() if as_events else 1
+    }
+    own, linked = (
+        BehaviorCompositionRead((_record(origin),))
+        for origin in (first.origin_uuid, other)
+    )
+
+    latest = behavior_compositions(ds, own, ENTRIES)
+
+    assert behavior_compositions(ds, own, ENTRIES, given=given) == {
+        entry: _own_cell(_scoring(), entry) for entry in ENTRIES
+    }
+    assert latest != behavior_compositions(ds, own, ENTRIES, given=given)
+    assert behavior_compositions(ds, linked, ENTRIES, given=given) == latest
 
 
 def test_a_record_rebuilds_a_masked_remap_target_read_for_its_name(
