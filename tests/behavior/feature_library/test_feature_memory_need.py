@@ -166,6 +166,7 @@ def _step_input(
     fit_due: bool = True,
     several_inputs: bool = False,
     filtered: bool = False,
+    neighbor_rows: bool = False,
 ) -> StepInput:
     """A step input over *files*, the entry tables of the step's one input."""
 
@@ -178,6 +179,7 @@ def _step_input(
         fit_due=fit_due,
         several_inputs=several_inputs,
         filtered=filtered,
+        neighbor_rows=neighbor_rows,
         artifacts={} if templates is None else {"templates": templates},
         input_table=input_table,
         largest_entry=largest if files else _no_entry,
@@ -399,7 +401,7 @@ def test_an_xgboost_without_a_due_fit_opens_no_file(
     )
 
     assert isinstance(need, UnknownMemoryNeed), need
-    assert "No fit is due" in need.because
+    assert "no fit is due" in need.because
 
 
 def _temporal_stack(inputs: Result, **params: object) -> TemporalStackingFeature:
@@ -458,10 +460,18 @@ def _columns(*names: str) -> tuple[FooterColumn, ...]:
             "pair_filter",
         ),
         ({}, {"filtered": True}, ("a",), "frame or time filter"),
+        ({}, {"neighbor_rows": True}, ("a",), "neighbor rows"),
         ({}, {}, ("id1", "id2", "a"), "pair table"),
         ({"columns": ["a", "gone"]}, {}, ("a",), "gone"),
     ],
-    ids=["several-inputs", "pair-filter", "filtered", "pair-table", "missing-column"],
+    ids=[
+        "several-inputs",
+        "pair-filter",
+        "filtered",
+        "neighbor-rows",
+        "pair-table",
+        "missing-column",
+    ],
 )
 def test_a_temporal_stack_without_a_countable_table_names_the_reason(
     params: dict[str, object],
@@ -473,6 +483,7 @@ def test_a_temporal_stack_without_a_countable_table_names_the_reason(
         fit_due=False,
         several_inputs=facts.get("several_inputs", False),
         filtered=facts.get("filtered", False),
+        neighbor_rows=facts.get("neighbor_rows", False),
         artifacts={},
         input_table=_no_input,
         largest_entry=lambda: EntryTable(10, _columns(*names)),
@@ -784,7 +795,7 @@ def test_several_inputs_without_columns_give_no_need_and_with_columns_do(
 def test_the_sequence_classifier_needs_pass_on_an_unreadable_input(
     upstream: _Upstream,
 ) -> None:
-    unknown = UnknownMemoryNeed("The input cannot be read.")
+    unknown = UnknownMemoryNeed("the input cannot be read")
     step = _step_input(templates=upstream.templates, input_table=lambda: unknown)
 
     assert _classifier_needs(upstream, step) == [unknown, unknown]
@@ -797,7 +808,7 @@ def test_a_sequence_classifier_without_a_due_fit_opens_no_file(
 
     for need in _classifier_needs(upstream, step):
         assert isinstance(need, UnknownMemoryNeed), need
-        assert "No fit is due" in need.because
+        assert "no fit is due" in need.because
 
 
 def test_extract_labeled_templates_says_why_it_has_no_need(
@@ -811,5 +822,5 @@ def test_extract_labeled_templates_says_why_it_has_no_need(
     need = feature.memory_need(_step_input())
 
     assert need == UnknownMemoryNeed(
-        "The number of labeled rows is only in the label files."
+        "the number of labeled rows is only in the label files"
     )

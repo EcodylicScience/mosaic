@@ -153,10 +153,10 @@ def labeled_rows_memory_need(
         bound: How the figure relates to what the preflight counts.
     """
     if not step.fit_due:
-        return UnknownMemoryNeed("No fit is due, so there is no fit memory to count.")
+        return UnknownMemoryNeed("no fit is due, so there is no fit memory to count")
     templates = step.artifacts.get("templates")
     if templates is None:
-        return UnknownMemoryNeed("The templates file of the fit is not known.")
+        return UnknownMemoryNeed("the templates file of the fit is not known")
     try:
         provenance = train_entries_and_labeled_rows_of_templates(templates)
     except (
@@ -167,29 +167,28 @@ def labeled_rows_memory_need(
         OverflowError,
         NotImplementedError,
     ):
-        return UnknownMemoryNeed("The provenance of the templates cannot be read.")
+        return UnknownMemoryNeed("the provenance of the templates cannot be read")
     if provenance is None:
         return UnknownMemoryNeed(
-            "The templates run left no template_provenance.parquet beside its "
-            "templates."
+            "the templates run left no template_provenance.parquet beside its templates"
         )
     _, labeled_rows = provenance
     if labeled_rows is None:
         return UnknownMemoryNeed(
-            "The templates run did not count the labeled rows of its train entries."
+            "the templates run did not count the labeled rows of its train entries"
         )
     if columns is None:
         if step.several_inputs:
             return UnknownMemoryNeed(
-                "The step merges more than one input and columns is unset, so the "
-                "number of columns is not known."
+                "the step merges more than one input and columns is unset, so the "
+                "number of columns is not known"
             )
         table = step.input_table()
         if isinstance(table, UnknownMemoryNeed):
             return table
         columns = payload_columns_of_footer(table)
         if not columns:
-            return UnknownMemoryNeed("The input has no payload column to train on.")
+            return UnknownMemoryNeed("the input has no payload column to train on")
     return _labeled_rows_need(
         sum(labeled_rows.values()),
         len(columns),

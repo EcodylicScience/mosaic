@@ -466,24 +466,28 @@ class TemporalStackingFeature:
         """
         if step.several_inputs:
             return UnknownMemoryNeed(
-                "The step merges more than one input, so the rows of the merged "
-                "table are not known."
+                "the step merges more than one input, so the rows of the merged "
+                "table are not known"
             )
         if self.params.pair_filter is not None:
             return UnknownMemoryNeed(
-                "pair_filter drops rows, so the rows of the input are not known."
+                "pair_filter drops rows, so the rows of the input are not known"
             )
         if step.filtered:
             return UnknownMemoryNeed(
-                "A frame or time filter drops rows, so the rows of the input are "
-                "not known."
+                "a frame or time filter drops rows, so the rows of the input are "
+                "not known"
+            )
+        if step.neighbor_rows:
+            return UnknownMemoryNeed(
+                "neighbor rows are loaded with each entry and are not counted"
             )
         largest = step.largest_entry()
         if isinstance(largest, UnknownMemoryNeed):
             return largest
         if {"id1", "id2"} <= {column.name for column in largest.columns}:
             return UnknownMemoryNeed(
-                "The input is a pair table, stacked one pair perspective at a time."
+                "the input is a pair table, stacked one pair perspective at a time"
             )
         payload = payload_columns_of_footer(largest.columns)
         cols = payload if self.params.columns is None else list(self.params.columns)
@@ -491,10 +495,10 @@ class TemporalStackingFeature:
         if missing:
             return UnknownMemoryNeed(
                 "columns names what is no payload column of the input: "
-                f"{', '.join(missing)}."
+                f"{', '.join(missing)}"
             )
         if not cols:
-            return UnknownMemoryNeed("The input has no payload column to stack.")
+            return UnknownMemoryNeed("the input has no payload column to stack")
         return self._stacking_need(
             largest.rows, cols, _stacked_names(self.params, cols)
         )

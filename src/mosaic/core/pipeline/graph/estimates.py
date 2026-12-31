@@ -1,8 +1,9 @@
 """The rows, memory and time that the steps of a plan are expected to cost.
 
 :func:`plan_estimates` answers for each step that still computes something. The
-rows come from the footers of its input files, and the times and the measured
-memory from the last run of the step (:mod:`~.last_run`). It reads a finished
+rows come from the footers of its input files, the times and the measured
+memory from the last run of the step (:mod:`~.last_run`), and a calculated memory
+figure from the ``memory_need`` hook of the step's feature. It reads a finished
 plan, writes nothing and takes no lock. An input that is missing or broken gives
 a reason and no error.
 """
@@ -14,16 +15,32 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
+from mosaic.byte_sizes import format_size
 from mosaic.run_cost import RunCost
 
-from .._views import feature_references
+from .._views import feature_references, views_of
 from ..definitions.loader import definition_ref_of
 from ..definitions.scope import definition_scope
-from ..input_size import footer_files, read_entry_footers
+from ..fit_scope import (
+    FitStateUnreadable,
+    fit_references,
+    read_fit_scope,
+)
+from ..index import feature_run_roots, fit_state_root, resolve_artifact_file
+from ..input_size import EntryFooters, footer_files, read_entry_footers
+from ..loading import stacks_inputs
+from ..memory_limit import MEMORY_SHARE, exceeds_memory_share, usable_memory_bytes
+from ..memory_need import (
+    EntryTable,
+    MemoryNeed,
+    NeedsMemory,
+    StepInput,
+    UnknownMemoryNeed,
+)
 from ..params_facts import params_identity_digest
 from ..parquet_reader import ParquetFooterMemo, memoized_footers
 from ..resolve import resolve_references
-from .input_size import step_entry_files
+from .input_size import StepEntryFiles, step_entry_files
 from .last_run import LastRun, LastRuns, NoLastRun, RunSearch
 from .plan import asked_of
 from .resolve import build_step_feature
@@ -32,8 +49,10 @@ from .wire import LastRunWire, Problem, StepEstimateWire
 
 if TYPE_CHECKING:
     from mosaic.core.dataset import Dataset
+    from mosaic.core.entry import Entry
     from mosaic.runlog import MachineFacts
 
+    from ..parquet_reader import FooterColumn
     from ..types import Feature
     from .plan import Plan, PlannedStep
 
@@ -41,8 +60,6 @@ __all__ = ["FILE_LIMIT", "PlanEstimates", "machine_text", "plan_estimates"]
 
 FILE_LIMIT: Final = 2000
 """The input files that one call reads the footers of."""
-
-_NO_CALCULATION: Final = "no calculated memory"
 
 
 @dataclass(frozen=True, slots=True)
@@ -68,10 +85,33 @@ class _Estimable:
 
 @dataclass(frozen=True, slots=True)
 class _Rows:
-    """The input rows of a step, or why they are unknown."""
+    """The input rows of a step, or why they are unknown.
+
+    Attributes:
+        rows: The rows summed over the entries, ``None`` when unknown.
+        reason: Why the rows are unknown, ``""`` when they are not.
+        found: The files of each entry, ``None`` when they could not be listed.
+        footers: What the footers of each entry say, for the entries read.
+    """
 
     rows: int | None
     reason: str
+    found: StepEntryFiles | None = None
+    footers: Mapping[Entry, EntryFooters] | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class _Fit:
+    """Whether a run of a step would fit.
+
+    Attributes:
+        due: Whether the run fits.
+        unreadable: Why the run's fit record cannot be read, ``""`` when it can.
+            The run refuses such a record, so ``due`` is then ``False``.
+    """
+
+    due: bool
+    unreadable: str = ""
 
 
 def plan_estimates(
@@ -80,7 +120,9 @@ def plan_estimates(
     """Estimate the rows, memory and time of the steps of *plan*.
 
     A step that is complete, bound, pinned, unread or emptied computes nothing
-    and has no estimate. The input files and the run-logs are read within limits
+    and has no estimate. A step that the plan reads as complete has none also
+    when a step above it will change its input, although a run may then fit it
+    again. The input files and the run-logs are read within limits
     that are spent in plan order, so the estimate of a step does not depend on
     which steps are asked for.
 
@@ -90,7 +132,9 @@ def plan_estimates(
         steps: The ids of the steps to estimate, or ``None`` for every step.
 
     Returns:
-        The estimates, in plan order.
+        The estimates, in plan order, and a caution for each step whose
+        calculated memory figure is above the share of the free memory that
+        its run accepts.
 
     Raises:
         KeyError: An id of *steps* names no step of *plan*.
@@ -103,6 +147,7 @@ def plan_estimates(
     end = max((order.index(step_id) + 1 for step_id in wanted), default=0)
     looked_at = [planned for planned in plan.steps[:end] if _computes(planned, plan)]
     estimates: dict[str, StepEstimateWire] = {}
+    needs: dict[str, MemoryNeed] = {}
     with (
         definition_scope(ds, load=False),
         memoized_footers(ParquetFooterMemo()),
@@ -139,10 +184,17 @@ def plan_estimates(
                     ds, planned, plan, step.feature, counted, opened=asked
                 )
             if asked:
+                fit = _due_fit(ds, planned)
+                if waiting or unresolved:
+                    need = UnknownMemoryNeed(waiting or unresolved)
+                else:
+                    need = _memory_need(ds, planned, step.feature, inputs, fit)
+                if isinstance(need, MemoryNeed):
+                    needs[planned.step_id] = need
                 estimates[planned.step_id] = _estimate(
-                    planned, inputs, last_runs.find(planned.step_id, digest)
+                    inputs, last_runs.find(planned.step_id, digest), fit, need
                 )
-    return PlanEstimates(steps=estimates, cautions=())
+    return PlanEstimates(steps=estimates, cautions=_memory_cautions(needs))
 
 
 def _computes(planned: PlannedStep, plan: Plan) -> bool:
@@ -281,18 +333,19 @@ def _input_rows(
         reason = (
             f"it would take the estimate past its limit of {FILE_LIMIT} input files"
         )
-        return _Rows(None, reason)
+        return _Rows(None, reason, found)
     counted |= files
     if not opened:
         return _Rows(None, "")
-    total = 0
-    for entry in found.entries.values():
+    read: dict[Entry, EntryFooters] = {}
+    for key, entry in found.entries.items():
         footers = read_entry_footers(entry)
         if footers.unreadable:
             table = footers.unreadable[0]
             return _Rows(None, f"{table.path} cannot be read: {table.reason}")
-        total += footers.rows
-    return _Rows(total, "")
+        read[key] = footers
+    total = sum(footers.rows for footers in read.values())
+    return _Rows(total, "", found, read)
 
 
 def _nothing(reason: str) -> StepEstimateWire:
@@ -310,57 +363,195 @@ def _nothing(reason: str) -> StepEstimateWire:
     )
 
 
+def _due_fit(ds: Dataset, planned: PlannedStep) -> _Fit:
+    """Whether a run of the step would fit.
+
+    A step that learns or saves state over its scope fits when its plan says that
+    it fits again, or when it has no run yet. It also fits when its run holds no
+    fit record and no entry. A run with entries and no record was fitted before
+    the record existed, and loads the model it saved. A record is looked for where
+    the run looks, in the linked datasets too.
+    """
+    if not (planned.fits or planned.scope_dependent):
+        return _Fit(due=False)
+    if planned.refit is not None or planned.run_id is None:
+        return _Fit(due=True)
+    try:
+        for root in feature_run_roots(ds, planned.storage_name, planned.run_id):
+            if read_fit_scope(root, strict=True) is not None:
+                return _Fit(due=False)
+    except (FitStateUnreadable, OSError, ValueError) as exc:
+        # A record that is not UTF-8 raises a ValueError of the decoder.
+        return _Fit(
+            due=False, unreadable=_failure("its fit record cannot be read", exc)
+        )
+    coverage = planned.coverage
+    return _Fit(due=not coverage.present and not coverage.covers_all)
+
+
+def _memory_need(
+    ds: Dataset,
+    planned: PlannedStep,
+    feature: Feature,
+    inputs: _Rows,
+    fit: _Fit,
+) -> MemoryNeed | UnknownMemoryNeed:
+    """What the step's feature says a run of the step needs, or why it is unknown."""
+    if not isinstance(feature, NeedsMemory):
+        return UnknownMemoryNeed(inputs.reason or f"{feature.name} has no formula")
+    if fit.unreadable:
+        return UnknownMemoryNeed(fit.unreadable)
+    try:
+        step = StepInput(
+            fit_due=fit.due,
+            several_inputs=views_of(feature) is not None
+            or (feature.inputs.is_multi and not stacks_inputs(feature)),
+            filtered=_filtered(planned),
+            neighbor_rows=planned.spec.overlap_frames > 0,
+            artifacts=_artifacts(ds, feature),
+            input_table=lambda: _input_table(inputs),
+            largest_entry=lambda: _largest_entry(inputs),
+        )
+        return feature.memory_need(step)
+    except Exception as exc:
+        return UnknownMemoryNeed(_failure("its memory cannot be worked out", exc))
+
+
+def _filtered(planned: PlannedStep) -> bool:
+    """Whether a frame or time filter narrows the rows of the step."""
+    spec = planned.spec
+    bounds = (
+        spec.filter_start_frame,
+        spec.filter_end_frame,
+        spec.filter_start_time,
+        spec.filter_end_time,
+    )
+    return any(bound is not None for bound in bounds)
+
+
+def _artifacts(ds: Dataset, feature: Feature) -> dict[str, Path]:
+    """The file of each params field of *feature* that names a pinned fit.
+
+    Each is found as a run finds it, in a linked dataset too. A reference that no
+    dataset answers is left out.
+    """
+    found: dict[str, Path] = {}
+    for reference in fit_references(feature.params):
+        root = fit_state_root(ds, reference)
+        if root is None:
+            continue
+        path = (
+            root
+            if reference.pattern is None
+            else resolve_artifact_file(
+                reference.field, reference.feature, root, reference.pattern
+            )
+        )
+        if path is not None:
+            found[reference.field] = path
+    return found
+
+
+def _input_table(inputs: _Rows) -> tuple[FooterColumn, ...] | UnknownMemoryNeed:
+    """The columns of one input file, which is read past the file limit too."""
+    if inputs.found is None:
+        return UnknownMemoryNeed(inputs.reason)
+    first = min(inputs.found.entries)
+    footers = read_entry_footers(inputs.found.entries[first])
+    if footers.unreadable:
+        table = footers.unreadable[0]
+        return UnknownMemoryNeed(f"{table.path} cannot be read: {table.reason}")
+    if footers.columns is None:
+        return UnknownMemoryNeed("the columns of its input are not recorded")
+    return footers.columns
+
+
+def _largest_entry(inputs: _Rows) -> EntryTable | UnknownMemoryNeed:
+    """The entry with the most rows of those still to compute."""
+    if inputs.footers is None:
+        return UnknownMemoryNeed(inputs.reason)
+    footers = inputs.footers
+    largest = footers[max(sorted(footers), key=lambda entry: footers[entry].rows)]
+    if largest.columns is None:
+        return UnknownMemoryNeed("the columns of its input are not recorded")
+    return EntryTable(largest.rows, largest.columns)
+
+
+def _memory_cautions(needs: Mapping[str, MemoryNeed]) -> tuple[Problem, ...]:
+    """A caution for each step that needs more than its run would accept now."""
+    if not needs:
+        return ()
+    _, available = usable_memory_bytes()
+    cautions: list[Problem] = []
+    for step_id, need in needs.items():
+        if not exceeds_memory_share(need.n_bytes, available):
+            continue
+        amount = "at least" if need.bound == "at_least" else "about"
+        message = (
+            f"{need.what} would take {amount} {format_size(need.n_bytes)} at its "
+            f"peak. The run refuses more than {MEMORY_SHARE:.0%} of the free "
+            f"memory, and this machine has {format_size(available)} free now. "
+            f"Another machine may have more. {need.advice}"
+        )
+        cautions.append(Problem(step_id, "memory", message))
+    return tuple(cautions)
+
+
 def _estimate(
-    planned: PlannedStep, inputs: _Rows, found: LastRun | NoLastRun
+    inputs: _Rows,
+    found: LastRun | NoLastRun,
+    fit: _Fit,
+    need: MemoryNeed | UnknownMemoryNeed,
 ) -> StepEstimateWire:
-    """The estimate of a step from its input rows and its last run."""
-    memory_reason = inputs.reason or _NO_CALCULATION
+    """The estimate of a step from its input rows, last run, fit and memory need."""
+    calculated = need.n_bytes if isinstance(need, MemoryNeed) else None
+    bound = need.bound if isinstance(need, MemoryNeed) else None
+    memory_reason = need.because if isinstance(need, UnknownMemoryNeed) else ""
     if isinstance(found, NoLastRun):
         return StepEstimateWire(
             rows=inputs.rows,
-            memory_bytes=None,
-            memory_source=None,
-            memory_bound=None,
+            memory_bytes=calculated,
+            memory_source=None if calculated is None else "calculated",
+            memory_bound=bound,
             memory_reason=memory_reason,
             fit_seconds=None,
             apply_seconds=None,
-            runtime_reason=found.reason,
+            runtime_reason=_joined(found.reason, fit.unreadable),
             last_run=None,
         )
     cost = found.cost
-    fit_due = _fit_due(planned)
-    fit_seconds = cost.fit_seconds if fit_due and cost.fit_seconds > 0 else None
+    fit_seconds = cost.fit_seconds if fit.due and cost.fit_seconds > 0 else None
     apply_seconds, apply_reason = _apply_seconds(inputs, found)
     # A fit time of 0 is not known: an attempt that fitted, was started again
     # under its id and only applied describes its last process.
-    fit_reason = ""
-    if fit_due and fit_seconds is None:
+    fit_reason = fit.unreadable
+    if fit.due and fit_seconds is None:
         fit_reason = "the last run's log records no fit time"
-    runtime_reason = "; ".join(part for part in (apply_reason, fit_reason) if part)
     # The peak of an attempt that fitted may be that of the fit, and one of
     # several attempts did a part of the step.
-    fitted_only_then = not fit_due and cost.fit_seconds > 0
+    fitted_only_then = not fit.due and cost.fit_seconds > 0
     peak = (
         None
         if found.one_of_several or fitted_only_then
         else cost.peak_rss_bytes or None
     )
+    source = None if peak is None else "measured"
     return StepEstimateWire(
         rows=inputs.rows,
-        memory_bytes=peak,
-        memory_source=None if peak is None else "measured",
-        memory_bound=None,
+        memory_bytes=peak if calculated is None else calculated,
+        memory_source=source if calculated is None else "calculated",
+        memory_bound=bound,
         memory_reason=memory_reason,
         fit_seconds=fit_seconds,
         apply_seconds=apply_seconds,
-        runtime_reason=runtime_reason,
+        runtime_reason=_joined(apply_reason, fit_reason),
         last_run=_last_run_wire(found, cost),
     )
 
 
-def _fit_due(planned: PlannedStep) -> bool:
-    """Whether a run of the step would fit."""
-    return (planned.fits or planned.scope_dependent) and not planned.coverage.present
+def _joined(*reasons: str) -> str:
+    """The reasons that are not empty, in one text."""
+    return "; ".join(reason for reason in reasons if reason)
 
 
 def _apply_seconds(inputs: _Rows, last: LastRun) -> tuple[float | None, str]:

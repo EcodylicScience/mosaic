@@ -775,27 +775,27 @@ class XgboostFeature(FitReporting):
         """
         if not step.fit_due:
             return UnknownMemoryNeed(
-                "No fit is due, so there is no fit memory to count."
+                "no fit is due, so there is no fit memory to count"
             )
         reference = self.params.templates
         path = step.artifacts.get("templates")
         if reference is None or path is None:
-            return UnknownMemoryNeed("The templates file of the fit is not known.")
+            return UnknownMemoryNeed("the templates file of the fit is not known")
         load = reference.load
         if load.transpose:
             return UnknownMemoryNeed(
-                "The templates reference sets load.transpose, which swaps the "
-                "rows and columns."
+                "the templates reference sets load.transpose, which swaps the "
+                "rows and columns"
             )
         if load.frame_column is not None:
             return UnknownMemoryNeed(
-                "The templates reference sets load.frame_column, which moves a "
-                "column into the index."
+                "the templates reference sets load.frame_column, which moves a "
+                "column into the index"
             )
         if load.numeric_only and load.columns is None:
             return UnknownMemoryNeed(
-                "The templates reference leaves load.numeric_only true, which "
-                "drops the split column."
+                "the templates reference leaves load.numeric_only true, which "
+                "drops the split column"
             )
         try:
             footer = read_footer(path)
@@ -809,13 +809,12 @@ class XgboostFeature(FitReporting):
             absent = sorted({"label", "split"} - {column.name for column in columns})
             if absent:
                 return UnknownMemoryNeed(
-                    "The templates reference loads no "
-                    f"{' and no '.join(absent)} column."
+                    f"the templates reference loads no {' and no '.join(absent)} column"
                 )
             label_kind = next(c.kind for c in columns if c.name == "label")
             if label_kind not in ("integer", "floating", "boolean"):
                 return UnknownMemoryNeed(
-                    "The label column of the templates is not numeric."
+                    "the label column of the templates is not numeric"
                 )
             n_train = 0
             per_class: Counter[int] = Counter()
@@ -828,10 +827,10 @@ class XgboostFeature(FitReporting):
                 for label, count in zip(present, counts):
                     per_class[int(label)] += int(count)
         except ParquetUnreadable:
-            return UnknownMemoryNeed("The templates file cannot be read.")
+            return UnknownMemoryNeed("the templates file cannot be read")
         except (ValueError, OverflowError):
             return UnknownMemoryNeed(
-                "A label of the templates cannot be converted to a class number."
+                "a label of the templates cannot be converted to a class number"
             )
         bound = self.params.max_rows_per_class
         n_rows = (

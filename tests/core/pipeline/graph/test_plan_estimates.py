@@ -82,7 +82,7 @@ SIZES: Final = {"seq_a": 10, "seq_b": 30, "seq_c": 20, "seq_d": 20}
 
 SPEED_STORAGE: Final = "speed-angvel__from__tracks"
 TEMPLATES_STORAGE: Final = "extract-templates__from__speed-angvel__from__tracks"
-NO_CALCULATION: Final = "no calculated memory"
+NO_CALCULATION: Final = "speed-angvel has no formula"
 NO_EARLIER: Final = "no earlier run"
 PROCESSOR: Final = "a processor"
 
@@ -794,7 +794,7 @@ def test_an_input_run_removed_after_the_plan_gives_a_reason(tracked: Dataset) ->
     estimate = _estimate(tracked, plan, "templates")
 
     assert estimate.rows is None
-    assert estimate.memory_reason != NO_CALCULATION
+    assert not estimate.memory_reason.endswith("has no formula")
 
 
 def test_a_columns_cell_that_does_not_parse_and_an_unreadable_index_give_reasons(
@@ -822,7 +822,7 @@ def test_a_columns_cell_that_does_not_parse_and_an_unreadable_index_give_reasons
     estimate = _estimate(tracked, plan)
 
     assert estimate.rows is None
-    assert estimate.memory_reason != NO_CALCULATION
+    assert not estimate.memory_reason.endswith("has no formula")
 
 
 @pytest.mark.parametrize("gone", [slice(2, 3), slice(None)], ids=["one", "all"])

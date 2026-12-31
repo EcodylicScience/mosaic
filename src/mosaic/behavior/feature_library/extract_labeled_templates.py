@@ -968,7 +968,7 @@ class ExtractLabeledTemplates:
         The check of the draw counts the labeled rows that the label files cover.
         """
         return UnknownMemoryNeed(
-            "The number of labeled rows is only in the label files."
+            "the number of labeled rows is only in the label files"
         )
 
     def save_state(self, run_root: Path) -> None:

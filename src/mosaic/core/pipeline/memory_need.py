@@ -55,7 +55,8 @@ class UnknownMemoryNeed:
     """A need that cannot be worked out before the step runs.
 
     Attributes:
-        because: Why, in one sentence without the step's name.
+        because: Why, without the step's name: a fragment that starts in lowercase,
+            unless with a name in its own spelling, and has no final period.
     """
 
     because: str
@@ -79,6 +80,7 @@ class StepInput:
         fit_due: Whether a run of the step would fit.
         several_inputs: Whether the step merges more than one input.
         filtered: Whether a frame or time filter narrows the step's rows.
+        neighbor_rows: Whether each entry is loaded with rows of its neighbors.
         artifacts: The file of each params field that names a pinned fit.
         input_table: Returns the columns of one input file.
         largest_entry: Returns the largest entry that is still to compute.
@@ -87,6 +89,7 @@ class StepInput:
     fit_due: bool
     several_inputs: bool
     filtered: bool
+    neighbor_rows: bool
     artifacts: Mapping[str, Path]
     input_table: Callable[[], tuple[FooterColumn, ...] | UnknownMemoryNeed]
     largest_entry: Callable[[], EntryTable | UnknownMemoryNeed]
