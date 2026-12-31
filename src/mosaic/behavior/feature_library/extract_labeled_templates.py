@@ -14,6 +14,7 @@ from mosaic.core.pipeline.feature_levels import RelatesLevel
 from mosaic.core.spaces import TRACK_SPACES, TrackSpace
 from mosaic.core.helpers import UNLABELED
 from mosaic.core.pipeline.loading import labels_for_rows
+from mosaic.core.pipeline.memory_need import StepInput, UnknownMemoryNeed
 from mosaic.core.pipeline.column_contract import (
     Column,
     ParamColumn,
@@ -960,6 +961,15 @@ class ExtractLabeledTemplates:
 
     def apply(self, df: pd.DataFrame) -> pd.DataFrame:
         return pd.DataFrame()
+
+    def memory_need(self, step: StepInput) -> UnknownMemoryNeed:
+        """Say why the draw's memory is not known before the run.
+
+        The check of the draw counts the labeled rows that the label files cover.
+        """
+        return UnknownMemoryNeed(
+            "The number of labeled rows is only in the label files."
+        )
 
     def save_state(self, run_root: Path) -> None:
         if (

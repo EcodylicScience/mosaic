@@ -114,6 +114,11 @@ from mosaic.core.pipeline.column_contract import (
     Requirement,
 )
 from mosaic.core.pipeline.loading import labels_for_rows
+from mosaic.core.pipeline.memory_need import (
+    MemoryNeed,
+    StepInput,
+    UnknownMemoryNeed,
+)
 from mosaic.core.pipeline.types import (
     COLUMNS,
     DependencyLookup,
@@ -178,6 +183,7 @@ from .sequence_heads import (
 from .sequence_series import (
     FIT_MEMORY_ADVICE,
     collect_runs,
+    labeled_rows_memory_need,
     labeled_rows_preflight,
     predict_series,
     rebuild_network,
@@ -215,6 +221,9 @@ TORCH: Final = OptionalModule("torch", "deep-learning", "the sequence classifier
 
 MIN_STD: Final = 1e-6
 """A column with less spread than this standardizes by 1, as a constant column does."""
+
+_TARGET_ROW_BYTES: Final = np.dtype(np.intp).itemsize
+"""The bytes of one frame's target, a class index."""
 
 
 def fit_environment(torch_version: str, device: str) -> dict[str, str]:
@@ -1184,6 +1193,19 @@ class SequenceClassifier(FitReporting):
             self.params.default_class,
         )
 
+    def memory_need(self, step: StepInput) -> MemoryNeed | UnknownMemoryNeed:
+        """The memory that keeping and standardizing the labeled rows takes.
+
+        This is the figure that the check before the fit reads from the templates
+        run, from the labeled rows that its provenance counts.
+        """
+        return labeled_rows_memory_need(
+            step,
+            columns=self.params.columns,
+            target_row_bytes=_TARGET_ROW_BYTES,
+            bound="about",
+        )
+
     def save_state(self, run_root: Path) -> None:
         if self._bundle is None:
             return
@@ -1271,7 +1293,7 @@ class SequenceClassifier(FitReporting):
             preflight=labeled_rows_preflight(
                 self.name,
                 self._labeled_rows,
-                target_row_bytes=np.dtype(np.intp).itemsize,
+                target_row_bytes=_TARGET_ROW_BYTES,
             ),
         )
         found = sorted({int(c) for run in runs for c in np.unique(run.y)})

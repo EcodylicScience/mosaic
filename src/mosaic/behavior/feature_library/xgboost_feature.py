@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import math
+from collections import Counter
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -44,6 +45,16 @@ from mosaic.core.pipeline.types import (
     Result,
 )
 from mosaic.core.pipeline.feature_levels import EmitsLevel
+from mosaic.core.pipeline.memory_need import (
+    MemoryNeed,
+    StepInput,
+    UnknownMemoryNeed,
+)
+from mosaic.core.pipeline.parquet_reader import (
+    ParquetUnreadable,
+    iter_column_batches,
+    read_footer,
+)
 from mosaic.core.params import HASH_EXCLUDE, Declared
 from mosaic.core.spaces import TRACK_SPACES, TrackSpace
 from mosaic.core.pipeline.graph.compatibility import GpuWhen
@@ -85,6 +96,7 @@ from .helpers import (
     ensure_columns,
     feature_columns,
     finite_rows,
+    payload_columns_of_footer,
     refuse_unlabeled_templates,
     entries_of_templates,
     train_labeled_frames_of_templates,
@@ -753,8 +765,88 @@ class XgboostFeature(FitReporting):
         self._train_rows = {"max_rows_per_class": bound, "rows": record}
         return np.sort(np.concatenate(kept))
 
-    def _check_fit_memory(self, n_rows: int, n_features: int, n_classes: int) -> None:
-        """Refuse a fit whose working copies of the training rows would not fit.
+    def memory_need(self, step: StepInput) -> MemoryNeed | UnknownMemoryNeed:
+        """The memory that the fit takes, counted from the templates file.
+
+        The train rows of each class are counted from the ``label`` and
+        ``split`` columns, and the columns from the footer, after the reference's
+        ``load`` settings. A setting that changes the table in a way the footer
+        does not show makes the figure unknown.
+        """
+        if not step.fit_due:
+            return UnknownMemoryNeed(
+                "No fit is due, so there is no fit memory to count."
+            )
+        reference = self.params.templates
+        path = step.artifacts.get("templates")
+        if reference is None or path is None:
+            return UnknownMemoryNeed("The templates file of the fit is not known.")
+        load = reference.load
+        if load.transpose:
+            return UnknownMemoryNeed(
+                "The templates reference sets load.transpose, which swaps the "
+                "rows and columns."
+            )
+        if load.frame_column is not None:
+            return UnknownMemoryNeed(
+                "The templates reference sets load.frame_column, which moves a "
+                "column into the index."
+            )
+        if load.numeric_only and load.columns is None:
+            return UnknownMemoryNeed(
+                "The templates reference leaves load.numeric_only true, which "
+                "drops the split column."
+            )
+        try:
+            footer = read_footer(path)
+            dropped = set(load.drop_columns or ())
+            columns = [
+                column
+                for column in footer.columns
+                if (load.columns is None or column.name in load.columns)
+                and column.name not in dropped
+            ]
+            absent = sorted({"label", "split"} - {column.name for column in columns})
+            if absent:
+                return UnknownMemoryNeed(
+                    "The templates reference loads no "
+                    f"{' and no '.join(absent)} column."
+                )
+            label_kind = next(c.kind for c in columns if c.name == "label")
+            if label_kind not in ("integer", "floating", "boolean"):
+                return UnknownMemoryNeed(
+                    "The label column of the templates is not numeric."
+                )
+            n_train = 0
+            per_class: Counter[int] = Counter()
+            for batch in iter_column_batches(path, ["label", "split"], 65_536):
+                labels = batch["label"][batch["split"] == "train"]
+                n_train += len(labels)
+                present, counts = np.unique(
+                    labels[pd.notna(labels)], return_counts=True
+                )
+                for label, count in zip(present, counts):
+                    per_class[int(label)] += int(count)
+        except ParquetUnreadable:
+            return UnknownMemoryNeed("The templates file cannot be read.")
+        except (ValueError, OverflowError):
+            return UnknownMemoryNeed(
+                "A label of the templates cannot be converted to a class number."
+            )
+        bound = self.params.max_rows_per_class
+        n_rows = (
+            n_train
+            if bound is None
+            else sum(min(count, bound) for count in per_class.values())
+        )
+        return self._fit_memory_need(
+            n_rows, len(payload_columns_of_footer(columns)), len(per_class)
+        )
+
+    def _fit_memory_need(
+        self, n_rows: int, n_features: int, n_classes: int
+    ) -> MemoryNeed:
+        """The memory of the fits over *n_rows* train rows of *n_features* columns.
 
         Per cell of the train rows the peak holds a float64 matrix (8 bytes), one
         working copy of it (8: the rows of the frame, then the rows outside a
@@ -764,15 +856,26 @@ class XgboostFeature(FitReporting):
         p = self.params
         fits = 1 + (p.cv_folds or 0)
         trees = fits * p.n_estimators * max(n_classes, 2) * 2 ** (p.max_depth + 1)
-        check_memory_headroom(
-            n_rows * n_features * 22 + trees * 64,
-            self.name,
+        what = (
             f"fitting {fits} model{'s' if fits > 1 else ''} on {n_rows:,} rows of "
-            f"{n_features} columns",
+            f"{n_features} columns"
+        )
+        advice = (
             "Set max_rows_per_class, draw fewer templates (n_per_class in "
             "extract-labeled-templates), name fewer columns there with `columns`, "
-            "or lower cv_folds.",
+            "or lower cv_folds."
         )
+        return MemoryNeed(
+            n_bytes=n_rows * n_features * 22 + trees * 64,
+            what=what,
+            advice=advice,
+            bound="about",
+        )
+
+    def _check_fit_memory(self, n_rows: int, n_features: int, n_classes: int) -> None:
+        """Refuse a fit whose working copies of the training rows would not fit."""
+        need = self._fit_memory_need(n_rows, n_features, n_classes)
+        check_memory_headroom(need.n_bytes, self.name, need.what, need.advice)
 
     def _plan_folds(self, train: pd.DataFrame, labels: np.ndarray) -> _FoldPlan:
         """Deal the train entries, or their blocks, into folds and place every train row in one.

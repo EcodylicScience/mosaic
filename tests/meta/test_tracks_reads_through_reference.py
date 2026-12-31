@@ -574,6 +574,11 @@ ALLOWED: Final[tuple[Group, ...]] = (
         "Another file: an artifact, an appearance table, a predictions table, a "
         "frame selection or a media variant.",
         (
+            *_in(
+                "behavior/feature_library/xgboost_feature.py",
+                "XgboostFeature.memory_need: iter_column_batches",
+                "XgboostFeature.memory_need: read_footer",
+            ),
             *_in("behavior/label_library/predictions_table.py", "_read: read_parquet"),
             *_in(
                 "core/pipeline/_loaders.py",

@@ -4,6 +4,7 @@ A process in a pod or a SLURM job sees the node's memory through ``psutil`` and 
 killed at the cgroup's limit, which is lower. :func:`read_memory_limit` finds that
 limit and how much of it is in use, so a floor and an admission check measure against
 what the kernel enforces. A host without a cgroup limit reads as ``host``.
+:func:`exceeds_memory_share` says how much of the available memory a step may need.
 
 Imports the standard library and :mod:`mosaic.core.pipeline.cgroup`. ``psutil`` is
 imported inside the function, as ``markers`` does, and a host where it cannot be
@@ -14,7 +15,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal
+from typing import Final, Literal
 
 from mosaic.core.pipeline.cgroup import (
     CGROUP_ROOT,
@@ -25,11 +26,16 @@ from mosaic.core.pipeline.cgroup import (
 )
 
 __all__ = [
+    "MEMORY_SHARE",
     "LimitSource",
     "MemoryLimit",
+    "exceeds_memory_share",
     "read_memory_limit",
     "usable_memory_bytes",
 ]
+
+MEMORY_SHARE: Final = 0.8
+"""The share of the available memory that the need of a step may take up."""
 
 type LimitSource = Literal["cgroup_v2", "cgroup_v1", "host"]
 
@@ -232,3 +238,16 @@ def usable_memory_bytes() -> tuple[int, int]:
     if limit is None:
         return 0, 0
     return limit.limit_bytes, limit.available_bytes
+
+
+def exceeds_memory_share(n_bytes: int, available_bytes: int) -> bool:
+    """Return whether *n_bytes* is more than :data:`MEMORY_SHARE` of *available_bytes*.
+
+    Args:
+        n_bytes: The memory that the work needs.
+        available_bytes: The memory left, as :func:`usable_memory_bytes` reports it.
+
+    Returns:
+        False where *available_bytes* is 0 or less, which means no reading.
+    """
+    return available_bytes > 0 and n_bytes > available_bytes * MEMORY_SHARE

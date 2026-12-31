@@ -28,7 +28,10 @@ from mosaic.core.individuals import (
     series_columns,
 )
 from mosaic.core.pipeline._utils import atomic_write
-from mosaic.core.pipeline.memory_limit import usable_memory_bytes
+from mosaic.core.pipeline.memory_limit import (
+    exceeds_memory_share,
+    usable_memory_bytes,
+)
 from mosaic.core.pipeline.series_context import run_bounds
 from mosaic.core.pipeline.types import (
     COLUMNS,
@@ -47,6 +50,8 @@ if TYPE_CHECKING:
 
     import numpy.typing as npt
     from pandas._typing import Scalar
+
+    from mosaic.core.pipeline.parquet_reader import FooterColumn
 
 __all__ = [
     "BodyFrame",
@@ -91,6 +96,7 @@ __all__ = [
     "out_of_fold_choice",
     "pair_sample_times",
     "pairwise_median_distance",
+    "payload_columns_of_footer",
     "proportional_shares",
     "refuse_dimension_mismatch",
     "refuse_repeated_series_rows",
@@ -176,6 +182,20 @@ def feature_columns(df: pd.DataFrame) -> list[str]:
     a feature that asks both questions cannot answer them with two different sets.
     """
     return sorted(set(df.select_dtypes(include="number").columns) - NON_PAYLOAD_COLS)
+
+
+def payload_columns_of_footer(columns: Sequence[FooterColumn]) -> list[str]:
+    """Return the names that :func:`feature_columns` gives, from a parquet footer.
+
+    An unnamed index that the file stores is no column of the frame.
+    """
+    numeric = {
+        column.name
+        for column in columns
+        if column.kind in ("integer", "floating")
+        and not column.name.startswith("__index_level_")
+    }
+    return sorted(numeric - NON_PAYLOAD_COLS)
 
 
 def chosen_payload_columns(
@@ -1482,7 +1502,7 @@ def check_memory_headroom(
         MemoryError: The estimate exceeds 80% of the available memory.
     """
     _, available = usable_memory_bytes()
-    if available <= 0 or estimated_bytes <= available * 0.8:
+    if not exceeds_memory_share(estimated_bytes, available):
         return
     msg = (
         f"[{feature}] {what} would take about {format_size(estimated_bytes)} "

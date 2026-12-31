@@ -27,6 +27,12 @@ from mosaic.core.pipeline.inventory.params import (
     RunParams,
     named_references,
 )
+from mosaic.core.pipeline.memory_need import (
+    MemoryBound,
+    MemoryNeed,
+    StepInput,
+    UnknownMemoryNeed,
+)
 from mosaic.core.pipeline.types import COLUMNS, DependencyLookup, InputStream
 from mosaic.core.revision_labels import LabelInput
 from mosaic.core.track_quality import consecutive_runs
@@ -43,7 +49,9 @@ from .helpers import (
     entry_identity,
     feature_columns,
     iter_series_positions,
+    payload_columns_of_footer,
     refuse_repeated_series_rows,
+    train_entries_and_labeled_rows_of_templates,
 )
 from .sequence_heads import HeadConfig, assemble_network
 from .sequence_training import TrainingRun, planned_fit_bytes
@@ -55,6 +63,7 @@ if TYPE_CHECKING:
 __all__ = [
     "FIT_MEMORY_ADVICE",
     "collect_runs",
+    "labeled_rows_memory_need",
     "labeled_rows_preflight",
     "predict_series",
     "rebuild_network",
@@ -96,6 +105,100 @@ def templates_train_entries(
     return entries
 
 
+def _labeled_rows_need(
+    n_frames: int,
+    n_columns: int,
+    *,
+    target_row_bytes: int,
+    per_frame: int,
+    bound: MemoryBound = "about",
+) -> MemoryNeed:
+    """The memory of holding and standardizing *n_frames* labeled rows."""
+    return MemoryNeed(
+        n_bytes=planned_fit_bytes(
+            n_frames,
+            n_columns,
+            target_row_bytes=target_row_bytes,
+            per_frame=per_frame,
+        ),
+        what=(
+            f"holding and standardizing the {n_frames:,} labeled rows of the "
+            f"train entries, {n_columns} columns each,"
+        ),
+        advice=FIT_MEMORY_ADVICE,
+        bound=bound,
+    )
+
+
+def labeled_rows_memory_need(
+    step: StepInput,
+    *,
+    columns: Sequence[str] | None,
+    target_row_bytes: int,
+    per_frame: int = 0,
+    bound: MemoryBound,
+) -> MemoryNeed | UnknownMemoryNeed:
+    """The figure of :func:`labeled_rows_preflight`, worked out before the fit runs.
+
+    The labeled rows of the train entries are read from the provenance beside the
+    templates file. The columns are those that the fit would read.
+
+    Args:
+        step: What the plan knows of the step.
+        columns: The ``columns`` param of the classifier, or ``None`` for every
+            payload column of the input.
+        target_row_bytes: The bytes of one frame's targets that the figure counts.
+        per_frame: The bytes the fit keeps for each frame besides the matrix and
+            the targets.
+        bound: How the figure relates to what the preflight counts.
+    """
+    if not step.fit_due:
+        return UnknownMemoryNeed("No fit is due, so there is no fit memory to count.")
+    templates = step.artifacts.get("templates")
+    if templates is None:
+        return UnknownMemoryNeed("The templates file of the fit is not known.")
+    try:
+        provenance = train_entries_and_labeled_rows_of_templates(templates)
+    except (
+        OSError,
+        ValueError,
+        TypeError,
+        KeyError,
+        OverflowError,
+        NotImplementedError,
+    ):
+        return UnknownMemoryNeed("The provenance of the templates cannot be read.")
+    if provenance is None:
+        return UnknownMemoryNeed(
+            "The templates run left no template_provenance.parquet beside its "
+            "templates."
+        )
+    _, labeled_rows = provenance
+    if labeled_rows is None:
+        return UnknownMemoryNeed(
+            "The templates run did not count the labeled rows of its train entries."
+        )
+    if columns is None:
+        if step.several_inputs:
+            return UnknownMemoryNeed(
+                "The step merges more than one input and columns is unset, so the "
+                "number of columns is not known."
+            )
+        table = step.input_table()
+        if isinstance(table, UnknownMemoryNeed):
+            return table
+        columns = payload_columns_of_footer(table)
+        if not columns:
+            return UnknownMemoryNeed("The input has no payload column to train on.")
+    return _labeled_rows_need(
+        sum(labeled_rows.values()),
+        len(columns),
+        target_row_bytes=target_row_bytes,
+        per_frame=per_frame,
+        bound=bound,
+    )
+
+
 def labeled_rows_preflight(
     name: str,
     labeled_rows: Mapping[tuple[str, str], int] | None,
@@ -131,18 +234,13 @@ def labeled_rows_preflight(
     n_frames = sum(labeled_rows.values())
 
     def check(n_columns: int) -> None:
-        check_memory_headroom(
-            planned_fit_bytes(
-                n_frames,
-                n_columns,
-                target_row_bytes=target_row_bytes,
-                per_frame=per_frame,
-            ),
-            name,
-            f"holding and standardizing the {n_frames:,} labeled rows of the "
-            f"train entries, {n_columns} columns each,",
-            FIT_MEMORY_ADVICE,
+        need = _labeled_rows_need(
+            n_frames,
+            n_columns,
+            target_row_bytes=target_row_bytes,
+            per_frame=per_frame,
         )
+        check_memory_headroom(need.n_bytes, name, need.what, need.advice)
 
     return check
 

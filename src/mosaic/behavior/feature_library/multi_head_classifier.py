@@ -84,6 +84,11 @@ from mosaic.core.pipeline.column_contract import (
 )
 from mosaic.core.pipeline.feature_levels import EmitsLevel, RelatesLevel
 from mosaic.core.pipeline.loading import row_individual_pairs
+from mosaic.core.pipeline.memory_need import (
+    MemoryNeed,
+    StepInput,
+    UnknownMemoryNeed,
+)
 from mosaic.core.pipeline.types import (
     COLUMNS,
     DependencyLookup,
@@ -163,6 +168,7 @@ from .sequence_heads import (
 from .sequence_series import (
     FIT_MEMORY_ADVICE,
     collect_runs,
+    labeled_rows_memory_need,
     labeled_rows_preflight,
     predict_series,
     rebuild_network,
@@ -1123,6 +1129,21 @@ class MultiHeadClassifier(FitReporting):
                 self.name, bundle.get("cv"), "sequence", _TRAINING_FILE
             )
 
+    def memory_need(self, step: StepInput) -> MemoryNeed | UnknownMemoryNeed:
+        """The least memory that keeping and standardizing the labeled rows takes.
+
+        The check before the fit counts the targets as well, one byte per behavior,
+        and only the label files name the behaviors, so this figure leaves them
+        out.
+        """
+        return labeled_rows_memory_need(
+            step,
+            columns=self.params.columns,
+            target_row_bytes=0,
+            per_frame=self._embedding_bytes_per_frame(),
+            bound="at_least",
+        )
+
     def save_state(self, run_root: Path) -> None:
         if self._bundle is None:
             return
@@ -1172,7 +1193,7 @@ class MultiHeadClassifier(FitReporting):
                 mask=labels.mask,
             )
 
-        per_frame = np.dtype(np.intp).itemsize if self._embedding_width() else 0
+        per_frame = self._embedding_bytes_per_frame()
         columns, runs, _ = collect_runs(
             inputs,
             name=self.name,
@@ -1274,6 +1295,10 @@ class MultiHeadClassifier(FitReporting):
         """The columns of the category embedding, 0 for a network without one."""
         p = self.params
         return 0 if p.category == "none" else p.category_embedding
+
+    def _embedding_bytes_per_frame(self) -> int:
+        """The bytes of one frame's category index, 0 for a network without one."""
+        return np.dtype(np.intp).itemsize if self._embedding_width() else 0
 
     def _entry_categories(self, inputs: InputStream) -> dict[Entry, str]:
         """The category of each train entry.

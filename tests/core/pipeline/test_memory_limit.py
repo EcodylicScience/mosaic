@@ -10,6 +10,7 @@ import pytest
 
 from mosaic.core.pipeline.memory_limit import (
     MemoryLimit,
+    exceeds_memory_share,
     read_memory_limit,
     usable_memory_bytes,
 )
@@ -322,3 +323,16 @@ def test_an_unreadable_stat_reads_zero_non_reclaimable_bytes(tmp_path: Path) -> 
 
     assert limit.source == "cgroup_v2"
     assert limit.nonreclaimable_bytes == 0
+
+
+def test_a_need_of_exactly_the_share_does_not_exceed_it() -> None:
+    assert not exceeds_memory_share(800, 1000)
+
+
+def test_a_need_above_the_share_exceeds_it() -> None:
+    assert exceeds_memory_share(801, 1000)
+
+
+@pytest.mark.parametrize("available", [0, -1])
+def test_no_reading_is_never_exceeded(available: int) -> None:
+    assert not exceeds_memory_share(10**15, available)

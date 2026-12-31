@@ -26,6 +26,11 @@ from mosaic.core.pipeline.column_contract import (
     Requirement,
     When,
 )
+from mosaic.core.pipeline.memory_need import (
+    MemoryNeed,
+    StepInput,
+    UnknownMemoryNeed,
+)
 from mosaic.core.pipeline.types import (
     COLUMNS as C,
     DependencyLookup,
@@ -45,6 +50,7 @@ from .helpers import (
     gaussian_radius,
     iter_series_positions,
     meta_columns,
+    payload_columns_of_footer,
 )
 from ._pair_filter_descriptions import PAIR_FILTER_DESCRIPTION
 from .registry import register_feature
@@ -451,6 +457,48 @@ class TemporalStackingFeature:
             return self._apply_pairs(df, cols, rate)
         return self._apply_single(df, cols, rate)
 
+    def memory_need(self, step: StepInput) -> MemoryNeed | UnknownMemoryNeed:
+        """The memory that stacking the largest entry still to compute takes.
+
+        The check counts the rows of the merged, filtered table, and each pair
+        perspective of a pair table on its own. The rows that a footer records
+        are those only for a single unfiltered input of individuals.
+        """
+        if step.several_inputs:
+            return UnknownMemoryNeed(
+                "The step merges more than one input, so the rows of the merged "
+                "table are not known."
+            )
+        if self.params.pair_filter is not None:
+            return UnknownMemoryNeed(
+                "pair_filter drops rows, so the rows of the input are not known."
+            )
+        if step.filtered:
+            return UnknownMemoryNeed(
+                "A frame or time filter drops rows, so the rows of the input are "
+                "not known."
+            )
+        largest = step.largest_entry()
+        if isinstance(largest, UnknownMemoryNeed):
+            return largest
+        if {"id1", "id2"} <= {column.name for column in largest.columns}:
+            return UnknownMemoryNeed(
+                "The input is a pair table, stacked one pair perspective at a time."
+            )
+        payload = payload_columns_of_footer(largest.columns)
+        cols = payload if self.params.columns is None else list(self.params.columns)
+        missing = [name for name in cols if name not in payload]
+        if missing:
+            return UnknownMemoryNeed(
+                "columns names what is no payload column of the input: "
+                f"{', '.join(missing)}."
+            )
+        if not cols:
+            return UnknownMemoryNeed("The input has no payload column to stack.")
+        return self._stacking_need(
+            largest.rows, cols, _stacked_names(self.params, cols)
+        )
+
     # --- Internals ---
 
     def _apply_single(
@@ -513,14 +561,21 @@ class TemporalStackingFeature:
             keys.append("perspective")
         return keys
 
+    def _stacking_need(
+        self, num_rows: int, cols: list[str], names: list[str]
+    ) -> MemoryNeed:
+        """The memory of the output array *names* of *cols* over *num_rows* rows."""
+        return MemoryNeed(
+            n_bytes=num_rows * len(names) * np.dtype(np.float32).itemsize,
+            what=f"stacking {len(cols)} columns over {num_rows:,} rows",
+            advice="Narrow the input, or lower half or pool_stats.",
+            bound="about",
+        )
+
     def _check_headroom(self, num_rows: int, cols: list[str], names: list[str]) -> None:
         """Refuse to stack *cols* over *num_rows* rows where *names* do not fit in memory."""
-        check_memory_headroom(
-            num_rows * len(names) * np.dtype(np.float32).itemsize,
-            self.name,
-            f"stacking {len(cols)} columns over {num_rows:,} rows",
-            "Narrow the input, or lower half or pool_stats.",
-        )
+        need = self._stacking_need(num_rows, cols, names)
+        check_memory_headroom(need.n_bytes, self.name, need.what, need.advice)
 
     def _stack(self, base: np.ndarray, rate: float | None) -> np.ndarray:
         params = self.params
