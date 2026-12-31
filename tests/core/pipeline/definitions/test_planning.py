@@ -60,6 +60,7 @@ from mosaic.core.pipeline.inventory.cache import InventoryCache
 from mosaic.core.pipeline.pipeline import FeatureStep, Pipeline
 from mosaic.core.pipeline.run import AllEntriesFailed, run_feature
 from mosaic.core.pipeline.types import Inputs, Result
+from mosaic.core.pipeline.types.inputs import InputRequire
 from mosaic.core.scope import Scope
 from tests.helpers import (
     APPLYING_NAME,
@@ -98,6 +99,10 @@ from tests.helpers import (
     settled_bouts_dataset,
     take_link_offline,
     write_events,
+    VIEWS_FEATURE,
+    registered_views_steps,
+    AsInputFeature,
+    registered_features,
 )
 
 SLUG: Final = f"def:{MINIMAL_NAME}"
@@ -1360,6 +1365,77 @@ def test_a_referred_run_with_a_global_row_alone_refuses_the_plan(
 
     assert (problem.step, problem.where) == ("d", "params.bouts")
     assert "wrote no output" in problem.message
+
+
+class _NoInputStep(AsInputFeature):
+    """A feature that is no definition and takes no inputs."""
+
+    name = "test-no-input"
+
+    class Inputs(Inputs[Result]):
+        _require: ClassVar[InputRequire] = "empty"
+
+    def __init__(self, inputs: object = None, params: object = None) -> None:
+        super().__init__()
+        self.inputs = self.Inputs(())
+
+
+_NO_INPUT_REFERRED: Final[dict[str, Mapping[str, object]]] = {
+    "definition": {
+        "id": "bouts",
+        "type": "feature",
+        "feature": f"def:{BOUTS_NAME}",
+        "inputs": [],
+    },
+    "registered": {
+        "id": "bouts",
+        "type": "feature",
+        "feature": "test-no-input",
+        "inputs": [],
+    },
+}
+
+
+@pytest.mark.parametrize("referred", ["definition", "registered"])
+def test_a_reference_to_a_step_without_inputs_is_a_problem(
+    tmp_path: Path, referred: str
+) -> None:
+    ds = defined_dataset(
+        tmp_path,
+        {BOUTS_NAME: NO_INPUT_BOUTS_SOURCE, IN_BOUT_NAME: IN_BOUT_SOURCE},
+    )
+    recipe = _in_bout_recipe({"step": "bouts"}, _NO_INPUT_REFERRED[referred])
+
+    with registered_features(_NoInputStep):
+        (problem,) = _validated(ds, recipe)
+        with pytest.raises(RecipeInvalid) as invalid:
+            _ = plan_pipeline(ds, recipe)
+
+    assert (problem.step, problem.where) == ("d", "params.bouts")
+    name = _NO_INPUT_REFERRED[referred]["feature"]
+    assert problem.message == (
+        f"def:{IN_BOUT_NAME}'s 'bouts' reads the output table of a feature run, "
+        f"and step 'bouts' runs {name} without inputs, so it writes no table of "
+        "any entry. Name a step that has inputs"
+    )
+    assert invalid.value.problems == (problem,)
+
+
+def test_a_reference_to_a_step_over_views_and_no_inputs_is_no_problem(
+    marking: Dataset,
+) -> None:
+    views: Mapping[str, object] = {
+        "id": "lined",
+        "type": "feature",
+        "feature": VIEWS_FEATURE,
+        "inputs": [],
+        "params": {"views": {"left": "trex.4-0a1b", "right": "trex.4-5f6a"}},
+    }
+
+    with registered_views_steps():
+        problems = _validated(marking, _in_bout_recipe({"step": "lined"}, views))
+
+    assert problems == ()
 
 
 def test_a_reference_to_an_op_step_is_the_one_problem_of_its_step(

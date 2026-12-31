@@ -67,7 +67,7 @@ from mosaic.core.json_value import JsonValue
 from mosaic.core.narrowing import is_object_list, is_str_mapping
 
 from .._utils import ResolvedScope, hash_params
-from .._views import unpinned_cameras
+from .._views import reads_no_entries, unpinned_cameras
 from ..applied_model import MODEL_FOLDER_FIELD, model_folder_text
 from ..column_contract import (
     PAIR_RULE_FIELD,
@@ -408,6 +408,9 @@ class _Walk:
     )
     """The columns of the tracks that a step reads, keyed by step id, where a plan
     has read them from the tables."""
+    entryless: set[str] = field(default_factory=set[str])
+    """The feature steps that checked out and read neither inputs nor views, so
+    their runs hold no entry."""
     ignore_unavailable: bool = False
     """Whether a step type that this installation cannot run is no problem."""
     written_tracks: Mapping[str, ColumnSet] = field(
@@ -783,6 +786,7 @@ def _check_step(step: Step, recipe: Recipe, walk: _Walk) -> list[Problem]:
         *_reference_site_problems(step, name, expected_kind),
         *_definition_model_reference_problems(step, name),
         *_definition_op_reference_problems(step, name, recipe),
+        *_definition_entryless_reference_problems(step, name, walk),
         # An op's field would take the run of the step it names, and its params
         # would report that as a second fault.
         *(tracks_problems if isinstance(step, OpStepSpec) else []),
@@ -895,6 +899,8 @@ def _check_step(step: Step, recipe: Recipe, walk: _Walk) -> list[Problem]:
             problems.extend(_series_overlap_problems(step, feature))
             problems.extend(_template_rows_problems(step, feature, built, walk))
 
+    if feature is not None and reads_no_entries(feature):
+        walk.entryless.add(step.id)
     _record_unwritten_rows(step, declared, feature, built, walk)
     problems.extend(_unwritten_reference_problems(step, built, walk))
     walk.record(
@@ -1639,6 +1645,31 @@ def _definition_op_reference_problems(
         )
         found.append(Problem(step.id, f"params.{field_name}", message))
     return found
+
+
+def _definition_entryless_reference_problems(
+    step: Step, name: str, walk: _Walk
+) -> list[Problem]:
+    """A definition's run reference to a step that reads neither inputs nor views.
+
+    A run of such a step holds no entry's table, so the reading step would be
+    refused (``no_output``) only after the referred step was computed.
+    """
+    if not isinstance(step, FeatureStepSpec) or not is_definition_slug(name):
+        return []
+    fields = run_reference_fields(name) - {MODEL_FIELD}
+    return [
+        Problem(
+            step.id,
+            f"params.{field_name}",
+            f"def:{_definition_name(name)}'s {field_name!r} reads the output table "
+            f"of a feature run, and step {reference.step!r} runs "
+            f"{walk.runs[reference.step]} without inputs, so it writes no table of "
+            "any entry. Name a step that has inputs",
+        )
+        for field_name, reference in params_step_refs(step.params).items()
+        if field_name in fields and reference.step in walk.entryless
+    ]
 
 
 def _definition_reference_problems(

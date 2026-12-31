@@ -1527,8 +1527,8 @@ The rules are in https://ecodylicscience.github.io/mosaic/concepts/tracks/.
     after a feature that writes no `X` and `Y`, such as `keypoint-kinematics`;
   - to read another run's table, a top-level params field (not `model`) typed
     `Result | None = None`, as `bouts: Annotated[Result | None, Declared(...)] = None`.
-    A recipe names a step, `"params": {"bouts": {"step": "bouts"}}`, and elsewhere the
-    value is `{"feature": "<storage>", "run_id": "<run id>"}`.
+    A recipe names a step that has inputs, `"params": {"bouts": {"step": "bouts"}}`,
+    and elsewhere the value is `{"feature": "<storage>", "run_id": "<run id>"}`.
     `dependency_lookups["bouts"]` maps `(group, sequence)` to the parquet file of that
     entry in the run, and lacks an entry without a row. The table is not merged with the
     inputs. `apply` reads the table of the entry it computes and of no other, and `fit`
