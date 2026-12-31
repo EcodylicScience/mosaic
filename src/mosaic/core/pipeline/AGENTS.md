@@ -1834,9 +1834,9 @@ are in `graph/AGENTS.md`.
   claim that is gone or changed starts another pass, up to `_CLAIM_PASSES`
   (`tests/core/pipeline/test_claim_liveness.py`). The second read narrows the window
   and does not close it. A holder can still release between that read and the
-  takeover's unlink when it is judged `expired`, when it is on another host and judged
-  `dead` by its silence, or when it writes its terminal event before it releases, as
-  the holder of a process claim does. The last holder removes an empty
+  takeover's unlink when it is judged `expired`, or when it is on another host and
+  judged `dead` by its silence. The holder of a process claim cannot, because its
+  release takes part in the takeover's token (below). The last holder removes an empty
   claimed directory (`discard_if_empty`), so a taker does not make the directory
   itself: `create_exclusive` makes it, and again when it is removed before the claim's
   temporary file is in it (`tests/core/pipeline/test_run_markers.py`).
@@ -1878,6 +1878,14 @@ are in `graph/AGENTS.md`.
   count as a step failure. The claim is released at the block's end and when the
   start raises, as on `DatasetLockHeld`, and only while it names this process.
   `track=False` takes none.
+  The terminal event precedes the release, so a waiting process of the id can take the
+  claim over in between. `release_unless_taken` (`markers.py`) therefore creates the
+  token of a takeover of its own claim before it deletes the claim, and leaves the claim
+  when the token exists. No read decides, so it holds on a network mount. Each release
+  leaves its `<id>.process.taken-<process>` file, which a taker with a stale view must
+  find. An entry claim does not release this way: a commit fences an entry whose
+  directory holds a token, and `discard_if_empty` would keep the directory. A process
+  killed between the token and the delete leaves a claim that `mosaic release` frees.
   A process whose claim another process took, after a suspension past the window,
   stops: the timer reports it on standard error and `_HeldProcessClaim.lose` stops
   every attempt under the claim (`_stop_after_loss`). That closes the attempt's

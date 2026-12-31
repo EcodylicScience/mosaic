@@ -1150,13 +1150,14 @@ def _invoke_read(fixture: ReadDataset, verb: str) -> None:
     arguments = CLI_READS[verb](fixture)
     manifest = str(fixture.dataset.manifest_path)
     command = [*arguments, "--manifest", manifest, "--json"]
+    claims = _process_claims(fixture.root)
     if verb in CLI_READS_THAT_EXIT_ONE_WHEN_THERE_IS_NOTHING:
         result = CliRunner().invoke(app, command)
         assert result.exit_code == 1, result.stderr
     else:
         result = invoke_ok(command)
     json.loads(result.stdout)
-    assert _process_claims(fixture.root) == [], "a read verb took a process claim"
+    assert _process_claims(fixture.root) == claims, "a read verb took a process claim"
     if fixture.canary is not None:
         assert not fixture.canary.exists()
 

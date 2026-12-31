@@ -472,9 +472,9 @@ def test_a_failure_that_is_not_a_tool_failure_keeps_no_tool_log(
 
     (failed,) = logged_events(ds.base_dir, execution_id, "failed")
     assert "tool_log" not in failed
-    assert [path.name for path in run_log_dir(ds.base_dir).iterdir()] == [
-        f"{execution_id}.jsonl"
-    ]
+    logs = run_log_dir(ds.base_dir)
+    assert (logs / f"{execution_id}.jsonl").exists()
+    assert list(logs.glob("*.log")) == []
 
 
 def test_an_untracked_failed_tool_writes_no_file(tmp_path: Path) -> None:

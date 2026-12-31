@@ -36,7 +36,7 @@ import mosaic.cli.run as cli_run
 import mosaic.core.pipeline.job as job_module
 from mosaic.cli import app
 from mosaic.core.dataset import Dataset
-from mosaic.core.pipeline import entry_claim
+from mosaic.core.pipeline import entry_claim, markers
 from mosaic.core.pipeline.dataset_lock import DatasetLockHeld
 from mosaic.core.pipeline.entry_claim import take_claim
 from mosaic.core.pipeline.job import Cancelled, CancelToken, JobContext, job_context
@@ -305,6 +305,132 @@ def test_a_second_process_proceeds_when_the_live_one_ends_during_the_wait(
     assert ran == [os.getpid()]
 
 
+_PAUSED_RELEASE: Final = """
+import sys
+import time
+from pathlib import Path
+
+from mosaic.core.dataset import Dataset
+from mosaic.core.pipeline import job, markers
+
+manifest, execution_id, pause, paused, go = sys.argv[1:6]
+
+
+def wait_here():
+    Path(paused).write_text("paused")
+    while not Path(go).exists():
+        time.sleep(0.02)
+
+
+read = job.read_inflight
+create = markers.create_exclusive
+
+
+def read_then_wait(*args, **named):
+    held = read(*args, **named)
+    wait_here()
+    return held
+
+
+def create_then_wait(path, text):
+    created = create(path, text)
+    if ".taken-" in path.name:
+        wait_here()
+    return created
+
+
+ds = Dataset(manifest_path=Path(manifest)).load()
+with job.job_context(ds, kind="feature", target="t", execution_id=execution_id):
+    if pause == "read":
+        job.read_inflight = read_then_wait
+    else:
+        markers.create_exclusive = create_then_wait
+"""
+"""A process that runs the execution id and stops inside the release of its claim.
+
+It stops after it read the claim (``read``) or after it created a token for it
+(``token``), until it is told to go on.
+"""
+
+
+class _PausedRelease:
+    """A process whose attempt has ended and whose release waits at *pause*."""
+
+    def __init__(self, ds: Dataset, directory: Path, pause: str) -> None:
+        self._paused: Path = directory / "paused"
+        self._go: Path = directory / "go"
+        self.child: subprocess.Popen[bytes] = subprocess.Popen(
+            [
+                sys.executable,
+                "-c",
+                _PAUSED_RELEASE,
+                str(ds.manifest_path),
+                ID,
+                pause,
+                str(self._paused),
+                str(self._go),
+            ],
+            env=child_environment({}),
+        )
+
+    def wait_until_paused(self) -> None:
+        wait_for(
+            lambda: self._paused.exists() or self.child.poll() is not None,
+            CHILD_TIMEOUT_SECONDS,
+            "the release never reached its pause",
+        )
+        assert self.child.poll() is None, "the process ended without pausing"
+
+    def finish(self) -> int:
+        """Let the release go on, and wait for the process to exit."""
+        self._go.write_text("go")
+        return self.child.wait(timeout=CHILD_TIMEOUT_SECONDS)
+
+
+def test_a_release_leaves_the_claim_of_a_process_that_took_over_after_its_read(
+    ds: Dataset, tmp_path: Path
+) -> None:
+    holder = _PausedRelease(ds, tmp_path, "read")
+    try:
+        holder.wait_until_paused()
+        with _job(ds):
+            taken = _claim_of(ds)
+            assert taken is not None and taken.pid == os.getpid()
+
+            assert holder.finish() == 0
+
+            assert _claim_of(ds) == taken
+        assert _claim_of(ds) is None
+    finally:
+        _ = holder.finish()
+
+
+def test_a_claim_is_not_taken_over_between_the_check_and_the_delete_of_its_release(
+    ds: Dataset, tmp_path: Path
+) -> None:
+    holder = _PausedRelease(ds, tmp_path, "token")
+    mine = new_inflight(
+        execution_id=ID, host=HERE, pid=os.getpid(), phase=None, idle_seconds=60.0
+    )
+    try:
+        holder.wait_until_paused()
+        held = _claim_of(ds)
+        assert held is not None and held.pid == holder.child.pid
+        state = inflight_state(
+            held, work_dir=_runs(ds) / CLAIM, run_log_base=ds.base_dir, execution_id=ID
+        )
+        assert state == "orphaned"
+
+        assert take_claim(ds, _runs(ds), mine, claim_name=CLAIM) == (False, held)
+        assert _claim_of(ds) == held
+
+        assert holder.finish() == 0
+        assert _claim_of(ds) is None
+        assert take_claim(ds, _runs(ds), mine, claim_name=CLAIM) == (True, None)
+    finally:
+        _ = holder.finish()
+
+
 def test_a_resume_after_a_dead_process_takes_the_claim_over_and_proceeds(
     ds: Dataset,
 ) -> None:
@@ -318,7 +444,7 @@ def test_a_resume_after_a_dead_process_takes_the_claim_over_and_proceeds(
         assert len(_tokens(ds)) == 1
 
     assert _claim_of(ds) is None
-    assert len(_tokens(ds)) == 1
+    assert len(_tokens(ds)) == 2
 
 
 def test_a_second_death_of_the_id_is_taken_through_a_token_of_its_own(
@@ -330,7 +456,7 @@ def test_a_second_death_of_the_id_is_taken_through_a_token_of_its_own(
             pass
         time.sleep(0.01)
 
-    assert len(_tokens(ds)) == 2
+    assert len(_tokens(ds)) == 4
 
 
 def test_a_resumed_attempt_takes_back_an_entry_that_the_process_before_it_held(
@@ -374,7 +500,6 @@ def test_a_held_dataset_lock_leaves_no_process_claim(ds: Dataset) -> None:
 
     assert _claim_of(ds) is None
     assert _run_log_lines(ds) == []
-    assert _tokens(ds) == []
 
 
 def test_the_claim_is_taken_before_started_and_released_when_the_block_raises(
@@ -399,8 +524,64 @@ def test_the_claim_is_taken_before_started_and_released_when_the_block_raises(
 def test_the_claim_is_released_at_the_end(ds: Dataset) -> None:
     with _job(ds):
         assert _claim_of(ds) is not None
+        assert _tokens(ds) == []
 
     assert _claim_of(ds) is None
+    assert len(_tokens(ds)) == 1
+
+
+def test_a_taker_that_still_sees_a_released_claim_leaves_the_next_holder_its_own(
+    ds: Dataset,
+) -> None:
+    with _job(ds):
+        seen = _claim_of(ds)
+        assert seen is not None
+
+    with _job(ds):
+        current = _claim_of(ds)
+        assert (
+            take_over(_runs(ds), seen, _peer(os.getpid() + 1), claim_name=CLAIM)
+            == "live"
+        )
+        assert _claim_of(ds) == current
+
+
+def test_a_release_whose_token_cannot_be_created_is_reported_and_keeps_the_claim(
+    ds: Dataset, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def full(_path: Path, _text: str) -> bool:
+        raise OSError(errno.ENOSPC, "no space left on device")
+
+    with _job(ds):
+        held = _claim_of(ds)
+        monkeypatch.setattr(markers, "create_exclusive", full)
+
+    assert "could not release the process claim" in capsys.readouterr().err
+    assert _claim_of(ds) == held
+    assert _tokens(ds) == []
+
+
+def test_a_release_that_cannot_delete_the_claim_leaves_it_to_a_later_taker(
+    ds: Dataset, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    unlink = Path.unlink
+
+    def refuse_the_claim(path: Path, missing_ok: bool = False) -> None:
+        if path.name == CLAIM:
+            raise PermissionError(errno.EACCES, "permission denied")
+        unlink(path, missing_ok=missing_ok)
+
+    with monkeypatch.context() as patched:
+        with _job(ds):
+            held = _claim_of(ds)
+            assert held is not None
+            patched.setattr(Path, "unlink", refuse_the_claim)
+
+    assert "could not release the process claim" in capsys.readouterr().err
+    assert _claim_of(ds) == held
+    assert _tokens(ds) == []
+    taker = _peer(os.getpid() + 1)
+    assert take_over(_runs(ds), held, taker, claim_name=CLAIM) == "mine"
 
 
 def test_a_claim_that_another_process_took_is_left_to_it(ds: Dataset) -> None:
@@ -421,7 +602,7 @@ def test_a_nested_context_of_the_same_id_uses_the_held_claim(ds: Dataset) -> Non
 
     assert time.monotonic() - started < WINDOW
     assert _claim_of(ds) is None
-    assert _tokens(ds) == []
+    assert len(_tokens(ds)) == 1
 
 
 def test_the_claim_stays_until_the_last_of_two_threads_of_one_id_exits(
@@ -455,7 +636,7 @@ def test_the_claim_stays_until_the_last_of_two_threads_of_one_id_exits(
     assert claim_while_second_runs is not None
     assert claim_while_second_runs.pid == os.getpid()
     assert _claim_of(ds) is None
-    assert _tokens(ds) == []
+    assert len(_tokens(ds)) == 1
 
 
 def test_two_threads_entering_one_id_together_both_run_under_one_claim(
@@ -847,7 +1028,7 @@ def test_a_claim_left_on_another_host_before_started_lapses_within_the_wait(
     waited = time.monotonic() - waited
 
     assert 0.5 < waited < 5.0
-    assert len(_tokens(ds)) == 1
+    assert len(_tokens(ds)) == 2
 
 
 def test_a_cancel_ends_the_wait_and_writes_nothing(

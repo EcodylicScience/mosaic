@@ -82,7 +82,6 @@ from .index_commit import (
 from .machine import current_machine
 from .markers import (
     InflightMarker,
-    clear_inflight,
     current_boot_id,
     current_pid_namespace,
     inflight_expiry,
@@ -90,6 +89,7 @@ from .markers import (
     new_inflight,
     process_claim_name,
     read_inflight,
+    release_unless_taken,
 )
 from .parallelism import ParallelSettings
 from .process_pool import kill_guarded_workers
@@ -1453,7 +1453,8 @@ def _process_claim(
     whether its process runs: a claim left by a process killed in that gap, on
     another host and with no run-log to read, is then taken over once the window
     has passed, which the wait for it covers. The claim is released only while it
-    names this process.
+    names this process and no other process took it over, and the release leaves a
+    ``.taken-<process>`` file beside it.
 
     A context entered for an id this process holds, in the same thread or another,
     uses the held claim. The claim is released when the last context of the id
@@ -1679,10 +1680,24 @@ def _stop_after_loss(
 
 
 def _release_process_claim(directory: Path, name: str, execution_id: str) -> None:
-    """Remove the process claim *name* while it names this process."""
+    """Remove the process claim *name*, unless another process took it.
+
+    The attempt has written its terminal event by now, so a waiting process of the
+    id may take the claim over at any moment
+    (:func:`~mosaic.core.pipeline.markers.release_unless_taken`). A claim that
+    cannot be removed, as on a full disk, is reported and stays. It does not fail
+    the attempt, and a later process of the id takes it over.
+    """
     held = read_inflight(directory, claim_name=name)
-    if held is not None and names_this_process(held, execution_id):
-        clear_inflight(directory, claim_name=name)
+    if held is None or not names_this_process(held, execution_id):
+        return
+    try:
+        _ = release_unless_taken(directory, held, name)
+    except OSError as exc:
+        print(
+            f"[job] could not release the process claim of {execution_id}: {exc}",
+            file=sys.stderr,
+        )
 
 
 def _run_log_directory_unwritable(error: OSError) -> bool:

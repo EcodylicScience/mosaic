@@ -396,8 +396,10 @@ def take_claim(
     releases its claim between the second read and the takeover's unlink can cost a
     new holder its claim. A holder that released before it ended, or whose process is
     gone from this host, cannot do so. An ``expired`` holder can, and so can one on
-    another host that is judged ``dead`` by its silence, and one that writes its
-    terminal event before it releases, as the holder of a process claim does.
+    another host that is judged ``dead`` by its silence. The holder of a process
+    claim cannot, although it writes its terminal event before it releases: its
+    release creates the takeover's token first
+    (:func:`~mosaic.core.pipeline.markers.release_unless_taken`).
 
     Args:
         ds: The dataset whose run-logs say whether a holder is still running.

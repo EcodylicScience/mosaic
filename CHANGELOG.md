@@ -402,6 +402,20 @@ sidecar of format version 5. A toolkit before this release refuses such a versio
   `mosaic features describe` prints a message instead of a traceback for a definition
   it cannot read or a digest that matches two versions.
 
+## Unreleased: a job that ends no longer deletes the claim of the next job of its id
+
+No identifier, index column or name on disk moves.
+
+- Fixed: when a second process of one execution id waited for the first to end, the
+  first could delete the process claim that the second had just taken. The second then
+  ran without its claim until its next refresh, and a third process of the id could have
+  started beside it. A release now excludes a takeover, also on a network mount.
+- Changed: each tracked job leaves a small file, `<id>.process.taken-<process>`, in
+  `.mosaic/runs/` when it ends. Only a takeover left one before.
+- A process killed in the instant of releasing its claim leaves the claim in place, and
+  later jobs of the id refuse with `execution_running`. `mosaic release --execution-id
+  ID` on that host frees it.
+
 ## Unreleased: claims that a holder releases while another run takes them
 
 No identifier, index column or name on disk moves.

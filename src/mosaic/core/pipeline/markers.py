@@ -120,6 +120,7 @@ __all__ = [
     "read_inflight",
     "read_phase_marker",
     "refresh_inflight",
+    "release_unless_taken",
     "same_process",
     "take_over",
     "write_inflight",
@@ -691,6 +692,10 @@ def take_over(
     claim keeps every later taker reading the claim as ``live``, whose recovery
     is ``mosaic release``.
 
+    The holder of a process claim creates the same token to release it
+    (:func:`release_unless_taken`), so a takeover and that release exclude each
+    other.
+
     Args:
         work_dir: The claimed directory.
         dead: The claim read as held by a dead process.
@@ -711,6 +716,47 @@ def take_over(
     if winner is not None and _process_digest(winner) == _process_digest(dead):
         _takeover_token_path(work_dir, dead, claim_name).unlink(missing_ok=True)
     return "live"
+
+
+def release_unless_taken(work_dir: Path, held: InflightMarker, claim_name: str) -> bool:
+    """Remove this process's claim *held*, unless another process took it over.
+
+    A check before the delete is not enough, because a taker can replace the claim
+    between the two. The release therefore creates the token that a takeover of
+    *held* must create (:func:`take_over`). The create is exclusive, so one of the
+    two proceeds: a taker that finds the token reads the claim as ``live`` until it
+    is gone, and a release that finds it leaves the claim to its taker. It decides
+    from no read, which can be stale on a network mount.
+
+    The token stays, as a taker's does. A taker that still sees *held* after the
+    release would otherwise create the token and unlink the claim of the next
+    holder. It is removed when the claim could not be, so that a later taker can
+    take the claim over. A process killed between the token and the delete leaves
+    both, which ``mosaic release`` frees.
+
+    A commit reads a token in an entry's directory as a second writer of its
+    output, so this is for a claim file that is not a directory's own marker.
+
+    Args:
+        work_dir: The directory that holds the claim.
+        held: This process's claim, as read from the file.
+        claim_name: The claim file in *work_dir* (:func:`process_claim_name`).
+
+    Returns:
+        ``True`` when the claim was removed, ``False`` when another process took it.
+
+    Raises:
+        OSError: The token could not be created or the claim could not be removed.
+            The claim then stands and can be taken over once its holder is over.
+    """
+    if not _create_takeover_token(work_dir, held, held, claim_name):
+        return False
+    try:
+        inflight_marker_path(work_dir, claim_name=claim_name).unlink(missing_ok=True)
+    except OSError:
+        _takeover_token_path(work_dir, held, claim_name).unlink(missing_ok=True)
+        raise
+    return True
 
 
 def clear_inflight(
