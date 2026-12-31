@@ -59,6 +59,10 @@ Changed:
   would fit again or re-score.
 - `--step-scope STEP=@name` with no such file names the form of a saved selection,
   `STEP={"selection":"name"}`.
+- A selection by sequence tag that reaches entries no index holds no longer says that
+  they are gone while a scanned file of several sequences waits for its conversion. The
+  refusal names the file and says to run `mosaic convert-tracks` before importing the tags
+  again.
 
 ## Unreleased: camera clocks
 

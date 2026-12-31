@@ -52,6 +52,7 @@ __all__ = [
     "not_in_dataset_message",
     "pending_conversion_files",
     "refuse_unknown_names",
+    "unconverted_unnamed_files",
 ]
 
 _SHOWN: Final = 5
@@ -210,6 +211,34 @@ def _unnamed_formats(ds: Dataset) -> list[str]:
 
     rows = load_tracks_raw_index_frame(ds.get_root("tracks_raw") / "index.csv")
     return sorted({text_cell(cell) for cell in rows["src_format"]})
+
+
+def unconverted_unnamed_files(ds: Dataset) -> list[Path]:
+    """Return the scanned raw files that may hold entries no index names yet, sorted.
+
+    A file whose raw row names no sequence is one until a tracks table of any
+    variant, here or in a linked dataset, records it as its source at the digest
+    the raw row has now. A raw row without a digest is answered for by any table
+    of its file. Reads the indexes and no raw file.
+    """
+    formats = _unnamed_formats(ds)
+    if not formats:
+        return []
+    # Imported here: they load pandas, which the contract's imports must not.
+    from mosaic.core.pipeline.index_csv import index_records
+    from mosaic.core.pipeline.tracks_index import resolve_raw_files, tracks_rows
+
+    records = [row for row in index_records(tracks_rows(ds)) if row["source_abs_path"]]
+    sources = resolve_raw_files(ds, [row["source_abs_path"] for row in records])
+    converted: dict[Path, set[str]] = {}
+    for source, row in zip(sources, records, strict=True):
+        converted.setdefault(source, set()).add(row["source_md5"])
+    return sorted(
+        file
+        for name in formats
+        for file, digest in ds.track_conversion_sources(name).file_digests.items()
+        if file not in converted or (digest and digest not in converted[file])
+    )
 
 
 def conversion_run_files(

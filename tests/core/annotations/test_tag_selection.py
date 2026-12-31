@@ -33,10 +33,12 @@ from mosaic.core.recording import RecordingKey
 from mosaic.core.scope import Scope
 from mosaic.core.typed_attribute import TypedAttributeType
 from tests.helpers import (
+    add_raw_track_files,
     index_a_second_origin,
     MediaClip,
     make_dataset,
     tag_table,
+    write_calms21_npy,
     write_media_index,
     write_tags,
 )
@@ -168,6 +170,8 @@ class TestAnEntryTheDatasetNoLongerHolds:
         message = str(raised.value)
         assert "('g8', 's8')" in message
         assert "('g9', 's9')" in message
+        assert "no longer holds" in message
+        assert "convert-tracks" not in message
         assert "mosaic sequence-tags import" in message
         assert raised.value.error_kind == "invalid"
         assert raised.value.error_detail() == {
@@ -364,6 +368,73 @@ class TestAnUnavailableTable:
 
     def test_the_unavailable_error_is_still_a_value_error(self) -> None:
         assert issubclass(SequenceTagTableUnavailable, ValueError)
+
+
+class TestAnEntryThatAnUnconvertedFileMayHold:
+    """A raw file of several sequences names none of them until it is converted."""
+
+    @pytest.fixture
+    def scanned(self, tmp_path: Path) -> Dataset:
+        """A dataset that tags the entry of ``several.npy`` and one of no file."""
+        dataset = make_dataset(tmp_path / "ds")
+        add_raw_track_files(dataset, unnamed=["several"])
+        _ = write_tags(
+            dataset,
+            tag_table(
+                {("several", "s"): {"site": "a"}, ("g9", "s9"): {"site": "b"}},
+                _TYPES,
+            ),
+        )
+        return dataset
+
+    def test_the_refusal_names_the_file_and_the_conversion_before_the_import(
+        self, scanned: Dataset
+    ) -> None:
+        with pytest.raises(TagSelectionInvalid) as raised:
+            _ = tagged_scope(scanned, selection_tag_table(scanned), {"site": ["a"]})
+
+        message = str(raised.value)
+        assert "('several', 's')" in message
+        assert "several.npy" in message
+        assert "no longer holds" not in message
+        assert (
+            0
+            < message.find("mosaic convert-tracks")
+            < message.find("mosaic sequence-tags import")
+        )
+        assert raised.value.error_detail() == {"revision": 1, "tags": {"site": ["a"]}}
+
+    def test_recordings_are_refused_alike(self, scanned: Dataset) -> None:
+        with pytest.raises(TagSelectionInvalid, match="mosaic convert-tracks"):
+            _ = tagged_recordings(
+                scanned, selection_tag_table(scanned), {"site": ["a"]}
+            )
+
+    def test_once_the_file_is_converted_another_entry_is_no_longer_held(
+        self, scanned: Dataset
+    ) -> None:
+        _ = scanned.convert_all_tracks()
+        resolved = selection_tag_table(scanned)
+
+        assert tagged_scope(scanned, resolved, {"site": ["a"]}).entries == [
+            ("several", "s")
+        ]
+        with pytest.raises(TagSelectionInvalid, match="no longer holds") as raised:
+            _ = tagged_scope(scanned, resolved, {"site": ["b"]})
+        assert "convert-tracks" not in str(raised.value)
+
+    def test_a_file_that_changed_since_its_conversion_may_hold_the_entry(
+        self, scanned: Dataset
+    ) -> None:
+        _ = scanned.convert_all_tracks()
+        _ = write_calms21_npy(
+            scanned.base_dir / "more" / "unnamed" / "several.npy",
+            {"g": {"s": 4, "s9": 5}},
+        )
+        _ = scanned.scan_tracks()
+
+        with pytest.raises(TagSelectionInvalid, match="mosaic convert-tracks"):
+            _ = tagged_scope(scanned, selection_tag_table(scanned), {"site": ["b"]})
 
 
 class TestAnEmptySelection:

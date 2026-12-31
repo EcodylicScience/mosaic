@@ -18,6 +18,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence, Set
 from typing import TYPE_CHECKING, ClassVar, Final
 
+from mosaic.core._scope_names import unconverted_unnamed_files
 from mosaic.core.annotations.sequence_tags import (
     SequenceTagRevisionNotFound,
     read_sequence_tag_table,
@@ -33,6 +34,8 @@ from mosaic.core.scope import Scope
 from mosaic.core.typed_attribute import TypedAttributeType, TypedAttributeValue
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from mosaic.core.dataset import Dataset
 
 __all__ = [
@@ -43,6 +46,8 @@ __all__ = [
 ]
 
 _KIND: Final = "tag selection"
+
+_FILES_SHOWN: Final = 3
 
 
 class TagSelectionInvalid(ClassifiedError, ValueError):
@@ -126,9 +131,11 @@ def tagged_scope(
         TagSelectionInvalid: *where* names no tag or an unknown one, a value is
             refused by its tag's type, no entry is selected, or a selected entry
             is one that no index of *ds* holds. The message names those entries
-            and says to import the tags again.
+            and says to import the tags again, after the conversion of the files
+            that may hold them when a scanned file of several sequences waits
+            for one.
     """
-    entries = _selected(resolved, where, groups, ds.nameable_entries())
+    entries = _selected(ds, resolved, where, groups, ds.nameable_entries())
     return Scope(entries=entries)
 
 
@@ -152,7 +159,7 @@ def tagged_recordings(
             recording and the values its sequences hold of each selected tag.
     """
     universe = ds.nameable_entries()
-    selected = set(_selected(resolved, where, None, universe))
+    selected = set(_selected(ds, resolved, where, None, universe))
     keys = sorted({ds.recording_of(group, sequence) for group, sequence in selected})
     divided = [key for key in keys if ds.recording_kind(key.group) == "divided"]
     if not divided:
@@ -203,6 +210,7 @@ def _comparison_key(value: TypedAttributeValue) -> tuple[bool, TypedAttributeVal
 
 
 def _selected(
+    ds: Dataset,
     resolved: ResolvedTagTable,
     where: Mapping[str, Sequence[TypedAttributeValue]],
     groups: Sequence[str] | None,
@@ -235,13 +243,40 @@ def _selected(
         raise TagSelectionInvalid(msg, revision=resolved.revision, tags=where)
     dropped = [entry for entry in entries if entry not in held]
     if dropped:
-        msg = (
-            "the selection reaches entries that the dataset no longer holds: "
-            f"{dropped}. Revision {resolved.revision} of the tag table still tags "
-            "them. Import the tags again with `mosaic sequence-tags import`"
+        msg = _dropped_message(
+            dropped, resolved.revision, unconverted_unnamed_files(ds)
         )
         raise TagSelectionInvalid(msg, revision=resolved.revision, tags=where)
     return entries
+
+
+def _dropped_message(
+    dropped: Sequence[Entry], revision: int | None, unconverted: Sequence[Path]
+) -> str:
+    """Why the *dropped* entries cannot be selected, and what to run.
+
+    The sequences of an *unconverted* file are unknown until its conversion, so
+    with any the message does not say that the entries are gone.
+    """
+    if not unconverted:
+        return (
+            "the selection reaches entries that the dataset no longer holds: "
+            f"{dropped}. Revision {revision} of the tag table still tags "
+            "them. Import the tags again with `mosaic sequence-tags import`"
+        )
+    listed = ", ".join(file.name for file in unconverted[:_FILES_SHOWN])
+    left = len(unconverted) - _FILES_SHOWN
+    more = f" and {left} more" if left > 0 else ""
+    one = len(unconverted) == 1
+    return (
+        "the selection reaches entries that no index of the dataset holds: "
+        f"{dropped}. Revision {revision} of the tag table tags them. "
+        f"{len(unconverted)} scanned tracks file{'' if one else 's'} ({listed}{more}) "
+        f"may hold them, because {'its' if one else 'their'} sequences are not known "
+        f"before conversion. Convert {'it' if one else 'them'} with "
+        "`mosaic convert-tracks` and select again. If an entry is still missing "
+        "then, import the tags again with `mosaic sequence-tags import`"
+    )
 
 
 def _typed(
