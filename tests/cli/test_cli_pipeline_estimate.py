@@ -30,6 +30,7 @@ from mosaic.core.pipeline.graph import (
 )
 from mosaic.core.pipeline.graph import estimates as estimates_module
 from mosaic.core.pipeline.graph.wire import LastRunWire, StepEstimateWire
+from mosaic.core.scope import Scope
 from tests.helpers import (
     CHAIN_RECIPE,
     add_tracks_variant,
@@ -80,7 +81,7 @@ def _dataset(tmp_path: Path, *, tracklets: bool = True) -> Dataset:
 def _earlier_speed_run(dataset: Dataset) -> None:
     """A log of a run of ``speed`` that computed 160 rows in 6 minutes."""
     _ = write_measured_run(
-        dataset.base_dir,
+        dataset,
         1,
         storage="speed-angvel__from__tracks",
         version="0.3",
@@ -169,6 +170,30 @@ def test_a_complete_step_has_dashes_and_no_note_and_a_fit_names_its_rows(
         "note: step 'templates': the last fit had other settings. The fit read "
         "160 rows, and this step reads 160. A fit time is not scaled. No "
         "calculated memory: extract-templates has no formula. The last run "
+    )
+
+
+def test_a_waiting_fit_names_the_rows_of_a_trial(tmp_path: Path) -> None:
+    dataset = make_dataset(tmp_path / "ds")
+    for sequence in ("seq_a", "seq_b", "seq_c", "seq_d"):
+        add_tracks_variant(
+            dataset, _VARIANT, sequence, n_rows=200, std_format="mosaic_v1"
+        )
+    trial = Scope(entries=[("", "seq_a"), ("", "seq_b")])
+    _ = run_pipeline(dataset, chain_recipe(), scope=trial)
+
+    result = invoke_ok(_command(dataset, chain_recipe(), tmp_path, "--estimate"))
+
+    assert _cells(result.stdout)["templates"]["time"].endswith(" s fit")
+    [note] = [
+        line
+        for line in result.stderr.splitlines()
+        if line.startswith("note: step 'templates':")
+    ]
+    assert note.startswith(
+        "note: step 'templates': the fit read 800 rows. A fit time is not scaled. "
+        "No calculated memory, and no time for the entries: it reads step 'speed', "
+        "which still has work to do. The last run finished on "
     )
 
 
@@ -354,6 +379,17 @@ def test_the_cells_join_a_fit_and_the_entries_and_mark_a_lower_bound() -> None:
         pytest.param(
             _wire(
                 fit_seconds=60.0,
+                fit_rows=800,
+                memory_reason=_WAITS,
+                runtime_reason=_WAITS,
+            ),
+            "the fit read 800 rows. A fit time is not scaled. No calculated "
+            f"memory, and no time for the entries: {_WAITS}. ",
+            id="a waiting fit",
+        ),
+        pytest.param(
+            _wire(
+                fit_seconds=60.0,
                 same_params=False,
                 memory_reason=_WAITS,
                 runtime_reason=f"{_WAITS}; {_OTHER}",
@@ -381,6 +417,11 @@ def test_the_cells_join_a_fit_and_the_entries_and_mark_a_lower_bound() -> None:
             _wire(rows=10, same_params=False, runtime_reason=_OTHER),
             f"no time: {_OTHER}. ",
             id="a ready step with other settings",
+        ),
+        pytest.param(
+            _wire(memory_reason=_WAITS, runtime_reason=f"{_WAITS}; no earlier run"),
+            f"no calculated memory: {_WAITS}. No time: no earlier run. ",
+            id="a waiting step without a last run",
         ),
         pytest.param(_wire(rows=10, apply_seconds=1.0), "", id="nothing is missing"),
         pytest.param(

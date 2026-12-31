@@ -79,11 +79,11 @@ def estimate_note(estimate: StepEstimateWire) -> str:
             else runtime.replace(f"; {OTHER_SETTINGS}", "", 1)
         )
     if fits and last is not None:
-        if last.rows is not None and estimate.rows is not None:
-            sentences.append(
-                f"The fit read {last.rows:,} rows, and this step reads "
-                f"{estimate.rows:,}."
-            )
+        if last.rows is not None:
+            read = f"The fit read {last.rows:,} rows"
+            if estimate.rows is not None:
+                read = f"{read}, and this step reads {estimate.rows:,}"
+            sentences.append(f"{read}.")
         sentences.append("A fit time is not scaled.")
     sentences.extend(_missing(estimate, runtime))
     if last is not None:
@@ -116,6 +116,10 @@ def _missing(estimate: StepEstimateWire, runtime: str) -> list[str]:
             else "No calculated memory, and no time for the entries"
         )
         return [_sentence(what, memory)]
+    # A step that waits and has no last run gives the memory reason first among
+    # the reasons for its time, and it is said once.
+    if memory:
+        runtime = runtime.removeprefix(f"{memory}; ")
     sentences = [_sentence("No calculated memory", memory)] if memory else []
     if runtime:
         if no_fit and no_apply:

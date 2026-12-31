@@ -8,14 +8,19 @@ newer attempt.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+import json
+import os
+import shutil
+from collections.abc import Mapping, Sequence
 from pathlib import Path
+from typing import Final
 
 import pytest
 
 from mosaic.behavior.feature_library.extract_templates import ExtractTemplates
 from mosaic.behavior.feature_library.speed_angvel import SpeedAngvel
 from mosaic.core.dataset import Dataset
+from mosaic.core.filter_bounds import TimeWindow
 from mosaic.core.pipeline.fit_scope import (
     FIT_SCOPE_NAME,
     FitScope,
@@ -29,6 +34,7 @@ from mosaic.core.pipeline.graph.last_run import (
     LastRun,
     LastRuns,
     NoLastRun,
+    RowsRead,
     RunSearch,
 )
 from mosaic.core.pipeline.index import (
@@ -38,6 +44,8 @@ from mosaic.core.pipeline.index import (
     feature_run_root,
 )
 from mosaic.core.pipeline.index_csv import IndexCSV
+from mosaic.core.pipeline.input_join import InputJoin
+from mosaic.core.pipeline.inventory.params import RunParamsRead, read_run_params
 from mosaic.core.pipeline.params_facts import params_identity_digest
 from mosaic.core.pipeline.run import run_feature
 from mosaic.core.pipeline.types import Feature, Result
@@ -56,6 +64,7 @@ from tests.helpers import (
     LONG_AGO,
     SPEED_STORAGE,
     add_tracks_variant,
+    commit,
     entry_end_line,
     make_dataset,
     run_id_line,
@@ -67,6 +76,11 @@ from tests.helpers import (
 STORAGE = "speed"
 VERSION = "1.0"
 NONE_AMONG_TEN = "no earlier run among the 10 logs read for this storage"
+OTHER_ROWS = "no earlier run over the same frames and with the same overlap and join"
+UNKNOWN_ROWS = (
+    "the frames that the earlier run covered are not recorded or cannot be read"
+)
+_UNFILTERED: Final[Mapping[str, object]] = {"_frame_range": [None, None]}
 
 
 @pytest.fixture
@@ -108,7 +122,11 @@ def _ran(
 
 def _search(feature: Feature, storage: str, *, fits: bool = False) -> RunSearch:
     return RunSearch(
-        storage=storage, version=feature.version, fits=fits, definition=None
+        storage=storage,
+        version=feature.version,
+        fits=fits,
+        definition=None,
+        rows_read=RowsRead(),
     )
 
 
@@ -142,7 +160,7 @@ def _log(
 ) -> str:
     """Write the log of a finished attempt that measured one entry of 100 rows.
 
-    With *measured* false it records no computed entry.
+    Its run records no filter, no overlap and no declared join. With *measured* false it records no computed entry.
     """
     execution_id = _id(number)
     started = {
@@ -174,7 +192,26 @@ def _log(
         lines.append({"t": LONG_AGO, "ev": "cache_hit"})
     lines.append({"t": LONG_AGO, "ev": "finished"})
     _ = write_run_log(ds.base_dir, execution_id, lines)
+    _write_params(ds, run_id, _UNFILTERED, storage=storage)
     return execution_id
+
+
+def _write_params(
+    ds: Dataset,
+    run_id: str,
+    document: Mapping[str, object] | str | None,
+    *,
+    storage: str = STORAGE,
+) -> None:
+    """Write the ``params.json`` of a run, text as it is, ``None`` for no file."""
+    run_root = feature_run_root(ds, storage, run_id)
+    run_root.mkdir(parents=True, exist_ok=True)
+    path = run_root / "params.json"
+    if document is None:
+        path.unlink(missing_ok=True)
+        return
+    text = document if isinstance(document, str) else json.dumps(document)
+    _ = path.write_text(text)
 
 
 def _row(ds: Dataset, run_id: str, sequence: str, *, storage: str = STORAGE) -> None:
@@ -248,12 +285,24 @@ def _fit(
     return execution_id
 
 
-def _applying() -> RunSearch:
-    return RunSearch(storage=STORAGE, version=VERSION, fits=False, definition=None)
+def _applying(rows_read: RowsRead = RowsRead()) -> RunSearch:
+    return RunSearch(
+        storage=STORAGE,
+        version=VERSION,
+        fits=False,
+        definition=None,
+        rows_read=rows_read,
+    )
 
 
-def _fitting() -> RunSearch:
-    return RunSearch(storage=STORAGE, version=VERSION, fits=True, definition=None)
+def _fitting(rows_read: RowsRead = RowsRead()) -> RunSearch:
+    return RunSearch(
+        storage=STORAGE,
+        version=VERSION,
+        fits=True,
+        definition=None,
+        rows_read=rows_read,
+    )
 
 
 # --- which attempts count ------------------------------------------------
@@ -368,7 +417,11 @@ def test_a_run_that_neither_fitted_nor_computed_is_skipped(ds: Dataset) -> None:
 
     assert _found(ds, _applying(), None).cost.execution_id == computed
     only_a_fit = RunSearch(
-        storage="fitted", version=VERSION, fits=False, definition=None
+        storage="fitted",
+        version=VERSION,
+        fits=False,
+        definition=None,
+        rows_read=RowsRead(),
     )
     assert _found(ds, only_a_fit, None).cost.execution_id == fitted
 
@@ -564,8 +617,16 @@ def test_the_records_of_the_runs_with_the_newest_rows_are_read(
 @pytest.mark.parametrize(
     ("recorded", "found"),
     [
-        ('{"_definition": {"name": "d", "digest": "abc"}}', True),
-        ('{"_definition": {"name": "d", "digest": "other"}}', False),
+        (
+            '{"_frame_range": [null, null], '
+            '"_definition": {"name": "d", "digest": "abc"}}',
+            True,
+        ),
+        (
+            '{"_frame_range": [null, null], '
+            '"_definition": {"name": "d", "digest": "other"}}',
+            False,
+        ),
         ("{}", False),
         ("not json", False),
         (None, False),
@@ -577,10 +638,14 @@ def test_a_run_of_a_definition_counts_by_its_recorded_digest(
 ) -> None:
     execution_id = _log(ds, 1, run_id="run-1", fit_seconds=2.0 if fits else 0.0)
     _record(ds, "run-1", execution_id)
-    if recorded is not None:
-        params = feature_run_root(ds, STORAGE, "run-1") / "params.json"
-        _ = params.write_text(recorded)
-    search = RunSearch(storage=STORAGE, version=VERSION, fits=fits, definition="abc")
+    _write_params(ds, "run-1", recorded)
+    search = RunSearch(
+        storage=STORAGE,
+        version=VERSION,
+        fits=fits,
+        definition="abc",
+        rows_read=RowsRead(),
+    )
 
     answer = _find(ds, search, None)
 
@@ -609,16 +674,28 @@ def test_the_rows_of_a_fit_are_given_for_its_own_stream_only(
         _record(ds, "run", execution_id, storage=storage, source=source, via=pinned)
         for fits in (True, False):
             search = RunSearch(
-                storage=storage, version=VERSION, fits=fits, definition=None
+                storage=storage,
+                version=VERSION,
+                fits=fits,
+                definition=None,
+                rows_read=RowsRead(),
             )
             assert _found(ds, search, None).rows == rows, (storage, fits)
     _ = _log(ds, 5, storage="unrecorded", fit_seconds=2.0, fit_input_rows=70)
     _ = _log(ds, 6, storage="applying", fit_input_rows=70)
     unrecorded = RunSearch(
-        storage="unrecorded", version=VERSION, fits=False, definition=None
+        storage="unrecorded",
+        version=VERSION,
+        fits=False,
+        definition=None,
+        rows_read=RowsRead(),
     )
     applying = RunSearch(
-        storage="applying", version=VERSION, fits=False, definition=None
+        storage="applying",
+        version=VERSION,
+        fits=False,
+        definition=None,
+        rows_read=RowsRead(),
     )
 
     assert _found(ds, unrecorded, None).rows is None
@@ -626,6 +703,14 @@ def test_the_rows_of_a_fit_are_given_for_its_own_stream_only(
 
 
 # --- batches -------------------------------------------------------------
+
+
+def _commit(ds: Dataset, result: Result) -> None:
+    """Commit the rows of the attempt into the batch named in the environment."""
+    batch = os.environ["MOSAIC_ROWS_BATCH"]
+    assert result.execution_id
+    ran = commit(ds, [result.execution_id], batch=batch)
+    assert ran.outcome.status == "finished", ran.outcome
 
 
 def test_one_task_of_an_array_is_marked_and_a_step_of_a_request_is_not(
@@ -636,6 +721,9 @@ def test_one_task_of_an_array_is_marked_and_a_step_of_a_request_is_not(
     digest = params_identity_digest(feature.params)
     monkeypatch.setenv("MOSAIC_ROWS_BATCH", new_execution_id())
     task = _ran(ds, _speed(), overwrite=True)
+    # The task writes its params.json when its batch is committed.
+    assert _find(ds, search, digest) == NoLastRun(UNKNOWN_ROWS)
+    _commit(ds, task)
 
     answer = _found(ds, search, digest)
 
@@ -644,7 +732,8 @@ def test_one_task_of_an_array_is_marked_and_a_step_of_a_request_is_not(
 
     step_id = new_execution_id()
     monkeypatch.setenv("MOSAIC_ROWS_BATCH", step_id)
-    _ = _ran(ds, _speed(), overwrite=True, execution_id=step_id)
+    step = _ran(ds, _speed(), overwrite=True, execution_id=step_id)
+    _commit(ds, step)
 
     answer = _found(ds, search, digest)
 
@@ -679,7 +768,13 @@ def test_a_broken_log_and_a_broken_record_are_passed_over(ds: Dataset) -> None:
 
 @pytest.mark.parametrize("fits", [True, False])
 def test_no_index_and_no_logs_give_no_earlier_run(ds: Dataset, fits: bool) -> None:
-    search = RunSearch(storage=STORAGE, version=VERSION, fits=fits, definition=None)
+    search = RunSearch(
+        storage=STORAGE,
+        version=VERSION,
+        fits=fits,
+        definition=None,
+        rows_read=RowsRead(),
+    )
 
     assert _find(ds, search, "mine") == NoLastRun("no earlier run")
 
@@ -787,3 +882,174 @@ def test_a_step_asked_alone_has_the_answer_it_has_after_a_later_one(
     assert isinstance(alone, LastRun) and not alone.same_params
     assert isinstance(later, LastRun)
     assert later.cost.execution_id != older_model
+
+
+# --- the rows a run read and how it merged them --------------------------
+
+_FULL: Final = RowsRead()
+_FRAMES: Final = RowsRead(frame_range=(0, 500))
+_LATER_FRAMES: Final = RowsRead(frame_range=(500, None))
+_TIMES: Final = RowsRead(time_range=TimeWindow(0.0, 30.0))
+_OVERLAP: Final = RowsRead(overlap_frames=5)
+_JOINED: Final = RowsRead(join=InputJoin())
+_DROPPING: Final = RowsRead(join=InputJoin(extra="drop"))
+
+
+def _document(read: RowsRead) -> dict[str, object]:
+    """The keys that a run over *read* writes into its ``params.json``."""
+    return {
+        "_frame_range": list(read.frame_range),
+        "_overlap_frames": read.overlap_frames,
+        "_time_range": list(read.time_range),
+        "_join": None if read.join is None else read.join.identity_dump(),
+    }
+
+
+@pytest.mark.parametrize("fits", [False, True])
+@pytest.mark.parametrize(
+    ("ran", "asked"),
+    [
+        (_FRAMES, _FULL),
+        (_FULL, _FRAMES),
+        (_FRAMES, _LATER_FRAMES),
+        (_TIMES, _FULL),
+        (_FULL, _TIMES),
+        (_OVERLAP, _FULL),
+        (_FULL, _OVERLAP),
+        (_JOINED, _FULL),
+        (_FULL, _JOINED),
+        (_DROPPING, _JOINED),
+    ],
+)
+def test_a_run_over_other_rows_or_another_merge_is_not_an_earlier_run(
+    ds: Dataset, fits: bool, ran: RowsRead, asked: RowsRead
+) -> None:
+    execution_id = _log(ds, 1, digest="same", run_id="run-1", fit_seconds=2.0)
+    _record(ds, "run-1", execution_id)
+    _write_params(ds, "run-1", _document(ran))
+    search = _fitting(asked) if fits else _applying(asked)
+
+    assert _find(ds, search, "same") == NoLastRun(OTHER_ROWS)
+
+
+@pytest.mark.parametrize("fits", [False, True])
+@pytest.mark.parametrize("read", [_FULL, _FRAMES, _TIMES, _OVERLAP, _JOINED, _DROPPING])
+def test_a_run_over_the_same_rows_and_merge_counts(
+    ds: Dataset, fits: bool, read: RowsRead
+) -> None:
+    execution_id = _log(ds, 1, digest="same", run_id="run-1", fit_seconds=2.0)
+    _record(ds, "run-1", execution_id)
+    _write_params(ds, "run-1", _document(read))
+    search = _fitting(read) if fits else _applying(read)
+
+    answer = _found(ds, search, "same")
+
+    assert answer.cost.execution_id == execution_id
+    assert answer.same_params
+
+
+def test_an_equal_run_is_taken_over_a_newer_one_over_other_rows(
+    ds: Dataset,
+) -> None:
+    older = _log(ds, 1, digest="same", run_id="full")
+    _ = _log(ds, 2, digest="same", run_id="part")
+    _write_params(ds, "part", _document(_FRAMES))
+
+    assert _found(ds, _applying(), "same").cost.execution_id == older
+
+
+@pytest.mark.parametrize(
+    ("document", "found"),
+    [
+        # Written before the time window, the overlap and the join were recorded.
+        ({"_frame_range": [None, None]}, True),
+        ({"_overlap_frames": 0}, False),
+        ({"_frame_range": ["0", None]}, False),
+        ({"_frame_range": [0]}, False),
+        ("{}", False),
+        ("not json", False),
+        (None, False),
+    ],
+    ids=[
+        "old",
+        "no-frame-range",
+        "text-bound",
+        "one-bound",
+        "empty",
+        "unreadable",
+        "missing",
+    ],
+)
+def test_a_run_whose_frame_range_is_not_known_is_not_an_earlier_run(
+    ds: Dataset, document: Mapping[str, object] | str | None, found: bool
+) -> None:
+    _ = _log(ds, 1, run_id="run-1")
+    _write_params(ds, "run-1", document)
+
+    answer = _find(ds, _applying(), None)
+
+    if found:
+        assert isinstance(answer, LastRun), answer
+    else:
+        assert answer == NoLastRun(UNKNOWN_ROWS)
+
+
+def test_a_log_without_a_run_id_says_that_its_frames_are_not_known(
+    ds: Dataset,
+) -> None:
+    _ = _log(ds, 1, run_id="")
+
+    assert _find(ds, _applying(), None) == NoLastRun(UNKNOWN_ROWS)
+
+
+def test_a_run_whose_folder_was_removed_says_that_its_frames_are_not_known(
+    ds: Dataset,
+) -> None:
+    _ = _log(ds, 1, run_id="run-1")
+    shutil.rmtree(feature_run_root(ds, STORAGE, "run-1"))
+
+    assert _find(ds, _applying(), None) == NoLastRun(UNKNOWN_ROWS)
+
+
+@pytest.mark.parametrize("newer", ["other-rows", "unknown"])
+def test_other_rows_are_named_before_unknown_frames(ds: Dataset, newer: str) -> None:
+    _ = _log(ds, 1, run_id="first")
+    _ = _log(ds, 2, run_id="second")
+    other, unknown = (
+        ("second", "first") if newer == "other-rows" else ("first", "second")
+    )
+    _write_params(ds, other, _document(_FRAMES))
+    _write_params(ds, unknown, None)
+
+    assert _find(ds, _applying(), None) == NoLastRun(OTHER_ROWS)
+
+
+def test_trials_that_use_up_the_reads_give_the_reason_of_the_reads(
+    ds: Dataset,
+) -> None:
+    _ = _log(ds, 1, run_id="full")
+    for number in range(2, 12):
+        _ = _log(ds, number, run_id=f"part-{number}")
+        _write_params(ds, f"part-{number}", _document(_FRAMES))
+
+    assert _find(ds, _applying(), None) == NoLastRun(NONE_AMONG_TEN)
+
+
+def test_the_params_of_a_run_are_read_once_and_only_for_a_log_that_is_read(
+    ds: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for number in (1, 2, 3):
+        _ = _log(ds, number, run_id=f"run-{number}", cache_hit=number == 3)
+    read: list[str] = []
+
+    def counting(run_root: Path) -> RunParamsRead:
+        read.append(run_root.name)
+        return read_run_params(run_root)
+
+    monkeypatch.setattr(last_run, "read_run_params", counting)
+    runs = LastRuns(ds, {"first": _applying(), "second": _applying()})
+
+    for step in ("first", "second"):
+        _ = runs.find(step, None)
+
+    assert sorted(read) == ["run-1", "run-2"]

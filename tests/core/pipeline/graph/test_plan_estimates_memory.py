@@ -7,6 +7,7 @@ due when the run would fit, which the run itself decides here.
 
 from __future__ import annotations
 
+import shutil
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -706,6 +707,35 @@ def test_a_classifier_past_the_file_limit_keeps_its_memory_figure(
     assert estimate.rows is None
     assert estimate.memory_source == "calculated"
     assert estimate.memory_bytes == counted.memory_bytes
+
+
+@pytest.mark.parametrize("blocked", ["file-limit", "unreadable-input"])
+def test_a_fitted_classifier_without_a_last_run_says_why_it_has_no_rows(
+    upstream: Dataset, monkeypatch: pytest.MonkeyPatch, blocked: str
+) -> None:
+    recipe = _full(_XGBOOST)
+    _ = run_pipeline(upstream, recipe, step_scopes={"model": _FIRST_TWO})
+    # Without its run-log the fit has no earlier run.
+    shutil.rmtree(run_log_dir(upstream.base_dir))
+    plan = plan_pipeline(upstream, recipe)
+    pairs = plan.step("pairs")
+    assert pairs.run_id is not None
+    if blocked == "file-limit":
+        monkeypatch.setattr(estimates_module, "FILE_LIMIT", 0)
+        said = "it would take the estimate past its limit of 0 input files"
+    else:
+        root = feature_run_root(upstream, pairs.storage_name, pairs.run_id)
+        table = sorted(root.glob("*.parquet"))[-1]
+        _ = table.write_bytes(b"no table")
+        said = f"{table} cannot be read: "
+
+    estimate = _estimate(upstream, plan)
+
+    assert estimate.last_run is None
+    assert estimate.rows is None
+    assert estimate.memory_reason == "no fit is due, so there is no fit memory to count"
+    assert estimate.runtime_reason.startswith(said)
+    assert estimate.runtime_reason.endswith("; no earlier run")
 
 
 def test_a_stack_past_the_file_limit_says_so(

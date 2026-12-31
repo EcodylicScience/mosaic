@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
 from mosaic.byte_sizes import format_size
+from mosaic.core.filter_bounds import TimeWindow
 from mosaic.run_cost import RunCost
 
 from .._views import feature_references, views_of
@@ -41,7 +42,7 @@ from ..params_facts import params_identity_digest
 from ..parquet_reader import ParquetFooterMemo, memoized_footers
 from ..resolve import resolve_references
 from .input_size import ManifestMemo, StepEntryFiles, step_entry_files
-from .last_run import LastRun, LastRuns, NoLastRun, RunSearch
+from .last_run import LastRun, LastRuns, NoLastRun, RowsRead, RunSearch
 from .plan import asked_of
 from .resolve import build_step_feature
 from .step_preflight import emptied_parent_message, emptied_parents
@@ -244,11 +245,18 @@ def _estimable(planned: PlannedStep, plan: Plan) -> _Estimable | str:
         return _failure("its feature cannot be built", exc)
     # A run over its whole scope is recorded as a fit is, whether it learns or not.
     definition = definition_ref_of(type(feature))
+    spec = planned.spec
     search = RunSearch(
         storage=planned.storage_name,
         version=feature.version,
         fits=planned.fits or planned.scope_dependent,
         definition=None if definition is None else definition.digest,
+        rows_read=RowsRead(
+            frame_range=(spec.filter_start_frame, spec.filter_end_frame),
+            time_range=TimeWindow(spec.filter_start_time, spec.filter_end_time),
+            overlap_frames=spec.overlap_frames,
+            join=spec.join,
+        ),
     )
     return _Estimable(feature, search)
 
@@ -554,7 +562,7 @@ def _estimate(
             memory_reason=memory_reason,
             fit_seconds=None,
             apply_seconds=None,
-            runtime_reason=_joined(found.reason, fit.unreadable),
+            runtime_reason=_joined(inputs.reason, found.reason, fit.unreadable),
             last_run=None,
         )
     cost = found.cost

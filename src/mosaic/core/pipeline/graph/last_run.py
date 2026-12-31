@@ -2,8 +2,11 @@
 
 An estimate reads what an earlier attempt of the same storage and feature version
 cost from that attempt's run-log. A run *counts* when it finished, was no cache
-hit and no probe, and fitted or computed an entry. A run of a feature definition
-counts only when its ``params.json`` records the digest of the step's definition,
+hit and no probe, fitted or computed an entry, and its ``params.json`` records
+the step's frame range, time range, overlap and join (:class:`RowsRead`). Input
+rows are counted from file footers, which a filter does not reduce, and the
+params digest covers none of the four. A run of a feature definition also counts
+only when its ``params.json`` records the digest of the step's definition,
 because other files of a definition keep its storage and may keep its version.
 Of the runs that count, the newest with the params of the step wins, else the
 newest.
@@ -17,18 +20,20 @@ datasets are not searched.
 
 Reading is bounded: at most :data:`FIRST_LINE_LOGS` first lines, the fit records
 of at most :data:`FIT_RUNS_READ` runs of a version, those with the newest index
-rows, for a definition the params of those runs and of each run that a log read
-names, and :data:`LOGS_READ_PER_STORAGE` whole logs per storage, of which at most
-:data:`COUNTED_RUNS` that count are compared. Nothing here writes, and a missing,
-broken or vanishing index, record or log gives a reason rather than an error.
+rows, the ``params.json`` of each run that a log read names, for a definition
+also that of those indexed runs, and :data:`LOGS_READ_PER_STORAGE` whole logs per
+storage, of which at most :data:`COUNTED_RUNS` that count are compared. Nothing
+here writes, and a missing, broken or vanishing index, record, log or
+``params.json`` gives a reason rather than an error.
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING, Final, Literal
 
+from mosaic.core.filter_bounds import TimeWindow
 from mosaic.run_cost import RunCost, run_cost_from_read
 from mosaic.runlog import (
     FirstLine,
@@ -40,12 +45,13 @@ from mosaic.runlog import (
 
 from ..fit_scope import FitScope, read_fit_scope
 from ..index import feature_index, feature_index_path, feature_run_root
-from ..inventory.params import read_run_params
+from ..input_join import InputJoin
+from ..inventory.params import RunParams, read_run_params
 
 if TYPE_CHECKING:
     from mosaic.core.dataset import Dataset
 
-__all__ = ["LastRun", "LastRuns", "NoLastRun", "RunSearch"]
+__all__ = ["LastRun", "LastRuns", "NoLastRun", "RowsRead", "RunSearch"]
 
 FIRST_LINE_LOGS: Final = 500
 """How many of the newest run-logs have their first line read."""
@@ -63,7 +69,56 @@ COUNTED_RUNS: Final = 5
 """How many runs that count end the search."""
 
 _NO_EARLIER_RUN: Final = "no earlier run"
+_NONE_OVER_THESE_ROWS: Final = (
+    "no earlier run over the same frames and with the same overlap and join"
+)
+_ROWS_NOT_KNOWN: Final = (
+    "the frames that the earlier run covered are not recorded or cannot be read"
+)
 _UNREADABLE_INDEX: Final = "the feature index cannot be read"
+
+
+type RowsMatch = Literal["same", "other", "unknown"]
+"""Whether a run read the rows of a step, other rows, or rows that are not known."""
+
+
+@dataclass(frozen=True, slots=True)
+class RowsRead:
+    """Which rows of its inputs a run reads and how it merges them.
+
+    Attributes:
+        frame_range: The first frame and the frame after the last, ``None`` for an
+            open bound.
+        time_range: The window of ``time`` in seconds.
+        overlap_frames: The frames read from neighboring entries.
+        join: The declared merge, ``None`` when none is declared.
+    """
+
+    frame_range: tuple[int | None, int | None] = (None, None)
+    time_range: TimeWindow = TimeWindow()
+    overlap_frames: int = 0
+    join: InputJoin | None = None
+
+    def compare(self, params: RunParams) -> RowsMatch:
+        """How the rows that *params* records compare with these.
+
+        Every ``params.json`` of a run records its frame range as two bounds, each
+        a frame or ``None``, so one without that says nothing of the rows. A file
+        without a time range, an overlap or a join was written before the run
+        could be given one, and reads as none.
+        """
+        bounds = params.frame_range
+        if len(bounds) != 2 or not all(
+            bound is None or isinstance(bound, int) for bound in bounds
+        ):
+            return "unknown"
+        same = (
+            bounds == list(self.frame_range)
+            and (params.time_range or [None, None]) == list(self.time_range)
+            and params.overlap_frames == self.overlap_frames
+            and params.join == self.join
+        )
+        return "same" if same else "other"
 
 
 @dataclass(frozen=True, slots=True)
@@ -77,12 +132,14 @@ class RunSearch:
             record, which the candidates then come from.
         definition: The digest of the feature definition that the step runs,
             ``None`` for a built-in feature.
+        rows_read: The rows that the step reads and how it merges them.
     """
 
     storage: str
     version: str
     fits: bool
     definition: str | None
+    rows_read: RowsRead
 
 
 @dataclass(frozen=True, slots=True)
@@ -201,8 +258,8 @@ class LastRuns:
         # By storage, version and definition digest, ``None`` for an index that
         # cannot be read.
         self._fitted: dict[tuple[str, str, str | None], _Fitted | None] = {}
-        # By storage and run id.
-        self._definitions: dict[tuple[str, str], str | None] = {}
+        # By storage and run id, ``None`` for a ``params.json`` that does not read.
+        self._params: dict[tuple[str, str], RunParams | None] = {}
         self._records: dict[tuple[str, str], FitScope | None] = {}
         self._logs: dict[str, dict[str, _Attempt | None]] = {}
         self._found: dict[str, _Found] = {}
@@ -276,6 +333,7 @@ class LastRuns:
         logs = self._logs.setdefault(search.storage, {})
         counted: list[_Attempt] = []
         records: list[FitScope | None] = []
+        passed_over: set[RowsMatch] = set()
         for candidate in candidates:
             if len(counted) == COUNTED_RUNS:
                 break
@@ -286,12 +344,17 @@ class LastRuns:
                 logs[execution_id] = self._read(execution_id)
             attempt = logs[execution_id]
             if (
-                attempt is not None
-                and attempt.counts(search.version)
-                and self._ran_definition(search, attempt.cost.run_id)
+                attempt is None
+                or not attempt.counts(search.version)
+                or not self._ran_definition(search, attempt.cost.run_id)
             ):
-                counted.append(attempt)
-                records.append(candidate.record)
+                continue
+            match = self._rows_match(search, attempt.cost.run_id)
+            if match != "same":
+                passed_over.add(match)
+                continue
+            counted.append(attempt)
+            records.append(candidate.record)
         if counted:
             return _Found(tuple(counted), tuple(records))
         if len(logs) >= LOGS_READ_PER_STORAGE:
@@ -303,21 +366,35 @@ class LastRuns:
             return _Found(
                 reason=f"{_NO_EARLIER_RUN} among the {FIT_RUNS_READ} newest runs of this version"
             )
+        # A run known to have read other rows says more than one that says nothing.
+        if "other" in passed_over:
+            return _Found(reason=_NONE_OVER_THESE_ROWS)
+        if "unknown" in passed_over:
+            return _Found(reason=_ROWS_NOT_KNOWN)
         return _Found(reason=_NO_EARLIER_RUN)
 
     def _ran_definition(self, search: RunSearch, run_id: str) -> bool:
         """Whether the run is one of the definition that *search* names, if any."""
         if search.definition is None:
             return True
+        params = self._run_params(search.storage, run_id)
+        definition = None if params is None else params.definition
+        return definition is not None and definition.digest == search.definition
+
+    def _rows_match(self, search: RunSearch, run_id: str) -> RowsMatch:
+        """How the rows of the run compare with those that *search* names."""
+        params = self._run_params(search.storage, run_id)
+        return "unknown" if params is None else search.rows_read.compare(params)
+
+    def _run_params(self, storage: str, run_id: str) -> RunParams | None:
+        """The ``params.json`` of a run of this dataset, ``None`` when it does not read."""
         if not run_id:
-            return False
-        key = (search.storage, run_id)
-        if key not in self._definitions:
-            run_root = feature_run_root(self._ds, search.storage, run_id)
-            params = read_run_params(run_root).params
-            definition = None if params is None else params.definition
-            self._definitions[key] = None if definition is None else definition.digest
-        return self._definitions[key] == search.definition
+            return None
+        key = (storage, run_id)
+        if key not in self._params:
+            run_root = feature_run_root(self._ds, storage, run_id)
+            self._params[key] = read_run_params(run_root).params
+        return self._params[key]
 
     def _fit_record(self, storage: str, run_id: str) -> FitScope | None:
         """The fit record of a run of this dataset, ``None`` when it does not read."""

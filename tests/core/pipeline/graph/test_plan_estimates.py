@@ -81,6 +81,9 @@ SPEED_STORAGE: Final = "speed-angvel__from__tracks"
 TEMPLATES_STORAGE: Final = "extract-templates__from__speed-angvel__from__tracks"
 NO_CALCULATION: Final = "speed-angvel has no formula"
 NO_EARLIER: Final = "no earlier run"
+OTHER_ROWS: Final = (
+    "no earlier run over the same frames and with the same overlap and join"
+)
 PROCESSOR: Final = "a processor"
 
 
@@ -166,7 +169,7 @@ def _log(
     machine: dict[str, object] | None = None,
 ) -> str:
     return write_measured_run(
-        dataset.base_dir,
+        dataset,
         number,
         storage=storage,
         version=version,
@@ -1232,3 +1235,119 @@ UNASKED_PLAN: Final[JsonValue] = {
     "parallel": None,
     "locked_steps": [],
 }
+
+
+# --- the rows a run read and how it merged them --------------------------
+
+
+def _speed_recipe(run: Mapping[str, JsonValue]) -> Recipe:
+    step = _step("speed", "speed-angvel")
+    step["run"] = dict(run)
+    return _recipe(step)
+
+
+@pytest.mark.parametrize(
+    ("ran", "planned"),
+    [
+        ({"filter_start_frame": 0, "filter_end_frame": 5}, {}),
+        ({}, {"filter_start_frame": 0, "filter_end_frame": 5}),
+        ({"filter_end_time": 1}, {}),
+    ],
+    ids=["a-trial-then-all", "all-then-a-part", "a-time-window"],
+)
+def test_a_run_over_a_part_of_a_recording_is_not_the_last_run(
+    tracked: Dataset,
+    ran: dict[str, JsonValue],
+    planned: dict[str, JsonValue],
+) -> None:
+    _ = run_pipeline(tracked, _speed_recipe(ran))
+    # A dataset with more to compute, whether or not the runs share a run id.
+    _add(tracked, "seq_e")
+
+    estimate = _estimate(tracked, _planned(tracked, _speed_recipe(planned)))
+
+    assert estimate.last_run is None
+    assert estimate.apply_seconds is None
+    assert estimate.memory_bytes is None
+    assert estimate.runtime_reason == OTHER_ROWS
+
+
+@pytest.mark.parametrize(
+    "run",
+    [{"filter_start_frame": 0, "filter_end_frame": 5}, {"filter_end_time": 1}],
+    ids=["frames", "times"],
+)
+def test_a_run_over_the_same_part_of_a_recording_is_the_last_run(
+    tracked: Dataset, run: dict[str, JsonValue]
+) -> None:
+    _ = run_pipeline(tracked, _speed_recipe(run))
+    _add(tracked, "seq_e")
+
+    estimate = _estimate(tracked, _planned(tracked, _speed_recipe(run)))
+
+    assert estimate.last_run is not None
+    assert estimate.last_run.same_params
+    assert estimate.apply_seconds is not None
+
+
+@pytest.mark.parametrize(
+    ("recorded", "planned"),
+    [({"_overlap_frames": 3}, {}), ({}, {"overlap_frames": 3})],
+    ids=["ran-with-overlap", "planned-with-overlap"],
+)
+def test_a_run_with_another_overlap_is_not_the_last_run(
+    tracked: Dataset,
+    recorded: dict[str, object],
+    planned: dict[str, JsonValue],
+) -> None:
+    _ = write_measured_run(
+        tracked,
+        1,
+        storage=SPEED_STORAGE,
+        version="0.3",
+        digest=_digest(tracked),
+        recorded=recorded,
+    )
+
+    estimate = _estimate(tracked, _planned(tracked, _speed_recipe(planned)))
+
+    assert (estimate.last_run, estimate.runtime_reason) == (None, OTHER_ROWS)
+
+
+@pytest.mark.parametrize(
+    ("recorded", "planned", "counts"),
+    [
+        ({"_join": {"missing": "keep", "extra": "drop"}}, {}, False),
+        ({}, {"join": {"extra": "drop"}}, False),
+        ({"_join": {"missing": "keep", "extra": "refuse"}}, {"join": {}}, True),
+    ],
+    ids=["ran-with-a-join", "planned-with-a-join", "the-same-join"],
+)
+def test_a_run_counts_by_the_join_it_recorded(
+    tracked: Dataset,
+    recorded: dict[str, object],
+    planned: dict[str, JsonValue],
+    counts: bool,
+) -> None:
+    heading = _step(
+        "heading",
+        "heading",
+        params={"method": "two_point", "front_idx": 0, "rear_idx": 3},
+    )
+    pairs = _step("pairs", "pair-position", inputs=["tracks", {"step": "heading"}])
+    pairs["run"] = dict(planned)
+    recipe = _recipe(heading, pairs)
+    spec = _planned(tracked, recipe).step("pairs").spec
+    _ = write_measured_run(
+        tracked,
+        1,
+        storage="pair-position__from__tracks+heading__from__tracks",
+        version=build_step_feature(spec).version,
+        digest=step_params_digest(tracked, recipe, "pairs"),
+        recorded=recorded,
+    )
+
+    estimate = _estimate(tracked, _planned(tracked, recipe), "pairs")
+
+    assert (estimate.last_run is not None) is counts
+    assert estimate.runtime_reason.endswith(OTHER_ROWS) is not counts

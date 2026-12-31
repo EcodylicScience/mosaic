@@ -18,11 +18,15 @@ from collections.abc import Generator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Final, Literal
+from typing import TYPE_CHECKING, Final, Literal
 from unittest import mock
 
+from mosaic.core.pipeline.index import feature_run_root
 from mosaic.core.pipeline.rows_file import IndexMutation, RowsWriter, rows_file_path
 from mosaic.runlog import NoRowReason
+
+if TYPE_CHECKING:
+    from mosaic.core.dataset import Dataset
 
 __all__ = [
     "LONG_AGO",
@@ -361,7 +365,7 @@ def zero_fill_line(path: Path, needle: str, *, occurrence: int = 0) -> None:
 
 
 def write_measured_run(
-    base_dir: Path,
+    ds: Dataset,
     number: int,
     *,
     storage: str,
@@ -374,11 +378,15 @@ def write_measured_run(
     fit_seconds: float = 0.0,
     computed: bool = True,
     machine: dict[str, object] | None = None,
+    recorded: Mapping[str, object] | None = None,
 ) -> str:
-    """Write the log of a finished attempt that computed *rows* in *seconds*.
+    """Write the log and ``params.json`` of a finished attempt that computed *rows*.
+
+    The run's ``params.json`` records no filter, no overlap and no declared join,
+    unless *recorded* says otherwise.
 
     Args:
-        base_dir: The dataset root.
+        ds: The dataset.
         number: Orders the attempts: a higher number is a newer one.
         storage: The feature storage that the attempt names.
         version: The feature version it recorded.
@@ -390,6 +398,7 @@ def write_measured_run(
         fit_seconds: How long it fitted.
         computed: Whether it computed the entry, or only ended it.
         machine: The machine facts of its ``started`` line.
+        recorded: Keys of ``params.json`` that replace the unfiltered ones.
 
     Returns:
         The attempt's execution id.
@@ -416,8 +425,18 @@ def write_measured_run(
     end = entry_end_line("seq_a")
     if computed:
         end = {**end, "in_flight": 1, "input_rows": rows}
+    run_root = feature_run_root(ds, storage, f"run-{number}")
+    run_root.mkdir(parents=True, exist_ok=True)
+    document: dict[str, object] = {
+        "_frame_range": [None, None],
+        "_overlap_frames": 0,
+        "_time_range": [None, None],
+        "_join": None,
+        **(recorded or {}),
+    }
+    _ = (run_root / "params.json").write_text(json.dumps(document))
     _ = write_run_log(
-        base_dir,
+        ds.base_dir,
         execution_id,
         [
             started,
