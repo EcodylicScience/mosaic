@@ -729,11 +729,13 @@ input.
 
 Mosaic does not fill in a reference with the newest run.
 
-A step that takes no inputs may not name a run, because it would not notice that run
-being computed again. Take the referred run as an input instead. A class whose `Inputs`
-sets `_require = "empty"` and that declares a `Result | None` field is refused where it
-is defined. With `_require = "any"`, validation and planning report a set field on a step
-without inputs at `params.<field>`, and a run refuses it with `definition_invalid`.
+A step without inputs may not name a run, because it would not notice that run being
+computed again. A class whose `Inputs` sets `_require = "empty"` and that declares a
+`Result | None` field is refused where it is defined: take the referred run as an input
+instead. With `_require = "any"`, validation and planning report a set field on a step
+without inputs at `params.<field>`, and a run refuses it with `definition_invalid`. Give
+the step an input, such as the referred run where the definition accepts it, or leave the
+field unset.
 
 - Validating a recipe reports, at `params.<field>`, a feature without a run id, and a
   reference to an op step.

@@ -26,7 +26,11 @@ from mosaic.core.pipeline.entry_cameras import (
     CameraUnknown,
     camera_read,
 )
-from mosaic.core.pipeline.definitions.store import DefinitionReferenceMissing
+from mosaic.core.pipeline.definitions.store import (
+    DefinitionFinding,
+    DefinitionInvalid,
+    DefinitionReferenceMissing,
+)
 from mosaic.core.pipeline.error_kind import ClassifiedError
 from mosaic.core.pipeline.fit_scope import LinkedFitDrifted
 from mosaic.core.pipeline.graph.step_preflight import CoverageShortfall
@@ -89,6 +93,19 @@ def test_a_missing_reference_survives_pickle_with_its_field_and_candidates() -> 
     )
     assert str(restored) == "name a run"
     assert restored.error_detail() == error.error_detail()
+
+
+def test_a_refused_use_of_a_definition_survives_pickle_with_its_message() -> None:
+    finding = DefinitionFinding("params_reference", "bouts", "give the step an input")
+    error = DefinitionInvalid.of_use("in-bout", [finding])
+
+    restored = _round_trip(error)
+
+    assert type(restored) is DefinitionInvalid
+    assert str(restored) == "give the step an input"
+    assert restored.findings == (finding,)
+    assert restored.error_detail() == error.error_detail()
+    assert restored.error_reason() == "definition_invalid"
 
 
 def test_a_link_unreachable_refusal_survives_pickle_with_its_links() -> None:

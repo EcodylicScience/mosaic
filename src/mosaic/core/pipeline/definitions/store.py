@@ -227,7 +227,11 @@ def merged_findings(
 
 
 class DefinitionInvalid(_Coded, ClassifiedError):
-    """A source that fails the checks a definition must pass."""
+    """A source that fails the checks a definition must pass.
+
+    Also a valid definition that a step uses in a way one of those checks
+    refuses (:meth:`of_use`), where only the findings are the message.
+    """
 
     error_kind: ClassVar[ErrorKind] = "invalid"
     code: ClassVar[str] = "definition_invalid"
@@ -242,6 +246,19 @@ class DefinitionInvalid(_Coded, ClassifiedError):
     def of_source(cls, name: str, message: str) -> DefinitionInvalid:
         """The refusal of a source itself, with one ``source`` finding."""
         return cls(name, [DefinitionFinding("source", None, message)])
+
+    @classmethod
+    def of_use(
+        cls, name: str, findings: Sequence[DefinitionFinding]
+    ) -> DefinitionInvalid:
+        """The refusal of a step's use of a valid definition.
+
+        The message is the findings alone, since the source needs no edit.
+        """
+        error = cls(name, findings)
+        # ``args`` is the message, and a pickle carries it with the attributes.
+        error.args = ("; ".join(finding.message for finding in findings),)
+        return error
 
     def error_detail(self) -> dict[str, JsonValue]:
         """Return the name and every finding."""

@@ -1339,7 +1339,7 @@ def test_a_reference_of_a_step_without_inputs_is_a_problem(
     (problem,) = _validated(ds, recipe)
 
     assert (problem.step, problem.where) == ("d", "params.bouts")
-    assert "Take the referred run as an input" in problem.message
+    assert "this step has no inputs" in problem.message
     with pytest.raises(RecipeInvalid) as invalid:
         _ = plan_pipeline(ds, recipe)
     assert invalid.value.problems == (problem,)

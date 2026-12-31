@@ -406,15 +406,15 @@ def refuse_reference_without_inputs(feature: Feature) -> None:
         for field in definition_run_references(feature)
     ]
     if findings:
-        raise DefinitionInvalid(name, findings)
+        raise DefinitionInvalid.of_use(name, findings)
 
 
 def reference_without_inputs_text(name: str, field: str) -> str:
     """The sentence for a run reference of a step that takes no inputs."""
     return (
-        f"def:{name}'s {field!r} names a run, and this step takes no inputs, so it "
-        "would not notice that run being computed again. Take the referred run as "
-        "an input"
+        f"def:{name}'s {field!r} names a run, and this step has no inputs, so a "
+        "change to that run would go unnoticed. Give the step an input, such as the "
+        f"referred run where the definition accepts it, or leave {field!r} unset"
     )
 
 

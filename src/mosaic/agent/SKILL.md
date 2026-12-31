@@ -1537,15 +1537,15 @@ The rules are in https://ecodylicscience.github.io/mosaic/concepts/tracks/.
     `sequence`, and do not let the output of one entry depend on marks made on another
     entry's rows: a change of that entry's table is not noticed. State in the table's
     docstring whether a bout's `stop` frame is included. A step without inputs may not
-    name a run (`definition_invalid`; take the run as an input instead). A reference
-    without a run id,
-    to an absent run or to a run without output (a run over no inputs is one) is refused with
-    `definition_reference_missing` (`unpinned`, candidates in `detail.candidates`;
-    `missing`; `no_output`), and an entry without a row while a features link is offline
-    with `link_unreachable`. A referred run computed again recomputes the entries whose
-    tables changed and makes a fit over them again. An entry to compute whose referred
-    file is gone fails, and a fit over it stops. A built-in's reference is not checked
-    for a changed table. A toolkit older than this refuses the definition;
+    name a run (`definition_invalid`; give the step an input or leave the field unset).
+    A reference without a run id, to an absent run or to a run without output (a run
+    over no inputs is one) is refused with `definition_reference_missing` (`unpinned`,
+    candidates in `detail.candidates`; `missing`; `no_output`), and an entry without a
+    row while a features link is offline with `link_unreachable`. A referred run
+    computed again recomputes the entries whose tables changed and makes a fit over them
+    again. An entry to compute whose referred file is gone fails, and a fit over it
+    stops. A built-in's reference is not checked for a changed table. A toolkit older
+    than this refuses the definition;
   - to apply its own fit in a later step, a feature that sets `fits = True` declares
     `model: Annotated[DefinitionModel | None, Declared(...)] = None`
     (`mosaic.core.pipeline.types`) and reads the fit's state in `load_state` from

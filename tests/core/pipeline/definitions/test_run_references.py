@@ -253,6 +253,13 @@ def test_a_model_and_a_built_in_have_no_run_reference(tmp_path: Path) -> None:
 # --- a definition that takes no inputs ------------------------------------------------
 
 
+NO_INPUT_REFUSAL: Final = (
+    f"def:{IN_BOUT_NAME}'s 'bouts' names a run, and this step has no inputs, so a "
+    "change to that run would go unnoticed. Give the step an input, such as the "
+    "referred run where the definition accepts it, or leave 'bouts' unset"
+)
+
+
 def _optional_in_bout(ds: Dataset, inputs: list[str], **params: object) -> Feature:
     with definition_scope(ds, load=True):
         return build_feature(SLUG, inputs, params)
@@ -276,7 +283,8 @@ def test_a_reference_is_refused_where_a_run_of_no_inputs_starts(
             _ = start()
         (finding,) = caught.value.findings
         assert (finding.check, finding.field) == ("params_reference", "bouts")
-        assert "Take the referred run as an input" in finding.message
+        # The definition is valid, and the step is what lacks an input.
+        assert str(caught.value) == finding.message == NO_INPUT_REFUSAL
     assert caught.value.error_reason() == "definition_invalid"
     assert _features(ds) == before
 
