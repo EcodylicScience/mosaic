@@ -21,7 +21,8 @@ column `consumed_param_runs`.
   A step that takes no inputs may not name a run: take the run as an input. A class with
   `_require = "empty"` and such a field is refused where it is defined.
 - New: the refusal `definition_reference_missing` (reasons `unpinned`, `missing`,
-  `no_output`). Mosaic does not fill in a reference with the newest run. An entry
+  `no_output`). A run over no inputs holds no entry's table and counts as `no_output`.
+  Mosaic does not fill in a reference with the newest run. An entry
   without a row while a link that provides features is offline is refused with
   `link_unreachable`.
 - Stored: the column `consumed_param_runs`, filled for definitions that name a run and

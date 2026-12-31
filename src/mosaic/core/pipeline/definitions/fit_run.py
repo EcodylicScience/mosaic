@@ -50,6 +50,7 @@ from mosaic.core.pipeline.index import (
     missing_outputs_error,
 )
 from mosaic.core.pipeline.inventory.params import read_linked_run_params
+from mosaic.core.pipeline.inventory.scan import GLOBAL_MARKER
 from mosaic.core.pipeline.param_runs import encode_param_runs, referred_value
 from mosaic.core.pipeline.storage_names import derive_storage_name
 
@@ -485,9 +486,9 @@ def refuse_unusable_reference_run(
 ) -> None:
     """Refuse a pinned run reference that leads to no table.
 
-    A run is accepted when a dataset of ``ds.lookup_order("features")`` has an
-    index row of it, whether or not the row's file is there, or when it settled
-    with no rows by rule. A reference without a run id is
+    A run is accepted when a dataset of ``ds.lookup_order("features")`` has the
+    index row of an entry of it, whether or not the row's file is there, or when
+    it settled with no rows by rule. A reference without a run id is
     :func:`refuse_unpinned_reference`'s, and returns here.
 
     Args:
@@ -537,10 +538,13 @@ def refuse_unusable_reference_run(
 def _readable_runs(ds: Dataset, storage: str, run_ids: Sequence[str]) -> list[str]:
     """The runs of *run_ids* that a reference to *storage* may name, in order.
 
-    Such a run has an index row in a dataset of the lookup order, or settled with
-    no rows by rule.
+    Such a run has the index row of an entry in a dataset of the lookup order, or
+    settled with no rows by rule. The ``__global__`` row of a run over no inputs
+    is no entry's.
     """
-    indexed = {str(run_id) for run_id in feature_rows(ds, storage)["run_id"]}
+    rows = feature_rows(ds, storage)
+    of_entries = rows[rows["sequence"] != GLOBAL_MARKER]
+    indexed = {str(run_id) for run_id in of_entries["run_id"]}
     reads = DriftReads(ds)
     return [
         run_id

@@ -75,6 +75,7 @@ from tests.helpers import (
     GLOBAL_NAME,
     GLOBAL_SOURCE,
     IN_BOUT_NAME,
+    NO_INPUT_BOUTS_SOURCE,
     OPTIONAL_IN_BOUT_SOURCE,
     IN_BOUT_SOURCE,
     MINIMAL_NAME,
@@ -1342,6 +1343,23 @@ def test_a_reference_of_a_step_without_inputs_is_a_problem(
     with pytest.raises(RecipeInvalid) as invalid:
         _ = plan_pipeline(ds, recipe)
     assert invalid.value.problems == (problem,)
+
+
+def test_a_referred_run_with_a_global_row_alone_refuses_the_plan(
+    tmp_path: Path,
+) -> None:
+    ds = defined_dataset(
+        tmp_path,
+        {BOUTS_NAME: NO_INPUT_BOUTS_SOURCE, IN_BOUT_NAME: IN_BOUT_SOURCE},
+    )
+    with definition_scope(ds, load=True):
+        bouts = build_feature(f"def:{BOUTS_NAME}", [], None)
+    run = run_feature(ds, bouts, track=False)
+
+    (problem,) = plan_refused(ds, _in_bout_recipe(_naming(run))).problems
+
+    assert (problem.step, problem.where) == ("d", "params.bouts")
+    assert "wrote no output" in problem.message
 
 
 def test_a_reference_to_an_op_step_is_the_one_problem_of_its_step(

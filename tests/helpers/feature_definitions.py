@@ -53,7 +53,8 @@ definition name of the same constant (``MINIMAL_NAME`` for ``MINIMAL_SOURCE``):
   reports the training entries of its fit and reads their referred tables,
   whatever its stream holds.
 
-The inputs of ``OPTIONAL_IN_BOUT_SOURCE`` may be left empty.
+``NO_INPUT_BOUTS_SOURCE`` and ``NO_INPUT_FIT_SOURCE`` take no inputs, and the
+inputs of ``OPTIONAL_IN_BOUT_SOURCE`` may be left empty.
 
 ``noting_loaded_entries`` lists the entries that later runs load.
 ``plan_refused`` plans a recipe the dataset cannot run, refusing and not.
@@ -106,6 +107,9 @@ from tests.helpers.tracks import (
 
 __all__ = [
     "OPTIONAL_IN_BOUT_SOURCE",
+    "NO_INPUT_FIT_SOURCE",
+    "NO_INPUT_FIT_NAME",
+    "NO_INPUT_BOUTS_SOURCE",
     "noting_loaded_entries",
     "UNDECLARED_BOUT_TOTAL_SOURCE",
     "SCOPE_FREE_BOUT_TOTAL_SOURCE",
@@ -510,6 +514,8 @@ class Bouts:
         return bouts
 '''
 
+NO_INPUT_FIT_NAME: Final = "no-input-constant"
+
 IN_BOUT_SOURCE: Final = f'''"""Marks the frames that lie in a bout of another run."""
 
 from pathlib import Path
@@ -555,6 +561,23 @@ class InBout(MyPerSequenceFeature):
 '''
 
 
+_TRACK_INPUTS: Final = "    class Inputs(TrackInputs):\n        pass\n"
+_NO_INPUTS: Final = '    class Inputs(Inputs[Result]):\n        _require = "empty"\n'
+
+NO_INPUT_BOUTS_SOURCE: Final = reduce(
+    lambda source, edit: source.replace(*edit, 1),
+    (
+        (
+            "InputStream, TrackInputs\n",
+            "InputStream, Inputs, Result\n",
+        ),
+        (_TRACK_INPUTS, _NO_INPUTS),
+        ('self.Inputs(("tracks",))', "self.Inputs(())"),
+    ),
+    BOUTS_SOURCE,
+)
+"""``BOUTS_SOURCE`` taking no inputs, so a run of it has a ``__global__`` row alone."""
+
 OPTIONAL_IN_BOUT_SOURCE: Final = IN_BOUT_SOURCE.replace(
     "from mosaic.core.pipeline.types import Result\n",
     "from mosaic.core.pipeline.types import Inputs, Result, TrackInput\n",
@@ -567,6 +590,67 @@ OPTIONAL_IN_BOUT_SOURCE: Final = IN_BOUT_SOURCE.replace(
     1,
 )
 """``IN_BOUT_SOURCE`` whose inputs may be left empty."""
+
+NO_INPUT_FIT_SOURCE: Final = f'''"""A constant that a fit over no inputs saves."""
+
+from pathlib import Path
+from typing import Annotated
+
+import pandas as pd
+
+from mosaic.core.params import Declared
+from mosaic.core.params import Params as ParamsBase
+from mosaic.core.pipeline.types import (
+    DefinitionModel,
+    DependencyLookup,
+    InputStream,
+    Inputs,
+    Result,
+)
+
+_STATE = "constant.txt"
+
+
+class Constant:
+    """Saves a constant, and applies the fit that ``model`` names."""
+
+    name = "{NO_INPUT_FIT_NAME}"
+    version = "1"
+    parallelizable = False
+    scope_dependent = False
+    accepts_overlap = False
+    emits = "individual"
+    consumed_roots = ()
+    fits = True
+
+{_NO_INPUTS}
+    class Params(ParamsBase):
+        model: Annotated[
+            DefinitionModel | None, Declared("The fit to apply.")
+        ] = None
+
+    def __init__(self, inputs=None, params=None):
+        self.inputs = inputs if inputs is not None else self.Inputs(())
+        self.params = self.Params.from_overrides(params)
+
+    def load_state(
+        self,
+        run_root: Path,
+        artifact_paths: dict[str, Path],
+        dependency_lookups: dict[str, DependencyLookup],
+    ) -> bool:
+        return (artifact_paths.get("model", run_root) / _STATE).exists()
+
+    def fit(self, inputs: InputStream) -> None:
+        return None
+
+    def save_state(self, run_root: Path) -> None:
+        (run_root / _STATE).write_text("1", encoding="utf-8")
+
+    def apply(self, df: pd.DataFrame) -> pd.DataFrame:
+        return df
+'''
+
 
 REPLACED_OP: Final = "assign-arenas"
 """The built-in op that ``OP_REPLACEMENT`` and ``OP_REMOVAL`` change."""

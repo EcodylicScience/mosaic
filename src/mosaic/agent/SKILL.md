@@ -1539,7 +1539,7 @@ The rules are in https://ecodylicscience.github.io/mosaic/concepts/tracks/.
     docstring whether a bout's `stop` frame is included. A step without inputs may not
     name a run (`definition_invalid`; take the run as an input instead). A reference
     without a run id,
-    to an absent run or to a run without output is refused with
+    to an absent run or to a run without output (a run over no inputs is one) is refused with
     `definition_reference_missing` (`unpinned`, candidates in `detail.candidates`;
     `missing`; `no_output`), and an entry without a row while a features link is offline
     with `link_unreachable`. A referred run computed again recomputes the entries whose

@@ -73,6 +73,9 @@ from tests.helpers import (
     GLOBAL_NAME,
     GLOBAL_SOURCE,
     IN_BOUT_NAME,
+    NO_INPUT_BOUTS_SOURCE,
+    NO_INPUT_FIT_NAME,
+    NO_INPUT_FIT_SOURCE,
     OPTIONAL_IN_BOUT_SOURCE,
     IN_BOUT_SOURCE,
     IN_BOUT_STORAGE,
@@ -294,6 +297,47 @@ def test_a_reference_beside_an_optional_input_is_accepted(tmp_path: Path) -> Non
     result = run_feature(ds, feature, track=False)
 
     assert not result.failed_entries
+
+
+# --- a run whose one row is the run's own ---------------------------------------------
+
+
+def _global_only_run(ds: Dataset) -> Result:
+    with definition_scope(ds, load=True):
+        bouts = build_feature(f"def:{BOUTS_NAME}", [], None)
+    result = run_feature(ds, bouts, track=False)
+    rows = pd.read_csv(feature_index_path(ds, result.feature), keep_default_na=False)
+    assert list(rows["sequence"]) == ["__global__"]
+    return result
+
+
+def test_a_run_with_a_global_row_alone_has_no_output(tmp_path: Path) -> None:
+    ds = defined_dataset(
+        tmp_path,
+        {BOUTS_NAME: NO_INPUT_BOUTS_SOURCE, IN_BOUT_NAME: IN_BOUT_SOURCE},
+    )
+    run = _global_only_run(ds)
+
+    refused = _run_refused(ds, _naming(run), "no_output")
+    assert "wrote no output" in str(refused)
+
+    unpinned = _run_refused(ds, {"feature": run.feature}, "unpinned")
+    assert unpinned.candidates == ()
+
+
+def test_a_fit_with_a_global_row_alone_can_still_be_applied(tmp_path: Path) -> None:
+    ds = defined_dataset(tmp_path, {NO_INPUT_FIT_NAME: NO_INPUT_FIT_SOURCE})
+    slug = f"def:{NO_INPUT_FIT_NAME}"
+    with definition_scope(ds, load=True):
+        fit = run_feature(ds, build_feature(slug, [], None), track=False)
+    rows = pd.read_csv(feature_index_path(ds, fit.feature), keep_default_na=False)
+    assert list(rows["sequence"]) == ["__global__"]
+
+    with definition_scope(ds, load=True):
+        applying = build_feature(slug, [], {"model": _naming(fit)})
+    applied = run_feature(ds, applying, track=False)
+
+    assert applied.run_id not in (None, fit.run_id)
 
 
 # --- an unpinned reference -----------------------------------------------------------
