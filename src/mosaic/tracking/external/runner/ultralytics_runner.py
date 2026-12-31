@@ -551,11 +551,19 @@ class EntryReader:
             self._reader = None
 
 
+_Queued = tuple[np.ndarray, np.ndarray] | BaseException | None
+"""What the producer thread queues: a batch, the error of a read, or the end."""
+
+
 @contextlib.contextmanager
 def _decoded_batches(
     reader: BatchReader, batch_size: int, prefetch: bool
 ) -> Generator[Iterator[tuple[np.ndarray, np.ndarray]]]:
     """Yield ``(indices, frames)`` batches, optionally decoded a batch ahead.
+
+    An error of a read is raised to the loop over the batches, after the batches
+    read before it, as without ``prefetch``. One that the loop never reaches,
+    because it has stopped, is dropped.
 
     The prefetch producer is written out here rather than borrowed from
     ``mosaic.core.media.video_io.prefetch_batches`` because it has to be
@@ -567,10 +575,10 @@ def _decoded_batches(
         yield _direct_batches(reader, batch_size)
         return
 
-    pending: queue.Queue[tuple[np.ndarray, np.ndarray] | None] = queue.Queue(maxsize=2)
+    pending: queue.Queue[_Queued] = queue.Queue(maxsize=2)
     stop = threading.Event()
 
-    def offer(item: tuple[np.ndarray, np.ndarray] | None) -> None:
+    def offer(item: _Queued) -> None:
         """Hand *item* to the consumer, giving up only if the run is stopping.
 
         Retried rather than attempted once. A single bounded ``put`` drops the
@@ -596,10 +604,10 @@ def _decoded_batches(
                 if len(indices) == 0:
                     break
                 offer((indices, frames))
-        finally:
-            # Abandoned only when `stop` is set, which the context manager below
-            # does before it drains the queue -- at which point nothing is reading
-            # and the sentinel has nobody to reach.
+        except BaseException as error:
+            # Every exception, so that no failed read can end as the video does.
+            offer(error)
+        else:
             offer(None)
 
     worker = threading.Thread(target=produce, daemon=True)
@@ -627,12 +635,14 @@ def _direct_batches(
 
 
 def _queued_batches(
-    pending: queue.Queue[tuple[np.ndarray, np.ndarray] | None],
+    pending: queue.Queue[_Queued],
 ) -> Iterator[tuple[np.ndarray, np.ndarray]]:
     while True:
         item = pending.get()
         if item is None:
             return
+        if isinstance(item, BaseException):
+            raise item
         yield item
 
 

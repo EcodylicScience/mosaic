@@ -131,6 +131,10 @@ What lives where:
   version probe and the prediction snippet of a Lightning Pose frame adapter.
 - ``decode_probe`` contains a fake ``python`` for a tool environment, which stands
   in for the interpreter that runs the codec check's decode probe.
+- ``stub_environment`` writes an Ultralytics environment made of the suite's
+  interpreter and a stand-in package, for a runner that runs as its own process.
+- ``stub_yolo`` is the ``YOLO`` of that package, which a test also installs in
+  its own process. It needs numpy alone.
 - ``runner_programs`` imports a runner program under its bare name for one test,
   writes fake runners that serve a test's handlers over the runner wire, and
   checks that a runner program answers ``Ready`` and ``shutdown``.
@@ -1722,6 +1726,8 @@ from tests.helpers.sleap import (
     write_stub_sleap_io,
     write_stub_slp,
 )
+from tests.helpers.stub_environment import write_stub_environment
+from tests.helpers.stub_yolo import YOLO as StubYOLO
 from tests.helpers.sweep_entries import SWEEP_NOW, tracker_row, tracking_entry
 from tests.helpers.tracker_runs import TRACKER_RUNS, tracker_run_dataset
 from tests.helpers.trex import FakeTrex, install_fake_trex, write_pv_header
@@ -1762,6 +1768,7 @@ from tests.helpers.unsourced_variants import (
 
 __all__ = [
     "SPEED_STEP",
+    "StubYOLO",
     "SPEED_STEP_OF_TREX",
     "lined_step",
     "track_cameras",
@@ -2256,6 +2263,7 @@ __all__ = [
     "IndexReads",
     "camera_variant_file",
     "keep_first_camera_of_variant",
+    "write_stub_environment",
     "write_two_camera_entry",
     "MOTIF_SYNC_UUID",
     "MakeStore",
