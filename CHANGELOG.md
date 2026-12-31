@@ -8,6 +8,16 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
+## Unreleased: ethogram file
+
+Nothing on disk moves, and no command writes the file.
+
+- New: `mosaic.core.annotations.ethogram_file` reads and writes a whole ethogram as one
+  JSON file, format `mosaic-ethogram` version 1: its behaviors with their colors, shortcut
+  keys and sets, its modifiers and timeline events, and its exclusivity rules. References
+  are by name, so the file means the same in every database. `EthogramDefinition` refuses
+  an ethogram that contradicts itself, on reading and on writing.
+
 ## Unreleased: a feature definition may read another run's table
 
 No run id, feature version, recorded digest or golden line moves. Built-in features

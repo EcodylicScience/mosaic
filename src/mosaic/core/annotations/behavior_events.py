@@ -54,6 +54,8 @@ __all__ = [
     "BehaviorIndividual",
     "BehaviorModifier",
     "BehaviorSequence",
+    "CategoryScope",
+    "CategoryType",
     "behavior_events_payload",
     "read_behavior_events",
 ]
