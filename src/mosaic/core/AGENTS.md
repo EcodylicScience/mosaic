@@ -109,6 +109,16 @@ importing `mosaic.tracking` registers none.
 - `feature_definitions` is a declared root: the first open that is not read-only
   creates it, a read-only open creates nothing, and `reindex` leaves it alone.
 
+## Paths in a dataset
+
+`project_file/path_table.py` lists every index column and every file field that holds
+a path, with how it holds it and the folder a relative path is read against. A new
+path column or key goes into it, or a project file keeps the original's path
+(`tests/meta/test_path_table_is_complete.py`, which also lists each text column that
+holds none). It is wider than `INDEX_PATH_COLUMNS` in `dataset.py`, which the
+portability passes rewrite as one path per cell: arrays and JSON cells are only in the
+table.
+
 ## Manifest
 
 - `manifest.py` defines the format as pydantic models. A read migrates an older version
@@ -271,6 +281,8 @@ importing `mosaic.tracking` registers none.
   checks the same pairs that hold a source it scans, `only=` included, and refuses
   before any index write. Media sources, series sources, file sources and a shared
   tree that does not exist keep the refusal by path (`tests/core/test_scan_sources.py`).
+  A source in a marked folder below a directory source overlaps it in no way
+  (`tests/core/test_reserved_folders.py`).
 - `prune_unsourced` drops every row no scanned source claims, so on a restricted scan
   (`only=`) it is refused when a declared source the scan leaves out shares a folder,
   equal or nested, with one it scans (`_refuse_restricted_prune`): that source's rows
@@ -373,6 +385,17 @@ importing `mosaic.tracking` registers none.
   and the indexers) sets the threads that hash tracks and labels files and their
   companions, never media. It is a throughput setting: it enters no manifest field and
   no identifier, and the rows are the same for any count.
+- `imported/` and `linked/` with the marker file are folders that an export added
+  (`core/pipeline/reserved_folders.py`). A source declared above one neither walks nor
+  claims it, so a scan and a removal keep its rows. `ReservedFolders` judges the names
+  below the folder that is searched, so a source declared inside is scanned, and a
+  listed file is taken wherever it is. A new walk of a source asks it, and a new claim
+  over a directory is made with `_claim_below` or `_claims_below` (`dataset.py`), not
+  `ScanClaim.over_directories`. An export adds the marker with `marker_member`
+  (`core/project_file/places.py`, `tests/core/test_reserved_folders.py`). A source
+  folder with no file is held in an export by `.mosaic-empty-folder`
+  (`empty_folder_member`), which marks nothing. No tracks or labels scan takes a file
+  of either name.
 - A labels source with `series` goes to `Dataset.index_label_series` instead of
   `_plan_raw_rows`. Series rows are not pruned as unsourced.
 - A media write raises `StoreGroupingError` (`core/pipeline/media_index.py`) for

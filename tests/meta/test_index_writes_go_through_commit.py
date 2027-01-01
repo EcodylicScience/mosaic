@@ -326,6 +326,12 @@ _FILE_SITES: Final = _listing(
     examples/fetch.py | _Transfer.attempt | .open | self._part | a fetched example's partial download
     examples/fetch.py | _extract | .open | tarfile | a read of a fetched archive, which opens no file for writing
     examples/fetch.py | _open | .open | opener | a read of an HTTP response, which opens no file for writing
+    core/project_file/read.py | _Unpacker._unpack | .open | target | a member or folder of an import, staged or renamed into place
+    core/project_file/read.py | _rename_folder | os.rename | target | a member or folder of an import, staged or renamed into place
+    core/project_file/read.py | _rename_folder | os.replace | target | a member or folder of an import, staged or renamed into place
+    core/project_file/write.py | _move_without_links | os.replace | out | a project file, under its temporary name or published
+    core/project_file/write.py | _publish | .link | out | a project file, under its temporary name or published
+    core/project_file/write.py | write_archive | .open | temporary | a project file, under its temporary name or published
     core/pipeline/rows_file.py | csv_text | .to_csv |  | a CSV text held in memory
     core/pipeline/job.py | _keep_tool_output | .write_text | path | a tool's kept output
     core/pipeline/joined_export.py | write_joined_export | .replace | partial | an export published from its partial name

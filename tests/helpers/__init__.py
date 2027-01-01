@@ -182,6 +182,8 @@ What lives where:
 - ``encoders`` lists the encoders that a test says the ffmpeg build has.
 - ``overlapping_runs`` holds the first of two runs over one entry at a seam in its
   write while the second starts, and reports how each ended.
+- ``project_files``: a dataset whose videos and raw files lie beside it, the recipe
+  that runs over it, and its plan as text.
 - ``processes`` contains a child program that appends to a file, a sleeper
   command, checks of whether a process stopped writing to it or exited, a kill of
   the listed processes still running, the line children of a test, a cancel fired
@@ -1042,6 +1044,11 @@ from tests.helpers.processes import (
     signal_group_when,
     wait_for,
 )
+from tests.helpers.project_files import (
+    outside_dataset,
+    planned_text,
+    round_recipe,
+)
 from tests.helpers.recipes import (
     CHAIN_RECIPE,
     CONVERT_LABELS_STEP,
@@ -1806,6 +1813,9 @@ __all__ = [
     "age_lease",
     "age_run_log",
     "no_process_asked",
+    "outside_dataset",
+    "planned_text",
+    "round_recipe",
     "DROPPED",
     "ENTRIES",
     "FRAMES",

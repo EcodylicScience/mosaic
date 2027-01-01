@@ -1387,7 +1387,13 @@ that it has not finished.
   step. A process on another host is not signalled, and its request is left as it
   is unless liveness proves it gone or the caller passes `assume_exited`
   (`mosaic cancel --assume-exited`, CLI only), which is refused for a current
-  heartbeat (`tests/core/pipeline/test_cancel.py`). Only a lease of this host and pid
+  heartbeat (`tests/core/pipeline/test_cancel.py`). `record_only` (`mosaic cancel
+  --record-only`, CLI only) is for a copy, whose records name processes of the
+  original: it signals and looks up no process, records every unended step and a due
+  cleanup `cancelled`, and refuses while a record is recent by its time alone
+  (`heartbeat_deadline`, `lease_deadline`, `lease_step_deadline`), which are the same
+  windows that the pid-asking rules use for a process they cannot ask
+  (`tests/core/project_file/test_copied_request.py`). Only a lease of this host and pid
   namespace names a pid to check here: a lease records `pid_ns` beside its host
   and pid, `process_liveness.is_local` decides, and a lease of another container
   that shares the host name is neither signalled nor judged by its pid, so cancel

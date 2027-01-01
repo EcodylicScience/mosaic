@@ -9,6 +9,9 @@ The scan is :func:`~tests.helpers.source_scan.imports_reaching`, which reads a
 literal ``import_module`` call and a string naming a module as the imports they
 are. A module name built at run time is out of its reach. Those sites are listed
 in ``src/mosaic/core/AGENTS.md``.
+
+Inside ``core``, ``project_file`` reads and writes a dataset through ``pipeline``,
+which does not import it.
 """
 
 from __future__ import annotations
@@ -117,6 +120,22 @@ def test_every_listed_site_still_imports_upward() -> None:
     stale = ALLOWED - {site for site, _ in _core_imports()}
 
     assert stale == set(), f"remove from ALLOWED: {sorted(stale)}"
+
+
+def test_the_pipeline_imports_nothing_from_the_project_file() -> None:
+    project_file = "mosaic.core.project_file"
+    offenders = [
+        f"{path.relative_to(SOURCE_ROOT).as_posix()}:{found.line}"
+        for path in sorted((SOURCE_ROOT / "core" / "pipeline").rglob("*.py"))
+        for found in imports_reaching(
+            source_tree(path),
+            package_of(path),
+            literal_packages=(project_file,),
+        )
+        if found.into(project_file)
+    ]
+
+    assert offenders == [], f"core.pipeline imports {project_file}: {offenders}"
 
 
 @pytest.mark.parametrize(

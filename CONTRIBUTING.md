@@ -276,6 +276,7 @@ src/mosaic/
   core/track_quality.py         the criteria that flag track rows and frames
   core/cameras.py               calibrated cameras, calibration files, world frame
   core/triangulation.py         points from the pixels of several cameras (numpy)
+  core/project_file/            a whole dataset in one archive: export and import
   behavior/feature_library/     registered features; sandboxed kpms and VAME runners
   behavior/label_library/       label converters (BORIS, CalMS21)
   behavior/model_library/       identity networks
