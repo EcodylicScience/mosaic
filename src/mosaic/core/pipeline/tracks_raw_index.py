@@ -60,7 +60,7 @@ import os
 import re
 import sys
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path, PurePath
 from typing import Literal, TypedDict
 
@@ -71,6 +71,11 @@ from mosaic.core.pipeline.composition import (
     SourceMember,
     labels_raw_composition,
     tracks_raw_composition,
+)
+from mosaic.core.pipeline.reserved_folders import (
+    EMPTY_FOLDER_NAME,
+    MARKER_NAME,
+    ReservedFolders,
 )
 
 from mosaic.core.entry import validate_entry_name, validate_group_name
@@ -322,11 +327,15 @@ def frame_from_rows(rows: Sequence[Mapping[str, object]]) -> pd.DataFrame:
 
 
 def _skip_reason(
-    path: Path, exclude_patterns: Sequence[str]
-) -> Literal["fork", "excluded", "tracking", "definitions", "series"] | None:
+    path: Path, exclude_patterns: Sequence[str], reserved: ReservedFolders
+) -> (
+    Literal["fork", "excluded", "tracking", "definitions", "reserved", "series"] | None
+):
     """Why a scan leaves *path* out, or ``None`` to keep it.
 
-    Checked in order of cost: the label-series marker is three ``stat`` calls.
+    *reserved* judges the path below the folder that is searched. Checked in order of
+    cost: a marker is one ``stat`` call for each folder, and the label-series marker
+    is three for each file.
     """
     if path.name.startswith("._"):
         return "fork"
@@ -336,6 +345,8 @@ def _skip_reason(
         return "tracking"
     if is_under_definitions_root(path.parts):
         return "definitions"
+    if path.name in (MARKER_NAME, EMPTY_FOLDER_NAME) or reserved.contains(path):
+        return "reserved"
     if is_under_label_series(path):
         return "series"
     return None
@@ -351,7 +362,9 @@ class SourceFileFilter:
     which is what ``base.glob(pattern)`` returns. A pattern may carry path
     parts (``a/*.csv``, ``**/b/*.npz``). The skips apply on top: a basename that
     matches an exclude pattern, a macOS resource fork, a path through
-    ``_tracking`` or ``feature_definitions``, and a file inside a label series.
+    ``_tracking`` or ``feature_definitions``, a file in a folder below
+    :attr:`base` that an export added (:class:`ReservedFolders`), and a file
+    inside a label series.
 
     The walk (:func:`iter_track_files`) lists each pattern's glob and keeps the
     candidates :meth:`matches_below` accepts. :meth:`accepts` answers for a
@@ -371,6 +384,10 @@ class SourceFileFilter:
     patterns: tuple[str, ...]
     recursive: bool
     exclude_patterns: tuple[str, ...]
+    _reserved: ReservedFolders = field(init=False, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "_reserved", ReservedFolders(self.base))
 
     def matches_below(self, relative: PurePath) -> bool:
         """Whether *relative*, a path below :attr:`base`, fits a pattern.
@@ -396,7 +413,7 @@ class SourceFileFilter:
             return False
         return (
             self.matches_below(relative)
-            and _skip_reason(resolved, self.exclude_patterns) is None
+            and _skip_reason(resolved, self.exclude_patterns, self._reserved) is None
         )
 
     def candidates(self, directory: Path) -> Iterator[Path]:
@@ -539,16 +556,26 @@ def walked_paths(
     *,
     recursive: bool,
     exclude_patterns: Sequence[str] = (),
+    repeated: list[Path] | None = None,
+    resolve: Callable[[Path], Path] = Path.resolve,
 ) -> list[Path]:
     """The paths a scan of *search_dirs* walks, sorted by resolved path.
 
     The files :func:`iter_track_files` returns, as the paths the walk found
     them at and without its stderr report, so a caller can ask of each what a
-    scan would ask without writing an index.
+    scan would ask without writing an index. A file that the walk finds at
+    several paths is returned at one, and *repeated* receives the others. A caller
+    that resolves many paths passes *resolve*.
     """
     walk = _walk_track_files(
-        search_dirs, patterns, recursive=recursive, exclude_patterns=exclude_patterns
+        search_dirs,
+        patterns,
+        recursive=recursive,
+        exclude_patterns=exclude_patterns,
+        resolve=resolve,
     )
+    if repeated is not None:
+        repeated.extend(walk.repeated)
     return [walk.by_resolved[key][0] for key in sorted(walk.by_resolved)]
 
 
@@ -557,6 +584,7 @@ class _TrackFileWalk:
     by_resolved: dict[Path, tuple[Path, os.stat_result]]
     tracking_skipped: int = 0
     series_skipped: int = 0
+    repeated: list[Path] = field(default_factory=list[Path])
 
 
 def _walk_track_files(
@@ -566,13 +594,17 @@ def _walk_track_files(
     recursive: bool,
     exclude_patterns: Sequence[str],
     listed_skipped: list[Path] | None = None,
+    resolve: Callable[[Path], Path] = Path.resolve,
 ) -> _TrackFileWalk:
     """The files :func:`iter_track_files` returns, by resolved path, and its skips."""
     by_resolved: dict[Path, tuple[Path, os.stat_result]] = {}
     skipped = 0
     series_skipped = 0
+    repeated: list[Path] = []
     for directory in search_dirs:
         listed = directory.is_file()
+        # A listed file has no name below itself, so no reserved folder holds it.
+        reserved = ReservedFolders(directory)
         if listed:
             matches: Iterable[Path] = [directory]
         else:
@@ -590,7 +622,7 @@ def _walk_track_files(
         for path in matches:
             if not path.is_file():
                 continue
-            skip = _skip_reason(path, exclude_patterns)
+            skip = _skip_reason(path, exclude_patterns, reserved)
             if skip is not None:
                 if listed:
                     if listed_skipped is not None:
@@ -600,14 +632,16 @@ def _walk_track_files(
                 elif skip == "series":
                     series_skipped += 1
                 continue
-            resolved = path.resolve()
+            resolved = resolve(path)
             if resolved in by_resolved:
+                repeated.append(path)
                 continue
             by_resolved[resolved] = (path, path.stat())
     return _TrackFileWalk(
         by_resolved=by_resolved,
         tracking_skipped=skipped,
         series_skipped=series_skipped,
+        repeated=repeated,
     )
 
 

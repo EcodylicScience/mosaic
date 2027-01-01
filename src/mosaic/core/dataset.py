@@ -239,7 +239,8 @@ from .pipeline.entry_conversion import (
 )
 from .pipeline.placement import FrameBound
 from .pipeline.linked_rows import LINK_ID_COLUMN
-from .pipeline.scan_claim import ScanClaim, Unclaimed
+from .pipeline.reserved_folders import ReservedFolders
+from .pipeline.scan_claim import PathFilter, ScanClaim, Unclaimed
 from .scan_findings import (
     MISSED_SAMPLE,
     FindingLog,
@@ -580,7 +581,7 @@ chose, and a column in ``tracks_raw/index.csv`` would be a second place for it t
 disagree from.
 """
 
-_INDEX_PATH_COLUMNS: Final[Mapping[str, tuple[str, ...]]] = {
+INDEX_PATH_COLUMNS: Final[Mapping[str, tuple[str, ...]]] = {
     "tracks": TRACKS_INDEX_PATH_COLUMNS,
     # ``labels`` belongs here for the same reason ``tracks`` does: its rows carry
     # a ``source_abs_path`` naming the upload they were converted from. Left out,
@@ -709,6 +710,39 @@ class _Absences:
         """
         self.found[source.id] = self._ask(source)
         return self.found[source.id]
+
+
+@dataclass(frozen=True)
+class _NotReserved:
+    """Accepts a path that no folder which an export added holds.
+
+    Attributes:
+        reserved: The rule for the folder that is claimed.
+        also: What else has to accept the path, or ``None`` for nothing more.
+    """
+
+    reserved: ReservedFolders
+    also: PathFilter | None = None
+
+    def accepts(self, resolved: Path) -> bool:
+        """Whether *resolved* lies outside those folders and *also* accepts it."""
+        if self.reserved.contains(resolved):
+            return False
+        return self.also is None or self.also.accepts(resolved)
+
+
+def _claim_below(directory: Path, also: PathFilter | None = None) -> ScanClaim:
+    """A claim over *directory*, less the folders below it that an export added."""
+    reserved = ReservedFolders(directory.resolve())
+    return ScanClaim.over_filtered(directory, _NotReserved(reserved, also))
+
+
+def _claims_below(directories: Iterable[Path]) -> ScanClaim:
+    """:func:`_claim_below` over each of *directories*, as one claim."""
+    claim = ScanClaim()
+    for directory in directories:
+        claim = claim | _claim_below(directory)
+    return claim
 
 
 def _union_of_claims(plans: Iterable[_RawScanPlan]) -> ScanClaim:
@@ -937,7 +971,7 @@ def _probe_outcomes(
     return {path: outcomes[path] for path in paths}
 
 
-def _companion_rule_of(src_format: str) -> CompanionRule:
+def companion_rule_of(src_format: str) -> CompanionRule:
     """The rule that lists the companions of files of *src_format*.
 
     Tolerant like :func:`format_merges_per_sequence`: a format with no
@@ -947,6 +981,145 @@ def _companion_rule_of(src_format: str) -> CompanionRule:
     ensure_track_converters_registered()
     converter_cls = TRACK_CONVERTERS.get(src_format)
     return no_companions if converter_cls is None else converter_cls().companion_files
+
+
+def walk_media_source(ds: Dataset, source: MediaScanSource) -> _MediaWalk:
+    """The files and imgstores that a scan of *source* takes, probing nothing.
+
+    A listed file that is not there is left out.
+    """
+    base = ds.resolve_source_path(source)
+    search = [base]
+    if source.mode == "files":
+        search = [base / entry for entry in source.files]
+        search = [path for path in search if path.exists()]
+    return _walk_media(ds, search, _media_extensions(source), source.recursive)
+
+
+def _walk_media(
+    ds: Dataset, search: Sequence[Path], exts: set[str], recursive: bool
+) -> _MediaWalk:
+    """Find the media files and imgstores under *search*, probing nothing.
+
+    The discovery half of :meth:`Dataset._probe_dir_rows` and the walk of a
+    media source's claim (:meth:`Dataset.source_claim`), so a scan and a removal
+    agree on which files a source takes.
+
+    A *search* item that is a file is a listed file of a file source: the
+    extension filter does not apply to it, and a rule that skips it (a
+    resource fork, a tracker's generated file, a file inside an imgstore, a
+    media variant) is returned in ``skipped_listed``.
+    """
+    from .media.imgstore_io import is_imgstore
+
+    # Skip this dataset's media variants. A recursive source rooted at the
+    # media root otherwise indexes them as originals.
+    is_media_variant = media_variant_filter(ds)
+
+    # Discover imgstore directories first. A store is a directory (not a file
+    # with an extension) that contains its own chunk video files -- so we
+    # must (a) emit one entry per store and (b) exclude those internal chunks
+    # from the plain file glob below.
+    imgstore_dirs: set[Path] = set()
+    store_paths: list[Path] = []
+    # A listed file has no directory to walk, so the store that holds it is
+    # found from its parents. Those stores are not entries of this scan.
+    stores_around_listed: set[Path] = set()
+    directory_is_store: dict[Path, bool] = {}
+    for d in search:
+        if not d.exists():
+            continue
+        if d.is_file():
+            for parent in d.resolve().parents:
+                if parent not in directory_is_store:
+                    directory_is_store[parent] = is_imgstore(parent)
+                if directory_is_store[parent]:
+                    stores_around_listed.add(parent)
+            continue
+        reserved = ReservedFolders(d)
+        candidates = [d, *(d.rglob("*") if recursive else d.glob("*"))]
+        for cand in candidates:
+            # The directory test runs first, because resolving a symlink loop
+            # raises and a loop is never a directory.
+            if (
+                not cand.is_dir()
+                or is_under_tracking_root(cand.parts)
+                or is_under_definitions_root(cand.parts)
+                or reserved.contains(cand)
+                or is_media_variant(cand)
+            ):
+                continue
+            if is_imgstore(cand):
+                imgstore_dirs.add(cand.resolve())
+                store_paths.append(cand)
+
+    # Serial glob: collect (path, stat) probe_candidates only. Probing
+    # (ffprobe and the parse of its packets, CPU bound) happens afterward in
+    # worker processes (:func:`_probe_outcomes`).
+    chunk_store_dirs = imgstore_dirs | stores_around_listed
+    walk = _MediaWalk(imgstore_dirs=imgstore_dirs, store_paths=store_paths)
+    for d in search:
+        if not d.exists():
+            walk.missing.append(d)
+            continue
+        # A file-mode source hands over its individual files rather than a
+        # directory to walk. Globbing a file yields nothing, so it would
+        # silently probe zero entries -- accept it as its own candidate. A
+        # listed file is claimed whatever its suffix, so only the filters
+        # that name a kind of file that is never source media apply to it.
+        listed = d.is_file()
+        it = [d] if listed else (d.rglob("*") if recursive else d.glob("*"))
+        # A listed file has no name below itself, so no reserved folder holds it.
+        reserved = ReservedFolders(d)
+        for p in it:
+            if reserved.contains(p) or not p.is_file():
+                continue
+            # Skip macOS resource forks (._* files)
+            if p.name.startswith("._"):
+                if listed:
+                    walk.skipped_listed.append(p)
+                continue
+            # Never descend into `_tracking`. A tracker writes
+            # debug frames and re-encoded clips into its working directory,
+            # and this glob filters on extension alone -- so a generated
+            # `.mp4` would be indexed as *source* media, giving a derived
+            # file a `video_uuid` and a place in a sequence's composition.
+            if is_under_tracking_root(p.parts):
+                if listed:
+                    walk.skipped_listed.append(p)
+                else:
+                    walk.tracking_skipped += 1
+                continue
+            # Definitions hold source and sidecars, never source media.
+            if is_under_definitions_root(p.parts):
+                if listed:
+                    walk.skipped_listed.append(p)
+                continue
+            # Skip files that live inside an imgstore directory (its chunks).
+            if chunk_store_dirs and any(
+                sd in p.resolve().parents for sd in chunk_store_dirs
+            ):
+                if listed:
+                    walk.skipped_listed.append(p)
+                continue
+            if not listed and p.suffix.lower() not in exts:
+                continue
+            # Skip this dataset's media variants. The extension filter above
+            # has already excluded the index and claim files beside them, and
+            # the count names only video files.
+            if is_media_variant(p):
+                if listed:
+                    walk.skipped_listed.append(p)
+                else:
+                    walk.variants_skipped += 1
+                continue
+            try:
+                st = p.stat()
+            except OSError as e:
+                walk.unreadable.append((p, e))
+                continue
+            walk.candidates.append((p, st))
+    return walk
 
 
 def _track_variant_id(
@@ -1727,6 +1900,20 @@ def open_dataset(path: str | Path, *, ensure_roots: bool = True) -> Dataset:
         ManifestVersionError: If the manifest is newer than this mosaic.
     """
     return Dataset(manifest_path=path).load(ensure_roots=ensure_roots)
+
+
+def reopen_dataset(ds: Dataset) -> Dataset:
+    """*ds* as its manifest on disk now says it is, for an export.
+
+    An export plans from what is on disk, not from what *ds* holds. The pairs of
+    :meth:`Dataset.remap_roots` are kept, and no directory is created.
+
+    Returns:
+        A new dataset, and *ds* is unchanged.
+    """
+    fresh = open_dataset(ds.manifest_path, ensure_roots=False)
+    fresh.remap_roots({str(source): str(target) for source, target in ds._path_map})
+    return fresh
 
 
 # --------------------------
@@ -2652,9 +2839,12 @@ class _MediaWalk:
             for a listed file.
         variants_skipped: Media variant files skipped.
         skipped_listed: The listed files a rule skipped.
+        store_paths: The paths at which the walk found the imgstore directories,
+            a linked one at its link.
     """
 
     imgstore_dirs: set[Path]
+    store_paths: list[Path] = field(default_factory=list)
     candidates: list[tuple[Path, os.stat_result]] = field(default_factory=list)
     missing: list[Path] = field(default_factory=list)
     unreadable: list[tuple[Path, OSError]] = field(default_factory=list)
@@ -5491,7 +5681,8 @@ class Dataset:
         are equal or nested are refused only for a file both take
         (:func:`shared_source_files`), when their shared tree exists. Other
         sources whose paths nest are refused by their paths
-        (:func:`~mosaic.core.manifest.overlapping_sources`).
+        (:func:`~mosaic.core.manifest.overlapping_sources`). A source inside a
+        folder that an export added overlaps no directory source above it.
 
         Args:
             source: The source to declare. Its ``kind`` picks the list.
@@ -5532,7 +5723,12 @@ class Dataset:
             files = shared.get((left.id, right.id))
             return None if files is None else bool(files)
 
-        overlap = overlapping_sources(proposed, self._resolve_declared_path, walk=walk)
+        overlap = overlapping_sources(
+            proposed,
+            self._resolve_declared_path,
+            walk=walk,
+            left_alone=lambda outer, inner: ReservedFolders(outer).contains(inner),
+        )
         if overlap is not None:
             left, right = overlap
             if shared.get(overlap):
@@ -6198,7 +6394,7 @@ class Dataset:
                     covered = self.source_claim(source)
                 else:
                     base = self.resolve_source_path(source)
-                    covered = ScanClaim.over_directories([base])
+                    covered = _claim_below(base)
             except OSError:
                 continue
             claim = claim | covered
@@ -6753,7 +6949,7 @@ class Dataset:
         """
         if source.mode == "files" or absence is not None:
             return self._scan_claim(source, absence)
-        return ScanClaim.over_filtered(self.resolve_source_path(source), others)
+        return _claim_below(self.resolve_source_path(source), others)
 
     def _name_media(
         self,
@@ -6785,7 +6981,8 @@ class Dataset:
         found: list[tuple[_MediaWalk, SourceFiles]] = []
         for source, search in searches:
             try:
-                walk = self._walk_media(
+                walk = _walk_media(
+                    self,
                     [user_path(item) for item in search],
                     _media_extensions(source),
                     source.recursive,
@@ -7273,7 +7470,7 @@ class Dataset:
         # (``dataset_indexes``). This pass and ``make_portable`` both read it,
         # so a new tracker root is portable in both passes or in neither.
         results: dict[str, int] = {}
-        for index in iter_dataset_indexes(self, _INDEX_PATH_COLUMNS):
+        for index in iter_dataset_indexes(self, INDEX_PATH_COLUMNS):
             count = rewrite_index(index)
             if count > 0:
                 results[str(index.path)] = count
@@ -7355,7 +7552,7 @@ class Dataset:
         # One enumeration, shared with ``rewrite_index_paths``. No pass visits
         # ``labels`` and ``features`` in bespoke blocks, appends each tracker
         # root separately, or omits the inference roots.
-        for index in iter_dataset_indexes(self, _INDEX_PATH_COLUMNS):
+        for index in iter_dataset_indexes(self, INDEX_PATH_COLUMNS):
             count = _convert_index(index)
             if count > 0:
                 results[str(index.path)] = count
@@ -8580,7 +8777,7 @@ class Dataset:
         from .pipeline.dataset_indexes import reconcilable_index
 
         stale: set[str] = set()
-        for index in iter_dataset_indexes(self, _INDEX_PATH_COLUMNS):
+        for index in iter_dataset_indexes(self, INDEX_PATH_COLUMNS):
             if reconcilable_index(index.root_key) is None or not index_present(
                 index.path
             ):
@@ -8794,125 +8991,6 @@ class Dataset:
     # ----------------------------
     # Media indexing (no symlinks)
     # ----------------------------
-    def _walk_media(
-        self, search: Sequence[Path], exts: set[str], recursive: bool
-    ) -> _MediaWalk:
-        """Find the media files and imgstores under *search*, probing nothing.
-
-        The discovery half of :meth:`_probe_dir_rows` and the walk of a media
-        source's claim (:meth:`source_claim`), so a scan and a removal agree on
-        which files a source takes.
-
-        A *search* item that is a file is a listed file of a file source: the
-        extension filter does not apply to it, and a rule that skips it (a
-        resource fork, a tracker's generated file, a file inside an imgstore, a
-        media variant) is returned in ``skipped_listed``.
-        """
-        from .media.imgstore_io import is_imgstore
-
-        # Skip this dataset's media variants. A recursive source rooted at the
-        # media root otherwise indexes them as originals.
-        is_media_variant = media_variant_filter(self)
-
-        # Discover imgstore directories first. A store is a directory (not a file
-        # with an extension) that contains its own chunk video files -- so we
-        # must (a) emit one entry per store and (b) exclude those internal chunks
-        # from the plain file glob below.
-        imgstore_dirs: set[Path] = set()
-        # A listed file has no directory to walk, so the store that holds it is
-        # found from its parents. Those stores are not entries of this scan.
-        stores_around_listed: set[Path] = set()
-        directory_is_store: dict[Path, bool] = {}
-        for d in search:
-            if not d.exists():
-                continue
-            if d.is_file():
-                for parent in d.resolve().parents:
-                    if parent not in directory_is_store:
-                        directory_is_store[parent] = is_imgstore(parent)
-                    if directory_is_store[parent]:
-                        stores_around_listed.add(parent)
-                continue
-            candidates = [d, *(d.rglob("*") if recursive else d.glob("*"))]
-            for cand in candidates:
-                # The directory test runs first, because resolving a symlink loop
-                # raises and a loop is never a directory.
-                if (
-                    not cand.is_dir()
-                    or is_under_tracking_root(cand.parts)
-                    or is_under_definitions_root(cand.parts)
-                    or is_media_variant(cand)
-                ):
-                    continue
-                if is_imgstore(cand):
-                    imgstore_dirs.add(cand.resolve())
-
-        # Serial glob: collect (path, stat) probe_candidates only. Probing
-        # (ffprobe and the parse of its packets, CPU bound) happens afterward in
-        # worker processes (:func:`_probe_outcomes`).
-        chunk_store_dirs = imgstore_dirs | stores_around_listed
-        walk = _MediaWalk(imgstore_dirs=imgstore_dirs)
-        for d in search:
-            if not d.exists():
-                walk.missing.append(d)
-                continue
-            # A file-mode source hands over its individual files rather than a
-            # directory to walk. Globbing a file yields nothing, so it would
-            # silently probe zero entries -- accept it as its own candidate. A
-            # listed file is claimed whatever its suffix, so only the filters
-            # that name a kind of file that is never source media apply to it.
-            listed = d.is_file()
-            it = [d] if listed else (d.rglob("*") if recursive else d.glob("*"))
-            for p in it:
-                if not p.is_file():
-                    continue
-                # Skip macOS resource forks (._* files)
-                if p.name.startswith("._"):
-                    if listed:
-                        walk.skipped_listed.append(p)
-                    continue
-                # Never descend into `_tracking`. A tracker writes
-                # debug frames and re-encoded clips into its working directory,
-                # and this glob filters on extension alone -- so a generated
-                # `.mp4` would be indexed as *source* media, giving a derived
-                # file a `video_uuid` and a place in a sequence's composition.
-                if is_under_tracking_root(p.parts):
-                    if listed:
-                        walk.skipped_listed.append(p)
-                    else:
-                        walk.tracking_skipped += 1
-                    continue
-                # Definitions hold source and sidecars, never source media.
-                if is_under_definitions_root(p.parts):
-                    if listed:
-                        walk.skipped_listed.append(p)
-                    continue
-                # Skip files that live inside an imgstore directory (its chunks).
-                if chunk_store_dirs and any(
-                    sd in p.resolve().parents for sd in chunk_store_dirs
-                ):
-                    if listed:
-                        walk.skipped_listed.append(p)
-                    continue
-                if not listed and p.suffix.lower() not in exts:
-                    continue
-                # Skip this dataset's media variants. The extension filter above
-                # has already excluded the index and claim files beside them, and
-                # the count names only video files.
-                if is_media_variant(p):
-                    if listed:
-                        walk.skipped_listed.append(p)
-                    else:
-                        walk.variants_skipped += 1
-                    continue
-                try:
-                    st = p.stat()
-                except OSError as e:
-                    walk.unreadable.append((p, e))
-                    continue
-                walk.candidates.append((p, st))
-        return walk
-
     def _probe_dir_rows(
         self,
         search_dirs: Iterable[str | Path],
@@ -8967,8 +9045,8 @@ class Dataset:
         )
 
         if walk is None:
-            walk = self._walk_media(
-                [user_path(d) for d in search_dirs], exts, recursive
+            walk = _walk_media(
+                self, [user_path(d) for d in search_dirs], exts, recursive
             )
         for missing in walk.missing:
             print(f"[WARN] search dir missing: {missing}", file=sys.stderr)
@@ -9209,7 +9287,7 @@ class Dataset:
             log=log,
         )
         if claim is None:
-            claim = ScanClaim.over_directories(search)
+            claim = _claims_below(search)
         path, notes = self._write_scanned_media(
             scanned.rows,
             names=scanned.names,
@@ -10524,7 +10602,7 @@ class Dataset:
         for scope in scopes:
             if scope.directory is None:
                 continue
-            walk = self._walk_media([user_path(scope.directory)], exts, recursive)
+            walk = _walk_media(self, [user_path(scope.directory)], exts, recursive)
             taken = [path for path, _ in walk.candidates]
             for path in [*taken, *walk.imgstore_dirs]:
                 if path.resolve() in listed:
@@ -10559,8 +10637,8 @@ class Dataset:
             except ValueError:
                 files = [user_path(given) for given in scope.files]
                 if scope.directory is not None:
-                    walk = self._walk_media(
-                        [user_path(scope.directory)], exts, recursive
+                    walk = _walk_media(
+                        self, [user_path(scope.directory)], exts, recursive
                     )
                     files = [path for path, _ in walk.candidates]
                     files.extend(walk.imgstore_dirs)
@@ -10704,7 +10782,7 @@ class Dataset:
         listed = self._checked_scope_files(scope_list, exts=exts, recursive=recursive)
         # What this write replaces: the rows under the scope directories and the
         # rows of the listed files.
-        claim = ScanClaim.over_directories(
+        claim = _claims_below(
             scope.directory for scope in scope_list if scope.directory is not None
         ) | ScanClaim.over_files(listed)
         division_scopes = [scope for scope in scope_list if scope.division is not None]
@@ -12546,11 +12624,9 @@ class Dataset:
         if source.mode == "files":
             return ScanClaim.over_files(base / entry for entry in source.files)
         if isinstance(source, MediaScanSource):
-            return ScanClaim.over_directories([base]) | self._media_walked_claim(
-                source, base
-            )
+            return _claim_below(base) | self._media_walked_claim(source, base)
         if not isinstance(source, RawScanSource) or _series_of(source) is not None:
-            return ScanClaim.over_directories([base])
+            return _claim_below(base)
         file_filter = source_file_filter(
             base,
             source.patterns,
@@ -12569,11 +12645,11 @@ class Dataset:
     def _media_walked_claim(self, source: MediaScanSource, base: Path) -> ScanClaim:
         """The files and stores a walk of *base* finds for *source*, by resolved path.
 
-        The walk of a media scan without its probing (:meth:`_walk_media`), so a
+        The walk of a media scan without its probing (:func:`_walk_media`), so a
         link whose target lies outside *base*, or whose target a probe rejects,
         is claimed. An imgstore claims everything under it.
         """
-        walk = self._walk_media([base], _media_extensions(source), source.recursive)
+        walk = _walk_media(self, [base], _media_extensions(source), source.recursive)
         return ScanClaim.over_files(
             path.resolve() for path, _stat in walk.candidates
         ) | ScanClaim.over_directories(walk.imgstore_dirs)
@@ -14781,7 +14857,7 @@ class Dataset:
         # hold two source formats: scanning a trex directory and then a CalMS21 one
         # keeps the rows of both.
         if claim is None:
-            claim = ScanClaim.over_directories(search)
+            claim = _claims_below(search)
         # The same widening the media scan applies, for the same reason: a
         # symlinked raw file records its target, which the directory claim does
         # not cover, and the scan would preserve the row it had just written.
@@ -15466,17 +15542,7 @@ class Dataset:
                 )
             )
         else:
-            base = self.resolve_source_path(source)
-            found = (
-                base.rglob(spec.payload_filename)
-                if source.recursive
-                else base.glob(spec.payload_filename)
-            )
-            payloads = sorted(
-                path
-                for path in found
-                if path.is_file() and revision_of(path.parent.name)
-            )
+            payloads = self.series_payloads(source)
 
         carried = carried_series_digests(self, spec.name)
         rows = [
@@ -15491,6 +15557,37 @@ class Dataset:
         ]
         return _SeriesPlan(
             spec.name, index_path, rows, self._scan_claim(source, absence)
+        )
+
+    def series_payloads(self, source: LabelsScanSource) -> list[Path]:
+        """The revision payloads that a scan of the label series *source* takes.
+
+        A directory source takes the payload of each ``rev<N>`` folder below it,
+        and a ``files`` source each listed file that is there.
+
+        Raises:
+            ValueError: *source* declares no series.
+        """
+        if source.series is None:
+            msg = f"labels source {source.id!r} declares no series"
+            raise ValueError(msg)
+        spec = series_spec(source.series)
+        base = self.resolve_source_path(source)
+        if source.mode == "files":
+            listed = (base / entry for entry in source.files)
+            return sorted(path for path in listed if path.exists())
+        found = (
+            base.rglob(spec.payload_filename)
+            if source.recursive
+            else base.glob(spec.payload_filename)
+        )
+        reserved = ReservedFolders(base)
+        return sorted(
+            path
+            for path in found
+            if not reserved.contains(path)
+            and path.is_file()
+            and revision_of(path.parent.name)
         )
 
     def _commit_label_series(self, plan: _SeriesPlan) -> Path:
@@ -15666,7 +15763,7 @@ class Dataset:
         # digest because every hit is re-validated against size and mtime.
         planned: list[TracksRawIndexRow] = []
         for scope in scope_list:
-            companion_rule = _companion_rule_of(scope.src_format)
+            companion_rule = companion_rule_of(scope.src_format)
             for path, st in iter_track_files(
                 [scope.directory],
                 pat_list,

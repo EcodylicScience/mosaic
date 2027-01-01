@@ -363,10 +363,12 @@ ALLOWED: Final[tuple[Group, ...]] = (
     ),
     Group(
         "A rule over every index, tracks included, about the files that rows name.",
-        _in(
-            "core/dataset.py",
-            "Dataset._reindex: exists",
-            "Dataset.reindex_features: exists",
+        (
+            *_in(
+                "core/dataset.py",
+                "Dataset._reindex: exists",
+                "Dataset.reindex_features: exists",
+            ),
         ),
     ),
     Group(

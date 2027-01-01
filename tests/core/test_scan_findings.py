@@ -2183,15 +2183,15 @@ def _emptied_after_the_walk(
 
     The first walk of the source builds its claim and the second finds its files.
     """
-    walk: Callable[[Dataset, Sequence[Path], set[str], bool], object] = vars(Dataset)[
-        "_walk_media"
-    ]
+    walk: Callable[[Dataset, Sequence[Path], set[str], bool], object] = vars(
+        dataset_module
+    )["_walk_media"]
     walked: list[Path] = []
 
     def walking(
-        self: Dataset, search: Sequence[Path], exts: set[str], recursive: bool
+        ds: Dataset, search: Sequence[Path], exts: set[str], recursive: bool
     ) -> object:
-        found = walk(self, search, exts, recursive)
+        found = walk(ds, search, exts, recursive)
         if list(search) == [folder]:
             walked.append(folder)
             if len(walked) == at:
@@ -2200,7 +2200,7 @@ def _emptied_after_the_walk(
                     raise during
         return found
 
-    monkeypatch.setattr(Dataset, "_walk_media", walking)
+    monkeypatch.setattr(dataset_module, "_walk_media", walking)
 
 
 class TestAShareThatGoesAwayDuringTheScan:
@@ -2604,7 +2604,7 @@ class TestAFileErrorOfAShareThatWentAway:
         def walking(*_: object) -> object:
             raise stale
 
-        monkeypatch.setattr(Dataset, "_walk_media", walking)
+        monkeypatch.setattr(dataset_module, "_walk_media", walking)
 
         with pytest.raises(OSError) as raised:
             _ = sourced.scan()

@@ -159,10 +159,10 @@ def test_the_data_path_is_visible_to_the_portability_passes(tmp_path: Path) -> N
     _ = _finalize(ds, tmp_path / "elsewhere")
 
     models = [i for i in iter_dataset_indexes(ds) if i.root_key == "models"]
-    from mosaic.core.dataset import _INDEX_PATH_COLUMNS  # pyright: ignore[reportPrivateUsage]
+    from mosaic.core.dataset import INDEX_PATH_COLUMNS
 
     assert models, "the models index is enumerated"
-    assert "data_path" in _INDEX_PATH_COLUMNS["models"]
+    assert "data_path" in INDEX_PATH_COLUMNS["models"]
 
 
 def test_an_index_written_before_the_columns_existed_is_adopted_on_write(

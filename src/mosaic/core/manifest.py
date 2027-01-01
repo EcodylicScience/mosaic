@@ -1147,6 +1147,7 @@ def overlapping_sources(
     resolve: Callable[[str], Path],
     *,
     walk: Callable[[AnyScanSource, AnyScanSource], bool | None] | None = None,
+    left_alone: Callable[[Path, Path], bool] | None = None,
 ) -> tuple[str, str] | None:
     """The first pair of sources whose claimed files could intersect, or ``None``.
 
@@ -1171,12 +1172,18 @@ def overlapping_sources(
       under the directory source's tree, since the walk would claim those files
       too.
 
+    Before these, a source whose path a directory source above it leaves alone
+    claims no file that the one above claims, whatever their modes.
+
     Args:
         sources: The sources of one kind, including the candidate.
         resolve: Turns a declared path into an absolute one.
         walk: Given two directory sources whose paths nest, ``True`` when they
             share a file, ``False`` when they share none, and ``None`` when a
             walk cannot tell.
+        left_alone: Given the path of a directory source and a path, whether that
+            source leaves the path alone, as it does a folder that an export
+            added below it.
 
     Returns:
         The ids of the first overlapping pair, or ``None``.
@@ -1184,6 +1191,11 @@ def overlapping_sources(
     resolved = [(source, resolve(source.path)) for source in sources]
     for index, (left, left_path) in enumerate(resolved):
         for right, right_path in resolved[index + 1 :]:
+            if left_alone is not None and (
+                (left.mode == "directory" and left_alone(left_path, right_path))
+                or (right.mode == "directory" and left_alone(right_path, left_path))
+            ):
+                continue
             if _claims_intersect(left, left_path, right, right_path, walk):
                 return (left.id, right.id)
     return None

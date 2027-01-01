@@ -1,10 +1,10 @@
 """The trained-model index's paths survive a move, and are reached at all.
 
-Two defects, one story. ``models`` was registered in ``_ROOT_SHAPES`` as a
+Two defects, one story. ``models`` was registered in ``ROOT_SHAPES`` as a
 ``root``-shaped index, meaning ``models/index.csv`` -- a file nothing has ever
 written. Every real index is ``models/<kind>/index.csv``, so the whole root was
 invisible to ``make_portable``, ``rewrite_index_paths`` and ``reconcile``. And
-even once visible, ``_INDEX_PATH_COLUMNS`` named no columns for it, so its three
+even once visible, ``INDEX_PATH_COLUMNS`` named no columns for it, so its three
 path-bearing columns would have been skipped anyway.
 
 A registered model survived a move only because ``resolve_path`` re-anchors a

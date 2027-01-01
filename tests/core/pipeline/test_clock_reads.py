@@ -606,7 +606,7 @@ def test_a_read_asks_no_source(
         folder = views_dir(ds)
     before = _sessions(_read(_built(ds)))
     monkeypatch.setattr(Dataset, "source_claim", _boom)
-    monkeypatch.setattr(Dataset, "_walk_media", _boom)
+    monkeypatch.setattr("mosaic.core.dataset._walk_media", _boom)
     _ = folder.rename(folder.with_name("unmounted"))
 
     assert _sessions(_read(ds)) == before

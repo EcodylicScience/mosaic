@@ -147,10 +147,10 @@ def test_tracker_path_columns_come_from_the_registry(tmp_path: Path) -> None:
     what a new tracker forgets -- and a column missing from it silently stops
     being portable.
     """
-    from mosaic.core.dataset import _INDEX_PATH_COLUMNS
+    from mosaic.core.dataset import INDEX_PATH_COLUMNS
 
     for key, root in TRACKING_ROOTS.items():
-        assert _INDEX_PATH_COLUMNS.get(key, ()) == root.path_columns
+        assert INDEX_PATH_COLUMNS.get(key, ()) == root.path_columns
 
 
 # --- The reconciler ----------------------------------------------------------
