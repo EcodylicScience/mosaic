@@ -594,6 +594,13 @@ that it has not finished.
   recorded, or unknown. A recipe that names both cameras itself is refused too. A params
   reference, an `after` and tracks of no known camera bring none. A step that reads such a
   step has the problem too.
+- A definition's run reference joins no rows either, but its code may look the referred
+  table up by frame. `JoinedCameras.reference_cautions` compares, per entry, the frame
+  cameras of the referred step or run (`run_reference_fields` without `model`) with those
+  of the step's inputs, and states a caution in `Plan.view_cautions` at `params.<field>`
+  where both are known and differ. It states none for a bound or pinned reading step, a
+  built-in feature or a side of unknown camera
+  (`test_pipeline_camera_candidates.py`).
 - A views step whose feature states on which camera's frames its rows are
   (`frame_camera`, `_views.py`) counts as of that camera in that check, and a stored run
   as of its `SuppliedCameras.frame_cameras`. The plan reads a planned step's camera from

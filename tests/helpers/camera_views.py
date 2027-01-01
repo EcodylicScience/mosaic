@@ -19,8 +19,7 @@ and :class:`ScopeViewsBelow` one whose run identity depends on its scope.
 :class:`ViewsHeightOnly` one that carries ``Z`` and is not.
 :func:`two_source_cameras` converts two cameras from raw files.
 :func:`lose_feature_row`, :func:`lose_feature_output` and :func:`record_no_rows`
-take rows and outputs from under a stored run, and :func:`empty_entry` the rows of
-a tracks table. :func:`named_changed` gives the entries of a step that status,
+take rows and outputs from under a stored run. :func:`named_changed` gives the entries of a step that status,
 inventory and plan name as changed.
 """
 
@@ -59,7 +58,6 @@ from mosaic.core.pipeline.job import JobContext
 from mosaic.core.pipeline.ops import OPS, Op, OpIdentity
 from mosaic.core.pipeline.refusal import Refusal
 from mosaic.core.pipeline.run import run_feature
-from mosaic.core.pipeline.tracks_identity import tracks_variant_root
 from mosaic.core.pipeline.tracks_index import tracks_index_path
 from mosaic.core.pipeline.types import (
     CameraViews,
@@ -522,14 +520,6 @@ def record_no_rows(ds: Dataset, variant: str, entry: Entry) -> None:
     rows.to_csv(path, index=False)
 
 
-def empty_entry(ds: Dataset, run_id: str, entry: Entry) -> None:
-    """Leave the table of *entry* in the variant *run_id* without a row."""
-    key = make_entry_key(*entry)
-    table = tracks_variant_root(ds.get_root("tracks"), run_id) / f"{key}.parquet"
-    pd.read_parquet(table).iloc[0:0].to_parquet(table)
-    record_no_rows(ds, run_id, entry)
-
-
 def feature_record(ds: Dataset, result: Result) -> AnyRecord:
     """The inventory record of the run *result*."""
     assert result.run_id is not None
@@ -576,15 +566,29 @@ def views_recipe(
 
 
 def views_step(
-    views: JsonValue, *, step_id: str = "lined", feature: str = VIEWS_FEATURE
+    views: JsonValue,
+    *,
+    step_id: str = "lined",
+    feature: str = VIEWS_FEATURE,
+    reference_camera: str | None = None,
+    op: bool = False,
 ) -> dict[str, JsonValue]:
-    """A feature step that reads *views*, a mapping or a reference, and no inputs."""
+    """A step that reads *views*, a mapping or a reference, and no inputs.
+
+    It runs *feature*, or the views op under *op*, and names *reference_camera* when
+    one is given.
+    """
+    params: dict[str, JsonValue] = {"views": views}
+    if reference_camera is not None:
+        params["reference_camera"] = reference_camera
+    if op:
+        return {"id": step_id, "type": "op", "kind": VIEWS_OP, "params": params}
     return {
         "id": step_id,
         "type": "feature",
         "feature": feature,
         "inputs": [],
-        "params": {"views": views},
+        "params": params,
     }
 
 
@@ -598,10 +602,7 @@ def lined_step(
     """The step ``lined``, which reads the *cameras* of *step*, as an op under *op*."""
     listed: JsonValue = cameras if isinstance(cameras, str) else list(cameras)
     views: JsonValue = {"step": step, "cameras": listed}
-    if op:
-        params: dict[str, JsonValue] = {"views": views}
-        return {"id": "lined", "type": "op", "kind": VIEWS_OP, "params": params}
-    return views_step(views, feature=feature)
+    return views_step(views, feature=feature, op=op)
 
 
 def assert_run_refused(

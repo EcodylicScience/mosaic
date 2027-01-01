@@ -423,10 +423,9 @@ def _replacement(
                 camera: dict(run)
                 for camera, run in speed_references(ds, variants).items()
             }
-    lined = views_step(dict(views))
-    if feature == FramedViewsFeature.name:
-        lined["params"] = {"views": dict(views), "reference_camera": "a"}
-    return recipe_of(*steps, {**lined, "feature": feature}, *below)
+    reference = "a" if feature == FramedViewsFeature.name else None
+    lined = views_step(dict(views), feature=feature, reference_camera=reference)
+    return recipe_of(*steps, lined, *below)
 
 
 @pytest.mark.parametrize("below", [False, True], ids=["views-run", "run-below"])

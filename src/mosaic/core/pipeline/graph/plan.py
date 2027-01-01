@@ -211,7 +211,13 @@ from .conversion_remainder import (
     conversion_remainder,
     label_conversion_remainder,
 )
-from .joined_cameras import JoinedCameras, ViewSource, viewed_sources
+from .joined_cameras import (
+    JoinedCameras,
+    ReferredTable,
+    ViewedStep,
+    ViewSource,
+    viewed_sources,
+)
 from .lanes import lane_for
 from .model import (
     BOUND_STATUS,
@@ -804,11 +810,14 @@ class Plan:
             Kept for :func:`~.heldout.deferred_fit_cautions`, which cannot read
             groups out of a scope that selects no entries yet. Not part of the
             wire or the fingerprint.
-        view_cautions: The entries of a step that reads several cameras that lack one
+        view_cautions: The definitions' run references that name a table on another
+            camera's frames than the step's inputs
+            (:meth:`~.joined_cameras.JoinedCameras.reference_cautions`), and the
+            entries of a step that reads several cameras that lack one
             of them, which the run fails ``view_missing``. Those the media index lists
             no such camera for, and those whose camera it lists and that have no
-            tracks of it. Empty for a submitted request. The payload lists them with
-            *column_cautions*, and the fingerprint leaves them out.
+            tracks of it, neither of which a submitted request has. The payload
+            lists them with *column_cautions*, and the fingerprint leaves them out.
         column_cautions: The steps whose output will or may lack a column that
             follows from an input column (:func:`~.validate.missing_column_cautions`).
         reach_cautions: The classifiers planned for block cross-validation whose
@@ -2293,6 +2302,10 @@ def plan_pipeline(
         findings.problems += joined.problems(
             skip=unmeasured.union(problem.step for problem in other_camera)
         )
+        reference_cautions = joined.reference_cautions(
+            _planned_run_references(graph, planned),
+            skip=unmeasured.union(bind, pins),
+        )
         reached = reach_findings(graph, steps, skip=exempt)
         problems = list(findings.problems)
         problems.extend(_pinned_input_problems(graph, pins))
@@ -2480,7 +2493,7 @@ def plan_pipeline(
             deferred_by=deferred_by,
             scanned_files=0 if viewed else _scanned_tracks_files(ds),
             reach_cautions=reached.cautions,
-            view_cautions=tuple(view_cautions),
+            view_cautions=(*view_cautions, *reference_cautions),
             column_cautions=missing_column_cautions(
                 graph,
                 catalog,
@@ -3931,6 +3944,38 @@ def _planned_frame_cameras(
         if camera is not None:
             cameras[step_id] = camera
     return cameras
+
+
+def _planned_run_references(
+    graph: Recipe, planned: Mapping[str, PlannedStep]
+) -> dict[str, dict[str, ReferredTable]]:
+    """The run that each run reference of each planned definition names.
+
+    In topological order of *graph*, the fields of a step in name order. ``model``
+    is left out, because a fit is applied and not looked up. So is a reference that
+    the plan could not resolve.
+    """
+    found: dict[str, dict[str, ReferredTable]] = {}
+    for step in topological_order(graph):
+        if not isinstance(step, FeatureStepSpec) or step.id not in planned:
+            continue
+        slug = planned[step.id].spec.feature
+        if not is_definition_slug(slug):
+            continue
+        references = params_step_refs(step.params)
+        for field_name in sorted(run_reference_fields(slug) - {MODEL_FIELD}):
+            reference = references.get(field_name)
+            if reference is not None:
+                if reference.step in planned:
+                    named = ViewedStep(reference.step)
+                    found.setdefault(step.id, {})[field_name] = named
+                continue
+            match step.params.get(field_name):
+                case {"feature": str(storage), "run_id": str(run_id)}:
+                    found.setdefault(step.id, {})[field_name] = (storage, run_id)
+                case _:
+                    pass
+    return found
 
 
 def _recorded_view_levels(

@@ -1268,9 +1268,9 @@ def test_views_over_a_step_that_names_its_source_are_of_each_camera(
 def test_a_views_step_on_one_camera_covers_every_camera(
     viewed: _Viewed, form: ViewsForm
 ) -> None:
-    lined = views_step(viewed.mapping(form))
-    lined["feature"] = FramedViewsFeature.name
-    lined["params"] = {"views": viewed.mapping(form), "reference_camera": "a"}
+    lined = views_step(
+        viewed.mapping(form), feature=FramedViewsFeature.name, reference_camera="a"
+    )
     bind: dict[str, BoundRef] = {}
     with registered_features(FramedViewsFeature):
         if form.startswith("bound"):

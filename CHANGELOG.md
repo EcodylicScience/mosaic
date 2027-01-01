@@ -111,7 +111,8 @@ column `consumed_param_runs`.
   "<run id>"}`. `load_state` receives a map from each entry to its table in that run.
   A step without inputs may not name a run: give the step an input, or leave the field
   unset. A class with `_require = "empty"` and such a field is refused where it is
-  defined. A recipe refuses a `{"step": ...}` that names a step without inputs.
+  defined. A recipe refuses a `{"step": ...}` that names a step which reads neither
+  inputs nor camera views.
 - New: the refusal `definition_reference_missing` (reasons `unpinned`, `missing`,
   `no_output`). A run over no inputs holds no entry's table and counts as `no_output`.
   Mosaic does not fill in a reference with the newest run. An entry

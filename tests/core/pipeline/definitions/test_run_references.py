@@ -741,7 +741,7 @@ def _emptied_entry(
     for name, source in sources.items():
         _ = define_feature(ds, name, source)
     events = write_events(ds, VALUES)
-    empty_tracks_table(ds, variant, "s1")
+    empty_tracks_table(ds, variant, ("", "s1"))
     run_root = feature_run_root(ds, events.feature, str(events.run_id))
     (run_root / "s1.parquet").unlink()
     return ds, events
@@ -994,7 +994,7 @@ def _empty_entry_without_a_row(
     for name, source in sources.items():
         _ = define_feature(ds, name, source)
     events = write_events(ds, VALUES, entries=[("", "s2")])
-    empty_tracks_table(ds, variant, "s1")
+    empty_tracks_table(ds, variant, ("", "s1"))
     return ds, events
 
 

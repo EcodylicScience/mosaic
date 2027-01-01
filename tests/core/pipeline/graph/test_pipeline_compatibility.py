@@ -48,7 +48,7 @@ from mosaic.core.pipeline.graph.validate import (
     level_caution,
     subgroup_cautions,
 )
-from tests.helpers import CONVERT_TRACKS_STEP, run_child
+from tests.helpers import CONVERT_TRACKS_STEP, run_child, views_step
 
 # --- hand-built declarations, so the unit tests need no registry -------------
 
@@ -1127,23 +1127,47 @@ def test_a_consumer_that_does_not_take_its_level_from_input_zero_is_not_cautione
     assert _level_caution(ONE_ROW, PER_FRAME_ROWS, emits="individual") is None
 
 
-_ABOVE_VIEWS: Final[Mapping[str, JsonValue]] = {
-    "id": "speed",
-    "type": "feature",
-    "feature": "speed-angvel",
-    "inputs": ["tracks"],
-}
+_ABOVE_VIEWS: Final[tuple[Mapping[str, JsonValue], ...]] = (
+    {"id": "speed", "type": "feature", "feature": "speed-angvel", "inputs": ["tracks"]},
+    {"id": "trex", "type": "op", "kind": "trex"},
+    {"id": "transcode", "type": "op", "kind": "transcode"},
+    views_step({"step": "speed", "cameras": "all"}, feature="align-views"),
+    {
+        "id": "below",
+        "type": "feature",
+        "feature": "frame-aggregate",
+        "inputs": [{"step": "lined"}],
+    },
+    {"id": "resampled", "type": "op", "kind": "resample-tracks"},
+    {
+        "id": "of-resampled",
+        "type": "feature",
+        "feature": "speed-angvel",
+        "inputs": ["tracks"],
+        "tracks": {"step": "resampled"},
+    },
+    {"id": "templates", "type": "feature", "feature": "extract-templates"},
+)
 
 
 @pytest.mark.parametrize(
     ("after", "named"),
-    [("speed", "speed"), (None, "<id>")],
-    ids=["below-a-feature", "at-the-top"],
+    [
+        ("speed", "speed"),
+        (None, "<id>"),
+        ("trex", "trex"),
+        ("transcode", "<id>"),
+        ("lined", "<id>"),
+        ("below", "<id>"),
+        ("resampled", "<id>"),
+        ("of-resampled", "<id>"),
+        ("templates", "<id>"),
+    ],
 )
 def test_the_refusal_of_a_views_feature_names_the_reference_to_write(
     after: str | None, named: str
 ) -> None:
-    recipe = read_recipe({"steps": [dict(_ABOVE_VIEWS)]})
+    recipe = read_recipe({"steps": [dict(step) for step in _ABOVE_VIEWS]})
 
     found = attach_candidates(recipe, after).candidates["align-views"]
 
@@ -1151,7 +1175,8 @@ def test_the_refusal_of_a_views_feature_names_the_reference_to_write(
     assert found.template is None
     assert found.reason == (
         "align-views takes no pipeline inputs; it reads each camera through "
-        f'params.views. Write params.views as {{"step": "{named}", "cameras": "all"}}'
+        f'params.views. Write params.views as {{"step": "{named}", "cameras": "all"}}, '
+        "where the step runs once per camera"
     )
 
 

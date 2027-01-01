@@ -1227,7 +1227,7 @@ def settled_bouts_dataset(tmp_path: Path) -> tuple[Dataset, Result]:
     variant = "convert-trex.0.2-1111111111"
     add_tracks_variant(ds, variant, "s1", "s2", std_format="mosaic_v1")
     for sequence in ("s1", "s2"):
-        empty_tracks_table(ds, variant, sequence)
+        empty_tracks_table(ds, variant, ("", sequence))
     _ = define_feature(ds, IN_BOUT_NAME, IN_BOUT_SOURCE)
     _ = define_feature(ds, BOUTS_NAME, BOUTS_SOURCE)
     with definition_scope(ds, load=True):

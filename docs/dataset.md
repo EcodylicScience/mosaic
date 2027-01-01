@@ -1623,14 +1623,16 @@ can leave about a third of the frames unpaired. The counts of the report show bo
 
 A clock is refused, with the reason `clock_missing`, once its media, its declaration, its
 first frame, its payload or the version of mosaic's clock rules changed. Run `mosaic
-clocks build` for the entry. A feature that reads the clocks does not notice a changed
-`frametimes.npy`. `mosaic clocks report`, a build and a media scan of an entry of several
-cameras notice it. Build again after you replace one. A derivative that keeps the video's
-frame count and rate leaves the clock current. One that does not keep them needs a build
-after the transcode for a `rate_offset` clock, and a `frametimes_npy` clock of that video
-is refused, because the file does not time the derivative's frames. A video of a variable
-frame rate has no `rate_offset` clock until a build that follows
-`mosaic run -m dataset.yaml --kind transcode --entries <entry>`.
+clocks build` for the entry. The reason also refuses a camera that the entry does not
+have, as after a rename. No build adds that camera: track it again under its present name,
+and name that in `views`, or leave it out of `views`. A feature that reads the clocks does
+not notice a changed `frametimes.npy`. `mosaic clocks report`, a build and a media scan of
+an entry of several cameras notice it. Build again after you replace one. A derivative
+that keeps the video's frame count and rate leaves the clock current. One that does not
+keep them needs a build after the transcode for a `rate_offset` clock, and a
+`frametimes_npy` clock of that video is refused, because the file does not time the
+derivative's frames. A video of a variable frame rate has no `rate_offset` clock until a
+build that follows `mosaic run -m dataset.yaml --kind transcode --entries <entry>`.
 
 #### JSON
 

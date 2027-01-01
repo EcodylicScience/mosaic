@@ -345,7 +345,7 @@ def read_clock_rows(ds: Dataset) -> list[ClockRow]:
 
 
 class ClockMissing(Refusal):
-    """An entry, or a camera of it, without a current clock.
+    """An entry, or a camera of it, without a current clock, or a camera it lacks.
 
     Attributes:
         entry: The ``(group, sequence)`` pair.
@@ -431,8 +431,8 @@ class EntryClocks:
                         self.entry,
                         camera,
                         f"the entry has no camera {camera!r}. Its cameras are {listed}",
-                        "Track it again under its present name, and name that in "
-                        "`views`.",
+                        "If it was renamed, track it again under its present name "
+                        "and name that in `views`. Otherwise leave it out of `views`.",
                     )
                 raise _missing(
                     self.entry,

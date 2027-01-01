@@ -358,7 +358,7 @@ than that without asking the user.
   clocks of entries of several cameras. `mosaic clocks build` builds them again, after
   a transcode or an edit of the declaration, and `mosaic clocks report` shows frames,
   holes and pairs. `frame` is not the device's counter after a drop. A `clock_failed`
-  finding says what to change. A `clock_missing` refusal names the build to run.
+  finding says what to change. A `clock_missing` refusal says what to do.
   (https://ecodylicscience.github.io/mosaic/dataset/#camera-clocks)
 - To assign media that shares a folder to several sequences, give
   `ds.write_media_index()` one `MediaIndexScope(files=(...), group=..., sequence=...)`
@@ -1539,11 +1539,14 @@ The rules are in https://ecodylicscience.github.io/mosaic/concepts/tracks/.
     after a feature that writes no `X` and `Y`, such as `keypoint-kinematics`;
   - to read another run's table, a top-level params field (not `model`) typed
     `Result | None = None`, as `bouts: Annotated[Result | None, Declared(...)] = None`.
-    A recipe names a step that has inputs, `"params": {"bouts": {"step": "bouts"}}`,
-    and elsewhere the value is `{"feature": "<storage>", "run_id": "<run id>"}`.
+    A recipe names a step that has inputs or reads camera views,
+    `"params": {"bouts": {"step": "bouts"}}`, and elsewhere the value is `{"feature": "<storage>", "run_id": "<run id>"}`.
     `dependency_lookups["bouts"]` maps `(group, sequence)` to the parquet file of that
     entry in the run, and lacks an entry without a row. The table is not merged with the
-    inputs. `apply` reads the table of the entry it computes and of no other, and `fit`
+    inputs. Its frames must be those of the camera that the step's inputs are of,
+    because two cameras count their frames apart: the plan states a caution at
+    `params.<field>` where they differ (a table of `align-views` is on the frames of its
+    `reference_camera`). `apply` reads the table of the entry it computes and of no other, and `fit`
     the tables of its stream, because a row records the referred row of its entry alone.
     With `overlap_frames` or a series read, look up the table by each row's `group` and
     `sequence`, and do not let the output of one entry depend on marks made on another

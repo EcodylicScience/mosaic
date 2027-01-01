@@ -367,8 +367,7 @@ def test_a_scoped_views_step_joins_the_tracks_of_its_camera(
     ds = _with_roles(tracked_camera_dataset(tmp_path, {X: "ab", Y: "ab"}))
     variants = camera_variants(ds, X, Y)
     views: dict[str, JsonValue] = {**variants}
-    lined = views_step(views, feature=FramedViewsFeature.name)
-    params: dict[str, JsonValue] = {"views": views, "reference_camera": "a"}
+    lined = views_step(views, feature=FramedViewsFeature.name, reference_camera="a")
     merged: Mapping[str, JsonValue] = {
         "id": "merged",
         "type": "feature",
@@ -376,7 +375,7 @@ def test_a_scoped_views_step_joins_the_tracks_of_its_camera(
         "inputs": [{"step": "lined"}, "tracks"],
         "scope": TRAIN,
     }
-    recipe = recipe_of({**lined, "params": params, "scope": TRAIN}, merged)
+    recipe = recipe_of({**lined, "scope": TRAIN}, merged)
 
     plan = plan_pipeline(ds, recipe, tracks_run_id=variants[camera], refuse=False)
 

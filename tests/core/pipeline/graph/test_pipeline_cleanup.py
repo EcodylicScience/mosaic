@@ -10,12 +10,13 @@ from __future__ import annotations
 import dataclasses
 import datetime
 import json
-from collections.abc import Generator
+from collections.abc import Generator, Mapping
 from pathlib import Path
 
 import pytest
 
 from mosaic.core.dataset import Dataset
+from mosaic.core.json_value import JsonValue
 from mosaic.core.pipeline.graph import (
     SUPERSEDED_SAMPLE,
     execute_step,
@@ -59,8 +60,6 @@ from mosaic.core.scope import Scope
 from mosaic.runlog import JsonlRunLog, new_execution_id, run_log_path
 from tests.helpers import (
     LOOSE,
-    VIEWS_FEATURE,
-    VIEWS_OP,
     ViewsFeature,
     registered_views_steps,
     add_feature_run,
@@ -91,6 +90,7 @@ from tests.helpers import (
     write_driver_lease,
     write_reader_params,
     write_run_params,
+    views_step,
 )
 
 VARIANT = "convert-trex.0.2-1111111111"
@@ -1647,26 +1647,16 @@ def test_a_linked_run_that_reads_an_own_run_keeps_it(
 # --- a mapping of camera to run -----------------------------------------------------
 
 
-def _views_step(old: str, other: str, *, op: bool) -> dict[str, object]:
+def _views_step(old: str, other: str, *, op: bool) -> dict[str, JsonValue]:
     """A step over several cameras that names run *old* for camera ``b``."""
-    params = {
-        "views": {
-            "a": {"feature": STORAGE, "run_id": other},
-            "b": {"feature": STORAGE, "run_id": old},
-        }
+    views: dict[str, JsonValue] = {
+        "a": {"feature": STORAGE, "run_id": other},
+        "b": {"feature": STORAGE, "run_id": old},
     }
-    if op:
-        return {"id": "lined", "type": "op", "kind": VIEWS_OP, "params": params}
-    return {
-        "id": "lined",
-        "type": "feature",
-        "feature": VIEWS_FEATURE,
-        "inputs": [],
-        "params": params,
-    }
+    return views_step(views, op=op)
 
 
-def _views_recipe(*steps: dict[str, object]) -> Recipe:
+def _views_recipe(*steps: Mapping[str, object]) -> Recipe:
     return Recipe.model_validate({"schema_version": 1, "steps": list(steps)})
 
 

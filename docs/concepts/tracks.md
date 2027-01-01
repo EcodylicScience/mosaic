@@ -200,6 +200,11 @@ to read one camera alone.
   plain step's included. A camera that was never fitted is refused by name.
 - The plan is refused when a step would join rows of two cameras of one entry, or when
   one of two parents lacks a camera that the other has.
+- A feature definition that reads another run's table through a params field joins no
+  rows with it. The frames of the referred table must be those of the camera that the
+  step's inputs are of, because two cameras count their frames apart. The plan states a
+  caution at `params.<field>` where they are of different cameras
+  ([Cameras](../guides/analysis/write-your-own-feature.md#cameras)).
 - `prepare-embedding-data` gives every copy the same `train_entries` and `val_entries`.
   On a dataset that mixes entries of one camera and of several, a copy then fails on an
   entry that its `sleap` run lacks. Give the request a scope over entries that all have

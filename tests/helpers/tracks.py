@@ -26,7 +26,8 @@ import pandas as pd
 import pytest
 
 from mosaic.core.dataset import Dataset
-from mosaic.core.helpers import make_entry_key
+from mosaic.core.entry import Entry
+from mosaic.core.helpers import make_entry_key, text_cell
 from mosaic.core.pipeline.appearance import (
     appearance_columns,
     appearance_path,
@@ -50,7 +51,13 @@ from mosaic.core.pipeline.tracks_raw_index import (
     TracksRawIndexScope,
 )
 from mosaic.core.pipeline.tracks_index import (
+    read_carries_tracklets,
+    read_first_frame,
+    read_frames_read,
+    read_known_tail_loss,
+    read_media_frames,
     read_tracks_index,
+    recorded_schema,
     tracks_index_path,
     write_tracks_row,
 )
@@ -2070,26 +2077,51 @@ def add_tracks_variant(
         )
 
 
-def empty_tracks_table(dataset: Dataset, run_id: str, sequence: str) -> None:
-    """Write the table of *sequence* in the variant *run_id* again, with no rows."""
+def empty_tracks_table(dataset: Dataset, run_id: str, entry: Entry) -> None:
+    """Write the table of *entry* in the variant *run_id* again, with no rows.
+
+    The row is recorded again from the empty table, so its digests and frame
+    bounds are those of that table. Its other cells stay as they were.
+    """
     from mosaic.core.pipeline.tracks_identity import tracks_variant_root
 
-    path = (
-        tracks_variant_root(dataset.get_root("tracks"), run_id) / f"{sequence}.parquet"
+    group, sequence = entry
+    index = read_tracks_index(dataset)
+    held = index[
+        (index["run_id"] == run_id)
+        & (index["group"] == group)
+        & (index["sequence"] == sequence)
+    ]
+    assert len(held) == 1, f"{run_id} has {len(held)} rows of {entry}"
+    row = held.iloc[0]
+    path = tracks_variant_root(dataset.get_root("tracks"), run_id) / (
+        f"{make_entry_key(group, sequence)}.parquet"
     )
     pd.read_parquet(path).iloc[0:0].to_parquet(path)
+    appearance = text_cell(row.get("appearance_path"))
     write_tracks_row(
         dataset,
         run_id=run_id,
-        group="",
+        group=group,
         sequence=sequence,
         out_path=path,
-        producer=run_id.split(".")[0],
-        std_format="mosaic_v1",
+        producer=text_cell(row["producer"]),
+        std_format=text_cell(row["std_format"]),
         n_rows=0,
-        consumed_source_roots=("tracks_raw",),
-        carries_tracklets=None,
-        camera="",
+        carries_tracklets=read_carries_tracklets(row),
+        camera=text_cell(row["camera"]),
+        producer_run_id=text_cell(row["producer_run_id"]),
+        source=text_cell(row["source_abs_path"]),
+        source_md5=text_cell(row["source_md5"]),
+        consumed_source_roots=text_cell(row["consumed_source_roots"]).split(","),
+        media_composition=text_cell(row["consumed_media_composition"]) or None,
+        media_frames=read_media_frames(row),
+        frames_read=read_frames_read(row),
+        known_tail_loss=read_known_tail_loss(row),
+        first_frame=read_first_frame(row),
+        consumed_composition=text_cell(row["consumed_composition"]) or None,
+        appearance_path=dataset.resolve_path(appearance) if appearance else None,
+        table_schema=recorded_schema(row),
     )
 
 

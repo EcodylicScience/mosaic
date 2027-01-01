@@ -1416,7 +1416,7 @@ def test_a_reference_to_a_step_without_inputs_is_a_problem(
     assert problem.message == (
         f"def:{IN_BOUT_NAME}'s 'bouts' reads the output table of a feature run, "
         f"and step 'bouts' runs {name} without inputs, so it writes no table of "
-        "any entry. Name a step that has inputs"
+        "any entry. Name a step that has inputs or reads camera views"
     )
     assert invalid.value.problems == (problem,)
 

@@ -43,6 +43,14 @@ from:
 A reference in ``params``, such as a fitted model, joins no rows. Neither does an
 ``after``. Tracks that record no camera are joined with any. An op reads no feature run
 by row, so only feature steps are checked.
+
+A definition's run reference is one exception to the first of these. It hands the
+step another run's table of an entry, which the definition's code may look up by
+frame. The frames of that table and of the step's inputs are compared, and where
+they are of different cameras the plan states a caution
+(:meth:`JoinedCameras.reference_cautions`). It is no problem, because a referred
+table need not be keyed by frame. A ``model`` is applied, not looked up, and is
+not compared.
 """
 
 from __future__ import annotations
@@ -72,7 +80,13 @@ from .wire import Problem
 if TYPE_CHECKING:
     from mosaic.core.dataset import Dataset
 
-__all__ = ["JoinedCameras", "ViewSource", "ViewedStep", "viewed_sources"]
+__all__ = [
+    "JoinedCameras",
+    "ReferredTable",
+    "ViewSource",
+    "ViewedStep",
+    "viewed_sources",
+]
 
 
 _OVER_VIEWS: Final = "views"
@@ -92,6 +106,10 @@ class ViewedStep:
 type ViewSource = ViewedStep | str | tuple[str, str]
 """One view of a views step: a planned step, a tracks variant of a literal mapping,
 or a stored run of one as ``(storage, run_id)``."""
+
+type ReferredTable = ViewedStep | tuple[str, str]
+"""The run whose table a params field names: a planned step, or a stored run as
+``(storage, run_id)``."""
 
 
 def viewed_sources(step: FeatureStepSpec) -> dict[str, ViewSource]:
@@ -154,14 +172,23 @@ def _union(brought: Iterable[_Brought]) -> frozenset[str]:
 
 def _listed_entries(joined: Mapping[Entry, list[_Brought]]) -> str:
     """The first entries of *joined*, each with what its inputs bring, as sentences."""
+    return _first_entries(
+        {
+            entry: and_listed(
+                [each.as_text() for each in brought if each.cameras or each.over_views]
+            )
+            for entry, brought in joined.items()
+        }
+    )
+
+
+def _first_entries(said: Mapping[Entry, str]) -> str:
+    """The first entries of *said*, each with what is said of it, as sentences."""
     shown = [
-        f"{entry_token(*entry)}, "
-        + and_listed(
-            [each.as_text() for each in brought if each.cameras or each.over_views]
-        )
-        for entry, brought in list(joined.items())[:UNNAMED_CAMERA_SAMPLE]
+        f"{entry_token(*entry)}, {sentence}"
+        for entry, sentence in list(said.items())[:UNNAMED_CAMERA_SAMPLE]
     ]
-    more = len(joined) - len(shown)
+    more = len(said) - len(shown)
     others = f" The same holds for {more} more." if more else ""
     return f"{'; in '.join(shown)}.{others}"
 
@@ -240,6 +267,84 @@ class JoinedCameras:
                 found.append(self._axis_problem(step, crossed))
         return found
 
+    def reference_cautions(
+        self,
+        references: Mapping[str, Mapping[str, ReferredTable]],
+        *,
+        skip: frozenset[str],
+    ) -> list[Problem]:
+        """Return a caution per referred table on another camera's frames.
+
+        An entry is judged where the rows of the step and the referred table are
+        both on the frames of known cameras. There is one caution for each step
+        and field, at ``params.<field>``, in the order of *references*.
+
+        Args:
+            references: Per step, the run whose table each of its params fields
+                names.
+            skip: The steps that are not executed, or have a problem.
+        """
+        found: list[Problem] = []
+        for step_id, fields in references.items():
+            if step_id in skip:
+                continue
+            for field_name, source in fields.items():
+                apart: dict[Entry, tuple[frozenset[str], frozenset[str]]] = {}
+                for entry in sorted(self.targets[step_id]):
+                    own = self._brings(step_id, entry)
+                    referred = self._referred(source, entry)
+                    if own == _OVER_VIEWS or referred == _OVER_VIEWS:
+                        continue
+                    if len(own) == 1 and referred and referred != own:
+                        apart[entry] = (referred, own)
+                if apart:
+                    found.append(
+                        self._reference_caution(step_id, field_name, source, apart)
+                    )
+        return found
+
+    def _referred(self, source: ReferredTable, entry: Entry) -> _Rows:
+        """What the frames of the referred table of *entry* are of."""
+        if not isinstance(source, ViewedStep):
+            return self._of_run(source, entry)
+        # A bound or pinned run answers for every entry that it holds.
+        held = entry in self.targets[source.step_id]
+        if source.step_id in self.served or held:
+            return self._brings(source.step_id, entry)
+        return frozenset()
+
+    def _reference_caution(
+        self,
+        step_id: str,
+        field_name: str,
+        source: ReferredTable,
+        apart: Mapping[Entry, tuple[frozenset[str], frozenset[str]]],
+    ) -> Problem:
+        """The caution of *field_name*, for the entries whose cameras are *apart*."""
+        subject = (
+            f"step {source.step_id!r}"
+            if isinstance(source, ViewedStep)
+            else f"the run of {source[0]!r} that {field_name!r} names"
+        )
+        listed = _first_entries(
+            {
+                entry: f"{subject} is of {cameras_as_text(referred)} and this step's "
+                f"inputs are of {cameras_as_text(own)}"
+                for entry, (referred, own) in apart.items()
+            }
+        )
+        _, own = next(iter(apart.values()))
+        return Problem(
+            step_id,
+            f"params.{field_name}",
+            f"{field_name!r} names a table on the frames of another camera than "
+            f"this step's inputs. In {listed} Two cameras count their frames apart, "
+            f"so a row looked up by frame in that table is of another moment. Give "
+            f"{field_name!r} a table on the frames of {cameras_as_text(own)}, or "
+            f"give the step inputs on the frames of the table. A table that is not "
+            f"looked up by frame needs no change",
+        )
+
     def _may_mix(self) -> list[FeatureStepSpec]:
         """The feature steps that join two inputs, or read a step or run that may have.
 
@@ -293,10 +398,7 @@ class JoinedCameras:
 
     def _rows_of(self, step_id: str, entry: Entry) -> _Rows:
         if step_id in self.served:
-            supplied = self._supplied(self.served[step_id])
-            if entry in supplied.over_views:
-                return _OVER_VIEWS
-            return frozenset(supplied.frame_cameras.get(entry, ()))
+            return self._of_run(self.served[step_id], entry)
         if step_id in self.frame_cameras:
             return frozenset({self.frame_cameras[step_id]})
         if step_id in self.views:
@@ -308,6 +410,13 @@ class JoinedCameras:
         if any(each.over_views for each in brought):
             return _OVER_VIEWS
         return _union(brought)
+
+    def _of_run(self, run: tuple[str, str], entry: Entry) -> _Rows:
+        """What the rows of the stored *run* for *entry* bring."""
+        supplied = self._supplied(run)
+        if entry in supplied.over_views:
+            return _OVER_VIEWS
+        return frozenset(supplied.frame_cameras.get(entry, ()))
 
     def of(self, step_id: str, entry: Entry) -> frozenset[str]:
         """The cameras that the rows of *step_id* cover for *entry*, empty when unknown.

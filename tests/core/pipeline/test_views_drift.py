@@ -53,7 +53,7 @@ from tests.helpers import (
     add_tracks_table,
     camera_variant,
     camera_variants,
-    empty_entry,
+    empty_tracks_table,
     entry_error_reasons,
     feature_record,
     lose_feature_row,
@@ -429,7 +429,7 @@ def test_an_entry_that_no_camera_holds_rows_of_is_settled_over_runs(
     ds = make_dataset(tmp_path / "ds")
     variants = camera_variants(ds, X, Z)
     for run_id in variants.values():
-        empty_entry(ds, run_id, Z)
+        empty_tracks_table(ds, run_id, Z)
     runs = speed_references(ds, variants)
     recipe = views_recipe(runs)
 
@@ -446,7 +446,7 @@ def test_an_entry_that_one_camera_holds_rows_of_stays_missing_over_runs(
 ) -> None:
     ds = make_dataset(tmp_path / "ds")
     variants = camera_variants(ds, X, W)
-    empty_entry(ds, variants["b"], W)
+    empty_tracks_table(ds, variants["b"], W)
     lined_views = speed_references(ds, variants)
 
     result = run_feature(
@@ -469,7 +469,7 @@ def test_an_entry_without_a_row_of_one_camera_stays_missing_over_variants(
         "a": camera_variant(ds, "a", X, Z),
         "b": camera_variant(ds, "b", X),
     }
-    empty_entry(ds, views["a"], Z)
+    empty_tracks_table(ds, views["a"], Z)
 
     result = run_feature(ds, ViewsFeature(params={"views": views}), execution_id="ONE")
 
@@ -487,7 +487,7 @@ def test_an_entry_of_tables_without_rows_is_asked_for_over_variants(
     ds = make_dataset(tmp_path / "ds")
     views = camera_variants(ds, X, Z)
     for run_id in views.values():
-        empty_entry(ds, run_id, Z)
+        empty_tracks_table(ds, run_id, Z)
     named: dict[str, JsonValue] = dict(views)
     recipe = recipe_of(
         {

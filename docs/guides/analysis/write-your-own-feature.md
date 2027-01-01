@@ -706,6 +706,16 @@ rows, as smoothing `in_bout` across the boundary would. A change of the neighbor
 is not noticed. A definition that needs the values around a boundary takes the run as an
 input.
 
+#### Cameras
+
+Two cameras of an entry count their frames apart. The frames of a referred table that
+`apply` looks up by frame must therefore be those of the camera that the step's inputs
+are of. A table computed from one camera is on that camera's frames, and a table of
+`align-views` is on those of its `reference_camera`. Where the two are different
+cameras, the plan states a caution at `params.<field>` of the step, with both cameras
+and the entries. It does not refuse the step, because a referred table need not be
+keyed by frame. A `model` and a built-in feature's reference are not compared.
+
 #### Missing rows, files and links
 
 - **The referred run lacks a row for an entry**, for example one that failed there. The
@@ -738,7 +748,7 @@ the step an input, such as the referred run where the definition accepts it, or 
 field unset.
 
 - Validating a recipe reports, at `params.<field>`, a feature without a run id, a
-  reference to an op step, and a reference to a step without inputs, whose run holds no
+  reference to an op step, and a reference to a step that reads neither inputs nor camera views, whose run holds no
   entry's table.
 - Planning reports the run id of an absent run, or of a run without output. A run id
   written by hand must exist when the plan is made, also when another step of the recipe

@@ -7,11 +7,12 @@ here without a dataset, where no step is expanded per camera.
 
 from __future__ import annotations
 
-from collections.abc import Generator
+from collections.abc import Generator, Mapping
 
 import pytest
 from pydantic import ValidationError
 
+from mosaic.core.json_value import JsonValue
 from mosaic.core.params import Params
 from mosaic.core.pipeline.graph import (
     Problem,
@@ -40,6 +41,7 @@ from tests.helpers import (
     ViewsParams,
     registered_features,
     registered_views_steps,
+    views_step,
 )
 
 type Document = dict[str, object]
@@ -69,32 +71,15 @@ def views_steps() -> Generator[None]:
         yield
 
 
-def _views_step(views: object, *, op: bool = False) -> Document:
-    if op:
-        return {
-            "id": "lined",
-            "type": "op",
-            "kind": VIEWS_OP,
-            "params": {"views": views},
-        }
-    return {
-        "id": "lined",
-        "type": "feature",
-        "feature": VIEWS_FEATURE,
-        "inputs": [],
-        "params": {"views": views},
-    }
-
-
-def _recipe(*steps: Document) -> Recipe:
+def _recipe(*steps: Mapping[str, object]) -> Recipe:
     return Recipe.model_validate({"steps": list(steps)})
 
 
-def _problems(*steps: Document) -> tuple[Problem, ...]:
+def _problems(*steps: Mapping[str, object]) -> tuple[Problem, ...]:
     return check_recipe(_recipe(*steps))
 
 
-def _the_problem(where: str, *steps: Document) -> Problem:
+def _the_problem(where: str, *steps: Mapping[str, object]) -> Problem:
     found = _problems(*steps)
     assert [problem.where for problem in found] == [where], found
     return found[0]
@@ -104,17 +89,18 @@ def _the_problem(where: str, *steps: Document) -> Problem:
 @pytest.mark.parametrize("cameras", ["all", ["a", "b"]], ids=["every-camera", "listed"])
 @pytest.mark.parametrize("referenced", ["trex", "speed"])
 def test_a_views_reference_validates(
-    op: bool, cameras: object, referenced: str
+    op: bool, cameras: JsonValue, referenced: str
 ) -> None:
-    views = {"step": referenced, "cameras": cameras}
+    views: dict[str, JsonValue] = {"step": referenced, "cameras": cameras}
 
-    assert _problems(_TREX, _SPEED, _views_step(views, op=op)) == ()
+    assert _problems(_TREX, _SPEED, views_step(views, op=op)) == ()
 
 
 def test_the_written_order_of_the_cameras_carries_no_meaning() -> None:
+    written: tuple[list[JsonValue], ...] = (["b", "a"], ["a", "b"])
     first, second = (
-        _recipe(_TREX, _views_step({"step": "trex", "cameras": cameras}))
-        for cameras in (["b", "a"], ["a", "b"])
+        _recipe(_TREX, views_step({"step": "trex", "cameras": cameras}))
+        for cameras in written
     )
 
     assert recipe_digest(first) == recipe_digest(second)
@@ -130,12 +116,12 @@ def test_the_written_order_of_the_cameras_carries_no_meaning() -> None:
     ],
 )
 def test_a_camera_list_that_names_no_cameras_is_refused_at_parse(
-    cameras: object, message: str
+    cameras: JsonValue, message: str
 ) -> None:
-    views = {"step": "trex", "cameras": cameras}
+    views: dict[str, JsonValue] = {"step": "trex", "cameras": cameras}
 
     with pytest.raises(ValidationError, match=message) as refused:
-        _ = _recipe(_TREX, _views_step(views))
+        _ = _recipe(_TREX, views_step(views))
 
     assert "Extra inputs" not in str(refused.value)
 
@@ -236,7 +222,7 @@ def test_cameras_at_a_field_of_one_value_are_a_problem(
 
 @pytest.mark.parametrize("op", [False, True], ids=["feature", "op"])
 def test_a_views_reference_without_cameras_is_a_problem(op: bool) -> None:
-    problem = _the_problem("params.views", _TREX, _views_step({"step": "trex"}, op=op))
+    problem = _the_problem("params.views", _TREX, views_step({"step": "trex"}, op=op))
 
     assert '"cameras": "all"' in problem.message
 
@@ -278,11 +264,11 @@ def test_a_reference_at_a_plain_field_names_camera_views_among_the_sites() -> No
 def test_a_views_reference_names_a_step_that_has_views(
     referenced: Document, writes: str
 ) -> None:
-    views = {"step": "other", "cameras": "all"}
+    views: dict[str, JsonValue] = {"step": "other", "cameras": "all"}
 
     found = [
         problem
-        for problem in _problems(referenced, _views_step(views))
+        for problem in _problems(referenced, views_step(views))
         if problem.step == "lined"
     ]
 
@@ -291,9 +277,13 @@ def test_a_views_reference_names_a_step_that_has_views(
 
 
 def test_a_views_reference_takes_no_pattern() -> None:
-    views = {"step": "trex", "cameras": "all", "pattern": "*.parquet"}
+    views: dict[str, JsonValue] = {
+        "step": "trex",
+        "cameras": "all",
+        "pattern": "*.parquet",
+    }
 
-    problem = _the_problem("params.views", _TREX, _views_step(views))
+    problem = _the_problem("params.views", _TREX, views_step(views))
 
     assert "takes no pattern" in problem.message
 
@@ -304,21 +294,21 @@ def test_a_views_reference_takes_no_pattern() -> None:
 def test_a_literal_run_of_each_camera_names_its_run(
     unpinned: dict[str, str | None],
 ) -> None:
-    views = {
+    views: dict[str, JsonValue] = {
         "a": {"feature": "speed-angvel__from__tracks", "run_id": "0.1-aaaaaaaaaa"},
         "b": {"feature": "speed-angvel__from__tracks", **unpinned},
     }
 
-    problem = _the_problem("params.views", _views_step(views))
+    problem = _the_problem("params.views", views_step(views))
 
     assert "camera 'b'" in problem.message
 
 
 @pytest.mark.parametrize("op", [False, True], ids=["feature", "op"])
 def test_a_views_reference_of_one_camera_is_a_problem(op: bool) -> None:
-    views = {"step": "trex", "cameras": ["b"]}
+    views: dict[str, JsonValue] = {"step": "trex", "cameras": ["b"]}
 
-    problem = _the_problem("params.views", _TREX, _views_step(views, op=op))
+    problem = _the_problem("params.views", _TREX, views_step(views, op=op))
 
     assert "at least two cameras" in problem.message
 
@@ -337,11 +327,13 @@ def test_a_views_reference_of_one_camera_is_a_problem(op: bool) -> None:
 )
 @pytest.mark.parametrize("second", ["v2", 5], ids=["then-variant", "then-number"])
 def test_a_written_mapping_with_the_stand_in_keys_is_checked(
-    op: bool, first: object, second: object
+    op: bool, first: JsonValue, second: JsonValue
 ) -> None:
-    views = dict(zip(STAND_IN_CAMERAS, (first, second), strict=True))
+    views: dict[str, JsonValue] = dict(
+        zip(STAND_IN_CAMERAS, (first, second), strict=True)
+    )
 
-    found = _problems(_views_step(views, op=op))
+    found = _problems(views_step(views, op=op))
 
     assert found
     assert all(problem.where.startswith("params.views") for problem in found), found
@@ -358,9 +350,12 @@ def test_the_stand_in_keys_at_a_field_without_views_are_an_ordinary_problem() ->
 
 
 def test_a_literal_variant_of_each_camera_validates() -> None:
-    views = {"a": "convert-x.0.1-aaaaaaaaaa", "b": "convert-x.0.1-bbbbbbbbbb"}
+    views: dict[str, JsonValue] = {
+        "a": "convert-x.0.1-aaaaaaaaaa",
+        "b": "convert-x.0.1-bbbbbbbbbb",
+    }
 
-    assert _problems(_views_step(views)) == ()
+    assert _problems(views_step(views)) == ()
 
 
 @pytest.mark.parametrize("name", [VIEWS_FEATURE, VIEWS_OP])
@@ -406,7 +401,7 @@ def _resolved_run(step_id: str, run_id: str) -> ResolvedStep:
 
 @pytest.mark.parametrize("op", [False, True], ids=["feature", "op"])
 def test_every_camera_of_a_document_is_a_stand_in(op: bool) -> None:
-    recipe = _recipe(_TREX, _views_step({"step": "trex", "cameras": "all"}, op=op))
+    recipe = _recipe(_TREX, views_step({"step": "trex", "cameras": "all"}, op=op))
     resolved = {"trex": _resolved_tracks("trex", "trex.4-0000000000")}
 
     spec = resolve_step_spec(recipe, "lined", resolved)
@@ -424,7 +419,7 @@ def test_every_camera_of_a_document_is_a_stand_in(op: bool) -> None:
 
 
 def test_a_stand_in_over_runs_holds_the_run_of_the_step() -> None:
-    recipe = _recipe(_TREX, _SPEED, _views_step({"step": "speed", "cameras": "all"}))
+    recipe = _recipe(_TREX, _SPEED, views_step({"step": "speed", "cameras": "all"}))
     resolved = {"speed": _resolved_run("speed", "0.1-cccccccccc")}
 
     params = build_step_feature(
@@ -450,11 +445,11 @@ def test_each_camera_reads_its_own_step_where_the_step_is_expanded(
         {**(_TREX if referenced == "trex" else _SPEED), "id": step_id}
         for step_id in ids
     ]
-    views = {"step": f"{referenced}@a", "cameras": ["a", "b"]}
+    views: dict[str, JsonValue] = {"step": f"{referenced}@a", "cameras": ["a", "b"]}
     steps = (
-        [*expanded, _views_step(views)]
+        [*expanded, views_step(views)]
         if referenced == "trex"
-        else [_TREX, *expanded, _views_step(views)]
+        else [_TREX, *expanded, views_step(views)]
     )
     resolve = _resolved_tracks if referenced == "trex" else _resolved_run
     resolved = {step_id: resolve(step_id, f"v-{step_id}") for step_id in ids}

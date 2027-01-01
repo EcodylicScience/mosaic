@@ -411,7 +411,7 @@ def test_a_fit_needs_no_referred_file_of_an_entry_that_owes_no_row(
 ) -> None:
     ds = _variant_dataset(tmp_path, BOUT_TOTAL_SOURCE)
     events = write_events(ds, VALUES)
-    empty_tracks_table(ds, VARIANT, "s1")
+    empty_tracks_table(ds, VARIANT, ("", "s1"))
     (_root(ds, events) / "s1.parquet").unlink()
 
     fitted = _run(ds, events)

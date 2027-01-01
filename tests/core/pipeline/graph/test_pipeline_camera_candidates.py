@@ -9,7 +9,7 @@ has no choice to make is planned as it was.
 from __future__ import annotations
 
 import shutil
-from collections.abc import Iterable, Mapping
+from collections.abc import Generator, Iterable, Mapping
 from pathlib import Path
 from typing import Final
 
@@ -25,9 +25,12 @@ from mosaic.core.dataset import Dataset
 from mosaic.core.entry import Entry
 from mosaic.core.helpers import make_entry_key
 from mosaic.core.json_value import JsonValue
+from mosaic.core.pipeline.definitions.define import define_feature
+from mosaic.core.pipeline.definitions.scope import definition_scope
 from mosaic.core.pipeline.graph import (
     BoundRef,
     Plan,
+    Problem,
     Recipe,
     RecipeRefused,
     Request,
@@ -47,16 +50,27 @@ from mosaic.core.pipeline.types import Result
 from mosaic.core.scope import Scope
 from mosaic.tracking import register_ops
 from tests.helpers import (
+    APPLYING_NAME,
+    APPLYING_SOURCE,
+    IN_BOUT_NAME,
+    OPTIONAL_IN_BOUT_SOURCE,
+    FramedViewsFeature,
     TEMPLATES_OF_SPEED_STEP,
     TREX_STEP,
     TREX_STEP_PARAMS,
     add_recorded_variant,
     add_tracks_table,
+    camera_variant,
     dataset_of_cameras,
     emptied_steps,
     index_boris_labels,
     problem_places,
     recipe_of,
+    registered_features,
+    speed_references,
+    views_step,
+    ViewsBelow,
+    ViewsFeature,
     step_targets,
     track_table,
     trex_step_variant,
@@ -1485,6 +1499,255 @@ def test_a_params_reference_joins_no_rows(two_cameras: Dataset) -> None:
     assert plan.expansions["embedded"] == ("embedded@a", "embedded@b")
     assert "scaled" not in plan.expansions
     assert not {found.where for found in plan.problems} & {"inputs[0]", "inputs[1]"}
+    assert _cautioned(plan) == []
+
+
+_MARKED: Final = f"def:{IN_BOUT_NAME}"
+"""A definition whose ``bouts`` param names another run, whose table it reads."""
+
+
+def _marked(
+    table: JsonValue,
+    *,
+    step_id: str = "marked",
+    inputs: str = "tracks",
+) -> Mapping[str, JsonValue]:
+    """A step of :data:`_MARKED` that reads *table*, over the tracks or a step."""
+    return {
+        "id": step_id,
+        "type": "feature",
+        "feature": _MARKED,
+        "inputs": ["tracks" if inputs == "tracks" else {"step": inputs}],
+        "params": {"bouts": table},
+    }
+
+
+def _framed(reference: str, views: JsonValue | None = None) -> dict[str, JsonValue]:
+    """The step ``lined``, whose rows are on the frames of the camera *reference*."""
+    every: JsonValue = {"step": "speed-angvel", "cameras": "all"}
+    return views_step(
+        every if views is None else views,
+        feature=FramedViewsFeature.name,
+        reference_camera=reference,
+    )
+
+
+@pytest.fixture
+def marking(two_cameras: Dataset) -> Generator[tuple[Dataset, dict[str, str]]]:
+    """Two tracked cameras, :data:`_MARKED` defined and the views probes registered."""
+    variants = _tracked(two_cameras, S1)
+    _ = define_feature(two_cameras, IN_BOUT_NAME, OPTIONAL_IN_BOUT_SOURCE)
+    with (
+        registered_features(ViewsFeature, FramedViewsFeature, ViewsBelow),
+        definition_scope(two_cameras, load=True),
+    ):
+        yield two_cameras, variants
+
+
+def _param_cautions(plan: Plan) -> list[Problem]:
+    """The cautions of *plan* about a params field, as the CLI and the MCP show."""
+    return [
+        found for found in plan_wire(plan).cautions if found.where.startswith("params.")
+    ]
+
+
+def _cautioned(plan: Plan) -> list[tuple[str, str]]:
+    return [(found.step, found.where) for found in _param_cautions(plan)]
+
+
+@pytest.mark.parametrize(("reference", "other"), [("a", "b"), ("b", "a")])
+def test_a_referred_views_step_of_another_camera_is_a_caution(
+    marking: tuple[Dataset, dict[str, str]], reference: str, other: str
+) -> None:
+    ds, _ = marking
+    recipe = recipe_of(SPEED, _framed(reference), _marked({"step": "lined"}))
+
+    plan = plan_pipeline(ds, recipe)
+
+    assert plan.problems == ()
+    assert _cautioned(plan) == [(f"marked@{other}", "params.bouts")]
+    message = _param_cautions(plan)[0].message
+    assert f"step 'lined' is of camera '{reference}'" in message
+    assert f"inputs are of camera '{other}'" in message
+    assert "train:s1" in message
+    assert f"a table on the frames of camera '{other}'" in message
+
+
+def test_a_referred_step_below_a_views_step_is_of_its_camera(
+    marking: tuple[Dataset, dict[str, str]],
+) -> None:
+    ds, _ = marking
+    below: Mapping[str, JsonValue] = {
+        "id": "below",
+        "type": "feature",
+        "feature": ViewsBelow.name,
+        "inputs": [{"step": "lined"}],
+    }
+    recipe = recipe_of(SPEED, _framed("a"), below, _marked({"step": "below"}))
+
+    assert _cautioned(plan_pipeline(ds, recipe)) == [("marked@b", "params.bouts")]
+
+
+def test_a_referred_step_over_the_tracks_of_one_camera_is_a_caution(
+    marking: tuple[Dataset, dict[str, str]],
+) -> None:
+    ds, _ = marking
+    fitted: Mapping[str, JsonValue] = {
+        **SPEED,
+        "id": "fitted",
+        "tracks": {"step": "ta"},
+    }
+    recipe = recipe_of(TREX_OF_A, fitted, _marked({"step": "fitted"}))
+
+    assert _cautioned(plan_pipeline(ds, recipe)) == [("marked@b", "params.bouts")]
+
+
+def test_a_referred_run_of_another_camera_is_a_caution(
+    marking: tuple[Dataset, dict[str, str]],
+) -> None:
+    ds, variants = marking
+    runs = speed_references(ds, variants)
+    lined = run_feature(
+        ds,
+        FramedViewsFeature(params={"views": runs, "reference_camera": "a"}),
+    )
+    of_lined: JsonValue = {"feature": lined.feature, "run_id": lined.run_id}
+    for run in (dict[str, JsonValue](runs["a"]), of_lined):
+        plan = plan_pipeline(ds, recipe_of(_marked(run)))
+
+        assert plan.problems == ()
+        assert _cautioned(plan) == [("marked@b", "params.bouts")]
+        assert "run_id" not in _param_cautions(plan)[0].message
+        assert "is of camera 'a'" in _param_cautions(plan)[0].message
+
+
+def test_a_bound_referred_step_of_another_camera_is_a_caution(
+    marking: tuple[Dataset, dict[str, str]],
+) -> None:
+    ds, variants = marking
+    runs = speed_references(ds, variants)
+    lined = run_feature(
+        ds,
+        FramedViewsFeature(params={"views": runs, "reference_camera": "a"}),
+    )
+    assert lined.run_id is not None
+    literal: JsonValue = {camera: dict(run) for camera, run in runs.items()}
+    recipe = recipe_of(_framed("a", literal), _marked({"step": "lined"}))
+    bind = {"lined": BoundRef(feature=lined.feature, run_id=lined.run_id)}
+
+    plan = plan_pipeline(ds, recipe, bind=bind)
+
+    assert _cautioned(plan) == [("marked@b", "params.bouts")]
+
+
+@pytest.mark.parametrize(("referred", "cautioned"), [("a", False), ("b", True)])
+def test_inputs_on_lined_up_rows_judge_a_referred_table_of_one_camera(
+    marking: tuple[Dataset, dict[str, str]], referred: str, cautioned: bool
+) -> None:
+    ds, variants = marking
+    run: JsonValue = dict[str, JsonValue](speed_references(ds, variants)[referred])
+    recipe = recipe_of(SPEED, _framed("a"), _marked(run, inputs="lined"))
+
+    plan = plan_pipeline(ds, recipe)
+
+    expected = [("marked", "params.bouts")] if cautioned else []
+    assert _cautioned(plan) == expected
+
+
+@pytest.mark.parametrize("unrecorded", ["referred", "inputs"])
+def test_a_side_without_a_camera_is_no_caution(
+    marking: tuple[Dataset, dict[str, str]], unrecorded: str
+) -> None:
+    """A views step that records no frame camera has none to compare."""
+    ds, variants = marking
+    lined = views_step({"step": "speed-angvel", "cameras": "all"})
+    run: JsonValue = dict[str, JsonValue](speed_references(ds, variants)["a"])
+    marked = (
+        _marked({"step": "lined"})
+        if unrecorded == "referred"
+        else _marked(run, inputs="lined")
+    )
+
+    assert _cautioned(plan_pipeline(ds, recipe_of(SPEED, lined, marked))) == []
+
+
+def test_inputs_of_unknown_camera_are_no_caution(
+    marking: tuple[Dataset, dict[str, str]],
+) -> None:
+    """Tracks that name no camera have none to compare with the referred table's."""
+    ds, variants = marking
+    unnamed = camera_variant(ds, "", S1)
+    run: JsonValue = dict[str, JsonValue](speed_references(ds, variants)["a"])
+
+    plan = plan_pipeline(ds, recipe_of(_marked(run)), tracks_run_id=unnamed)
+
+    assert plan.problems == ()
+    assert _cautioned(plan) == []
+
+
+def test_a_referred_run_that_the_dataset_lacks_is_no_caution(
+    marking: tuple[Dataset, dict[str, str]],
+) -> None:
+    ds, _ = marking
+    absent: JsonValue = {"feature": "speed-angvel__from__tracks", "run_id": "nope"}
+
+    plan = plan_pipeline(ds, recipe_of(_marked(absent)), refuse=False)
+
+    assert [found.where for found in plan.problems] == ["params.bouts"] * 2
+    assert _cautioned(plan) == []
+
+
+def test_a_model_reference_is_no_caution(
+    marking: tuple[Dataset, dict[str, str]],
+) -> None:
+    """A fit of one camera may be applied to another, which looks up no frame."""
+    ds, _ = marking
+    _ = define_feature(ds, APPLYING_NAME, APPLYING_SOURCE)
+    fit: Mapping[str, JsonValue] = {
+        "id": "fit",
+        "type": "feature",
+        "feature": f"def:{APPLYING_NAME}",
+        "inputs": ["tracks"],
+        "tracks": {"step": "ta"},
+    }
+    apply: Mapping[str, JsonValue] = {
+        "id": "apply",
+        "type": "feature",
+        "feature": f"def:{APPLYING_NAME}",
+        "inputs": ["tracks"],
+        "params": {"model": {"step": "fit"}},
+    }
+
+    with definition_scope(ds, load=True):
+        plan = plan_pipeline(ds, recipe_of(TREX_OF_A, fit, apply))
+
+    assert plan.problems == ()
+    assert _cautioned(plan) == []
+
+
+def test_each_step_and_field_is_cautioned_once_in_the_order_of_the_plan(
+    tmp_path: Path,
+) -> None:
+    ds = dataset_of_cameras(tmp_path / "ds", {S1: ["a", "b"], S3: ["a", "b"]})
+    _ = _tracked(ds, S1, S3)
+    _ = define_feature(ds, IN_BOUT_NAME, OPTIONAL_IN_BOUT_SOURCE)
+    recipe = recipe_of(
+        SPEED,
+        _framed("a"),
+        _marked({"step": "lined"}, step_id="second"),
+        _marked({"step": "lined"}, step_id="first"),
+    )
+
+    with registered_features(FramedViewsFeature), definition_scope(ds, load=True):
+        plan = plan_pipeline(ds, recipe)
+
+    assert _cautioned(plan) == [
+        ("second@b", "params.bouts"),
+        ("first@b", "params.bouts"),
+    ]
+    message = _param_cautions(plan)[0].message
+    assert "train:s1" in message
+    assert "train:s3" in message
 
 
 def test_an_entry_that_a_joined_step_covers_without_its_tracks_is_a_problem(

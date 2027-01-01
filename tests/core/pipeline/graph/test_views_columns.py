@@ -55,7 +55,7 @@ from tests.helpers import (
     camera_variant,
     camera_variants,
     dataset_of_cameras,
-    empty_entry,
+    empty_tracks_table,
     problem_places,
     recipe_of,
     registered_features,
@@ -405,7 +405,7 @@ def _with_an_empty_table(
     for entry in (_LATER,) if rows_elsewhere else (_LATER, ENTRY):
         table = track_table(*entry)[columns].assign(only_empty=1.0)
         add_tracks_table(ds, variants["b"], table, camera="b")
-        empty_entry(ds, variants["b"], entry)
+        empty_tracks_table(ds, variants["b"], entry)
     return ds, {**variants}
 
 

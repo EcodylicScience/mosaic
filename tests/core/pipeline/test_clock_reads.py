@@ -299,7 +299,8 @@ def test_require_refuses_a_camera_that_the_entry_does_not_have(
     message = str(caught.value)
     assert "the entry has no camera 'b'. Its cameras are 'a', 'c', 'top'." in message
     assert message.endswith(
-        "Track it again under its present name, and name that in `views`."
+        "If it was renamed, track it again under its present name and name that in "
+        "`views`. Otherwise leave it out of `views`."
     )
     assert "mosaic clocks build" not in message
 

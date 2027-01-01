@@ -37,7 +37,7 @@ from tests.helpers import (
     add_videos,
     camera_variant,
     declare_source,
-    empty_entry,
+    empty_tracks_table,
     entry_error_reasons,
     feature_record,
     frame_times,
@@ -1063,7 +1063,7 @@ def test_an_entry_is_read_from_the_camera_with_rows(
 ) -> None:
     ds = _clocked(tmp_path / "ds", entries=(E, F))
     views = _variants(ds, E, F)
-    empty_entry(ds, views[emptied], E)
+    empty_tracks_table(ds, views[emptied], E)
 
     result = run_feature(ds, _aligner(views), parallel_workers=2, parallel_mode=mode)
 
@@ -1080,7 +1080,7 @@ def test_an_entry_without_a_row_reads_no_clock(tmp_path: Path, mode: str) -> Non
     ds = _clocked(tmp_path / "ds", entries=(E, F), built=(F,))
     views = _variants(ds, E, F)
     for variant in views.values():
-        empty_entry(ds, variant, E)
+        empty_tracks_table(ds, variant, E)
 
     result = run_feature(
         ds,

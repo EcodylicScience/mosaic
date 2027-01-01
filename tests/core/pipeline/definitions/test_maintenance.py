@@ -1293,7 +1293,7 @@ def test_verify_hands_a_fit_the_tables_that_its_run_was_handed(
         empty = "convert-trex.0.2-1111111111"
         add_tracks_variant(ds, empty, "s1", "s2", std_format="mosaic_v1")
         for sequence in ("s1", "s2"):
-            empty_tracks_table(ds, empty, sequence)
+            empty_tracks_table(ds, empty, ("", sequence))
         for name, text in definitions.items():
             _ = define_feature(ds, name, text)
         referred = _bouts_run(ds)

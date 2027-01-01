@@ -166,7 +166,7 @@ from .resolve import (
     views_params,
 )
 from .step_ids import EXPANSION_SEPARATOR, split_step_id
-from .topo import RecipeCycle, descendants_of, topological_order
+from .topo import RecipeCycle, ancestors_of, descendants_of, topological_order
 from .wire import (
     AttachReport,
     Attachment,
@@ -1889,7 +1889,7 @@ def _definition_entryless_reference_problems(
             f"def:{_definition_name(name)}'s {field_name!r} reads the output table "
             f"of a feature run, and step {reference.step!r} runs "
             f"{walk.runs[reference.step]} without inputs, so it writes no table of "
-            "any entry. Name a step that has inputs",
+            "any entry. Name a step that has inputs or reads camera views",
         )
         for field_name, reference in params_step_refs(step.params).items()
         if field_name in fields and reference.step in walk.entryless
@@ -2846,18 +2846,19 @@ def attach_candidates(
         declared = known.get(name)
         if declared is None or name == TRACKS_INPUT or name in EXCLUDED_KINDS:
             continue
-        candidates[name] = _attachment(name, declared, above, levels, known)
+        candidates[name] = _attachment(name, declared, recipe, above, levels, known)
     return AttachReport(after=after, candidates=candidates)
 
 
 def _attachment(
     name: str,
     declared: Declaration,
+    recipe: Recipe,
     above: Step | None,
     levels: dict[str, EntityLevel],
     catalog: DeclarationCatalog,
 ) -> Attachment:
-    """Whether *name* may go directly below *above*, and wired how."""
+    """Whether *name* may go directly below *above* of *recipe*, and wired how."""
     if declared.unavailable is not None:
         return _refused(declared.unavailable)
     is_op = declared.produces.kind == "op"
@@ -2865,7 +2866,7 @@ def _attachment(
         {"type": "op", "kind": name} if is_op else {"type": "feature", "feature": name}
     )
     if not is_op and declared.consumes.takes_no_inputs:
-        reference = _views_refusal_reason(name, above, catalog)
+        reference = _views_refusal_reason(name, recipe, above, catalog)
         if reference is not None:
             return _refused(reference)
     if above is None:
@@ -2903,27 +2904,50 @@ def _attachment(
 
 
 def _views_refusal_reason(
-    name: str, above: Step | None, catalog: DeclarationCatalog
+    name: str, recipe: Recipe, above: Step | None, catalog: DeclarationCatalog
 ) -> str | None:
     """Why the feature *name* takes no wire, if it reads views in place of inputs.
 
-    The reason names the reference to write: to *above* when its cameras have
-    views, and otherwise to ``<id>``. ``None`` for a feature without a views field.
+    The reason names the reference to write: to *above* unless the recipe rules out
+    a view of each camera there (:func:`_may_have_views`), and otherwise to
+    ``<id>``. ``None`` for a feature without a views field.
     """
     field_name = views_reference_field(name)
     if field_name is None:
         return None
     step_id = "<id>"
-    if above is not None:
-        upstream = catalog.get(_runs(above)[0])
-        if isinstance(above, FeatureStepSpec) or (
-            upstream is not None and upstream.produces.writes_tracks
-        ):
-            step_id = above.id
+    if above is not None and _may_have_views(recipe, above, catalog):
+        step_id = above.id
     return (
         f"{name} takes no pipeline inputs; it reads each camera through "
         f"params.{field_name}. Write params.{field_name} as "
-        f'{{"step": "{step_id}", "cameras": "all"}}'
+        f'{{"step": "{step_id}", "cameras": "all"}}, where the step runs once per '
+        "camera"
+    )
+
+
+def _may_have_views(recipe: Recipe, step: Step, catalog: DeclarationCatalog) -> bool:
+    """Whether a views feature may read each camera of *step*, as far as *recipe* says.
+
+    It may not when *step* is an op that writes no tracks or a step with an empty
+    declared output. Nor may it when *step*, or a step above it, reads views and so
+    runs once, or resamples tracks, which ``align-views`` refuses. The params and
+    the entries can still rule out a view, which validation or the plan then says.
+    """
+    upstream = catalog.get(_runs(step)[0])
+    if upstream is None or (
+        upstream.provides is not None and upstream.provides.is_empty
+    ):
+        return False
+    if isinstance(step, OpStepSpec) and not upstream.produces.writes_tracks:
+        return False
+    lineage = ancestors_of(recipe, step.id)
+    return not any(
+        other.kind == "resample-tracks"
+        if isinstance(other, OpStepSpec)
+        else views_reference_field(other.feature) is not None
+        for other in recipe.steps
+        if other.id in lineage
     )
 
 

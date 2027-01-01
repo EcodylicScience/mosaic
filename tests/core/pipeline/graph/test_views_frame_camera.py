@@ -44,6 +44,7 @@ from tests.helpers import (
     recipe_of,
     registered_features,
     speed_references,
+    views_step,
     trex_step_variant,
 )
 
@@ -120,13 +121,13 @@ def _reference(result: Result) -> dict[str, str]:
 def _views_step(
     step_id: str, views: Mapping[str, JsonValue], reference: str = "a"
 ) -> dict[str, JsonValue]:
-    return {
-        "id": step_id,
-        "type": "feature",
-        "feature": FramedViewsFeature.name,
-        "inputs": [],
-        "params": {"views": dict(views), "reference_camera": reference},
-    }
+    """A :class:`FramedViewsFeature` step over *views* in the frame of *reference*."""
+    return views_step(
+        dict(views),
+        step_id=step_id,
+        feature=FramedViewsFeature.name,
+        reference_camera=reference,
+    )
 
 
 def _reader(step_id: str, *inputs: str) -> dict[str, JsonValue]:

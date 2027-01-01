@@ -242,7 +242,7 @@ def _dataset(tmp_path: Path, *, empty_tables: tuple[str, ...] = ()) -> Dataset:
     ds = make_dataset(tmp_path / "ds")
     add_tracks_variant(ds, VARIANT, *NAMES, std_format="mosaic_v1")
     for name in empty_tables:
-        empty_tracks_table(ds, VARIANT, name)
+        empty_tracks_table(ds, VARIANT, ("", name))
     return ds
 
 

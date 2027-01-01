@@ -33,7 +33,7 @@ from tests.helpers import (
     camera_variant,
     camera_variants,
     declare_source,
-    empty_entry,
+    empty_tracks_table,
     logged_events,
     lose_feature_output,
     make_dataset,
@@ -153,7 +153,7 @@ def test_a_camera_that_saw_no_animal_is_said_to_behind_a_run_over_runs(
     ds = make_dataset(tmp_path / "ds")
     source = make_dataset(tmp_path / "source") if linked else ds
     variant_b = camera_variant(source, "b", X, Y)
-    empty_entry(source, variant_b, X)
+    empty_tracks_table(source, variant_b, X)
     speed_b = speed_references(source, {"b": variant_b})["b"]
     views = {"b": _means(source, speed_b)}
     if linked:
@@ -250,7 +250,7 @@ def test_an_unreadable_record_behind_a_view_gives_no_output(tmp_path: Path) -> N
     ds = make_dataset(tmp_path / "ds")
     variants = camera_variants(ds, X, Y)
     # Readable, the record would say that ``b`` saw no animal.
-    empty_entry(ds, variants["b"], X)
+    empty_tracks_table(ds, variants["b"], X)
     speeds = speed_references(ds, variants)
     views = {camera: _means(ds, speed) for camera, speed in speeds.items()}
     root = feature_run_root(ds, speeds["b"]["feature"], speeds["b"]["run_id"])
@@ -280,7 +280,7 @@ def test_an_empty_table_of_a_variant_without_rows_saw_no_animal(
 ) -> None:
     ds = make_dataset(tmp_path / "ds")
     variants = camera_variants(ds, X)
-    empty_entry(ds, variants["b"], X)
+    empty_tracks_table(ds, variants["b"], X)
 
     assert _errors(ds, variants) == {make_entry_key(*X): _said(X, NO_ANIMAL)}
 
@@ -292,7 +292,7 @@ def test_each_missing_camera_is_named_with_its_reason(tmp_path: Path) -> None:
         "b": camera_variant(ds, "b", Y),
         "c": camera_variant(ds, "c", X, Y),
     }
-    empty_entry(ds, variants["c"], X)
+    empty_tracks_table(ds, variants["c"], X)
 
     errors = _errors(ds, speed_references(ds, variants))
 
