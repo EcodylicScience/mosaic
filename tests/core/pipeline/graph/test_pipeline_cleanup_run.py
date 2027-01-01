@@ -49,6 +49,7 @@ from mosaic.runlog import (
     run_log_path,
 )
 from tests.helpers import (
+    save_unplanned_request,
     LOOSE,
     VIEWS_FEATURE,
     VIEWS_OP,
@@ -970,7 +971,7 @@ def test_a_run_a_views_mapping_submitted_during_the_cleanup_names_is_kept(
     recipe = Recipe.model_validate({"schema_version": 1, "steps": [step]})
 
     def name_old() -> None:
-        _ = submit_request(dataset, recipe)
+        _ = save_unplanned_request(dataset, recipe)
 
     act_after_judging(monkeypatch, "plan_cleanup", name_old)
 

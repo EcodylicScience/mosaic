@@ -45,7 +45,14 @@ from mosaic.core.params import Params
 from mosaic.core.pipeline._utils import ResolvedScope, hash_params
 from mosaic.core.pipeline.column_contract import Column, Provides, kept
 from mosaic.core.pipeline.feature_levels import EmitsLevel
-from mosaic.core.pipeline.graph import PlannedStep, Recipe
+from mosaic.core.pipeline.graph import (
+    PlannedStep,
+    Recipe,
+    Request,
+    save_recipe,
+    save_request,
+)
+from mosaic.core.pipeline.graph.digest import recipe_digest
 from mosaic.core.pipeline.index import (
     drifted_entries,
     feature_index_path,
@@ -75,7 +82,7 @@ from mosaic.core.pipeline.types.data_config import (
     COLUMNS,
     META_COLS,
 )
-from mosaic.runlog import read_run, run_log_dir
+from mosaic.runlog import new_execution_id, now_iso, read_run, run_log_dir
 from tests.helpers.camera_plans import recipe_of
 from tests.helpers.catalogs import registered_features
 from tests.helpers.converters import scanned_read_dataset
@@ -169,6 +176,21 @@ class ScopeViewsFeature(ViewsFeature):
 
     name = "views-probe-scope"
     scope_dependent = True
+
+
+class RefusingViewsFeature(ViewsFeature):
+    """A :class:`ViewsFeature` that refuses at its run what no plan reads."""
+
+    name = "views-probe-refusing"
+
+    def load_state(
+        self,
+        run_root: Path,
+        artifact_paths: dict[str, Path],
+        dependency_lookups: dict[str, DependencyLookup],
+    ) -> bool:
+        msg = "no camera of these views can be loaded"
+        raise ValueError(msg)
 
 
 class ParallelViewsFeature(ViewsFeature):
@@ -655,3 +677,21 @@ def run_log_names(ds: Dataset) -> set[str]:
 def features_tree(ds: Dataset) -> set[Path]:
     """Every path under the features root of *ds*."""
     return set(ds.get_root("features").rglob("*"))
+
+
+def save_unplanned_request(ds: Dataset, recipe: Recipe) -> Request:
+    """Save a request of *recipe* that no plan judged.
+
+    :func:`submit_request` refuses a recipe whose views name another camera than
+    their keys. A request that was accepted before is left in a dataset all the
+    same, and its readers still have to answer for it.
+    """
+    _ = save_recipe(ds.base_dir, recipe)
+    request = Request(
+        request_id=new_execution_id(),
+        recipe_digest=recipe_digest(recipe),
+        step_executions={step.id: new_execution_id() for step in recipe.steps},
+        created_at=now_iso(),
+    )
+    _ = save_request(ds.base_dir, request)
+    return request

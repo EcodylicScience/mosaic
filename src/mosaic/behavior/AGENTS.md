@@ -18,7 +18,9 @@ own environments.
   Where it reads the clocks, `consumed_roots` names `clocks`. `_frame_camera_param`
   names the param of the camera whose frames its rows are on, `view_columns` in
   `provides` declares the suffixed columns, and a feature that pairs frames calls
-  `note_pair_counts` once per pair. `align_views.py` is the one built-in.
+  `note_pair_counts` once per pair. A feature whose run refuses rows about individuals
+  under some params declares `refused_individual_views`, so that a plan says it before
+  the steps above are computed. `align_views.py` is the one built-in.
 - **The column and prerequisite declarations** (`requires`, `provides`,
   `prerequisites`) are checked by the graph, whose rules are in
   `src/mosaic/core/pipeline/graph/AGENTS.md`.

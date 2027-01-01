@@ -35,6 +35,8 @@ from mosaic.core.pipeline.column_contract import (
     Prefix,
     Provides,
     Requirement,
+    IndividualViewsRefusal,
+    ParamIs,
 )
 from mosaic.core.pipeline.feature_levels import EmitsLevel, RelatesLevel
 from mosaic.core.pipeline.index import DriftReads, RecordedTracksReads
@@ -62,6 +64,15 @@ _IDENTITY: Final = (C.id_col, "id1", "id2", "perspective")
 """The columns that can name the animals of a row, in the order of a result."""
 
 _REQUIRED: Final = (C.frame_col, C.group_col, C.seq_col)
+
+_PER_VIEW: Final = IndividualViewsRefusal(
+    when=ParamIs("ids", equals="per_view"),
+    reason=(
+        "rows are about individuals, and ids of two views do not name the same "
+        "animals. Set ids='shared' if they do, or reduce each view with "
+        "`frame-aggregate` first"
+    ),
+)
 
 _NOT_MEASUREMENTS: Final = NON_PAYLOAD_COLS | {"camera"}
 
@@ -209,11 +220,7 @@ def _checked_shape(
             name for name in _IDENTITY if name in table and table[name].notna().any()
         )
         if identity and ids == "per_view":
-            message = (
-                f"{stated} has {', '.join(identity)}: rows are about individuals, and "
-                f"ids of two views do not name the same animals. Set ids='shared' if "
-                f"they do, or reduce each view with `frame-aggregate` first"
-            )
+            message = f"{stated} has {', '.join(identity)}: {_PER_VIEW.reason}"
             raise ValueError(message)
         if first is not None and identity != first[1].identity:
             message = (
@@ -684,6 +691,7 @@ class AlignViews:
         view_columns=True,
     )
     _frame_camera_param: ClassVar[str] = "reference_camera"
+    refused_individual_views: ClassVar[IndividualViewsRefusal] = _PER_VIEW
 
     class Inputs(Inputs[Result]):
         _require: ClassVar[InputRequire] = "empty"

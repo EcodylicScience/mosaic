@@ -762,7 +762,7 @@ def _examine(
         # has no meaning.
         return _Examined((Problem("", "steps", str(exc)),), _Walk(catalog=known), exc)
 
-    levels, unknown_levels = _levels(recipe, known, view_levels or {})
+    levels, unknown_levels = step_levels(recipe, known, view_levels or {})
     walk = _Walk(
         catalog=known,
         levels=levels,
@@ -2741,15 +2741,19 @@ def resolved_levels(
     Raises:
         RecipeCycle: The recipe has a cycle, in which no step has an upstream.
     """
-    return _levels(recipe, catalog, view_levels or {})[0]
+    return step_levels(recipe, catalog, view_levels or {})[0]
 
 
-def _levels(
+def step_levels(
     recipe: Recipe,
     catalog: DeclarationCatalog,
     view_levels: Mapping[tuple[str, str], EntityLevel],
 ) -> tuple[dict[str, EntityLevel], frozenset[str]]:
-    """:func:`resolved_levels`, and the steps whose level nothing gives."""
+    """:func:`resolved_levels`, and the steps whose level nothing gives.
+
+    Raises:
+        RecipeCycle: As :func:`resolved_levels`.
+    """
     levels: dict[str, EntityLevel] = {}
     unknown: set[str] = set()
     for step in topological_order(recipe):
@@ -2788,6 +2792,22 @@ def _view_level(
         if reference.cameras == "all"
     ]
     source = next(iter([*viewed_sources(step).values(), *every]), None)
+    if source is None:
+        return TRACKS_DECLARATION.produces.level
+    return source_level(source, levels, unknown, catalog, view_levels)
+
+
+def source_level(
+    source: ViewSource,
+    levels: Mapping[str, EntityLevel],
+    unknown: Collection[str],
+    catalog: DeclarationCatalog,
+    view_levels: Mapping[tuple[str, str], EntityLevel],
+) -> EntityLevel | None:
+    """The level of what a view reads as *source*, ``None`` where nothing gives it.
+
+    *levels* and *unknown* are those of :func:`step_levels`.
+    """
     if isinstance(source, ViewedStep):
         above = _viewed_step(source, levels)
         return None if above in unknown else levels.get(above, "individual")

@@ -45,6 +45,7 @@ from mosaic.core.pipeline.tracks_index import tracks_index_path
 from mosaic.core.pipeline.types import InputRequire, Inputs, Result
 from mosaic.core.pipeline.verify import verify_plan
 from tests.helpers import (
+    save_unplanned_request,
     MediaDeclarer,
     VIEWS_FEATURE,
     ViewsBelow,
@@ -330,13 +331,12 @@ def test_the_input_size_of_swapped_views_gives_the_reason_of_the_run(
     swapped = {"a": views["b"], "b": views["a"]}
     with pytest.raises(ValueError, match="camera") as refused:
         _ = run_feature(ds, ViewsFeature(params={"views": swapped}))
-    recipe = views_recipe(swapped)
-    request = submit_request(ds, recipe).request
+    request = save_unplanned_request(ds, views_recipe(swapped))
 
     report = step_input_size(ds, request, STEP)
 
     assert report.inputs_ready is False
-    assert report.reason == str(refused.value)
+    assert report.reason == f"the plan refuses step {STEP!r}: {refused.value}"
 
 
 class _ViewsEvaluation(ViewsFeature):

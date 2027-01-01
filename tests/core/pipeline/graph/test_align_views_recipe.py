@@ -38,6 +38,7 @@ from mosaic.core.pipeline.graph import (
     Plan,
     PlannedStep,
     Recipe,
+    RecipeRefused,
     ScoreAnswers,
     ScoreProtocol,
     ScoreRefused,
@@ -844,9 +845,7 @@ def _with_a_changed_offset(
         {**_both(), **also, lost: "abc"},
         offsets=dict.fromkeys("abc", 0.0),
     )
-    _ = run_pipeline(
-        ds, NAMED, step_scopes=_narrowed_readers() if outside else SCOPES
-    )
+    _ = run_pipeline(ds, NAMED, step_scopes=_narrowed_readers() if outside else SCOPES)
     offsets: dict[str, JsonValue] = {"a": 0.0, "b": PERIOD, "c": 0.0}
     declare_source(
         ds,
@@ -1263,10 +1262,9 @@ def test_shared_ids_line_up_the_animals_of_each_camera(tmp_path: Path) -> None:
     assert lined.groupby("frame")["id"].agg(list).tolist() == [[0, 1]] * FRAMES
     assert {"speed__a", "speed__b"} <= set(lined.columns)
     before = run_log_names(ds)
-    with pytest.raises(AllEntriesFailed):
+    with pytest.raises(RecipeRefused, match="ids='shared'"):
         _ = run_pipeline(ds, recipe_of(*speed, _lined(ALL_SPEEDS)))
-    [refused] = _entry_errors(ds, before)
-    assert 'ids=\\"shared\\"' in refused or "ids='shared'" in refused
+    assert run_log_names(ds) == before
 
 
 def test_lined_up_tracks_feed_a_column_across_cameras(tmp_path: Path) -> None:
@@ -1584,3 +1582,15 @@ def test_a_scoring_behind_templates_of_another_variant_is_a_problem(
     plan = plan_pipeline(ds, recipe, step_scopes=SCOPES, refuse=False)
 
     assert ("labeled", "params.labels") in _variant_readers(plan)
+
+
+def test_a_plan_refuses_literal_views_of_swapped_cameras(tmp_path: Path) -> None:
+    ds = lined_study(tmp_path / "study", _both())
+    a, b = (trex_step_variant(ds, camera=camera) for camera in "ab")
+
+    swapped = recipe_of(_lined({"a": b, "b": a}, ids="shared"))
+    planned = plan_pipeline(ds, swapped, refuse=False)
+
+    [problem] = planned.problems
+    assert (problem.step, problem.where) == ("lined", "params.views")
+    assert "names camera 'b', listed under camera 'a'" in problem.message

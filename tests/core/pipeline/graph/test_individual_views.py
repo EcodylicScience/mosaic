@@ -1,0 +1,238 @@
+"""A plan refuses per-view ids over rows of individuals, as the run of the step does.
+
+``align-views`` under ``ids: per_view`` cannot line up rows about individuals. Its
+run refuses each such entry, so a plan names the refusal before the steps above are
+computed, and says nothing where the run could accept the step.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Mapping
+from pathlib import Path
+from typing import Final
+
+import pandas as pd
+import pytest
+
+from mosaic.behavior.feature_library.align_views import AlignViews
+from mosaic.core.dataset import Dataset
+from mosaic.core.json_value import JsonValue
+from mosaic.core.pipeline.graph import Recipe, plan_pipeline
+from mosaic.core.pipeline.run import AllEntriesFailed, run_feature
+from mosaic.tracking import register_ops
+from tests.helpers import (
+    ENTRIES,
+    TREX_STEP,
+    add_tracks_table,
+    add_videos,
+    declare_source,
+    lined_study,
+    make_dataset,
+    recipe_of,
+    track_table,
+    view_clip,
+    views_dir,
+    views_step,
+)
+
+register_ops()
+
+VIDEO_ENTRY: Final = ("train", "rec")
+REMEDIES: Final = ("ids='shared'", "`frame-aggregate` first")
+
+
+def _lined(views: JsonValue, *, ids: str = "per_view") -> dict[str, JsonValue]:
+    step = views_step(views, feature="align-views", reference_camera="a")
+    params = step["params"]
+    assert isinstance(params, dict)
+    return {**step, "params": {**params, "ids": ids}}
+
+
+def _refusals(ds: Dataset, recipe: Recipe) -> list[str]:
+    """What the plan of *recipe* says against the ids of the lined step."""
+    planned = plan_pipeline(ds, recipe, refuse=False)
+    return [
+        problem.message
+        for problem in planned.problems
+        if (problem.step, problem.where) == ("lined", "params.ids")
+    ]
+
+
+def _run(ds: Dataset, variants: Mapping[str, str], *, ids: str = "per_view") -> None:
+    params: dict[str, object] = {
+        "views": dict(variants),
+        "reference_camera": "a",
+        "ids": ids,
+    }
+    _ = run_feature(ds, AlignViews(params=params))
+
+
+def _tables(
+    base: Path, change: Callable[[pd.DataFrame], pd.DataFrame] = lambda table: table
+) -> tuple[Dataset, dict[str, str]]:
+    """The study with a variant of each camera whose table *change* made."""
+    ds = lined_study(base / "study", dict.fromkeys(ENTRIES, "ab"))
+    variants = {camera: f"trex.0.1-{camera * 10}" for camera in "ab"}
+    for camera, variant in variants.items():
+        for group, sequence in ENTRIES:
+            add_tracks_table(
+                ds,
+                variant,
+                change(track_table(group, sequence, n_rows=119, n_ids=2)),
+                camera=camera,
+                media_frames=119,
+            )
+    return ds, variants
+
+
+def _named(message: str) -> None:
+    assert "camera 'a'" in message
+    assert "rows are about individuals" in message
+    assert all(remedy in message for remedy in REMEDIES)
+
+
+def test_a_plan_refuses_per_view_ids_over_tracks_of_individuals(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    ds, variants = _tables(tmp_path)
+
+    [message] = _refusals(ds, recipe_of(_lined(dict(variants))))
+
+    _named(message)
+    with pytest.raises(AllEntriesFailed):
+        _run(ds, variants)
+    assert f"[feature:align-views] apply failed for (train,s1): {message}" in (
+        capsys.readouterr().err.replace(" has id:", ":")
+    )
+
+
+def test_a_plan_refuses_per_view_ids_before_the_tracker_has_run(
+    tmp_path: Path,
+) -> None:
+    ds = make_dataset(
+        tmp_path / "ds",
+        roots=("media_raw", "media", "tracks", "clocks", "features"),
+    )
+    add_videos(ds, *(view_clip(c, group=VIDEO_ENTRY[0], codec="mjpeg") for c in "ab"))
+    declare_source(
+        ds, views_dir(ds), clock={"kind": "rate_offset", "offset_s": {"a": 0, "b": 0}}
+    )
+    assert not ds.build_clocks([VIDEO_ENTRY]).failed
+
+    [message] = _refusals(
+        ds, recipe_of(TREX_STEP, _lined({"step": "trex", "cameras": "all"}))
+    )
+
+    _named(message)
+
+
+def test_a_plan_refuses_per_view_ids_over_a_feature_of_individuals(
+    tmp_path: Path,
+) -> None:
+    ds, _ = _tables(tmp_path)
+    speed: dict[str, JsonValue] = {
+        "id": "speed",
+        "type": "feature",
+        "feature": "speed-angvel",
+        "inputs": ["tracks"],
+        "tracks": {"step": "trex"},
+    }
+
+    [message] = _refusals(
+        ds,
+        recipe_of(TREX_STEP, speed, _lined({"step": "speed", "cameras": "all"})),
+    )
+
+    _named(message)
+
+
+def test_a_plan_refuses_per_view_ids_over_a_feature_of_pairs(tmp_path: Path) -> None:
+    ds, _ = _tables(tmp_path, lambda table: table.assign(ANGLE=0.0))
+    pairs: dict[str, JsonValue] = {
+        "id": "pairs",
+        "type": "feature",
+        "feature": "pair-position",
+        "inputs": ["tracks"],
+        "tracks": {"step": "trex"},
+    }
+
+    [message] = _refusals(
+        ds,
+        recipe_of(TREX_STEP, pairs, _lined({"step": "pairs", "cameras": "all"})),
+    )
+
+    _named(message)
+
+
+def test_a_plan_accepts_shared_ids_over_tracks_of_individuals(tmp_path: Path) -> None:
+    ds, variants = _tables(tmp_path)
+
+    assert _refusals(ds, recipe_of(_lined(dict(variants), ids="shared"))) == []
+    _run(ds, variants, ids="shared")
+
+
+def _without_ids(table: pd.DataFrame) -> pd.DataFrame:
+    return table.loc[table["id"] == 0].drop(columns="id")
+
+
+def _with_empty_ids(table: pd.DataFrame) -> pd.DataFrame:
+    return table.loc[table["id"] == 0].assign(id=float("nan"))
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        _without_ids,
+        _with_empty_ids,
+    ],
+    ids=["no-id-column", "empty-ids"],
+)
+def test_a_plan_accepts_tracks_that_name_no_animal(
+    tmp_path: Path, change: Callable[[pd.DataFrame], pd.DataFrame]
+) -> None:
+    ds, variants = _tables(tmp_path, change)
+
+    assert _refusals(ds, recipe_of(_lined(dict(variants)))) == []
+    _run(ds, variants)
+
+
+def test_a_plan_accepts_views_of_one_row_per_frame(tmp_path: Path) -> None:
+    ds, _ = _tables(tmp_path)
+    steps: list[Mapping[str, JsonValue]] = [
+        TREX_STEP,
+        {
+            "id": "speed",
+            "type": "feature",
+            "feature": "speed-angvel",
+            "inputs": ["tracks"],
+            "tracks": {"step": "trex"},
+        },
+        {
+            "id": "agg",
+            "type": "feature",
+            "feature": "frame-aggregate",
+            "inputs": [{"step": "speed"}],
+            "params": {"columns": ["speed"], "aggs": ["mean"]},
+        },
+    ]
+
+    recipe = recipe_of(*steps, _lined({"step": "agg", "cameras": "all"}))
+
+    assert _refusals(ds, recipe) == []
+
+
+def test_a_plan_judges_no_tracks_that_are_still_to_be_converted(
+    tmp_path: Path,
+) -> None:
+    ds, _ = _tables(tmp_path)
+    views: JsonValue = {"a": "calms21.1.0-0123456789", "b": "calms21.1.0-9876543210"}
+
+    assert _refusals(ds, recipe_of(_lined(views))) == []
+
+
+def test_a_plan_judges_no_views_of_a_dataset_without_cameras(tmp_path: Path) -> None:
+    ds = make_dataset(tmp_path / "ds")
+
+    recipe = recipe_of(TREX_STEP, _lined({"step": "trex", "cameras": "all"}))
+
+    assert _refusals(ds, recipe) == []

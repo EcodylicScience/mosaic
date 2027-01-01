@@ -61,6 +61,7 @@ __all__ = [
     "Conditional",
     "Derived",
     "Expressions",
+    "IndividualViewsRefusal",
     "Keypoints",
     "META_COLUMNS_KEPT",
     "META_KEPT",
@@ -92,6 +93,7 @@ __all__ = [
     "declared_names",
     "declared_provides",
     "empty_output_condition",
+    "individual_views_refusal",
     "declared_requires",
     "family_references_outside_provides",
     "is_set",
@@ -337,6 +339,41 @@ class ParamIs:
     field: str
     equals: str | int | float | None = None
     negated: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class IndividualViewsRefusal:
+    """The params under which a feature over views refuses rows about individuals.
+
+    A feature declares it as ``refused_individual_views``. A plan reads it to name
+    the refusal before any run (:mod:`~.graph.individual_views`), so the run of
+    the feature refuses with the same *reason*.
+
+    Attributes:
+        when: The condition on the params under which the run refuses.
+        reason: Why it refuses, and what to change.
+    """
+
+    when: ParamIs
+    reason: str
+
+
+def individual_views_refusal(owner: object) -> IndividualViewsRefusal | None:
+    """The ``refused_individual_views`` that *owner* declares, or ``None``.
+
+    Raises:
+        TypeError: The attribute is present and is not an
+            :class:`IndividualViewsRefusal`.
+    """
+    declared: object = getattr(owner, "refused_individual_views", None)
+    if declared is None or isinstance(declared, IndividualViewsRefusal):
+        return declared
+    name = getattr(owner, "__name__", type(owner).__name__)
+    msg = (
+        f"{name}.refused_individual_views must be an IndividualViewsRefusal, got "
+        f"{declared!r}"
+    )
+    raise TypeError(msg)
 
 
 @dataclass(frozen=True, slots=True)

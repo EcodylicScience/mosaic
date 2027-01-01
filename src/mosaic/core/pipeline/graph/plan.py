@@ -101,6 +101,7 @@ from ..manifest import (
     MixedTrackSchemas,
     tracks_table_columns,
     upstream_tracks_variants,
+    view_camera_refusal,
 )
 from ..tracks_index import (
     AmbiguousTracksVariant,
@@ -179,6 +180,7 @@ from ..tag_reads import (
 )
 from ..types.feature import ReadsTags
 from ..types.results import DefinitionModel, Result
+from ..types.views import CameraViews
 from ..track_space import TrackSpaceRefused
 from .cameras import (
     CameraCandidates,
@@ -260,6 +262,7 @@ from .resolve import (
     tracks_reference_field,
 )
 from .columns import ColumnSet, measured_columns
+from .individual_views import individual_view_problems
 from .reach import UNDECLARED, feature_reach, reach_findings, recipe_reach
 from .recipe_scopes import (
     RecipeScopes,
@@ -272,7 +275,7 @@ from .recipe_scopes import (
 )
 from .scope import intended_scope, media_universe, video_tracking_steps
 from .source_reads import SourceNotes, source_costs
-from .source_refusals import source_table_problems
+from .source_refusals import computed_entries, source_table_problems
 from .step_ids import (
     bare_id_message,
     expanded_step_id,
@@ -300,8 +303,9 @@ from .validate import (
     one_run_problems,
     pair_rules,
     reject_unless_valid,
-    resolved_levels,
     unnarrowable_message,
+    source_level,
+    step_levels,
 )
 from .wire import Problem
 
@@ -1432,13 +1436,22 @@ class _InputLevels:
     recipe: Recipe
     catalog: DeclarationCatalog
     run_levels: Mapping[tuple[str, str], EntityLevel]
-    resolved: dict[str, EntityLevel] | None = None
+    resolved: tuple[dict[str, EntityLevel], frozenset[str]] | None = None
+
+    def of_view(self, source: ViewSource) -> EntityLevel | None:
+        """The level of what a view reads as *source*, ``None`` where unknown."""
+        levels, unknown = self._steps()
+        return source_level(source, levels, unknown, self.catalog, self.run_levels)
 
     def of(self, step_id: str) -> EntityLevel | None:
         """The level of step *step_id*'s output, ``None`` for a step not declared."""
+        return self._steps()[0].get(step_id)
+
+    def _steps(self) -> tuple[dict[str, EntityLevel], frozenset[str]]:
+        """:func:`~.validate.step_levels` of the recipe, resolved once."""
         if self.resolved is None:
-            self.resolved = resolved_levels(self.recipe, self.catalog, self.run_levels)
-        return self.resolved.get(step_id)
+            self.resolved = step_levels(self.recipe, self.catalog, self.run_levels)
+        return self.resolved
 
 
 @dataclass(frozen=True, slots=True)
@@ -1482,16 +1495,20 @@ class _PlannedVariants:
                 except AmbiguousTracksVariant:
                     pass  # The step that reads the tracks reports it.
         for source in self.views.get(step.id, {}).values():
-            if isinstance(source, str):
-                found.add(source)
-            elif isinstance(source, tuple):
-                found |= self._recorded(*source)
-            elif isinstance(self.recipe.step(source.step_id), OpStepSpec):
-                above = self.resolved.get(source.step_id)
-                found.add("" if above is None else above.tracks_variant)
-            else:
-                found |= self._of(source.step_id)
+            found |= self.of_view(source)
         return frozenset(found - {""})
+
+    def of_view(self, source: ViewSource) -> frozenset[str]:
+        """The variants that a view reading *source* reads, itself or upstream."""
+        if isinstance(source, str):
+            return frozenset({source})
+        if isinstance(source, tuple):
+            return self._recorded(*source)
+        if isinstance(self.recipe.step(source.step_id), OpStepSpec):
+            above = self.resolved.get(source.step_id)
+            made = "" if above is None else above.tracks_variant
+            return frozenset({made} - {""})
+        return self._of(source.step_id)
 
     def _of(self, step_id: str) -> frozenset[str]:
         """The variants that a run of step *step_id* reads, itself or upstream."""
@@ -2425,6 +2442,28 @@ def plan_pipeline(
             graph, planned, expanded, unmeasured, recipe_scoped=scope_notes.phrases
         )
         problems.extend(view_problems)
+        problems.extend(
+            _view_run_problems(
+                ds,
+                graph,
+                planned,
+                targets=targets,
+                exempt=unmeasured.union(expansion.refused_views),
+            )
+        )
+        problems.extend(
+            individual_view_problems(
+                graph,
+                planned,
+                views,
+                index=reads.tracks_index(),
+                targets=targets,
+                left=expanded.left,
+                exempt=unmeasured.union(expansion.refused_views),
+                level_of=levels.of_view,
+                behind=variants.of_view,
+            )
+        )
         problems.extend(
             _step_scope_problems(
                 graph,
@@ -4947,6 +4986,53 @@ def _input_coverage_problems(
             message = _refusal_message(found, narrowings.get(found.parent), values)
             found = Problem(found.step, found.where, message)
         problems.append(found)
+    return problems
+
+
+def _view_run_problems(
+    ds: Dataset,
+    recipe: Recipe,
+    planned: Mapping[str, PlannedStep],
+    *,
+    targets: Mapping[str, frozenset[Entry]],
+    exempt: Collection[str],
+) -> list[Problem]:
+    """The literal camera mappings that the run of their step refuses.
+
+    A mapping written into the recipe names a tracks variant or a run for each
+    camera itself, and nothing else compares them with the cameras that name them.
+    A reference to the step of each camera is right by construction. Each step is
+    judged over the entries that it computes, by the refusal of its run
+    (:func:`~..manifest.view_camera_refusal`), so a complete step has none.
+    """
+    problems: list[Problem] = []
+    for step in recipe.steps:
+        found = planned[step.id]
+        if (
+            step.id in exempt
+            or not isinstance(step, FeatureStepSpec)
+            or found.is_complete
+        ):
+            continue
+        references = params_step_refs(step.params)
+        literal = views_params("feature", found.spec.feature, found.spec.params)
+        for field_name, value in literal.items():
+            if field_name in references:
+                continue
+            computed = computed_entries(found, targets[step.id])
+            if not computed:
+                continue
+            try:
+                refusal = view_camera_refusal(
+                    ds,
+                    CameraViews.model_validate(value),
+                    Scope(entries=sorted(computed)),
+                )
+            except FileNotFoundError:
+                # Outputs that are gone are not a camera: the run says so.
+                continue
+            if refusal is not None:
+                problems.append(Problem(step.id, f"params.{field_name}", refusal))
     return problems
 
 

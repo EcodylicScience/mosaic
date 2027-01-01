@@ -561,6 +561,16 @@ that it has not finished.
   (`named_views`). The source figures of a views step are taken over all cameras of an
   entry, the bytes summed (`test_views_coverage.py`,
   `test_pipeline_plan_source_reads.py`).
+- A literal camera mapping of a feature step that is not complete is judged in the plan
+  by the rule of its run (`view_camera_refusal`, `core/pipeline/manifest.py`), as a
+  `Problem` at the field (`_view_run_problems`). `validate` reads no dataset and reports
+  none (`test_pipeline_camera_views.py`).
+- A feature over views that declares `refused_individual_views`
+  (`IndividualViewsRefusal`) has a `Problem` at the condition's params field when its
+  run refuses every entry it computes for rows of individuals (`individual_views.py`).
+  The level of a view alone does not decide it: the tracks behind the view must count
+  ids, or a tracking op of the recipe must still be to write them
+  (`test_individual_views.py`).
 - A scope that names cameras and leaves out one that the views of a step name, of an
   entry of that step, is one problem at the field (`unread_view_problems`). A submitted
   request is not asked again. A step scope that leaves the entry out clears it. For a

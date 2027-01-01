@@ -51,6 +51,7 @@ from mosaic.core.pipeline.graph.topo import parents_of
 from mosaic.core.pipeline.job import JobContext
 from mosaic.core.pipeline.media_input import MediaInputParams
 from mosaic.core.pipeline.ops import OPS, IdentityDeferred, Op, OpIdentity
+from mosaic.core.pipeline.run import run_feature
 from mosaic.core.pipeline.types import CameraViews, DependencyLookup, Result
 from mosaic.core.pipeline.graph import (
     StepRefused,
@@ -77,6 +78,7 @@ from tests.helpers import (
     TREX_STEP,
     VIEWS_FEATURE,
     VIEWS_OP,
+    RefusingViewsFeature,
     ViewsFeature,
     ViewsParams,
     add_tracks_table,
@@ -89,6 +91,7 @@ from tests.helpers import (
     registered_features,
     registered_views_steps,
     result_outputs,
+    speed_references,
     step_targets,
     track_table,
     trex_step_variant,
@@ -1350,8 +1353,9 @@ def child_steps(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     site.mkdir()
     _ = (site / "sitecustomize.py").write_text(
         "from mosaic.behavior.feature_library import FEATURES\n"
-        "from tests.helpers.camera_views import ViewsFeature\n"
-        "FEATURES['ViewsFeature'] = ViewsFeature\n",
+        "from tests.helpers.camera_views import RefusingViewsFeature, ViewsFeature\n"
+        "FEATURES['ViewsFeature'] = ViewsFeature\n"
+        "FEATURES['RefusingViewsFeature'] = RefusingViewsFeature\n",
         encoding="utf-8",
     )
     path = [str(site), str(REPO_ROOT), os.environ.get("PYTHONPATH")]
@@ -1364,18 +1368,19 @@ def test_a_refused_views_step_records_why_and_is_not_orphaned(
 ) -> None:
     ds = make_dataset(tmp_path / "ds")
     variants = camera_variants(ds, X)
-    swapped = views_recipe({"a": variants["b"], "b": variants["a"]})
-    request = submit_request(ds, swapped).request
+    refusing = views_recipe(variants, feature=RefusingViewsFeature.name)
+    with registered_features(RefusingViewsFeature):
+        request = submit_request(ds, refusing).request
 
-    if detached:
-        _ = start_detached_driver(ds, request)
-        wait_for(
-            lambda: request_status_wire(ds.base_dir, request).verdict != "running",
-            CHILD_TIMEOUT_SECONDS,
-            "the request did not end",
-        )
-    else:
-        _ = run_request(ds, request)
+        if detached:
+            _ = start_detached_driver(ds, request)
+            wait_for(
+                lambda: request_status_wire(ds.base_dir, request).verdict != "running",
+                CHILD_TIMEOUT_SECONDS,
+                "the request did not end",
+            )
+        else:
+            _ = run_request(ds, request)
 
     execution_id = request.execution_of("lined")
     terminal = [
@@ -1386,6 +1391,110 @@ def test_a_refused_views_step_records_why_and_is_not_orphaned(
     assert [event["ev"] for event in terminal] == ["failed"]
     assert "camera" in str(terminal[0])
     assert request_status_wire(ds.base_dir, request).verdict == "failed"
+
+
+def _swapped(views: Mapping[str, str | dict[str, str]]) -> dict[str, JsonValue]:
+    a, b = views["a"], views["b"]
+    return {
+        "a": b if isinstance(b, str) else dict(b),
+        "b": a if isinstance(a, str) else dict(a),
+    }
+
+
+def _literal(views: JsonValue, step_id: str = "lined") -> Recipe:
+    return recipe_of(
+        {
+            "id": step_id,
+            "type": "feature",
+            "feature": VIEWS_FEATURE,
+            "inputs": [],
+            "params": {"views": views},
+        }
+    )
+
+
+def _run_refusal(ds: Dataset, views: JsonValue) -> str:
+    """The message that a run over *views* is refused with."""
+    with pytest.raises(ValueError, match="camera") as refused:
+        _ = run_feature(ds, ViewsFeature(params={"views": views}))
+    return str(refused.value)
+
+
+def _view_problems(plan: Plan) -> list[tuple[str, str]]:
+    return [(found.where, found.message) for found in plan.problems]
+
+
+@pytest.mark.parametrize("over", ["variants", "runs"])
+def test_a_plan_refuses_a_view_of_another_camera_as_the_run_does(
+    tmp_path: Path, over: str
+) -> None:
+    ds = make_dataset(tmp_path / "ds")
+    variants = camera_variants(ds, X)
+    named: Mapping[str, str | dict[str, str]] = variants
+    if over == "runs":
+        named = speed_references(ds, variants)
+    swapped = _swapped(named)
+
+    planned = plan_pipeline(ds, _literal(swapped), refuse=False)
+
+    assert _view_problems(planned) == [("params.views", _run_refusal(ds, swapped))]
+    with pytest.raises(RecipeRefused, match="camera"):
+        _ = submit_request(ds, _literal(swapped))
+
+
+def test_a_plan_refuses_a_variant_of_unknown_camera_as_the_run_does(
+    tmp_path: Path,
+) -> None:
+    ds = make_dataset(tmp_path / "ds")
+    variants = camera_variants(ds, X)
+    index = tracks_index_path(ds)
+    rows = pd.read_csv(index, dtype=str, keep_default_na=False)
+    rows.loc[rows["run_id"] == variants["b"], "camera"] = ""
+    rows.to_csv(index, index=False)
+
+    planned = plan_pipeline(ds, _literal(dict(variants)), refuse=False)
+
+    refusal = _run_refusal(ds, dict(variants))
+    assert "camera is unknown" in refusal
+    assert _view_problems(planned) == [("params.views", refusal)]
+
+
+def test_a_plan_judges_the_views_of_the_entries_that_the_run_reads(
+    tmp_path: Path,
+) -> None:
+    ds = make_dataset(tmp_path / "ds")
+    variants = camera_variants(ds, X, Y)
+    index = tracks_index_path(ds)
+    rows = pd.read_csv(index, dtype=str, keep_default_na=False)
+    of_y = (rows["run_id"] == variants["b"]) & (rows["sequence"] == Y[1])
+    rows.loc[of_y, "camera"] = "a"
+    rows.to_csv(index, index=False)
+    recipe = _literal(dict(variants))
+
+    whole = plan_pipeline(ds, recipe, refuse=False)
+    narrowed = plan_pipeline(ds, recipe, scope=Scope(entries=[X]), refuse=False)
+
+    assert [where for where, _ in _view_problems(whole)] == ["params.views"]
+    assert _view_problems(narrowed) == []
+    _ = run_pipeline(ds, recipe, scope=Scope(entries=[X]))
+    rows.loc[rows["run_id"] == variants["b"], "camera"] = "a"
+    rows.to_csv(index, index=False)
+    complete = plan_pipeline(ds, recipe, scope=Scope(entries=[X]), refuse=False)
+    assert complete.step("lined").is_complete
+    assert _view_problems(complete) == []
+
+
+def test_a_plan_has_no_camera_problem_for_a_view_without_rows(
+    tmp_path: Path,
+) -> None:
+    ds = make_dataset(tmp_path / "ds")
+    _ = camera_variants(ds, X)
+    unwritten = {"a": "trex.4-0a1b2c3d4e", "b": "trex.4-5f6a7b8c9d"}
+
+    planned = plan_pipeline(ds, _literal(dict(unwritten)), refuse=False)
+
+    assert not any("names camera" in message for _, message in _view_problems(planned))
+    assert not any("camera is unknown" in m for _, m in _view_problems(planned))
 
 
 def test_a_request_with_a_tracks_run_id_runs_a_views_step(tmp_path: Path) -> None:

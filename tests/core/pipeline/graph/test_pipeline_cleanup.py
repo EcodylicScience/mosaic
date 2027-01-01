@@ -59,6 +59,7 @@ from mosaic.core.pipeline.job import CancelToken
 from mosaic.core.scope import Scope
 from mosaic.runlog import JsonlRunLog, new_execution_id, run_log_path
 from tests.helpers import (
+    save_unplanned_request,
     LOOSE,
     ViewsFeature,
     registered_views_steps,
@@ -1674,7 +1675,8 @@ def test_a_run_a_planned_views_mapping_names_is_kept(
     new = run_speed(dataset, 2)
     speed = speed_recipe_stepping(2).model_dump(mode="json")["steps"][0]
 
-    cleanup = _cleanup(dataset, _views_recipe(speed, _views_step(old, new, op=op)))
+    recipe = _views_recipe(speed, _views_step(old, new, op=op))
+    cleanup = _cleanup(dataset, recipe, refuse=False)
 
     run = runs_by_id(cleanup)[old]
     assert (run.reason, run.removable) == ("read_by", False)
@@ -1689,7 +1691,7 @@ def test_a_run_a_requests_views_mapping_names_is_held(
     old = run_speed(dataset, 1)
     new = run_speed(dataset, 2)
     recipe = _views_recipe(_views_step(old, new, op=op))
-    request = submit_request(dataset, recipe).request
+    request = save_unplanned_request(dataset, recipe)
     if orphaned:
         _ = write_driver_lease(dataset.base_dir, request.request_id, stale=True, pid=1)
 

@@ -651,7 +651,12 @@ def build_manifest(
         if variants:
             _refuse_other_camera(ds, views, selector)
         else:
-            _refuse_runs_of_other_cameras(ds, views, per_input_entries, feature_inputs)
+            cameras = [camera for camera, _ in views.ordered()]
+            refusal = _other_camera_of_runs(
+                ds, cameras, per_input_entries, feature_inputs
+            )
+            if refusal is not None:
+                raise ValueError(refusal)
         tracks_cameras = {}
         _refuse_mixed_schemas(
             item for schemas in view_schemas for item in schemas.items()
@@ -922,13 +927,43 @@ def _prepare_tables(ds: Dataset, manifest: Manifest, resolved: ResolvedScope) ->
     }
 
 
-def _refuse_runs_of_other_cameras(
+def view_camera_refusal(ds: Dataset, views: CameraViews, selector: Scope) -> str | None:
+    """Why a run over *views* refuses the camera of one of them, ``None`` when none.
+
+    The refusal that :func:`build_manifest` raises for a run over *selector*, for a
+    caller that names it before any run. A variant or a run that does not hold an
+    entry of *selector* says nothing about that entry.
+
+    Raises:
+        FileNotFoundError: As :func:`_resolve_feature`, for a run whose output
+            files are all gone.
+    """
+    if any(isinstance(view, str) for _, view in views.ordered()):
+        try:
+            _refuse_other_camera(ds, views, selector)
+        except ValueError as error:
+            return str(error)
+        return None
+    cameras: list[str] = []
+    entries_per_view: list[Set[Entry]] = []
+    runs: list[tuple[str, str]] = []
+    for camera, view in views.ordered():
+        if isinstance(view, str) or view.run_id is None:
+            return None
+        resolved = _resolve_feature(ds, view.feature, view.run_id, selector, "empty")
+        cameras.append(camera)
+        entries_per_view.append(resolved.entries)
+        runs.append((view.feature, view.run_id))
+    return _other_camera_of_runs(ds, cameras, entries_per_view, runs)
+
+
+def _other_camera_of_runs(
     ds: Dataset,
-    views: CameraViews,
+    cameras: Sequence[str],
     entries_per_view: Sequence[Set[Entry]],
     runs: Sequence[tuple[str, str]],
-) -> None:
-    """Refuse a view over a run that did not read the tracks of its camera alone.
+) -> str | None:
+    """Why a view over a run did not read the tracks of its camera alone.
 
     The tracks behind a run are followed through its data inputs
     (:meth:`~.index.DriftReads.run_cameras`), so the cameras that a fit it read
@@ -936,17 +971,17 @@ def _refuse_runs_of_other_cameras(
 
     Args:
         ds: The dataset.
-        views: The views, all over runs.
+        cameras: The camera of each view, in camera order.
         entries_per_view: In camera order, the entries in scope that each run holds.
         runs: In camera order, each view's ``(storage, run_id)``.
 
-    Raises:
-        ValueError: A run read another camera, several cameras or a camera that
-            nothing names for one of its entries.
+    Returns:
+        The refusal of the first run that read another camera, several cameras or a
+        camera that nothing names for one of its entries, ``None`` when none did.
     """
     reads = DriftReads(ds)
-    for (camera, _), entries, (storage, run_id) in zip(
-        views.ordered(), entries_per_view, runs, strict=True
+    for camera, entries, (storage, run_id) in zip(
+        cameras, entries_per_view, runs, strict=True
     ):
         supplied = reads.run_cameras(storage, run_id)
         for entry in sorted(entries):
@@ -962,11 +997,11 @@ def _refuse_runs_of_other_cameras(
                 read = "unknown camera"
                 remedy = _unknown_camera_remedy(camera, supplied.lost.get(entry))
             token = entry_token(*entry)
-            message = (
+            return (
                 f"view {camera!r} names run {run_id!r} of {storage!r}, which read "
                 f"{read} for entry {token!r}, not camera {camera!r}. {remedy}"
             )
-            raise ValueError(message)
+    return None
 
 
 def _unknown_camera_remedy(camera: str, lost: tuple[str, str] | None) -> str:
