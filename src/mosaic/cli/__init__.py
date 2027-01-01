@@ -22,7 +22,9 @@ from mosaic.cli.convert_labels import convert_labels_command
 from mosaic.cli.convert_tracks import convert_tracks_command
 from mosaic.cli.describe import describe_command
 from mosaic.cli.examples import examples_app
+from mosaic.cli.export import export_command
 from mosaic.cli.features import features_app
+from mosaic.cli.import_ import import_command
 from mosaic.cli.init import init_command
 from mosaic.cli.inventory import inventory_app
 from mosaic.cli.links import links_app
@@ -139,5 +141,9 @@ _ = app.command(name="measure-tracks")(measure_tracks_command)
 _ = app.command(name="upgrade-tracks")(upgrade_tracks_command)
 _ = app.command(name="convert-tracks")(convert_tracks_command)
 _ = app.command(name="convert-labels")(convert_labels_command)
+
+# Move or share a dataset.
+_ = app.command(name="export")(export_command)
+_ = app.command(name="import")(import_command)
 
 __all__ = ["app"]

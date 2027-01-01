@@ -28,7 +28,9 @@ volume, a colleague's export directory — and its files are recorded by absolut
 into an index that stays inside the dataset. Nothing is copied.
 
 That asymmetry is what lets a dataset be moved without moving terabytes of video, and
-what lets two datasets read the same footage without duplicating it.
+what lets two datasets read the same footage without duplicating it. To take a dataset
+and the files of its sources to another computer, [export it to a project
+file](../guides/pipelines/move-a-dataset.md).
 
 ## What a scan does, and what it leaves alone
 

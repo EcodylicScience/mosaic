@@ -46,6 +46,7 @@ PART_SUMMARIES: Final[dict[str, str]] = {
     "python-entry-points": "which module to import",
     "installation": "extras, environments, licenses",
     "dataset-files": "dataset.yaml, what not to edit",
+    "moving-or-sharing-a-dataset": "export, import",
     "bringing-data-in": "scan, convert, cameras",
     "arenas-and-sequence-tags": "tanks, regions, tags",
     "track-tables": "columns, units, posture",

@@ -294,6 +294,12 @@ Once you know its process has exited, record it with
 the recipe again. The server offers no tool for this
 ([When a process is gone](guides/pipelines/run-and-see-what-ran.md#when-a-process-is-gone)).
 
+A request that was running in the original of an imported dataset reads as running in
+the copy. Clear it with the `mosaic cancel --record-only` command that `mosaic import`
+prints, which signals no process. The server's `cancel_request` does not offer it, and
+on the computer of the original it can stop the original's job
+([Move a dataset](guides/pipelines/move-a-dataset.md#before-you-run-anything-in-the-copy)).
+
 `plan_recipe`, `submit_pipeline` and `get_inventory` take `entries` as a list of
 `[group, sequence]` pairs or as the scope `--step-scope` takes: `{"entries": [...]}`, or
 `{"groups": [...], "sequences": [...]}` with either left out, or
@@ -683,6 +689,8 @@ The server does not expose them as tools. When one is needed, the agent proposes
 - `reindex` and `release`;
 - `mosaic cancel --assume-exited`, which records as cancelled an attempt that no
   machine can check, on your word that its process has exited;
+- `mosaic cancel --record-only`, which records a copied request `cancelled` without
+  signaling a process;
 - any change to the manifest beyond `manage_dataset`'s, and every change when the
   server has no `dataset_roots` and `source_roots`: `notes`, `links`, `splits`,
   `sources add-files`;

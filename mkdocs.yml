@@ -142,6 +142,7 @@ nav:
           - Chain steps into a recipe: guides/pipelines/chain-steps.md
           - Run work and see what ran: guides/pipelines/run-and-see-what-ran.md
           - Keep a dataset organized: guides/pipelines/keep-organized.md
+          - Move or share a dataset: guides/pipelines/move-a-dataset.md
   - Concepts:
       - Datasets, roots and sources: concepts/datasets.md
       - What a tracker reports: concepts/tracks.md

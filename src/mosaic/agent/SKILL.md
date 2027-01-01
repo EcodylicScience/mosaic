@@ -253,6 +253,34 @@ than that without asking the user.
   another recipe recorded, unless you retire that recipe. An unnamed recipe is a version
   only of itself.
 
+### Moving or sharing a dataset
+
+Copying the folder leaves behind the files that sources read from elsewhere.
+`mosaic export -m dataset.yaml --out ../NAME.mosaic` writes the dataset with
+those files to one file, and `mosaic import ../NAME.mosaic --out FOLDER` makes
+a dataset of it. `--out` of an export lies outside the dataset folder
+(https://ecodylicscience.github.io/mosaic/guides/pipelines/move-a-dataset/).
+
+- Run the export with `--dry-run` first and show the user its report: what is
+  copied in, what stays out, the notes and every refusal. Do not move, rename
+  or delete files to get past a refusal without asking. `--leave-out-missing`
+  covers only files outside the dataset that are missing or cannot be read.
+- A note names each outside source folder with files that no scan takes, links to
+  nothing or linked subfolders that the export does not enter. None of them is
+  exported. A source that lists its files gets no note.
+- Import only a file that the user trusts, and have them review its feature
+  definitions and models before a run.
+- A request that had not ended in the original can read as running in the copy.
+  Do not cancel it with `mosaic cancel --execution-id`, a plain
+  `mosaic cancel --request` or the `cancel_request` tool: on the same computer
+  that can stop the original's job. Use
+  `mosaic cancel --request <id> --record-only`, which the import prints. It
+  signals no process and refuses while the copied records are recent.
+- Do not delete an original before the user has read the notes and the "Left
+  out" and "Paths kept as recorded" lists (`--json` gives them whole).
+- In the copy, do not run a scan with `--prune-unsourced` unless the user wants
+  the rows under `imported/<kind>/_files/` and `imported/shared/_files/` gone.
+
 ## Bringing data in
 
 - An **entry** is a `(group, sequence)` pair. Neither name may contain `/`, `\` or NUL.

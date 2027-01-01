@@ -8,6 +8,53 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
+## Unreleased: a whole dataset in one file, with `mosaic export` and `mosaic import`
+
+No run id, version or existing file changes. An export does not change the dataset. One
+digest differs in the project file alone. It is the `output_digest` of a frames row,
+when the export makes the absolute paths of its `run_info.json` relative.
+
+Added:
+
+- `mosaic export -m dataset.yaml --out ../NAME.mosaic` writes a dataset with all its
+  files to one uncompressed archive, the raw files outside it included, below
+  `imported/`. `--out` lies outside the dataset folder. `--dry-run` reports the contents
+  of the file and every reason to refuse.
+- `mosaic import ../NAME.mosaic --out FOLDER` checks the file and makes a dataset of it.
+  The copy keeps the dataset's `uuid` and loses `managed_by`.
+- `plan_export`, `export_dataset` and `import_dataset` in `mosaic.core.project_file`.
+  Another program can add its own members with `records=` and unpack them with
+  `records_to=`.
+- A dataset that links another is not exported in this version.
+- An export leaves out mosaic's own empty lock files, and exports every other file that
+  ends in `.lock`. One lock file is left out although it is not empty:
+  `.mosaic-example.lock`.
+- An export refuses, as `unreadable`, a file or folder of the dataset that it cannot
+  read. An import refuses, as `root_outside`, a manifest with a root outside the new
+  dataset folder, and refuses, as `newer`, a file that a later mosaic wrote in a newer
+  version, with the advice to update mosaic.
+- `mosaic cancel --request <id> --record-only`, and `record_only` of `cancel_request`,
+  record the unended steps of a request `cancelled` without signaling or looking up a
+  process, for a request of a copy of a dataset. They refuse while the request's records
+  are recent. `mosaic import` prints the command for each request that reads as running.
+
+The [guide](https://ecodylicscience.github.io/mosaic/guides/pipelines/move-a-dataset/)
+says what an export refuses.
+
+Changed:
+
+- `imported/` and `linked/` are folders that an export adds, marked with
+  `.mosaic-project-file`. A source declared above a marked folder neither scans nor
+  removes anything in it, and a source inside one overlaps no directory source above it.
+  A folder of either name without the marker is scanned as before, and an export refuses
+  it.
+- A tracks or labels scan takes no file named `.mosaic-project-file` or
+  `.mosaic-empty-folder`.
+- A media scan no longer stops with `PermissionError` on a folder whose `metadata.yaml`
+  it may not check. Such a folder is not read as an imgstore.
+- `mosaic examples fetch` checks archive members with the same function as an import,
+  and also refuses a member that reaches outside its folder through a link.
+
 ## Unreleased: lined-up views of several cameras
 
 No run id, feature version, op version or golden line of an existing feature moves. The

@@ -42,6 +42,8 @@ $ mosaic [OPTIONS] COMMAND [ARGS]...
 * `upgrade-tracks`: Convert this dataset's TRex tables from...
 * `convert-tracks`: Convert raw tracks into schema-valid...
 * `convert-labels`: Convert all raw labels for a kind into...
+* `export`: Write a dataset with all its files to one...
+* `import`: Make a new dataset folder of a project...
 * `runs`: List run attempts newest first, or the...
 * `features`: Discover features and their parameter...
 * `tracking`: Discover tracking ops and their parameter...
@@ -833,6 +835,52 @@ $ mosaic convert-labels [OPTIONS]
 * `--params <str>`: Converter params as JSON, @file.json, or @-.
 * `--overwrite`: Overwrite existing label files.
 * `--tracks-run-id <str>`: The tracks variant that second-based events are placed on. The labels variant names it. Unset uses the one variant every entry has, and refuses entries that have different ones.
+* `--json`: Emit the result as JSON.
+* `--help`: Show this message and exit.
+
+## `mosaic export`
+
+Write a dataset with all its files to one project file.
+
+``mosaic import`` makes a dataset of the file on any computer. The dataset is
+not changed. A dry run exits 1 when the dataset cannot be exported. It does not
+see a job that holds the dataset lock, which the export itself refuses.
+
+**Usage**:
+
+```console
+$ mosaic export [OPTIONS]
+```
+
+**Options**:
+
+* `-m, --manifest <path>`: Path to the dataset manifest (dataset.yaml).  [required]
+* `--out <path>`: The project file to write, in a folder that exists and lies outside the dataset. The file must not exist.  [required]
+* `--dry-run`: Say what the export writes and why it cannot, and write no file. A dry run takes no lock, so only the export itself notices a job that holds the dataset lock.
+* `--leave-out-missing`: Go on when a file from outside the dataset is missing or cannot be read. Its path stays as recorded, and the report lists it.
+* `--json`: Emit the result as JSON.
+* `--help`: Show this message and exit.
+
+## `mosaic import`
+
+Make a new dataset folder of a project file that ``mosaic export`` wrote.
+
+Nothing from the file is run. Review its feature definitions and models before a
+run, because a run runs their code.
+
+**Usage**:
+
+```console
+$ mosaic import [OPTIONS] {file}
+```
+
+**Arguments**:
+
+* `file`: The project file.  [required]
+
+**Options**:
+
+* `--out <path>`: The folder of the new dataset. It must not exist, and its parent folder must.  [required]
 * `--json`: Emit the result as JSON.
 * `--help`: Show this message and exit.
 

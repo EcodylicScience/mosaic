@@ -885,6 +885,19 @@ mosaic scan -m ~/dataset/dataset.yaml > scan.log 2>&1
 A source path may also be relative to the dataset, so `--path media_raw` declares the
 files you placed there as a source and brings them under `mosaic scan` too.
 
+`imported/` and `linked/` at the top of a dataset are names that `mosaic export` uses
+([Move or share a dataset](guides/pipelines/move-a-dataset.md)).
+Such a folder holds the marker file `.mosaic-project-file` when an export added it. A
+source declared above a marked folder leaves it alone: a scan adds no file of it and
+keeps the rows it has, and removing the source drops none of them. A source declared
+inside it is scanned as any other, and a file that a source lists is taken wherever it
+is. A folder of either name without the marker is scanned as any folder, and `mosaic
+export` refuses the dataset until it is renamed. After the rename, `mosaic scan` finds
+the files again where a source above the folder covers them, and rows that no source
+covers keep the old paths. A source whose own path or listed files lie in the folder
+finds nothing at its old paths: remove it with `mosaic sources remove -m dataset.yaml
+--kind KIND --id ID --drop-rows`, add it again with the new paths, then scan.
+
 A scan warns on stderr, and lists under `findings` with `--json`, what it drops: a
 source whose path does not exist or is a link to one that does not (`sources add`
 warns of this too, and still declares the source), a listed file that a rule skips,
@@ -2608,6 +2621,148 @@ through a symlinked directory, the cell is stored absolute, as the resolved path
 the whole directory that the link leads to, not the new dataset and its source without
 the rest of it: a relative cell that reaches beyond the two then names a missing file,
 and a path map does not repair a relative cell.
+
+## Details of an export and import
+
+[Move or share a dataset](guides/pipelines/move-a-dataset.md) has the commands.
+
+### What an export copies
+
+- The dataset folder: its manifest, indexes, tracks, labels, features, models, recipes,
+  requests and run logs.
+- The raw files that sources and index rows name outside the dataset. They are copied in
+  below `imported/`, and the sources of the copy point there. For example, the media
+  source `videos` of `/data/videos` becomes `imported/media/videos/videos/`. Files that
+  sources of several kinds read lie below `imported/shared/`.
+- The file or folder behind each symlink that the export accepts. The copy has no links.
+
+These stay out, besides what the guide lists:
+
+- Mosaic's own empty lock files, and claim files, temporary files and rows that a commit
+  has already taken. One lock file is left out although it is not empty:
+  `.mosaic-example.lock`, which records a running fetch of an example. Any other file that
+  ends in `.lock`, such as `uv.lock`, is exported. The report names each claim, temporary,
+  `.mosaic-train` and `.mosaic-example.lock` file and counts the rest.
+- Links that loop, sockets and other special files. Outside the raw folders also links
+  to nothing. In a raw folder of the dataset such a link refuses the export.
+- Empty folders, other than the folder of a source.
+
+### Training sets
+
+A training reads the paths that its YAML file names. A training set is every `data.yaml`
+in the dataset folder, and outside the raw folders every other `.yaml` or `.yml` file with
+`names` or `nc` and with `train` or `val`. An export handles one as follows.
+
+- A `path:` line that names the folder of the file is removed, and a training in the copy
+  reads the copy. A `data.yaml` in a raw folder keeps the line, unless mosaic wrote it.
+  So does a file that would read differently without it. The report has a note for each
+  line removed from a file of yours.
+- The report lists every other absolute `path:`, `train:`, `val:` or `test:` under "Paths
+  kept as recorded".
+- A note names each path that leads back into the exported dataset, absolute or relative,
+  and each split list with such a line. A training in the copy reads the images there and
+  deletes their label caches. Edit such a file before you train in the copy.
+
+### The dataset lock
+
+The export takes the [dataset lock](#where-a-dataset-can-live) and needs write access to
+the dataset folder. A dry run takes no lock. Only the export itself notices a job that
+has it. A dry run that finds a reason to refuse exits 1. On Windows mosaic takes no such
+lock. The export there notices only the jobs of submitted requests.
+
+### Other refusals
+
+| Refusal | What to do |
+| --- | --- |
+| Files below a folder that no export copies, such as `_tracking/` | Move them out of it, then correct the link or the index. |
+| Files with a name that mosaic keeps for itself: its own lock files, `.mosaic-train`, claim and temporary files | Rename them, then correct the link or the index. |
+| Label images on storage that the dataset reaches through a link | Move the images into the dataset in place of the link, then save the labels again. For labels claimed from another dataset, save them again there. |
+| A folder named `imported` or `linked` that no export made | Rename it and scan again. A source in it has to be [declared again](#add-sources-and-scan). |
+| Two sources that spell one folder differently, such as `Data` and `data` on a Mac or Windows disk | Write the source path the same way in both, and in each pattern or listed file. |
+| Results that are not yet in the index | Run the `mosaic runs commit` commands that the message prints, then export again. A commit can wait up to 30 minutes for files to appear. If it asks for the expected entries, follow its message. |
+
+The export also refuses an existing `--out`, a disk without enough space, a name that no
+archive can hold, a manifest that is not `dataset.yaml`, `dataset.yml` or `dataset.json`,
+a file that changes while it is copied, and a file or folder that it cannot read. The dry
+run names every file and folder of the dataset that it cannot read, and then plans nothing
+else. A file outside the dataset that cannot be read counts as a
+[missing file](#missing-files). A dataset that links another is not exported in this
+version. The message says which.
+
+On a disk that ignores case, a wildcard part of a source pattern written in another case
+than the folder, such as `dat*` for `Data`, finds nothing in the original, and can find
+files in a copy.
+
+### Links in raw folders
+
+A scan of the copy has to find what a scan of the original finds. The export accepts these
+links: a whole raw folder or source folder that is a link, and a link to one file or image
+store under the same name. A link to a plain video may have another name. A source folder
+outside the dataset that is a link has the name of its target; otherwise declare the
+source at the target. It refuses others, such as a renamed link to a track file or one
+file reached at two paths. Replacing a renamed link to a track or label file can give the
+entry another name, and its results are then computed again.
+
+### Missing files
+
+`--leave-out-missing` covers files and source folders outside the dataset that are missing
+or cannot be read. Their paths stay as recorded, and the report lists each under "Left
+out" and "Paths kept as recorded". It covers no other refusal. A file that is missing
+inside the dataset does not refuse an export.
+
+### Import
+
+The import refuses a file that is damaged, cut off or written by a newer mosaic, and then
+leaves no folder behind. It also refuses a file whose manifest declares a root outside the
+dataset folder, such as an absolute path or `../results`, because later commands would
+write there. An export writes no such file. It also refuses names that this computer
+cannot store. An export made on Linux can contain two names that differ only in upper and
+lower case, and an import on a Mac or on Windows refuses it. Windows also refuses names
+such as `CON` and names with a `:`.
+
+A project file records a version for `PROJECT.json`, its first member, and one for
+`CONTENTS.json`, its last. A version is raised for a change that an older mosaic would
+misread, and the older one then refuses the file. A change that an older mosaic can
+ignore raises no version, and neither does a new code for why a path was left out or
+kept: an older mosaic prints such a code as it is. A change to the members themselves,
+such as their kinds, names, order or headers or how the digest is stored, raises the
+version of `PROJECT.json`, which is read first. The version of `CONTENTS.json` covers only
+its own keys. In both documents `version` stays an integer and `format` never changes.
+
+Scripts need `chmod +x` again after an import, because an import does not keep executable
+bits.
+
+The copy keeps the dataset's `uuid`. So it cannot be [linked](#link-a-dataset) with the
+original. An MCP server that finds both serves only one of them. Give it the folder of the
+one you mean.
+
+An interrupted export or import removes the files that it wrote. A computer that stops or
+loses power can leave a hidden file or folder ending in `.tmp` beside `--out`, and on a
+disk without hard links an empty file at `--out` itself. Delete it.
+
+### Running requests in a copy
+
+A job that was running in the original is not running in the copy. A new submission of
+the same work warns while such a request reads as running, and is refused under
+`--refuse-duplicates` and for an agent. The `mosaic cancel --record-only` command that the
+import prints records the unended steps `cancelled` and signals no process. It refuses
+while the copied records are recent, and says when to try again. A plain `mosaic cancel`
+on the computer of the original can stop the original's job.
+
+### Working with a copy
+
+- A scan with `--prune-unsourced` drops the rows of files under `imported/<kind>/_files/`
+  and `imported/shared/_files/`, because no source claims them. Do not use it there unless
+  you want that.
+- A finished training step on a YOLO folder inside the dataset stays done in the copy. It
+  does not plan as done when the data that it read was not exported, and the report has a
+  note for each such step. With the original gone, it stays done when the YAML names its
+  own folder. The report notes each YAML file and split list that leads into the original.
+- A Lightning Pose preparation records `data.video_dir` in its `config.yaml` as an
+  absolute path. Edit it before you train on that preparation again. The edit changes the
+  file's size, and the training then usually gets a new run id.
+- exFAT and FAT32 keep coarser file times. The next scan of a copy there measures its
+  files again.
 
 ## Describe a dataset
 

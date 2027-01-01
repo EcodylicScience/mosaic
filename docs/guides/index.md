@@ -56,5 +56,6 @@ Everything that mosaic does can be composed into a **pipeline**, which is a step
 | [Chain steps into a recipe](pipelines/chain-steps.md) | Composing steps, in a notebook or as a portable file |
 | [Run work and see what ran](pipelines/run-and-see-what-ran.md) | Executing, scoping, and reading the outcome |
 | [Keep a dataset organized](pipelines/keep-organized.md) | Inventory, re-indexing, and reclaiming space |
+| [Move or share a dataset](pipelines/move-a-dataset.md) | Exporting a dataset with all its files to one file, and importing it |
 
 

@@ -89,6 +89,7 @@ from mosaic.core.pipeline.run_log import read_runs, run_log_dir
 from mosaic.core.pipeline.run_summary import summarize_run
 from mosaic.core.pipeline.run_tables import load_run_table
 from mosaic.core.pipeline.types import Result
+from mosaic.core.project_file import plan_export
 from mosaic.runlog import JsonlRunLog, list_runs, run_log_path
 from mosaic.core.pipeline.tracks_identity import tracks_variant_root
 from mosaic.core.pipeline.tracks_index import (
@@ -744,6 +745,12 @@ CLI_READS: dict[str, CliArguments] = {
     "clocks report": lambda _: ["clocks", "report"],
     "describe": lambda _: ["describe"],
     "describe --raw": lambda _: ["describe", "--raw"],
+    "export --dry-run": lambda f: [
+        "export",
+        "--dry-run",
+        "--out",
+        str(f.root.parent / "out.mosaic"),
+    ],
     "features describe": lambda _: ["features", "describe", f"def:{CANARY_NAME}"],
     "features helpers": lambda _: ["features", "helpers"],
     "features list": lambda _: ["features", "list"],
@@ -950,6 +957,7 @@ CLI_READS_OF_NOTHING = (
     "clocks report",
     "describe",
     "describe --raw",
+    "export --dry-run",
     "features helpers",
     "features list",
     "inventory",
@@ -1104,6 +1112,7 @@ LIBRARY_READS_OF_A_DRIFTED_FIT: dict[str, DriftedRead] = {
     "drifted_entries": _drifted_entries_of,
     "fit_drift": _drift_of,
     "inventory_wire": _inventory_wire_of,
+    "plan_export": lambda f: plan_export(f.reopened()),
     "plan_pipeline": lambda f: _plan_of(f, refit=[]),
     "plan_pipeline of a refit": lambda f: _plan_of(f, refit=[f.fit_step]),
 }
@@ -1655,6 +1664,7 @@ LIBRARY_READS: dict[str, LibraryRead] = {
     "list_runs": lambda f: list_runs(run_log_dir(f.root), limit=1),
     "load_tracks": lambda f: f.reopened().load_tracks("", "seq_a", auto_convert=False),
     "open_dataset": ReadDataset.reopened,
+    "plan_export": lambda f: plan_export(f.reopened()),
     "plan_pipeline": lambda f: plan_pipeline(f.reopened(), speed_recipe()),
     "plan_prerequisites": _plan_prerequisites,
     "plan_retirement": lambda f: plan_retirement(
@@ -1724,6 +1734,7 @@ def test_a_library_read_writes_nothing(populated: ReadDataset, read: str) -> Non
         "list_runs",
         "list_score_runs",
         "open_dataset",
+        "plan_export",
         "plan_prerequisites",
         "read_appearance",
         "read_entry_predictions",

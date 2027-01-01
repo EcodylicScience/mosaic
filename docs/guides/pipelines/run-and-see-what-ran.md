@@ -248,6 +248,26 @@ mosaic cancel -m dataset.yaml --request <request id> --assume-exited
 
 `--assume-exited` is refused for an attempt whose heartbeat is current.
 
+The records of a copy of a dataset, as `mosaic import` makes one, name processes of the
+original. Cancel a request there with `--record-only` in place of `--assume-exited`
+([Move a dataset](move-a-dataset.md#before-you-run-anything-in-the-copy)):
+
+```bash
+mosaic cancel -m <copy>/dataset.yaml --request <request id> --record-only
+```
+
+It signals no process and looks none up, on any host, and records every unended step
+and a due cleanup `cancelled`. A request whose steps had all finished keeps their
+verdict. It refuses, and records nothing, while a run log of an unended step was written
+within its last ten heartbeat intervals, or the driver lease within the last minute. A
+lease that names a step without a run log counts for the ten intervals. A run log that
+declares no heartbeat is accepted.
+
+Use `--record-only` only in a copy. In the original it can record a running request as
+cancelled when the records happen to be old, for example after the computer was
+suspended, or between two steps that a queue starts. The running step then goes on to
+its end, and the later steps of a driver do not start.
+
 A process is matched to its machine by host name, so every machine that shares a
 dataset needs a host name of its own. A Docker container gets a new host name each
 time it starts. Give it a stable one with `docker run --hostname <name>`, and run one
