@@ -435,6 +435,10 @@ class Provides:
         mirrored: Whether the feature writes both perspective rows of every
             pair on every frame where it writes one. A non-empty *symmetric*
             implies it (:attr:`is_mirrored`).
+        view_columns: Whether the output holds the columns of the views that the
+            feature reads through ``CameraViews``: the identity columns of the
+            views, and each other column of a view as ``<column>__<camera>``,
+            bookkeeping columns and ``camera`` left out.
     """
 
     passthrough: bool = False
@@ -443,6 +447,7 @@ class Provides:
     payload_families: bool = False
     symmetric: tuple[ColumnRef, ...] = ()
     mirrored: bool = False
+    view_columns: bool = False
 
     @property
     def is_mirrored(self) -> bool:
@@ -537,6 +542,8 @@ def provides_json(provides: Provides) -> dict[str, JsonValue]:
     ``provides`` that never used it is stored as it was before the field existed.
     """
     written = JSON_OBJECT.validate_json(_PROVIDES.dump_json(provides))
+    if not provides.view_columns:
+        del written["view_columns"]
     entries = written.get("conditional")
     if isinstance(entries, list):
         for entry in entries:

@@ -7,6 +7,9 @@ each with its camera in ``camera``. :class:`ViewsReader` is the same feature
 without ``apply_views``, and :class:`ParallelViewsFeature` one that a worker
 process can run. :class:`ViewsBelow` is a step that a recipe can put below one.
 :class:`ViewsOp` writes tracks, so a step can read it through ``tracks``.
+:class:`ViewsColumns` declares ``view_columns`` and writes the columns of every
+camera into one row. :class:`PairGaps` reads tracks and writes a symmetric pair
+column.
 :class:`StackedViewsBelow` is a :class:`ViewsBelow` over runs of disjoint entries,
 and :class:`ScopeViewsBelow` one whose run identity depends on its scope.
 :class:`ViewsPassThrough` leaves a run over tracks that is track-shaped, and
@@ -27,6 +30,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import ClassVar, Literal
 
+import numpy as np
 import pandas as pd
 import pytest
 
@@ -37,6 +41,7 @@ from mosaic.core.helpers import make_entry_key
 from mosaic.core.json_value import JsonValue
 from mosaic.core.params import Params
 from mosaic.core.pipeline._utils import ResolvedScope, hash_params
+from mosaic.core.pipeline.column_contract import Column, Provides, kept
 from mosaic.core.pipeline.feature_levels import EmitsLevel
 from mosaic.core.pipeline.graph import PlannedStep, Recipe
 from mosaic.core.pipeline.index import (
@@ -61,8 +66,14 @@ from mosaic.core.pipeline.types import (
     InputStream,
     Result,
     TrackInput,
+    TrackInputs,
 )
 from mosaic.core.spaces import TRACK_SPACES, TrackSpace
+from mosaic.core.pipeline.types.data_config import (
+    BOOKKEEPING_COLS,
+    COLUMNS,
+    META_COLS,
+)
 from mosaic.runlog import read_run, run_log_dir
 from tests.helpers.camera_plans import recipe_of
 from tests.helpers.catalogs import registered_features
@@ -219,6 +230,113 @@ class ViewsHeightOnly(ViewsPassThrough):
         return df.drop(columns=["X", "Y"])
 
 
+class ViewsColumns(ViewsReader):
+    """A feature that writes one row per key with the columns of every camera.
+
+    The rows of the cameras are joined on their identity columns, and each other
+    column of a camera, bookkeeping and ``camera`` left out, is written as
+    ``<column>__<camera>``.
+    """
+
+    name = "views-probe-columns"
+    emits: EmitsLevel = "as-input"
+    provides: ClassVar[Provides] = Provides(
+        adds=(
+            Column(COLUMNS.frame_col),
+            Column(COLUMNS.time_col),
+            Column(COLUMNS.group_col),
+            Column(COLUMNS.seq_col),
+        ),
+        view_columns=True,
+    )
+
+    def apply_views(self, views: Mapping[str, pd.DataFrame]) -> pd.DataFrame:
+        tables = [views[camera] for camera in sorted(views)]
+        keys = sorted(
+            name for name in META_COLS if all(name in table for table in tables)
+        )
+        left_out = META_COLS | BOOKKEEPING_COLS | {"camera"}
+        joined: pd.DataFrame | None = None
+        for camera in sorted(views):
+            table = views[camera]
+            own = [str(name) for name in table.columns if name not in left_out]
+            renamed = table[[*keys, *own]].rename(
+                columns={name: f"{name}__{camera}" for name in own}
+            )
+            joined = (
+                renamed
+                if joined is None
+                else joined.merge(renamed, how="outer", on=keys)
+            )
+        assert joined is not None
+        return joined
+
+
+class PairGaps:
+    """A per-entry pair feature over tracks, with one symmetric column, ``gap``.
+
+    ``gap`` is the distance between the two animals of a pair, on both rows of
+    the pair.
+    """
+
+    name = "views-probe-pair-gaps"
+    version = "0.1"
+    parallelizable = False
+    scope_dependent = False
+    accepts_overlap = False
+    emits: EmitsLevel = "pair"
+    consumed_roots: tuple[str, ...] = ()
+    provides: ClassVar[Provides] = Provides(
+        adds=(
+            Column(COLUMNS.frame_col),
+            Column("id1"),
+            Column("id2"),
+            Column("perspective"),
+            Column("gap"),
+        ),
+        conditional=kept(COLUMNS.time_col, COLUMNS.group_col, COLUMNS.seq_col),
+        symmetric=(Column("gap"),),
+    )
+
+    class Inputs(TrackInputs):
+        pass
+
+    class Params(Params):
+        pass
+
+    def __init__(
+        self,
+        inputs: PairGaps.Inputs | None = None,
+        params: dict[str, object] | None = None,
+    ) -> None:
+        self.inputs = inputs if inputs is not None else self.Inputs(("tracks",))
+        self.params = self.Params.from_overrides(params)
+
+    def load_state(
+        self,
+        run_root: Path,
+        artifact_paths: dict[str, Path],
+        dependency_lookups: dict[str, DependencyLookup],
+    ) -> bool:
+        return True
+
+    def fit(self, inputs: InputStream) -> None:
+        pass
+
+    def save_state(self, run_root: Path) -> None:
+        pass
+
+    def apply(self, df: pd.DataFrame) -> pd.DataFrame:
+        keys = ["frame", "time", "group", "sequence"]
+        one = df[[*keys, "id", "X", "Y"]]
+        pairs = one.merge(one, on=keys, suffixes=("1", "2"))
+        pairs = pairs[pairs["id1"] != pairs["id2"]]
+        gap = np.hypot(pairs["X1"] - pairs["X2"], pairs["Y1"] - pairs["Y2"])
+        perspective = (pairs["id1"] > pairs["id2"]).astype(int)
+        out = pairs[[*keys, "id1", "id2"]].assign(perspective=perspective, gap=gap)
+        return out.reset_index(drop=True)
+
+
 class ViewsOp(Op[ViewsParams]):
     """An op over several cameras that writes a tracks variant."""
 
@@ -275,6 +393,7 @@ def camera_variant(
     composition: str = "",
     std_format: str = "trex_v1",
     moved: float = 0.0,
+    n_ids: int = 1,
 ) -> str:
     """Write a variant of *camera* over *entries* and return its run id.
 
@@ -286,10 +405,11 @@ def camera_variant(
             camera.
         std_format: The schema of each row.
         moved: What is added to each ``X``.
+        n_ids: The animals of each frame.
     """
     run_id = f"trex.0.1-{camera * 10}"
     for group, sequence in entries:
-        table = track_table(group, sequence)
+        table = track_table(group, sequence, n_ids=n_ids)
         table["X"] += moved
         add_tracks_table(
             ds,
@@ -428,15 +548,20 @@ def views_recipe(
         camera: view if isinstance(view, str) else dict[str, JsonValue](view)
         for camera, view in views.items()
     }
-    return recipe_of(
-        {
-            "id": step_id,
-            "type": "feature",
-            "feature": feature,
-            "inputs": [],
-            "params": {"views": named},
-        }
-    )
+    return recipe_of(views_step(named, step_id=step_id, feature=feature))
+
+
+def views_step(
+    views: JsonValue, *, step_id: str = "lined", feature: str = VIEWS_FEATURE
+) -> dict[str, JsonValue]:
+    """A feature step that reads *views*, a mapping or a reference, and no inputs."""
+    return {
+        "id": step_id,
+        "type": "feature",
+        "feature": feature,
+        "inputs": [],
+        "params": {"views": views},
+    }
 
 
 def lined_step(

@@ -418,6 +418,8 @@ from tests.helpers.camera_views import (
     ScopeViewsFeature,
     StackedViewsBelow,
     ViewsBelow,
+    PairGaps,
+    ViewsColumns,
     ViewsFeature,
     ViewsHeightOnly,
     ViewsPassThrough,
@@ -444,6 +446,7 @@ from tests.helpers.camera_views import (
     speed_references,
     two_source_cameras,
     views_recipe,
+    views_step,
 )
 from tests.helpers.catalogs import (
     RESULT_READING_FEATURES,
@@ -2688,6 +2691,8 @@ __all__ = [
     "two_source_cameras",
     "StackedViewsBelow",
     "ViewsBelow",
+    "PairGaps",
+    "ViewsColumns",
     "ViewsInputs",
     "ViewsReader",
     "ViewsFeature",
@@ -2707,6 +2712,7 @@ __all__ = [
     "speed_reference",
     "speed_references",
     "views_recipe",
+    "views_step",
     "register_sleap_model",
     "register_trained_model",
     "register_training_run",

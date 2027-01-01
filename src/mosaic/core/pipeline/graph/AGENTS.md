@@ -183,6 +183,21 @@ that it has not finished.
   a written list, so two orders are one recipe. A recipe read without a dataset
   has no camera, so `"all"` becomes a stand-in mapping (`types/views.py`)
   (`test_views_reference.py`).
+- A feature that declares `Provides(view_columns=True)` writes the identity columns of
+  its views and each other column of a view as `<column>__<camera>`
+  (`_with_view_columns`, `columns.py`), and a step over views reads them by the form of
+  each view (`viewed_sources`, `joined_cameras.py`): a feature step's output, the tracks
+  of the converter behind an op step, the tables of a literal variant in a plan, and
+  unknown columns for a literal run. Every camera (`"all"`) without a dataset is an
+  unknown set of cameras, so its columns are unbounded. Symmetry is carried under the new
+  names, and a symmetric family stays one only where no view holds anything else under
+  its prefix. An `as-input` views step has the level of its first view. For a literal run
+  of an `as-input` feature a plan follows the recorded inputs (`_recorded_view_levels`,
+  `plan.py`). Without them the level is unknown: it refuses no join, in validation or in
+  an editor's insert and input answers, and the inputs of known level are still compared
+  (`_level_verdict`, `validate.py`). In a plan, a table without rows of a view's variant
+  has the variant's columns, as the run fills it (`read_view_tracks`)
+  (`test_views_columns.py`).
 - Which fields are reference sites is decided by `_reference_site_of` in `resolve.py`,
   and `params_reference_site`, `run_reference_fields` (cleanup) and the catalog's
   `reference_fields` all read it. A feature field is a site only as a `Result` or
@@ -1392,6 +1407,22 @@ that it has not finished.
   a step whose built feature reads `series: "recording"` (`reads_recording_series`),
   in the sentence of `series_overlap_refusal` that `run_feature` raises
   (`test_pipeline_validate.py`, `test_series_context.py`).
+- A step over views is refused in validation as its run would refuse it: each answer of
+  `views_refusals` (`core/pipeline/_views.py`) is one problem with the run's sentence
+  (`_views_refusal_problems`). `filter_*` and `overlap_frames` are at `run.<name>`, a
+  `tracks` reference is at `tracks`, and `inputs` and `params.<field>` stay. A
+  stand-in is no problem. `inputs` beside views is one problem, in the sentence of
+  `inputs_beside_views`, and the rest of the step is checked without them
+  (`_check_step`). An omitted `inputs` reads `["tracks"]`, because the stored form
+  cannot tell it from a written one, so the problem says to write `"inputs": []`. A
+  `tracks` reference of such a step is not also judged by the step that it names.
+  `input_candidates` refuses every input of such a step and answers its requirements
+  from its views. Such a step is judged by neither `_series_overlap_problems` nor
+  `_time_filter_problems`. Its `requires` is checked against the columns of each view
+  and not against a merged input (`_view_need_problems`): a column that a view cannot
+  hold is a problem at the views field, and one it may hold or whose presence is
+  unknown a caution. A view of a step that writes no rows is a problem at that field
+  (`test_views_refused_options.py`).
 - `merged_input` names the merged columns by `merge_step`, the merge's own decision. A
   summary key that both sides have is one column, and one that a side alone has keeps
   its name, so no possible set holds `<key>__<position>`. A cross-join consumer
@@ -1417,7 +1448,7 @@ that it has not finished.
   tables under the params that meet its condition (`writes_no_rows`), and a definition
   is planned as if it had not set it, because its record does not hold the attribute.
   Validation refuses such a step as an input (`_empty_input_problems`), and refuses a
-  params reference to it in a field that holds a `Result`
+  params reference to it in a field that holds a `Result` or a `CameraViews`
   (`_unwritten_reference_problems`, `test_pipeline_validate.py`). `run_feature` applies
   the same test to the recorded params of each run it reads per entry, before it writes
   a run root (`InputWritesNoColumns`, `test_pipeline_run.py`). An `ArtifactSpec` and a

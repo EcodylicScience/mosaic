@@ -95,6 +95,7 @@ from ..convert_ops import (
     ConvertTracksOp,
     ConvertTracksParams,
 )
+from .._views import entries_without_rows, variant_columns
 from ..converted_table import SourceTableRefused
 from ..manifest import MixedTrackSchemas, tracks_table_columns
 from ..tracks_index import (
@@ -131,6 +132,7 @@ from ..index import (
     feature_run_roots,
     fit_drift,
 )
+from ..inventory.params import read_linked_run_params
 from ..inventory.scan import (
     converted_entries,
     inventory as scan_inventory,
@@ -163,6 +165,7 @@ from ..labels_source import (
     scoring_revisions_read,
 )
 from ..run import resolve_feature_identity
+from ..storage_names import feature_slug_of
 from ..tag_reads import (
     ResolvedTagTable,
     resolve_tag_table,
@@ -201,14 +204,14 @@ from .cameras import (
 )
 from .digest import recipe_digest
 from .heldout import deferred_scope_problem, held_out_fit_problem, listed
-from .compatibility import Reach
+from .compatibility import TRACKS_DECLARATION, Reach, resolve_emits
 from .conversion_remainder import (
     ConversionRemainder,
     UnnamedFiles,
     conversion_remainder,
     label_conversion_remainder,
 )
-from .joined_cameras import JoinedCameras, ViewedStep, ViewSource
+from .joined_cameras import JoinedCameras, ViewSource, viewed_sources
 from .lanes import lane_for
 from .model import (
     BOUND_STATUS,
@@ -235,7 +238,6 @@ from .resolve import (
     build_step_op_params,
     declaration_catalog,
     declared_fit,
-    named_views,
     tracks_read,
     views_params,
     definition_model_field,
@@ -296,6 +298,8 @@ from ..tracking_roots import reads_media
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+
+    import pandas as pd
 
     from mosaic.core.dataset import Dataset
     from mosaic.core.json_value import JsonValue
@@ -1180,6 +1184,12 @@ class _Findings:
             id, for the steps whose tables were read.
         step_tracks: The same columns over each step's own entries, which a step
             scope narrows.
+        view_tracks: The columns of the tables of each tracks variant that a step
+            reads as a view, keyed by step id and camera. A table without rows
+            has the columns of its variant, as a run gives it.
+        variants: The columns of each variant that a table without rows was
+            met of (:func:`~mosaic.core.pipeline._views.variant_columns`),
+            ``None`` for a variant whose tables all lack rows.
         read: The column names of each table of a tracks variant over a set of
             entries, ``None`` naming the variant of each entry. Each pair is read
             once per plan.
@@ -1191,6 +1201,8 @@ class _Findings:
     ambiguous_labels: dict[str, AmbiguousLabelsVariant] = field(default_factory=dict)
     tracks: dict[str, ColumnSet] = field(default_factory=dict)
     step_tracks: dict[str, ColumnSet] = field(default_factory=dict)
+    view_tracks: dict[tuple[str, str], ColumnSet] = field(default_factory=dict)
+    variants: dict[str, tuple[str, ...] | None] = field(default_factory=dict)
     read: dict[tuple[str | None, frozenset[Entry]], dict[Entry, tuple[str, ...]]] = (
         field(default_factory=dict)
     )
@@ -1211,6 +1223,52 @@ class _Findings:
         needs one reports through its identity, and a variant of two schema
         families, which :func:`~.step_preflight.refuse_mixed_reads` refuses.
         """
+        tables = self._tables(ds, variant, target)
+        columns = measured_columns(tables.values())
+        if columns is not None:
+            self.tracks[step_id] = columns
+        own = measured_columns(
+            names for entry, names in tables.items() if entry in step_entries
+        )
+        if own is not None:
+            self.step_tracks[step_id] = own
+
+    def read_view_tracks(
+        self,
+        ds: Dataset,
+        step_id: str,
+        camera: str,
+        variant: str,
+        target: frozenset[Entry],
+        *,
+        index: pd.DataFrame,
+    ) -> None:
+        """Record the columns of the *variant* that *step_id* reads for *camera*.
+
+        A table without rows can lack columns, and a run fills it with those of
+        its variant. Where the variant has no table with rows the run fails the
+        entry, so its table says nothing about the columns.
+        """
+        tables = dict(self._tables(ds, variant, target))
+        for entry in entries_without_rows(ds, index, variant, tables):
+            if variant not in self.variants:
+                filled = variant_columns(ds, variant)
+                self.variants[variant] = (
+                    None if filled is None else tuple(map(str, filled.columns))
+                )
+            names = self.variants[variant]
+            if names is None:
+                del tables[entry]
+            else:
+                tables[entry] = names
+        columns = measured_columns(tables.values())
+        if columns is not None:
+            self.view_tracks[step_id, camera] = columns
+
+    def _tables(
+        self, ds: Dataset, variant: str | None, target: frozenset[Entry]
+    ) -> dict[Entry, tuple[str, ...]]:
+        """The column names of the tables of *variant* over *target*, read once."""
         key = (variant, target)
         if key not in self.read:
             try:
@@ -1220,15 +1278,7 @@ class _Findings:
             except (AmbiguousTracksVariant, MixedTrackSchemas):
                 tables = {}
             self.read[key] = tables
-        tables = self.read[key]
-        columns = measured_columns(tables.values())
-        if columns is not None:
-            self.tracks[step_id] = columns
-        own = measured_columns(
-            names for entry, names in tables.items() if entry in step_entries
-        )
-        if own is not None:
-            self.step_tracks[step_id] = own
+        return self.read[key]
 
 
 @dataclass(slots=True)
@@ -1347,12 +1397,13 @@ class _InputLevels:
 
     recipe: Recipe
     catalog: DeclarationCatalog
+    run_levels: Mapping[tuple[str, str], EntityLevel]
     resolved: dict[str, EntityLevel] | None = None
 
     def of(self, step_id: str) -> EntityLevel | None:
         """The level of step *step_id*'s output, ``None`` for a step not declared."""
         if self.resolved is None:
-            self.resolved = resolved_levels(self.recipe, self.catalog)
+            self.resolved = resolved_levels(self.recipe, self.catalog, self.run_levels)
         return self.resolved.get(step_id)
 
 
@@ -1837,7 +1888,9 @@ def plan_pipeline(
                 unsettled=expansion.unsettled,
             )
         pair_reads = pair_rules(graph, catalog)
-        levels = _InputLevels(graph, catalog)
+        views = _planned_views(graph)
+        view_levels = _recorded_view_levels(ds, catalog, views)
+        levels = _InputLevels(graph, catalog, view_levels)
         deferred_by = _deferring_converter(ds, graph, narrowing, unscoped_writers)
         scoped_conversions = _scoped_conversions(ds, graph, narrowing, narrowed)
 
@@ -2080,6 +2133,16 @@ def plan_pipeline(
                         expanded.left[step.id],
                         step_entries,
                     )
+                for camera, source in views.get(step.id, {}).items():
+                    if isinstance(source, str):
+                        findings.read_view_tracks(
+                            ds,
+                            step.id,
+                            camera,
+                            source,
+                            expanded.left[step.id],
+                            index=reads.tracks_index(),
+                        )
                 if (
                     step.id not in exempt
                     and step.id not in unresolved
@@ -2216,7 +2279,7 @@ def plan_pipeline(
                 if step_id in {*bind, *pins} and found.run_id
             },
             targets=targets,
-            views=_planned_views(graph),
+            views=views,
         )
         findings.problems += joined.problems(
             skip=unmeasured.union(problem.step for problem in other_camera)
@@ -2279,12 +2342,16 @@ def plan_pipeline(
         problems.extend(
             found for found in model_unreachable if found.step not in refused_for_links
         )
-        if findings.tracks:
+        # A step over views is checked here also without a table: only a plan
+        # knows the cameras that name its columns.
+        if findings.tracks or views:
             problems.extend(
                 check_planned_steps(
                     graph,
                     catalog,
                     tracks=findings.tracks,
+                    view_tracks=findings.view_tracks,
+                    view_levels=view_levels,
                     ignore_unavailable=ignore_unavailable,
                     broken=expansion.refused_views,
                 )
@@ -3823,26 +3890,54 @@ def _planned_views(graph: Recipe) -> dict[str, dict[str, ViewSource]]:
     """What each step of *graph* that reads several cameras reads of each camera.
 
     A rewritten reference names the planned step of each camera, and a literal
-    mapping the variant or the run. A reference that the plan could not resolve has
-    no views here. The field is found by its type (:func:`~.resolve.views_params`),
-    because a literal mapping looks like any other mapping.
+    mapping the variant or the run (:func:`~.joined_cameras.viewed_sources`). A
+    reference that the plan could not resolve has no views here.
     """
-    found: dict[str, dict[str, ViewSource]] = {}
-    for step in graph.steps:
-        if not isinstance(step, FeatureStepSpec):
-            continue
-        for field_name, value in views_params(
-            "feature", step.feature, step.params
-        ).items():
-            ref = params_step_refs(step.params).get(field_name)
-            views: dict[str, ViewSource] = {}
-            if ref is None:
-                views = {**named_views(value)}
-            elif isinstance(ref.cameras, list):
-                named = zip(ref.cameras, referenced_step_ids(ref), strict=True)
-                views = {camera: ViewedStep(step_id) for camera, step_id in named}
-            found[step.id] = views
-    return found
+    return {
+        step.id: viewed_sources(step)
+        for step in graph.steps
+        if isinstance(step, FeatureStepSpec)
+        and views_params("feature", step.feature, step.params)
+    }
+
+
+def _recorded_view_levels(
+    ds: Dataset, catalog: DeclarationCatalog, views: Mapping[str, dict[str, ViewSource]]
+) -> dict[tuple[str, str], EntityLevel]:
+    """The level of each stored run that *views* read, keyed by storage and run id.
+
+    A run of a feature that emits ``as-input`` has the level of what it read
+    first, which its ``params.json`` records. A run whose level those records do
+    not give is left out.
+    """
+    levels: dict[tuple[str, str], EntityLevel] = {}
+    for sources in views.values():
+        for source in sources.values():
+            if not isinstance(source, tuple):
+                continue
+            level = _recorded_level(ds, catalog, source)
+            if level is not None:
+                levels[source] = level
+    return levels
+
+
+def _recorded_level(
+    ds: Dataset, catalog: DeclarationCatalog, run: tuple[str, str]
+) -> EntityLevel | None:
+    """The level of the stored *run*, followed through the inputs it recorded."""
+    declared = catalog.get(feature_slug_of(run[0]))
+    if declared is None:
+        return None
+    if declared.emits != "as-input":
+        return resolve_emits(declared.emits, [])
+    params = read_linked_run_params(ds, *run).params
+    sources = () if params is None else params.input_sources()
+    if not sources:
+        return None
+    first = sources[0]
+    if first == TRACKS_INPUT:
+        return TRACKS_DECLARATION.produces.level
+    return _recorded_level(ds, catalog, first)
 
 
 def _bind_problems(

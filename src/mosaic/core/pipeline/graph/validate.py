@@ -34,7 +34,9 @@ step whose feature does not declare ``requires`` is listed in the report's
 ``unchecked`` steps, and the columns that it reads are not checked. A plan checks
 the columns again, with the columns of the tracks tables that each step reads
 (``check_recipe(tracks=...)``). A column that the schemas allow and every table
-lacks is then a problem.
+lacks is then a problem. A step that reads several cameras is checked against
+the columns of each view instead, and the problem names the cameras that lack the
+column.
 
 **Inputs that share no alignment column are checked as the merge decides them.**
 :func:`join_problem` folds the inputs' declared columns left to right and reads
@@ -67,7 +69,13 @@ from mosaic.core.json_value import JsonValue
 from mosaic.core.narrowing import is_object_list, is_str_mapping
 
 from .._utils import ResolvedScope, hash_params
-from .._views import reads_no_entries, unpinned_cameras
+from .._views import (
+    inputs_beside_views,
+    reads_no_entries,
+    unpinned_cameras,
+    views_fields,
+    views_refusals,
+)
 from ..applied_model import MODEL_FOLDER_FIELD, model_folder_text
 from ..column_contract import (
     PAIR_RULE_FIELD,
@@ -97,6 +105,7 @@ from ..run import (
     compute_run_id,
 )
 from ..series_context import reads_recording_series, series_overlap_refusal
+from ..storage_names import feature_slug_of
 from .columns import (
     column_holders,
     UNKNOWN_COLUMNS,
@@ -114,18 +123,20 @@ from .columns import (
     widening_position,
 )
 from .compatibility import (
+    ConsumerDecl,
     TRACKS_DECLARATION,
     Declaration,
     EntityLevel,
     ProducerDecl,
+    Verdict,
     applies_fitted_model,
     can_connect,
     can_join,
-    join_verdicts,
     resolve_emits,
 )
 from .digest import recipe_digest
 from .expand import RepeatInvalid, expand_repeats
+from .joined_cameras import ViewedStep, ViewSource, viewed_sources
 from .model import (
     TRACKS_INPUT,
     FeatureStepSpec,
@@ -134,6 +145,7 @@ from .model import (
     Step,
     StepRef,
     params_step_refs,
+    referenced_step_ids,
     references_of,
 )
 from .resolve import (
@@ -150,8 +162,9 @@ from .resolve import (
     resolve_step_spec,
     run_reference_fields,
     tracks_reference_field,
+    views_params,
 )
-from .step_ids import EXPANSION_SEPARATOR
+from .step_ids import EXPANSION_SEPARATOR, split_step_id
 from .topo import RecipeCycle, descendants_of, topological_order
 from .wire import (
     AttachReport,
@@ -165,7 +178,7 @@ from .wire import (
     ValidationReport,
     render_location,
 )
-from .written_tracks import written_tracks_columns
+from .written_tracks import described_tracks_columns, written_tracks_columns
 from ..definitions.fit_run import (
     is_apply_text,
     other_feature_text,
@@ -383,6 +396,8 @@ class _Walk:
     catalog: DeclarationCatalog
     runs: dict[str, str] = field(default_factory=dict)
     levels: dict[str, EntityLevel] = field(default_factory=dict)
+    unknown_levels: frozenset[str] = frozenset()
+    """The steps whose level is that of a stored run, which nothing here gives."""
     resolved: dict[str, ResolvedStep] = field(default_factory=dict)
     broken: set[str] = field(default_factory=set)
     columns: dict[str, ColumnSet] = field(default_factory=dict)
@@ -411,6 +426,11 @@ class _Walk:
     entryless: set[str] = field(default_factory=set[str])
     """The feature steps that checked out and read neither inputs nor views, so
     their runs hold no entry."""
+    view_tracks: Mapping[tuple[str, str], ColumnSet] = field(
+        default_factory=dict[tuple[str, str], ColumnSet]
+    )
+    """The columns of the tracks variant that a step reads for a camera, keyed by
+    step id and camera, where a plan has read them from the tables."""
     ignore_unavailable: bool = False
     """Whether a step type that this installation cannot run is no problem."""
     written_tracks: Mapping[str, ColumnSet] = field(
@@ -439,6 +459,62 @@ class _Walk:
         if measured is not None:
             return measured
         return self.written_tracks.get(step_id, self.tracks)
+
+    def view_columns(
+        self, recipe: Recipe, step: FeatureStepSpec
+    ) -> Mapping[str, ColumnSet] | None:
+        """The columns of each camera's view of *step*, ``None`` for unknown cameras.
+
+        A view that a feature step writes holds that step's output, and one that
+        an op writes the tracks of the converter behind it, where the recipe
+        states it. A literal variant holds the columns read from its tables,
+        where a plan has read them. A stored run's columns are unknown.
+        """
+        sources = viewed_sources(step)
+        if not sources:
+            return None
+        return {
+            camera: self._source_columns(recipe, step, camera, source)
+            for camera, source in sources.items()
+        }
+
+    def required_views(
+        self, recipe: Recipe, step: FeatureStepSpec, field_name: str
+    ) -> list[tuple[str | None, ColumnSet]]:
+        """The columns of each view that a requirement of *step* is checked against.
+
+        Each is paired with its camera. A reference to every camera of a step
+        names none, so it gives the columns of that step once, with ``None``. A
+        view of a step that writes no rows is left out, because
+        :func:`_unwritten_reference_problems` reports it.
+        """
+        reference = params_step_refs(step.params).get(field_name)
+        sources: list[tuple[str | None, ViewSource]] = (
+            [(None, ViewedStep(reference.step))]
+            if reference is not None and reference.cameras == "all"
+            else list(viewed_sources(step).items())
+        )
+        return [
+            (camera, self._source_columns(recipe, step, camera or "", source))
+            for camera, source in sources
+            if not isinstance(source, ViewedStep)
+            or _viewed_step(source, self.runs) not in self.unwritten
+        ]
+
+    def _source_columns(
+        self, recipe: Recipe, step: FeatureStepSpec, camera: str, source: ViewSource
+    ) -> ColumnSet:
+        """The columns of the view that *step* reads of *camera* from *source*."""
+        if isinstance(source, str):
+            return self.view_tracks.get((step.id, camera), self.tracks)
+        if isinstance(source, tuple):
+            return UNKNOWN_COLUMNS
+        upstream = _viewed_step(source, self.runs)
+        declared = self.declaration_behind(upstream)
+        if declared is not None and declared.produces.writes_tracks:
+            written = described_tracks_columns(recipe, upstream, self.catalog)
+            return self.tracks if written is None else written
+        return self.columns.get(upstream, UNKNOWN_COLUMNS)
 
     def input_columns(self, item: str | StepRef) -> ColumnSet:
         """The columns of one input of a step: the tracks, or an earlier step's output.
@@ -546,6 +622,8 @@ def check_planned_steps(
     catalog: DeclarationCatalog,
     *,
     tracks: Mapping[str, ColumnSet],
+    view_tracks: Mapping[tuple[str, str], ColumnSet] | None = None,
+    view_levels: Mapping[tuple[str, str], EntityLevel] | None = None,
     ignore_unavailable: bool = False,
     broken: Collection[str] = (),
 ) -> tuple[Problem, ...]:
@@ -559,12 +637,23 @@ def check_planned_steps(
         recipe: The planned steps. Read only.
         catalog: The declarations to check against.
         tracks: As :func:`check_recipe` takes it.
+        view_tracks: The columns of the tracks variant that a step reads for a
+            camera of its views, keyed by step id and camera.
+        view_levels: The level of each stored run that a step reads as a view,
+            keyed by storage name and run id (:func:`resolved_levels`).
         ignore_unavailable: As :func:`check_recipe` takes it.
         broken: The steps that the plan already has a problem of. Nothing is
             reported for them, nor for what follows from them in a step below.
     """
     return _examine(
-        recipe, catalog, tracks, ignore_unavailable, planned=True, broken=broken
+        recipe,
+        catalog,
+        tracks,
+        ignore_unavailable,
+        planned=True,
+        broken=broken,
+        view_tracks=view_tracks,
+        view_levels=view_levels,
     ).problems
 
 
@@ -659,6 +748,8 @@ def _examine(
     *,
     planned: bool = False,
     broken: Collection[str] = (),
+    view_tracks: Mapping[tuple[str, str], ColumnSet] | None = None,
+    view_levels: Mapping[tuple[str, str], EntityLevel] | None = None,
 ) -> _Examined:
     """Walk *recipe* in topological order, checking every step."""
     known = declaration_catalog() if catalog is None else catalog
@@ -670,10 +761,13 @@ def _examine(
         # has no meaning.
         return _Examined((Problem("", "steps", str(exc)),), _Walk(catalog=known), exc)
 
+    levels, unknown_levels = _levels(recipe, known, view_levels or {})
     walk = _Walk(
         catalog=known,
-        levels=resolved_levels(recipe, known),
+        levels=levels,
+        unknown_levels=unknown_levels,
         measured_tracks=tracks or {},
+        view_tracks=view_tracks or {},
         written_tracks=written_tracks_columns(recipe, known),
         ignore_unavailable=ignore_unavailable,
         broken=set(broken),
@@ -781,7 +875,25 @@ def _check_step(step: Step, recipe: Recipe, walk: _Walk) -> list[Problem]:
             )
         )
 
-    tracks_problems = _tracks_reference_problems(step, walk)
+    # The fields that make a step read several cameras, so that it takes no inputs.
+    views_named = (
+        views_params("feature", step.feature, step.params)
+        if isinstance(step, FeatureStepSpec)
+        else {}
+    )
+    if views_named and isinstance(step, FeatureStepSpec) and step.inputs:
+        refusal = inputs_beside_views(name, next(iter(views_named)))
+        # An omitted `inputs` reads the tracks.
+        problems.append(Problem(step.id, "inputs", f'{refusal}. Write "inputs": []'))
+        # The rest of the step is checked without them, so that no other check
+        # reports the same fault under another sentence.
+        step = step.model_copy(update={"inputs": []})
+        steps = [step if one.id == step.id else one for one in recipe.steps]
+        recipe = recipe.model_copy(update={"steps": steps})
+
+    # A step over views takes no `tracks` reference at all, which the run's
+    # refusal says, so which step it names is not judged.
+    tracks_problems = [] if views_named else _tracks_reference_problems(step, walk)
     unsubstitutable = [
         *_reference_site_problems(step, name, expected_kind),
         *_definition_model_reference_problems(step, name),
@@ -886,17 +998,35 @@ def _check_step(step: Step, recipe: Recipe, walk: _Walk) -> list[Problem]:
     problems.extend(_unpinned_view_problems(step, built))
     problems.extend(_glob_reference_problems(step, name, built))
     problems.extend(_artifact_feature_problems(step, name, built, walk))
+    # A step has at most one views field, or views_refusals refuses it.
+    views = views_fields(feature) if feature is not None else []
+    views_field = views[0][0] if views else None
     if isinstance(step, FeatureStepSpec):
         problems.extend(_definition_model_problems(step, name, built, spec, recipe))
         problems.extend(_applied_model_problems(step, name, declared, built, recipe))
         # An edge refusal or an empty input already says why these inputs
         # cannot feed this step. The columns they lack would restate it.
         checked = edge is None and not empty_inputs
-        problems.extend(_column_problems(step, declared, built, walk, checked=checked))
+        problems.extend(
+            _column_problems(
+                recipe,
+                step,
+                declared,
+                built,
+                walk,
+                checked=checked,
+                views_field=views_field,
+            )
+        )
         if feature is not None:
             problems.extend(_definition_reference_problems(step, name, feature))
             problems.extend(_tag_key_problems(step, feature, declared, walk))
-            problems.extend(_series_overlap_problems(step, feature))
+            # A step over views refuses any overlap, so it is said once.
+            problems.extend(
+                _series_overlap_problems(step, feature)
+                if views_field is None
+                else _views_refusal_problems(step, feature)
+            )
             problems.extend(_template_rows_problems(step, feature, built, walk))
 
     if feature is not None and reads_no_entries(feature):
@@ -947,31 +1077,40 @@ def _unwritten_reference_problems(
 ) -> list[Problem]:
     """A problem at each params field that reads the rows of a step that writes none.
 
-    A ``Result`` is read per entry. An ``ArtifactSpec`` and a ``DefinitionModel``
-    read a file of the run, which such a step still writes.
+    A ``Result`` is read per entry, as is each view of a ``CameraViews`` field.
+    An ``ArtifactSpec`` and a ``DefinitionModel`` read a file of the run, which
+    such a step still writes.
     """
     found: list[Problem] = []
     for field_name, reference in params_step_refs(step.params).items():
-        if reference.step not in walk.unwritten:
-            continue
         value: object = getattr(built, field_name, None)
-        if not isinstance(value, Result) or isinstance(
+        if isinstance(value, CameraViews):
+            read = [
+                _viewed_step(ViewedStep(step_id), walk.runs)
+                for step_id in referenced_step_ids(reference)
+            ]
+        elif isinstance(value, Result) and not isinstance(
             value, ArtifactSpec | DefinitionModel
         ):
+            read = [reference.step]
+        else:
             continue
-        condition = walk.unwritten[reference.step]
-        producer = walk.runs[reference.step]
+        unwritten = next((one for one in read if one in walk.unwritten), None)
+        if unwritten is None:
+            continue
+        condition = walk.unwritten[unwritten]
+        producer = walk.runs[unwritten]
         if condition is None:
             message = (
-                f"{reference.step!r} runs {producer}, which writes only its sample "
+                f"{unwritten!r} runs {producer}, which writes only its sample "
                 f"and an empty table for each entry, so {field_name!r} has no rows "
                 "to read. Name a step that writes rows"
             )
         else:
             message = (
-                f"{_unwritten_under(reference.step, producer, condition)}, so "
+                f"{_unwritten_under(unwritten, producer, condition)}, so "
                 f"{field_name!r} has no rows to read. "
-                f"{_unwritten_remedy(reference.step, producer, condition)}"
+                f"{_unwritten_remedy(unwritten, producer, condition)}"
             )
         found.append(Problem(step.id, f"params.{field_name}", message))
     return found
@@ -1131,12 +1270,14 @@ def _one_run_reason(labels: Sequence[str], runs: Mapping[str, str], alike: str) 
 
 
 def _column_problems(
+    recipe: Recipe,
     step: FeatureStepSpec,
     declared: Declaration,
     built: Params,
     walk: _Walk,
     *,
     checked: bool,
+    views_field: str | None,
 ) -> list[Problem]:
     """Record the columns of *step*'s output, and check its inputs against it.
 
@@ -1146,11 +1287,20 @@ def _column_problems(
     two inputs both write is a caution of its own (:func:`_collision_caution`).
     A step whose feature does not declare ``requires`` is not checked, and
     :func:`_check_step` lists it as unchecked.
+
+    A step that reads several cameras, through the params field *views_field*,
+    reads no merged input. Its requirements are checked against each view
+    (:func:`_view_need_problems`), and it takes no time filter.
     """
     values = param_values(built, contract_fields(declared.requires, declared.provides))
     merged = walk.merged_columns(step)
     walk.values[step.id] = values
-    columns = output_columns(declared.provides, merged, values)
+    views = (
+        walk.view_columns(recipe, step)
+        if declared.provides is not None and declared.provides.view_columns
+        else None
+    )
+    columns = output_columns(declared.provides, merged, values, views)
     # A registered feature that sets subgroup_col writes a pair key only as a
     # guaranteed column (behavior/AGENTS.md), so a key that is only possible is
     # not there. No check holds a definition to that rule.
@@ -1164,6 +1314,8 @@ def _column_problems(
             walk.pair_reads[step.id] = read
     if not checked:
         return []
+    if views_field is not None:
+        return _view_need_problems(recipe, step, declared, values, walk, views_field)
 
     problems = _time_filter_problems(step, merged)
     if declared.requires is None:
@@ -1196,6 +1348,77 @@ def _column_problems(
             "not declare its columns, or a params value does not name a column"
         )
         walk.cautions.append(Problem(step.id, "inputs", message))
+    return problems
+
+
+def _view_need_problems(
+    recipe: Recipe,
+    step: FeatureStepSpec,
+    declared: Declaration,
+    values: ParamValues,
+    walk: _Walk,
+    views_field: str,
+) -> list[Problem]:
+    """A problem for each required column that a view of *step* cannot contain.
+
+    The columns that a view may contain, and those of a view whose columns are
+    not known, are one caution.
+    """
+    if declared.requires is None:
+        return []
+    where = f"params.{views_field}"
+    views = walk.required_views(recipe, step, views_field)
+    problems: list[Problem] = []
+    unsure: list[str] = []
+    for need in needs_of(declared.requires, values):
+        statuses = [(camera, need_status(need, columns)) for camera, columns in views]
+        lacking = [camera for camera, status in statuses if status == "absent"]
+        if lacking:
+            named = [repr(camera) for camera in lacking if camera is not None]
+            if not named:
+                referenced = params_step_refs(step.params)[views_field].step
+                subject = f"each camera of step {referenced!r} lacks"
+            elif len(named) == 1:
+                subject = f"camera {named[0]} of its views lacks"
+            else:
+                subject = f"cameras {and_listed(named)} of its views lack"
+            message = f"needs {need.label}, and {subject} it"
+            problems.append(Problem(step.id, where, message))
+        elif any(status != "guaranteed" for _, status in statuses):
+            unsure.append(need.phrase)
+    if unsure:
+        message = (
+            f"{', '.join(unsure)} cannot be confirmed in every view. A view may "
+            "contain it, or its columns are not known"
+        )
+        walk.cautions.append(Problem(step.id, where, message))
+    return problems
+
+
+def _views_refusal_problems(step: FeatureStepSpec, feature: Feature) -> list[Problem]:
+    """What a run of *step* over its views would refuse, at the recipe's places.
+
+    Each message is the run's (:func:`~.._views.views_refusals`). A stand-in for
+    cameras that are not known yet is no problem here.
+    """
+    refusals = views_refusals(
+        feature,
+        # The run refuses any variant, and a plan resolves the step's to one.
+        tracks_run_id=None if step.tracks is None else step.tracks.step,
+        overlap_frames=step.run.overlap_frames,
+        filter_start_frame=step.run.filter_start_frame,
+        filter_end_frame=step.run.filter_end_frame,
+        filter_start_time=step.run.filter_start_time,
+        filter_end_time=step.run.filter_end_time,
+        stand_ins=True,
+    )
+    problems: list[Problem] = []
+    for place, message in refusals:
+        if place == "overlap_frames" or place.startswith("filter_"):
+            place = f"run.{place}"
+        elif place == "tracks_run_id":
+            place = "tracks"
+        problems.append(Problem(step.id, place, message))
     return problems
 
 
@@ -2022,6 +2245,37 @@ def _media_reference_problems(step: Step, walk: _Walk) -> list[Problem]:
     ]
 
 
+def _unknown_level(item: str | StepRef, walk: _Walk) -> bool:
+    """Whether nothing gives the level of the input *item*."""
+    return not isinstance(item, str) and item.step in walk.unknown_levels
+
+
+def _level_verdict(
+    producers: Sequence[ProducerDecl],
+    unknown: Sequence[bool],
+    consumer: ConsumerDecl,
+) -> Verdict:
+    """:func:`~.compatibility.can_join`, where the level of some producer is unknown.
+
+    A level that nothing gives refuses no join, and the producers of known level
+    are still compared. A consumer that expands individuals reads its other
+    levels against producer 0, so none are compared where that one is unknown.
+
+    Args:
+        producers: The producers of every input, in order.
+        unknown: For each producer, whether nothing gives its level.
+        consumer: The step that reads them.
+    """
+    for producer in producers:
+        single = can_connect(producer, consumer)
+        if not single:
+            return single
+    if consumer.expands_individuals and unknown and unknown[0]:
+        return Verdict(allowed=True)
+    known = [one for one, hidden in zip(producers, unknown, strict=True) if not hidden]
+    return can_join(known, consumer)
+
+
 def _edge_problem(step: Step, declared: Declaration, walk: _Walk) -> Problem | None:
     """Whether this step's inputs, together, may feed it.
 
@@ -2039,7 +2293,8 @@ def _edge_problem(step: Step, declared: Declaration, walk: _Walk) -> Problem | N
         if producer is None:
             return None
         producers.append(producer)
-    verdict = can_join(producers, declared.consumes)
+    unknown = [_unknown_level(item, walk) for item in _inputs_of(step)]
+    verdict = _level_verdict(producers, unknown, declared.consumes)
     if not verdict:
         return Problem(step.id, "inputs", verdict.reason)
     joining = [
@@ -2466,34 +2721,92 @@ def patch_validation_report(
 
 
 def resolved_levels(
-    recipe: Recipe, catalog: DeclarationCatalog
+    recipe: Recipe,
+    catalog: DeclarationCatalog,
+    view_levels: Mapping[tuple[str, str], EntityLevel] | None = None,
 ) -> dict[str, EntityLevel]:
     """The entity level each step's output resolves to, keyed by step id.
 
-    A step's level depends only on its declaration and its inputs. It is
+    A step's level depends only on its declaration and what it reads. It is
     answered for every step whose name the catalog declares, including one
     whose params do not build. ``as-input`` resolves through the first input,
-    and a step the catalog does not declare is left out; a reader of it gets
-    ``individual``, the level of raw tracks.
+    and for a step over views through its first view: the level of the step
+    behind it, ``individual`` for a tracks variant, and for a stored run the
+    level its feature declares. A stored run of an ``as-input`` feature has the
+    level that *view_levels* gives it, keyed by storage name and run id, and
+    ``individual`` without one. A step the catalog does not declare is left out;
+    a reader of it gets ``individual``, the level of raw tracks.
 
     Raises:
         RecipeCycle: The recipe has a cycle, in which no step has an upstream.
     """
+    return _levels(recipe, catalog, view_levels or {})[0]
+
+
+def _levels(
+    recipe: Recipe,
+    catalog: DeclarationCatalog,
+    view_levels: Mapping[tuple[str, str], EntityLevel],
+) -> tuple[dict[str, EntityLevel], frozenset[str]]:
+    """:func:`resolved_levels`, and the steps whose level nothing gives."""
     levels: dict[str, EntityLevel] = {}
+    unknown: set[str] = set()
     for step in topological_order(recipe):
         declared = catalog.get(_runs(step)[0])
         if declared is None:
             continue
-        levels[step.id] = resolve_emits(
-            declared.emits,
-            [
-                TRACKS_DECLARATION.produces.level
-                if isinstance(item, str)
-                else levels.get(item.step, "individual")
-                for item in _inputs_of(step)
-            ],
-        )
-    return levels
+        read: EntityLevel | None = TRACKS_DECLARATION.produces.level
+        inputs = _inputs_of(step)
+        if inputs:
+            first = inputs[0]
+            if not isinstance(first, str):
+                above = first.step
+                read = None if above in unknown else levels.get(above, "individual")
+        elif isinstance(step, FeatureStepSpec):
+            read = _view_level(step, levels, unknown, catalog, view_levels)
+        if read is None and declared.emits == "as-input":
+            unknown.add(step.id)
+        levels[step.id] = resolve_emits(declared.emits, [] if read is None else [read])
+    return levels, frozenset(unknown)
+
+
+def _view_level(
+    step: FeatureStepSpec,
+    levels: Mapping[str, EntityLevel],
+    unknown: Collection[str],
+    catalog: DeclarationCatalog,
+    view_levels: Mapping[tuple[str, str], EntityLevel],
+) -> EntityLevel | None:
+    """The level of the first view of *step*, ``None`` where nothing gives it.
+
+    ``individual``, the level of the tracks, for a step without views.
+    """
+    every = [
+        ViewedStep(reference.step)
+        for reference in params_step_refs(step.params).values()
+        if reference.cameras == "all"
+    ]
+    source = next(iter([*viewed_sources(step).values(), *every]), None)
+    if isinstance(source, ViewedStep):
+        above = _viewed_step(source, levels)
+        return None if above in unknown else levels.get(above, "individual")
+    if not isinstance(source, tuple):
+        return TRACKS_DECLARATION.produces.level
+    declared = catalog.get(feature_slug_of(source[0]))
+    if declared is None or declared.emits == "as-input":
+        return view_levels.get(source)
+    return resolve_emits(declared.emits, [])
+
+
+def _viewed_step(source: ViewedStep, known: Collection[str]) -> str:
+    """The step of *known* that *source* names.
+
+    A reference that lists cameras names the step of each, which a plan holds. A
+    recipe as written holds the one step that a plan expands.
+    """
+    if source.step_id in known:
+        return source.step_id
+    return split_step_id(source.step_id)[0]
 
 
 def attach_candidates(
@@ -2638,6 +2951,9 @@ def insert_candidates(
                 declared.provides, merged_input([source]), declared.param_defaults
             ),
             values=declared.param_defaults,
+            unknown_level=declared.emits == "as-input"
+            and above is not None
+            and above.id in walk.unknown_levels,
         )
         reason = next(
             (
@@ -2670,12 +2986,15 @@ class _Inserted:
         producer: The producer that its children read, at its resolved level.
         columns: The columns of its output under its default params.
         values: The default params that its contract reads.
+        unknown_level: Whether nothing gives its level, so that *producer*'s is
+            not compared.
     """
 
     name: str
     producer: ProducerDecl
     columns: ColumnSet
     values: ParamValues
+    unknown_level: bool
 
 
 _STEP: Final[TypeAdapter[Step]] = TypeAdapter(Step)
@@ -2775,6 +3094,7 @@ def _insert_refusal(
     if declared is None:
         return ""
     producers: list[ProducerDecl] = []
+    unknown: list[bool] = []
     now: list[ColumnSet] = []
     then: list[ColumnSet] = []
     joining: list[JoinInput] = []
@@ -2787,6 +3107,7 @@ def _insert_refusal(
         now.append(columns)
         if position == 0:
             producers.append(inserted.producer)
+            unknown.append(inserted.unknown_level)
             then.append(inserted.columns)
             joining.append(JoinInput(inserted.name, inserted.columns, inserted.values))
             continue
@@ -2794,9 +3115,10 @@ def _insert_refusal(
         if producer is None:
             return ""
         producers.append(producer)
+        unknown.append(_unknown_level(item, walk))
         then.append(columns)
         joining.append(_join_input(item, columns, walk))
-    verdict = can_join(producers, declared.consumes)
+    verdict = _level_verdict(producers, unknown, declared.consumes)
     if not verdict:
         return f"{child.id!r} cannot read {inserted.name}: {verdict.reason}"
     joined = join_problem(child.id, joining, declared)
@@ -2848,7 +3170,8 @@ def input_candidates(
 
     An editor asks this while a step's inputs are being added. Each step outside
     *step*'s descendants and current inputs is answered, and ``tracks`` too, by
-    :func:`~.compatibility.join_verdicts` beside the inputs already wired in.
+    :func:`~.compatibility.can_join` beside the inputs already wired in, where a
+    level that nothing gives refuses no join, as in validation.
     Each answer lists the columns of the candidate's output and the step's unmet
     requirements that it would meet.
 
@@ -2856,6 +3179,11 @@ def input_candidates(
     needed. It is not a reason to refuse a candidate, because the next wire into
     a join may supply it. A candidate resolving to the run of a current input is
     refused, with the problem that validation reports for the wire.
+
+    A step that reads several cameras takes no inputs, so every candidate is
+    refused and meets nothing. Its requirements are answered from the columns of
+    its views, as validation checks them. Where the views name no camera that
+    can be read, each requirement is unknown.
 
     Raises:
         RecipeInvalid: The recipe has a cycle, *step* is not a step of it, or
@@ -2885,18 +3213,37 @@ def input_candidates(
     stack = declared.consumes.stacks_inputs
     widen = declared.consumes.expands_individuals
     cross_join = declared.consumes.cross_joins
-    merged_now = merged_input(current, stack=stack, widen=widen, cross_join=cross_join)
+    views_field = next(
+        iter(views_params("feature", target.feature, target.params)), None
+    )
+    # The column sets that each requirement has to be met in. Views that name no
+    # readable camera say nothing about the columns.
+    read_now = (
+        [merged_input(current, stack=stack, widen=widen, cross_join=cross_join)]
+        if views_field is None
+        else [
+            columns for _, columns in walk.required_views(recipe, target, views_field)
+        ]
+        or [UNKNOWN_COLUMNS]
+    )
     still: list[tuple[NamedColumns, UnmetStatus]] = []
     for need in needs_of(declared.requires or (), values):
-        status = need_status(need, merged_now)
-        if status != "guaranteed":
-            still.append((need, status))
+        statuses = {need_status(need, columns) for columns in read_now}
+        # The least that any of the column sets answers.
+        if "absent" in statuses:
+            still.append((need, "absent"))
+        elif "unknown" in statuses:
+            still.append((need, "unknown"))
+        elif "possible" in statuses:
+            still.append((need, "possible"))
 
-    existing = [
-        producer
-        for producer in (_producer_of(item, walk) for item in target.inputs)
-        if producer is not None
-    ]
+    existing: list[ProducerDecl] = []
+    unknown: list[bool] = []
+    for item in target.inputs:
+        producer = _producer_of(item, walk)
+        if producer is not None:
+            existing.append(producer)
+            unknown.append(_unknown_level(item, walk))
     taken = {_input_label(item) for item in target.inputs}
     excluded = descendants_of(recipe, step)
     offered: dict[str, ProducerDecl] = {}
@@ -2923,12 +3270,20 @@ def input_candidates(
             reading.setdefault(run, _input_label(current_item))
 
     candidates: dict[str, InputCandidate] = {}
-    for key, verdict in join_verdicts(declared.consumes, offered, existing).items():
+    for key, producer in offered.items():
+        verdict = _level_verdict(
+            [*existing, producer],
+            [*unknown, key in walk.unknown_levels],
+            declared.consumes,
+        )
         item, columns = supplied[key]
         grown = merged_input(
             [*current, columns], stack=stack, widen=widen, cross_join=cross_join
         )
         allowed, reason = verdict.allowed, verdict.reason
+        meets = tuple(
+            need.label for need, _ in still if need_status(need, grown) == "guaranteed"
+        )
         run = None if key == TRACKS_INPUT else walk.run_of(StepRef(step=key))
         same = None if run is None else reading.get(run)
         if allowed and same is not None:
@@ -2937,6 +3292,9 @@ def input_candidates(
                 False,
                 _one_run_reason([same, key], walk.runs, _SAME_TERMS),
             )
+        if views_field is not None:
+            allowed, reason = False, inputs_beside_views(target.feature, views_field)
+            meets = ()
         candidates[key] = InputCandidate(
             allowed=allowed,
             reason=reason,
@@ -2944,11 +3302,7 @@ def input_candidates(
             supplies=tuple(sorted(columns.guaranteed)),
             may_supply=tuple(sorted(columns.possible - columns.guaranteed)),
             supplies_unknown=columns.unbounded,
-            meets=tuple(
-                need.label
-                for need, _ in still
-                if need_status(need, grown) == "guaranteed"
-            ),
+            meets=meets,
         )
     return InputCandidates(
         step=step,

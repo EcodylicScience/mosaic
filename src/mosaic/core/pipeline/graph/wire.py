@@ -193,6 +193,11 @@ class ConditionalColumns(GraphModel):
     when_present: ColumnNames | None
 
 
+def _is_unset(value: object) -> bool:
+    """Whether *value* is the empty form of its field: false, ``None`` or ``""``."""
+    return value is None or value is False or value == ""
+
+
 class ProvidedColumns(GraphModel):
     """The columns of a step type's output, under its default params.
 
@@ -202,12 +207,16 @@ class ProvidedColumns(GraphModel):
         conditional: The columns it writes under a condition.
         payload_families: Whether it writes a family of columns per payload
             column of its merged input, each name beginning with that column's.
+        view_columns: Whether it writes the identity columns of its views and
+            each other column of a view as ``<column>__<camera>``. A dump leaves
+            it out when false.
     """
 
     passthrough: bool
     adds: tuple[ColumnNames, ...]
     conditional: tuple[ConditionalColumns, ...]
     payload_families: bool
+    view_columns: bool = Field(default=False, exclude_if=_is_unset)
 
 
 class DefinitionWire(GraphModel):
@@ -335,6 +344,9 @@ class CatalogIndexEntry(GraphModel):
             merged input.
         payload_families: Whether its output contains a family of columns per
             payload column of its merged input.
+        view_columns: Whether its output contains the identity columns of its
+            views and each other column of a view as ``<column>__<camera>``. A
+            dump leaves it out when false.
         unavailable: What this installation lacks to run it, ``None`` when it
             runs here.
         license_note: The uses that a license of something it needs forbids,
@@ -358,17 +370,13 @@ class CatalogIndexEntry(GraphModel):
     provides: tuple[str, ...] | None
     passthrough: bool
     payload_families: bool
+    view_columns: bool = Field(default=False, exclude_if=_is_unset)
     unavailable: str | None
     license_note: str | None
     parallelizable: bool = False
     definition: DefinitionWire | None = None
     keywords: tuple[str, ...] = ()
     track_spaces: tuple[TrackSpace, ...] = ()
-
-
-def _is_unset(value: object) -> bool:
-    """Whether *value* is the empty form of its field: false, ``None`` or ``""``."""
-    return value is None or value is False or value == ""
 
 
 def _is_empty(value: tuple[object, ...]) -> bool:
@@ -440,9 +448,9 @@ class ConditionalProvide(GraphModel):
 class StepTypeDetail(CatalogIndexEntry):
     """One step type in detail: its index row, what it consumes, and its params.
 
-    A dump leaves out ``passthrough``, ``payload_families``, ``unavailable``,
-    ``license_note`` and ``conditional_provides`` when they are false, ``None`` or
-    empty, so a detail without one reads as that.
+    A dump leaves out ``passthrough``, ``payload_families``, ``view_columns``,
+    ``unavailable``, ``license_note`` and ``conditional_provides`` when they are
+    false, ``None`` or empty, so a detail without one reads as that.
 
     Attributes:
         consumes: What a step of it reads: ``tracks``, ``features``, ``media``,

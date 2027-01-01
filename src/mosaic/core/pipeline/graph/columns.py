@@ -25,7 +25,7 @@ a caution. A plan reads the tables that a step reads, and states their columns
 
 from __future__ import annotations
 
-from collections.abc import Collection, Iterable, Iterator, Sequence
+from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Final, Literal
 
@@ -57,7 +57,12 @@ from ..column_contract import (
 from ..loading import CROSS_JOIN_FEATURES, MergeNaming, merge_naming, merge_step
 from ..storage_names import feature_slug_of
 from ..types import Feature, Result
-from ..types.data_config import NON_PAYLOAD_COLS, SUMMARY_KEYS
+from ..types.data_config import (
+    BOOKKEEPING_COLS,
+    META_COLS,
+    NON_PAYLOAD_COLS,
+    SUMMARY_KEYS,
+)
 from .compatibility import (
     TRACKS_DECLARATION,
     Declaration,
@@ -637,7 +642,10 @@ def lacking_columns(
 
 
 def output_columns(
-    provides: Provides | None, merged: ColumnSet, values: ParamValues
+    provides: Provides | None,
+    merged: ColumnSet,
+    values: ParamValues,
+    views: Mapping[str, ColumnSet] | None = None,
 ) -> ColumnSet:
     """The columns of a step's output, from its declaration, params and input.
 
@@ -662,13 +670,21 @@ def output_columns(
     not, for a passthrough or a family writer, which keep every row, and
     otherwise mirrored as ``provides`` declares.
 
+    An output that declares ``view_columns`` also holds the columns of the
+    views (:func:`_with_view_columns`).
+
     Args:
         provides: The step's declared output, ``None`` when undeclared.
         merged: The columns of the step's merged input.
         values: The step's params, every field the declaration reads included.
+        views: The columns of each camera's view, keyed by camera. ``None``
+            where the cameras are not known. Read for ``view_columns`` alone.
     """
     if provides is None:
         return UNKNOWN_COLUMNS
+    if provides.view_columns:
+        own = output_columns(replace(provides, view_columns=False), merged, values)
+        return _with_view_columns(own, views)
     start = merged if provides.passthrough else ColumnSet()
     guaranteed = set(start.guaranteed)
     possible = set(start.possible)
@@ -720,6 +736,87 @@ def output_columns(
         vocabulary=named_after.vocabulary,
         symmetry=_output_symmetry(provides, merged, values, start, written),
     )
+
+
+def _with_view_columns(
+    own: ColumnSet, views: Mapping[str, ColumnSet] | None
+) -> ColumnSet:
+    """*own*, the declared columns of a step, with the columns of its *views*.
+
+    An identity column (``META_COLS``) keeps its name, and is guaranteed when
+    every view guarantees it. Each other column of a view, bookkeeping and
+    ``camera`` left out, is named ``<column>__<camera>``, and a family keeps its
+    prefix. A symmetric column is symmetric under its new name, and the rows are
+    mirrored when those of every view are. Without known cameras the set is
+    unbounded.
+    """
+    if not views:
+        return replace(own, unbounded=True)
+    left_out = BOOKKEEPING_COLS | {"camera"}
+    identity = META_COLS.intersection(*(view.guaranteed for view in views.values()))
+    guaranteed = set(own.guaranteed | identity)
+    possible = set(own.possible | identity)
+    sure_prefixes = set(own.guaranteed_prefixes)
+    maybe_prefixes = set(own.possible_prefixes)
+    vocabulary = set(own.vocabulary)
+    symmetric = set(own.symmetric)
+    for camera, view in views.items():
+        names = {
+            column: f"{column}{_FAMILY_SEPARATOR}{camera}"
+            for column in view.possible - left_out - META_COLS
+        }
+        guaranteed.update(names[column] for column in view.guaranteed & names.keys())
+        possible.update(names.values())
+        possible.update(view.possible & META_COLS)
+        sure_prefixes.update(view.guaranteed_prefixes)
+        maybe_prefixes.update(view.possible_prefixes)
+        # A name that a view's sources declare is not an unlisted column, under
+        # its own name or the camera's.
+        vocabulary.update(view.vocabulary)
+        vocabulary.update(
+            f"{column}{_FAMILY_SEPARATOR}{camera}" for column in view.vocabulary
+        )
+        symmetric.update(
+            name for column, name in names.items() if view.is_symmetric(column)
+        )
+    return _column_set(
+        guaranteed,
+        possible,
+        sure_prefixes,
+        maybe_prefixes,
+        unbounded=own.unbounded or any(view.unbounded for view in views.values()),
+        unlisted=own.unlisted or any(view.unlisted for view in views.values()),
+        vocabulary=vocabulary,
+        symmetry=_Symmetry(
+            columns=frozenset(symmetric),
+            prefixes=own.symmetric_prefixes
+            | _view_families(views.values(), possible, symmetric),
+            mirrored=own.mirrored or all(view.mirrored for view in views.values()),
+        ),
+    )
+
+
+def _view_families(
+    views: Collection[ColumnSet],
+    possible: Collection[str],
+    symmetric: Collection[str],
+) -> frozenset[str]:
+    """The families of *views* that stay symmetric in the output of all of them.
+
+    A family keeps its prefix, so the views share it. It is left out when a view
+    may hold a family of that prefix that is not symmetric, or a column or
+    family under it that is not, and when a view is unbounded. *possible* and
+    *symmetric* are the output's columns, named by camera.
+    """
+    if any(view.unbounded for view in views):
+        return frozenset()
+    asymmetric = {
+        prefix
+        for view in views
+        for prefix in view.possible_prefixes - view.symmetric_prefixes
+    }
+    shared = {prefix for view in views for prefix in view.symmetric_prefixes}
+    return _unshadowed(shared - asymmetric, possible, asymmetric, symmetric)
 
 
 def _output_symmetry(
@@ -1266,4 +1363,5 @@ def provided_wire(provides: Provides, values: ParamValues) -> ProvidedColumns:
             ),
         ),
         payload_families=provides.payload_families,
+        view_columns=provides.view_columns,
     )

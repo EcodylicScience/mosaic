@@ -55,13 +55,13 @@ def written_tracks_columns(
     for step in recipe.steps:
         if not isinstance(step, FeatureStepSpec) or step.tracks is None:
             continue
-        described = _described(recipe, step.tracks.step, catalog)
+        described = described_tracks_columns(recipe, step.tracks.step, catalog)
         if described is not None:
             found[step.id] = described
     return found
 
 
-def _described(
+def described_tracks_columns(
     recipe: Recipe, producer: str, catalog: DeclarationCatalog
 ) -> ColumnSet | None:
     """The columns of the tracks of step *producer*, or ``None`` past a broken chain."""

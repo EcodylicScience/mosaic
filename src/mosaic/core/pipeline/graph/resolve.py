@@ -1645,6 +1645,7 @@ def _index_entry(entry: CatalogEntry) -> CatalogIndexEntry:
         else tuple(names.label for names in provides.adds),
         passthrough=provides is not None and provides.passthrough,
         payload_families=provides is not None and provides.payload_families,
+        view_columns=provides is not None and provides.view_columns,
         unavailable=entry.unavailable,
         license_note=entry.license_note,
         parallelizable=_parallelizable(entry),

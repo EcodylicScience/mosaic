@@ -87,6 +87,7 @@ _STEP_TYPE_HEADER = (
     "provides",
     "passthrough",
     "payload_families",
+    "view_columns",
     "unavailable",
     "license_note",
 )

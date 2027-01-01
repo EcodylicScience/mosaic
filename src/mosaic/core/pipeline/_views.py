@@ -9,7 +9,7 @@ A worker imports this module, so it imports no index module when it is loaded.
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -33,7 +33,9 @@ __all__ = [
     "VariantsBehind",
     "ViewMissing",
     "empty_view_tables",
+    "entries_without_rows",
     "feature_references",
+    "inputs_beside_views",
     "is_view_edge",
     "missing_view_causes",
     "reads_no_entries",
@@ -42,6 +44,7 @@ __all__ = [
     "variant_columns",
     "variants_behind",
     "view_camera",
+    "views_fields",
     "views_of",
     "views_refusals",
 ]
@@ -92,7 +95,7 @@ class ViewMissing(Refusal, EntryRowsMissing):
         )
 
 
-def _views_fields(feature: Feature) -> list[tuple[str, CameraViews]]:
+def views_fields(feature: Feature) -> list[tuple[str, CameraViews]]:
     """Each ``CameraViews`` field of *feature*'s params that holds a value."""
     params = feature.params
     found: list[tuple[str, CameraViews]] = []
@@ -108,7 +111,7 @@ def views_of(feature: Feature) -> CameraViews | None:
 
     :func:`views_refusals` refuses a second field, so a run has at most one.
     """
-    found = _views_fields(feature)
+    found = views_fields(feature)
     return found[0][1] if found else None
 
 
@@ -166,7 +169,7 @@ def unnamed_view(feature: Feature) -> tuple[str, str] | None:
 
     ``None`` when every view names its run (:func:`unpinned_cameras`).
     """
-    for field_name, views in _views_fields(feature):
+    for field_name, views in views_fields(feature):
         for camera, view in unpinned_cameras(views):
             message = (
                 f"view {camera!r} names feature {view.feature!r} and names no "
@@ -175,6 +178,13 @@ def unnamed_view(feature: Feature) -> tuple[str, str] | None:
             )
             return f"params.{field_name}", message
     return None
+
+
+def inputs_beside_views(name: str, field_name: str) -> str:
+    """Why the feature *name*, with the views of *field_name*, takes no inputs."""
+    return (
+        f"{name} reads the cameras of {field_name!r}, so it takes no inputs beside them"
+    )
 
 
 def views_refusals(
@@ -186,17 +196,30 @@ def views_refusals(
     filter_end_frame: int | None = None,
     filter_start_time: float | None = None,
     filter_end_time: float | None = None,
+    stand_ins: bool = False,
 ) -> list[tuple[str, str]]:
     """Why *feature* cannot run over its views with these arguments.
 
     These are the checks of the feature and the arguments alone, which read no
     dataset.
 
+    Args:
+        feature: The feature, with its params and inputs.
+        tracks_run_id: As :func:`~.run.run_feature` takes it, as are the
+            arguments up to *filter_end_time*.
+        overlap_frames: The frames of overlap.
+        filter_start_frame: The first frame.
+        filter_end_frame: The end frame.
+        filter_start_time: The first time.
+        filter_end_time: The end time.
+        stand_ins: Whether a mapping that stands for cameras not known yet is no
+            refusal. Validation reads a recipe without a dataset, and sets it.
+
     Returns:
         Each refusal as ``(where, message)``, where *where* names the field or the
         argument. Empty for a feature without views.
     """
-    found = _views_fields(feature)
+    found = views_fields(feature)
     if not found:
         return []
     # Imported here, because labels_source imports the manifest, which imports
@@ -221,11 +244,7 @@ def views_refusals(
         )
         refusals.append((where, message))
     if not feature.inputs.is_empty:
-        message = (
-            f"{name} reads the cameras of {field_name!r}, so it takes no inputs "
-            f"beside them"
-        )
-        refusals.append(("inputs", message))
+        refusals.append(("inputs", inputs_beside_views(name, field_name)))
     if getattr(type(feature), "fits", False) is True:
         message = (
             f"{name} declares fits, and a feature over several cameras fits no model"
@@ -233,6 +252,8 @@ def views_refusals(
         refusals.append((where, message))
     for one, value in found:
         if is_stand_in(value):
+            if stand_ins:
+                continue
             message = (
                 f"{one!r} stands for cameras that are not known yet. Name a tracks "
                 f"variant or a run for each camera"
@@ -357,6 +378,22 @@ def _rows_by_entry(rows: pd.DataFrame, variant: str) -> dict[Entry, dict[str, st
     }
 
 
+def entries_without_rows(
+    ds: Dataset, rows: pd.DataFrame, variant: str, entries: Iterable[Entry]
+) -> set[Entry]:
+    """The *entries* whose table of *variant* has no rows, by the tracks *rows*.
+
+    A run gives such a table the columns of :func:`variant_columns`. An entry
+    without a row of the variant is not listed.
+    """
+    by_entry = _rows_by_entry(rows, variant)
+    return {
+        entry
+        for entry in entries
+        if (row := by_entry.get(entry)) is not None and _records_no_rows(ds, row)
+    }
+
+
 def empty_view_tables(
     ds: Dataset,
     views: CameraViews,
@@ -384,10 +421,9 @@ def empty_view_tables(
     for camera, variant in views.ordered():
         if not isinstance(variant, str):
             continue
-        by_entry = _rows_by_entry(rows, variant)
+        without = entries_without_rows(ds, rows, variant, entries.values())
         for key, entry in entries.items():
-            row = by_entry.get(entry)
-            if row is None or not _records_no_rows(ds, row):
+            if entry not in without:
                 continue
             if variant not in columns:
                 columns[variant] = variant_columns(ds, variant)

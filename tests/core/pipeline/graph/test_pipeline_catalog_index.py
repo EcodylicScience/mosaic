@@ -82,6 +82,7 @@ def test_each_row_summarizes_the_entry_that_describe_returns() -> None:
             assert row.provides == tuple(names.label for names in provides.adds)
             assert row.passthrough == provides.passthrough
             assert row.payload_families == provides.payload_families
+        assert row.view_columns == (provides is not None and provides.view_columns)
         expected_lane = None if row.type == "tracks" else lane_for_step(row.name)
         assert row.lane == expected_lane
 

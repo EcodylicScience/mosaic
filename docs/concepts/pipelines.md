@@ -24,8 +24,10 @@ declares the columns it reads from its merged input (`requires`) and the columns
 output (`provides`). A feature registered outside mosaic may declare neither. Validation
 walks the recipe and works out, for each step, the columns its input is guaranteed to
 contain and the columns it may contain. A required column absent from every input is a
-problem, and the problem names the inputs providing it. A required column is a caution
-when an input may contain it. The tracks may contain each column allowed by a schema.
+problem, and the problem names the inputs providing it. A step that reads several
+cameras is checked against the columns of each view instead, and the problem names the
+cameras that lack the column. A required column is a caution when an input may contain
+it. The tracks may contain each column allowed by a schema.
 They may also contain columns outside every schema and feature declaration, such as
 SLEAP's `poseP0`. A column that an undeclared feature may produce is a caution too. A
 caution does not block a run. A step whose feature does not declare its requirements is

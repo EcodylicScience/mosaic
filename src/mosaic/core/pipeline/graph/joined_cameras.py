@@ -48,15 +48,22 @@ from mosaic.core.pipeline.index import DriftReads, SuppliedCameras
 from mosaic.core.wording import and_listed
 
 from .cameras import UNNAMED_CAMERA_SAMPLE, CameraCandidates, cameras_as_text
-from .model import FeatureStepSpec, OpStepSpec, Recipe, StepRef, params_step_refs
-from .resolve import tracks_reference_field
+from .model import (
+    FeatureStepSpec,
+    OpStepSpec,
+    Recipe,
+    StepRef,
+    params_step_refs,
+    referenced_step_ids,
+)
+from .resolve import named_views, tracks_reference_field, views_params
 from .topo import topological_order
 from .wire import Problem
 
 if TYPE_CHECKING:
     from mosaic.core.dataset import Dataset
 
-__all__ = ["JoinedCameras", "ViewSource", "ViewedStep"]
+__all__ = ["JoinedCameras", "ViewSource", "ViewedStep", "viewed_sources"]
 
 
 _OVER_VIEWS: Final = "views"
@@ -76,6 +83,27 @@ class ViewedStep:
 type ViewSource = ViewedStep | str | tuple[str, str]
 """One view of a views step: a planned step, a tracks variant of a literal mapping,
 or a stored run of one as ``(storage, run_id)``."""
+
+
+def viewed_sources(step: FeatureStepSpec) -> dict[str, ViewSource]:
+    """What *step*, a step that reads several cameras, reads of each camera.
+
+    A reference that lists the cameras names the step of each, and a literal
+    mapping the variant or the run. A reference to every camera names none, and
+    neither does a step without views. The field is found by its type
+    (:func:`~.resolve.views_params`), because a literal mapping looks like any
+    other mapping.
+    """
+    views: dict[str, ViewSource] = {}
+    references = params_step_refs(step.params)
+    for field_name, value in views_params("feature", step.feature, step.params).items():
+        reference = references.get(field_name)
+        if reference is None:
+            views.update(named_views(value))
+        elif isinstance(reference.cameras, list):
+            named = zip(reference.cameras, referenced_step_ids(reference), strict=True)
+            views.update({camera: ViewedStep(step_id) for camera, step_id in named})
+    return views
 
 
 @dataclass(frozen=True)
