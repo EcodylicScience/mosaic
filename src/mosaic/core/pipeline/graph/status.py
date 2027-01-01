@@ -92,6 +92,7 @@ __all__ = [
     "RunStatusWire",
     "StepStatusWire",
     "TimeIrregularWire",
+    "ViewsUnpairedPairWire",
     "ViewsUnpairedWire",
     "cleanup_status_wire",
     "excluded_entry_wire",
@@ -193,7 +194,7 @@ class TimeIrregularWire(GraphModel):
     recorded_at: str
 
 
-class _ViewsPairWire(GraphModel):
+class ViewsUnpairedPairWire(GraphModel):
     """The counts of one camera pair of an entry.
 
     Attributes:
@@ -224,7 +225,7 @@ class ViewsUnpairedWire(GraphModel):
     """
 
     key: str
-    pairs: tuple[_ViewsPairWire, ...]
+    pairs: tuple[ViewsUnpairedPairWire, ...]
     recorded_at: str
 
 

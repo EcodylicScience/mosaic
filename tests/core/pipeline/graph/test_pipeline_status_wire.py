@@ -21,6 +21,7 @@ from mosaic.core.pipeline.graph import (
     RequestStatus,
     RunStatusWire,
     StepAttempt,
+    ViewsUnpairedPairWire,
     execute_step,
     poll_after_seconds,
     recorded_error,
@@ -915,6 +916,16 @@ def test_the_rollup_and_step_wire_carry_the_unpaired_views(tmp_path: Path) -> No
     assert len(speed.views_unpaired) == FAILED_ENTRY_SAMPLE
     assert speed.views_unpaired_has_more
     assert speed.views_unpaired[0].key == "g__s0"
+    assert speed.views_unpaired[0].pairs == (
+        ViewsUnpairedPairWire(
+            camera_a="a",
+            camera_b="b",
+            tolerance_s=0.05,
+            paired=6,
+            unpaired_a=1,
+            unpaired_b=0,
+        ),
+    )
     assert speed.outcome == "finished"
     assert templates.entries_views_unpaired == 0
     assert templates.views_unpaired == ()

@@ -1358,14 +1358,27 @@ are in `graph/AGENTS.md`.
   camera's cell is the `tracks_compositions` of its variant (`RunParams.variant_views`),
   with no variant id and no camera name in it. Over runs it records each upstream's cells
   as a run over those inputs does. It records no covariates and no camera of its input.
-  An entry that lacks a camera's table, or whose table has no rows, fails alone as
-  `view_missing` (`ViewMissing`), and keeps an earlier result as an entry of
-  `EMPTY_INPUT_REFUSALS` does. Over runs an entry that no camera's run holds rows of
-  writes nothing and is no loss (`_rowless_entries`), and over variants an entry whose
-  tables all have no rows lacks every view. `views_refusals` refuses, inside the attempt
-  and before the run is named, what cuts or joins rows entry by entry (overlap, the
-  filter arguments, `pair_filter`, `tracks_run_id`, a revision read) and a feature that
-  fits. A feature over views whose `load_state` returns `False` is refused too, before
+  An entry that lacks a camera's table fails alone as `view_missing` (`ViewMissing`),
+  and keeps an earlier result as an entry of `EMPTY_INPUT_REFUSALS` does. So does one
+  whose table has no rows, over runs, or over variants when no table of the camera's
+  variant has rows. The message says why each missing camera has no table
+  (`missing_view_causes`): no tracks row, tracks rows of no rows, a tracks row whose
+  table file is gone (over variants), no output of the camera's run, an output of no
+  rows, or an output whose row is left and whose file is gone, read over the variants
+  behind the view (`variants_behind`), and ends with the step scope that leaves the
+  entry out. An unlabeled tracks row, which no run records, rules out "no tracks row"
+  over runs. `run_feature`
+  builds it in its own process, for the entries that lack a camera alone, and the load
+  carries it to the worker (`test_views_missing_message.py`).
+  Over variants a table of no rows is otherwise read as an empty frame
+  with the variant's columns (`variant_columns`), since the trackers write such a table
+  with few columns. The columns come from the footers of the variant's other tables, and
+  no record names those tables: a column that one of them gains leaves the entry with the
+  empty table current until a run with overwrite (`test_views_empty_table.py`). Over runs
+  an entry that no camera's run holds rows of writes nothing and is no loss
+  (`_rowless_entries`). `views_refusals` refuses, inside the attempt and before the run
+  is named, what cuts or joins rows entry by entry (overlap, the filter arguments,
+  `pair_filter`, `tracks_run_id`, a revision read) and a feature that fits. A feature over views whose `load_state` returns `False` is refused too, before
   its `fit`. That refusal comes once the run has its root and name, so it leaves
   `params.json` and no row. A views run records no fit inputs (`records_fit_inputs`), so
   `run_feature` ignores `refit` for it, as for a feature that applies a model, and a

@@ -52,6 +52,7 @@ __all__ = [
     "read_planned_columns",
     "DISTINCT_BATCH_ROWS",
     "decoded_bytes",
+    "empty_frame",
     "iter_column_batches",
     "memoized_footers",
     "output_n_rows",
@@ -205,6 +206,28 @@ def read_planned_columns(
                 )
         table = parquet.read(columns=names)
         return table.to_pandas(types_mapper=pd.ArrowDtype)
+
+
+def empty_frame(columns: Sequence[FooterColumn]) -> pd.DataFrame:
+    """A frame of no rows with *columns*, each of the type a read of its table gives.
+
+    The type is taken from the Arrow type that a footer records. A dictionary of
+    text reads as a categorical column, and a type that pyarrow has no name for,
+    such as a list, as an ``object`` column. An extension type that pandas
+    recorded beside the Arrow type, such as ``Int64``, is not in a footer.
+    """
+    arrays = {column.name: pa.array([], type=_arrow_type(column)) for column in columns}
+    return pa.table(arrays).to_pandas()
+
+
+def _arrow_type(column: FooterColumn) -> pa.DataType:
+    """The Arrow type of *column*, ``null`` for one that has no name to look up."""
+    if column.kind == "string" and column.arrow_type.startswith("dictionary"):
+        return pa.dictionary(pa.int32(), pa.string())
+    try:
+        return pa.type_for_alias(column.arrow_type)
+    except (KeyError, ValueError):
+        return pa.null()
 
 
 def parse_footer(path: Path) -> ParquetFooter:

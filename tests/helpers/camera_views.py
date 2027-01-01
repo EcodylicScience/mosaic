@@ -13,7 +13,9 @@ and :class:`ScopeViewsBelow` one whose run identity depends on its scope.
 :class:`ViewsHeightOnly` one that carries ``Z`` and is not.
 :func:`two_source_cameras` converts two cameras from raw files.
 :func:`lose_feature_row`, :func:`lose_feature_output` and :func:`record_no_rows`
-take rows and outputs from under a stored run.
+take rows and outputs from under a stored run, and :func:`empty_entry` the rows of
+a tracks table. :func:`named_changed` gives the entries of a step that status,
+inventory and plan name as changed.
 """
 
 from __future__ import annotations
@@ -36,12 +38,20 @@ from mosaic.core.json_value import JsonValue
 from mosaic.core.params import Params
 from mosaic.core.pipeline._utils import ResolvedScope, hash_params
 from mosaic.core.pipeline.feature_levels import EmitsLevel
-from mosaic.core.pipeline.graph import Recipe
-from mosaic.core.pipeline.index import feature_index_path, feature_run_root
+from mosaic.core.pipeline.graph import PlannedStep, Recipe
+from mosaic.core.pipeline.index import (
+    drifted_entries,
+    feature_index_path,
+    feature_run_root,
+)
+from mosaic.core.pipeline.inventory import FeatureRunRef, inventory
+from mosaic.core.pipeline.inventory.model import AnyRecord
+from mosaic.core.pipeline.inventory.params import read_run_params
 from mosaic.core.pipeline.job import JobContext
 from mosaic.core.pipeline.ops import OPS, Op, OpIdentity
 from mosaic.core.pipeline.refusal import Refusal
 from mosaic.core.pipeline.run import run_feature
+from mosaic.core.pipeline.tracks_identity import tracks_variant_root
 from mosaic.core.pipeline.tracks_index import tracks_index_path
 from mosaic.core.pipeline.types import (
     CameraViews,
@@ -366,6 +376,39 @@ def record_no_rows(ds: Dataset, variant: str, entry: Entry) -> None:
     assert held.any()
     rows.loc[held, "n_rows"] = "0"
     rows.to_csv(path, index=False)
+
+
+def empty_entry(ds: Dataset, run_id: str, entry: Entry) -> None:
+    """Leave the table of *entry* in the variant *run_id* without a row."""
+    key = make_entry_key(*entry)
+    table = tracks_variant_root(ds.get_root("tracks"), run_id) / f"{key}.parquet"
+    pd.read_parquet(table).iloc[0:0].to_parquet(table)
+    record_no_rows(ds, run_id, entry)
+
+
+def feature_record(ds: Dataset, result: Result) -> AnyRecord:
+    """The inventory record of the run *result*."""
+    assert result.run_id is not None
+    ref = FeatureRunRef(name=result.feature, run_id=result.run_id)
+    found = inventory(ds, kinds=["feature"]).record(ref)
+    assert found is not None
+    return found
+
+
+def named_changed(ds: Dataset, planned: PlannedStep) -> list[tuple[Entry, ...]]:
+    """The entries of the run of *planned* that status, inventory and plan name.
+
+    *planned* is the step in a plan made now.
+    """
+    result = Result(feature=planned.storage_name, run_id=planned.run_id)
+    assert result.run_id is not None
+    root = feature_run_root(ds, result.feature, result.run_id)
+    params = read_run_params(root).params
+    return [
+        drifted_entries(ds, result.feature, result.run_id, params),
+        feature_record(ds, result).drift,
+        planned.drift,
+    ]
 
 
 def speed_references(

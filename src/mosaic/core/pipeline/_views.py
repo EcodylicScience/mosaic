@@ -9,25 +9,38 @@ A worker imports this module, so it imports no index module when it is loaded.
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from mosaic.core.entry import Entry
+
 from .loading import EntryRowsMissing, named_pair_filter
+from .parquet_reader import FooterColumn, ParquetUnreadable, empty_frame
 from .refusal import Refusal
 from .types.feature import AppliesViews
 from .types.results import Result, is_reference
 from .types.views import CameraViews, is_stand_in
 
 if TYPE_CHECKING:
+    import pandas as pd
+
+    from mosaic.core.dataset import Dataset
+
     from .types import Feature
 
 __all__ = [
+    "VariantsBehind",
     "ViewMissing",
+    "empty_view_tables",
     "feature_references",
     "is_view_edge",
+    "missing_view_causes",
     "reads_no_entries",
     "unnamed_view",
     "unpinned_cameras",
+    "variant_columns",
+    "variants_behind",
     "view_camera",
     "views_of",
     "views_refusals",
@@ -44,14 +57,34 @@ class ViewMissing(Refusal, EntryRowsMissing):
     loss and computes the other entries.
     """
 
-    def __init__(self, entry_key: str, cameras: Sequence[str]) -> None:
-        """Refuse the entry *entry_key*, which lacks a table of *cameras*."""
-        named = ", ".join(repr(camera) for camera in cameras)
-        message = (
-            f"entry {entry_key!r} holds no rows for camera {named}, which the views "
-            f"name. Track or compute that camera for the entry, or leave the entry "
-            f"out of the scope."
-        )
+    def __init__(
+        self,
+        entry_key: str,
+        cameras: Sequence[str],
+        causes: Mapping[str, str] | None = None,
+    ) -> None:
+        """Refuse the entry *entry_key*, which lacks a table of *cameras*.
+
+        Args:
+            entry_key: The entry's key.
+            cameras: The cameras that the entry lacks.
+            causes: By camera, why it has no table, as
+                :func:`missing_view_causes` gives it. The message states these
+                when each of *cameras* has one.
+        """
+        if causes is not None and all(camera in causes for camera in cameras):
+            stated = "; ".join(causes[camera] for camera in cameras)
+            message = (
+                f"entry {entry_key!r}: {stated}. If this stays so, leave the entry "
+                f"out with a step scope."
+            )
+        else:
+            named = ", ".join(repr(camera) for camera in cameras)
+            message = (
+                f"entry {entry_key!r} holds no rows for camera {named}, which the "
+                f"views name. Track or compute that camera for the entry, or leave "
+                f"the entry out of the scope."
+            )
         super().__init__(
             message,
             reason="view_missing",
@@ -253,3 +286,299 @@ def views_refusals(
         )
         refusals.append((argument, message))
     return refusals
+
+
+def variant_columns(ds: Dataset, variant: str) -> pd.DataFrame | None:
+    """A frame of no rows with the columns of the tracks variant *variant*.
+
+    The columns are the union over the tables of the variant that have rows, in
+    the order in which they first appear over those tables sorted by group and
+    sequence, and each has the type of the first of them that holds it. Only the
+    footers of the tables are read. A table that is absent, or whose footer does
+    not parse, gives no column.
+
+    Returns:
+        The frame, or ``None`` when no table of the variant has rows.
+    """
+    from .index_csv import index_records
+    from .tracks_index import row_tables, select_variant_rows, tracks_rows
+
+    records = sorted(
+        index_records(select_variant_rows(tracks_rows(ds), variant)),
+        key=lambda row: (row["group"], row["sequence"]),
+    )
+    columns: dict[str, FooterColumn] = {}
+    holds_rows = False
+    for table in row_tables(ds, records):
+        if not table.is_file():
+            continue
+        try:
+            footer = table.footer()
+        except (ParquetUnreadable, ValueError):
+            continue
+        if footer.n_rows == 0:
+            continue
+        holds_rows = True
+        for column in footer.columns:
+            # pandas stores an index that is not a range as such a column.
+            if not column.name.startswith("__index_level_"):
+                _ = columns.setdefault(column.name, column)
+    return empty_frame(tuple(columns.values())) if holds_rows else None
+
+
+def _records_no_rows(ds: Dataset, row: Mapping[str, str]) -> bool:
+    """Does the table of the tracks *row* have no rows?
+
+    A blank ``n_rows`` cell is answered by the table's footer, ``False`` for a
+    table that is absent or whose footer does not parse.
+    """
+    from .tracks_index import count_cell, row_table
+
+    n_rows = count_cell(row.get("n_rows"))
+    if n_rows is None:
+        table = row_table(ds, row)
+        if table is None:
+            return False
+        try:
+            n_rows = table.footer().n_rows
+        except ParquetUnreadable:
+            return False
+    return n_rows == 0
+
+
+def _rows_by_entry(rows: pd.DataFrame, variant: str) -> dict[Entry, dict[str, str]]:
+    """The row of each entry that the tracks *rows* hold of *variant*."""
+    from .index_csv import index_records
+    from .tracks_index import select_variant_rows
+
+    return {
+        (row["group"], row["sequence"]): row
+        for row in index_records(select_variant_rows(rows, variant))
+    }
+
+
+def empty_view_tables(
+    ds: Dataset,
+    views: CameraViews,
+    entries: Mapping[str, Entry],
+    columns: dict[str, pd.DataFrame | None],
+) -> dict[str, dict[str, pd.DataFrame | None]]:
+    """The empty table of each camera of *entries* whose tracks table has no rows.
+
+    Args:
+        ds: The dataset.
+        views: The views, all over tracks variants.
+        entries: Each entry to compute, by its key.
+        columns: What :func:`variant_columns` gave each variant so far. A variant
+            that an entry asks for is read once and added.
+
+    Returns:
+        By entry key, the frame of each such camera, ``None`` for a camera whose
+        variant has no table with rows. An entry without such a camera is not
+        listed.
+    """
+    from .tracks_index import tracks_rows
+
+    rows = tracks_rows(ds)
+    found: dict[str, dict[str, pd.DataFrame | None]] = {}
+    for camera, variant in views.ordered():
+        if not isinstance(variant, str):
+            continue
+        by_entry = _rows_by_entry(rows, variant)
+        for key, entry in entries.items():
+            row = by_entry.get(entry)
+            if row is None or not _records_no_rows(ds, row):
+                continue
+            if variant not in columns:
+                columns[variant] = variant_columns(ds, variant)
+            found.setdefault(key, {})[camera] = columns[variant]
+    return found
+
+
+@dataclass(frozen=True, slots=True)
+class VariantsBehind:
+    """The tracks variants that the data of one view was made from.
+
+    Attributes:
+        variants: The variants. A run over unlabeled tracks tables records none.
+        unread: Whether a run on the way has no ``params.json`` that names what it
+            read, so that *variants* can be short of one.
+    """
+
+    variants: frozenset[str]
+    unread: bool
+
+
+def variants_behind(ds: Dataset, view: str | Result[str]) -> VariantsBehind:
+    """The tracks variants behind *view*.
+
+    A view over a variant has that variant. A view over a run has the variants
+    that the run and the runs behind its data inputs read
+    (``RunParams.input_runs``), in *ds* or in a dataset that *ds* links.
+    """
+    if isinstance(view, str):
+        return VariantsBehind(frozenset({view}), unread=False)
+    from .inventory.params import RunParams, linked_run_params, upstream_runs
+
+    variants: set[str] = set()
+    unread = False
+    for _, params in upstream_runs(
+        ds,
+        [(view.feature, str(view.run_id))],
+        read_params=linked_run_params(ds),
+        follow=RunParams.input_runs,
+    ):
+        if params is None or not params.records_resolutions:
+            unread = True
+        else:
+            variants.update(params.consumed_tracks_variants())
+    return VariantsBehind(frozenset(variants), unread)
+
+
+def _output_rows(ds: Dataset, view: Result[str]) -> dict[Entry, int | None]:
+    """The row count that the index of the run of *view* records of each entry."""
+    from .index import feature_rows
+    from .index_csv import index_records
+    from .tracks_index import count_cell
+
+    rows = feature_rows(ds, view.feature, run_id=str(view.run_id))
+    return {
+        (row["group"], row["sequence"]): count_cell(row["n_rows"])
+        for row in index_records(rows)
+    }
+
+
+def missing_view_causes(
+    ds: Dataset,
+    views: CameraViews,
+    entries: Mapping[str, tuple[Entry, Sequence[int]]],
+    empty_tables: Mapping[str, Mapping[str, pd.DataFrame | None]],
+) -> dict[str, dict[str, str]]:
+    """Why each camera that an entry of *entries* lacks has no table.
+
+    An entry lacks the cameras at its missing positions. Without one it lacks,
+    over variants, each camera whose empty table has no columns, and over runs
+    each camera whose run records an output without rows, unless every camera's
+    does. The tracks rows are read for an entry that lacks a camera alone.
+
+    Over runs a camera lacks an output in one of three ways: its run holds no
+    row of the entry, the row records no rows, or the row records an output
+    whose file is gone. Over variants the file of a tracks row can be gone too.
+
+    Args:
+        ds: The dataset.
+        views: The views.
+        entries: By entry key, each entry to compute and the positions of the
+            cameras, in sorted order, that hold no file of it.
+        empty_tables: What :func:`empty_view_tables` gave, over variants.
+
+    Returns:
+        By entry key, the sentence of each camera that has one. A camera of a
+        view over a variant whose table file is there and records rows has none.
+    """
+    cameras = views.ordered()
+    outputs = {
+        camera: _output_rows(ds, view)
+        for camera, view in cameras
+        if isinstance(view, Result)
+    }
+    lacking: dict[str, list[tuple[str, str | Result[str]]]] = {}
+    for key, (entry, missing) in entries.items():
+        if missing:
+            lacking[key] = [cameras[position] for position in missing]
+            continue
+        carried = empty_tables.get(key, {})
+        empty = [
+            (camera, view)
+            for camera, view in cameras
+            if (camera in carried and carried[camera] is None)
+            or (camera in outputs and outputs[camera].get(entry) == 0)
+        ]
+        # A run over views of runs writes nothing for an entry whose cameras all
+        # have none, so no message is needed.
+        if empty and not (outputs and len(empty) == len(cameras)):
+            lacking[key] = empty
+    if not lacking:
+        return {}
+
+    from .tracks_index import row_table, tracks_rows
+
+    rows = tracks_rows(ds)
+    behind = {camera: variants_behind(ds, view) for camera, view in cameras}
+    # A run records labeled variants alone, so ``behind`` names no unlabeled table.
+    unlabeled = _rows_by_entry(rows, "")
+    held = {
+        variant: _rows_by_entry(rows, variant)
+        for walked in behind.values()
+        for variant in walked.variants
+    }
+    found: dict[str, dict[str, str]] = {}
+    for key, lacked in lacking.items():
+        entry = entries[key][0]
+        for camera, view in lacked:
+            walked = behind[camera]
+            cause = None
+            if walked.variants and not walked.unread:
+                tables = [
+                    held[variant][entry]
+                    for variant in walked.variants
+                    if entry in held[variant]
+                ]
+                if tables or isinstance(view, str) or entry not in unlabeled:
+                    cause = _tracks_cause(ds, camera, tables)
+                if (
+                    cause is None
+                    and isinstance(view, str)
+                    and any(row_table(ds, row) is None for row in tables)
+                ):
+                    cause = (
+                        f"camera {camera!r} has a tracks row whose table file is gone"
+                    )
+            if cause is None and isinstance(view, Result):
+                cause = _output_cause(camera, outputs[camera], entry, walked.unread)
+            if cause is not None:
+                found.setdefault(key, {})[camera] = cause
+    return found
+
+
+def _output_cause(
+    camera: str, outputs: Mapping[Entry, int | None], entry: Entry, unread: bool
+) -> str:
+    """Why the run of *camera* gives *entry* no table, from the rows of its *outputs*.
+
+    Args:
+        camera: The camera.
+        outputs: What :func:`_output_rows` gave of the camera's run.
+        entry: An entry that the camera lacks, or whose row records no rows.
+        unread: As :attr:`VariantsBehind.unread`.
+    """
+    if entry in outputs and outputs[entry] != 0:
+        # A row that records rows, or no count, leaves a camera missing only
+        # when its file is gone.
+        return (
+            f"camera {camera!r} has lost its output: the run's index records the "
+            f"entry and its file is gone, so compute the entry in that run again"
+        )
+    if unread or entry not in outputs:
+        return (
+            f"camera {camera!r} has no output: it was not computed, or its filters "
+            f"kept no row"
+        )
+    return (
+        f"camera {camera!r} has an output without rows: its run or a step before "
+        f"it kept no row"
+    )
+
+
+def _tracks_cause(
+    ds: Dataset, camera: str, rows: Sequence[Mapping[str, str]]
+) -> str | None:
+    """Why the tracks *rows* of one entry give *camera* no table, ``None`` if they do not."""
+    if not rows:
+        return (
+            f"camera {camera!r} has no tracks table here: the tracker found no "
+            f"animal, or the step that writes its variant has not run for this entry"
+        )
+    if all(_records_no_rows(ds, row) for row in rows):
+        return f"camera {camera!r} saw no animal"
+    return None

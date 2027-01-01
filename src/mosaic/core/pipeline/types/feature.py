@@ -594,8 +594,13 @@ class AppliesViews(Protocol):
     from which a worker process builds it. For each entry ``run_feature`` calls
     ``apply_views`` in place of ``apply``, with the table of each camera by the
     camera's name. An entry that lacks a camera's table is recorded as
-    ``view_missing``. Such a feature fits no model, so its ``load_state`` returns
-    ``True``.
+    ``view_missing``. Over tracks variants, a camera whose table has no rows is
+    given as a frame of zero rows with the columns of its variant, and every
+    camera's table can be such a frame. When no table of that variant has rows,
+    the entry is recorded as ``view_missing`` too. Over runs a camera's table
+    with no rows is a lacking one, and an entry that no camera has rows for
+    writes nothing and is no loss. Such a feature fits no model, so its
+    ``load_state`` returns ``True``.
     """
 
     def apply_views(self, views: Mapping[str, pd.DataFrame]) -> pd.DataFrame: ...

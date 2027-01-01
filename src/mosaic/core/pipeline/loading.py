@@ -1023,6 +1023,8 @@ def load_parquet_dataframe(
     load_spec: LoadSpec,
     df_filter: Callable[[pd.DataFrame], pd.DataFrame] | None = None,
     projection: ColumnProjection | None = None,
+    *,
+    keep_empty: bool = False,
 ) -> pd.DataFrame | None:
     """Load a parquet table as a DataFrame, applying filter if given.
 
@@ -1030,14 +1032,15 @@ def load_parquet_dataframe(
     :func:`input_projection`), and otherwise every column.
 
     Returns None for non-parquet specs or if the result is empty after
-    filtering.
+    filtering. With *keep_empty* an empty result is returned as the frame of
+    zero rows.
     """
     df = _read_parquet_table(table, load_spec, projection)
     if df is None:
         return None
     if df_filter is not None:
         df = df_filter(df)
-    if df.empty:
+    if df.empty and not keep_empty:
         return None
     return df
 

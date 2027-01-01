@@ -792,7 +792,7 @@ def test_a_planted_use_of_the_reference_passes(body: str) -> None:
         name
         for name in parquet_reader.__all__
         if inspect.isfunction(getattr(parquet_reader, name))
-        and name not in {"memoized_footers", "release_arrow_memory"}
+        and name not in {"empty_frame", "memoized_footers", "release_arrow_memory"}
     ],
 )
 def test_every_function_of_the_parquet_reader_counts_as_a_reader(name: str) -> None:

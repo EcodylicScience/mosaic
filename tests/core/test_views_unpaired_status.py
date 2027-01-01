@@ -29,6 +29,7 @@ from mosaic.core.pipeline.run import run_feature
 from mosaic.core.session_clock import PairCounts
 from mosaic.runlog import (
     JsonlRunLog,
+    ViewsUnpairedPair,
     read_run,
     run_log_dir,
     run_log_path,
@@ -230,6 +231,8 @@ def test_the_sample_is_cut_and_says_so(tmp_path: Path) -> None:
     ]
     assert report.views_unpaired_has_more
     every = runlog.read_views_unpaired(run_log_dir(tmp_path), "E1")
+    pairs: list[ViewsUnpairedPair] = every["items"][0]["pairs"]
+    assert [pair["camera_a"] for pair in pairs] == ["a", "a"]
     assert (len(every["items"]), every["total"], every["has_more"]) == (
         count,
         count,

@@ -46,7 +46,14 @@ from mosaic.core.stored_paths import stored_form
 from mosaic.core.typed_attribute import TypedAttributeType, TypedAttributeValue
 from mosaic.core.wording import and_listed
 
-from ._views import ViewMissing, reads_no_entries, views_of, views_refusals
+from ._views import (
+    ViewMissing,
+    empty_view_tables,
+    missing_view_causes,
+    reads_no_entries,
+    views_of,
+    views_refusals,
+)
 from ._utils import (
     FeatureMeta,
     ResolvedScope,
@@ -3290,6 +3297,10 @@ class EntryLoader:
         views: The cameras of a feature over views, in sorted order, ``None`` for
             any other feature.
         views_over_runs: Whether each view is a feature run.
+        empty_tables: By entry key, the frames of no rows that go with its load
+            (:func:`~mosaic.core.pipeline._views.empty_view_tables`).
+        view_causes: By entry key, why each camera that the entry lacks has no
+            table (:func:`~mosaic.core.pipeline._views.missing_view_causes`).
     """
 
     manifest: Manifest
@@ -3306,6 +3317,12 @@ class EntryLoader:
     footers: ParquetFooterMemo
     views: tuple[str, ...] | None = None
     views_over_runs: bool = False
+    empty_tables: Mapping[str, Mapping[str, pd.DataFrame | None]] = field(
+        default_factory=dict[str, Mapping[str, pd.DataFrame | None]]
+    )
+    view_causes: Mapping[str, Mapping[str, str]] = field(
+        default_factory=dict[str, Mapping[str, str]]
+    )
 
     def pair_filter(self, group: str, sequence: str) -> PairFilter | None:
         """The nearest-neighbor filter a task builds for the entry, ``None`` for none."""
@@ -3389,6 +3406,8 @@ class EntryLoader:
             series=series,
             views=self.views,
             views_over_runs=self.views_over_runs,
+            empty_tables=self.empty_tables.get(entry_key, {}),
+            view_causes=self.view_causes.get(entry_key, {}),
         )
 
     def member_load(self, member: Entry) -> NeighborLoad:
@@ -4601,6 +4620,10 @@ def _run_feature_impl(
 
     def covariates_of(key: str) -> EntryCovariates:
         return covariates_by_key.get(key, NO_COVARIATES)
+
+    # The columns of each tracks variant of the views that a computed entry has
+    # an empty table in, read once for the attempt.
+    variant_frames: dict[str, pd.DataFrame | None] = {}
 
     cost = _RunCost(phase=_new_phase_state(phase_plan[0][0], watch))
     # Held while a report is written and while a phase's pool is closed, so no report
@@ -6053,6 +6076,39 @@ def _run_feature_impl(
                 group, sequence = resolve_sequence_identity(entry_key, entry_map)
                 _submit_entry(group, sequence, df)
 
+            # Over views of variants, a camera whose tracks table has no rows is
+            # handed an empty table with the columns of its variant. Only an
+            # entry to compute that holds every camera's table asks for one.
+            empty_tables = (
+                empty_view_tables(
+                    ds,
+                    views,
+                    {
+                        key: resolve_sequence_identity(key, entry_map)
+                        for key, entry in compute_manifest.items()
+                        if not entry.missing_inputs
+                    },
+                    variant_frames,
+                )
+                if views is not None and not views_over_runs and compute_manifest
+                else {}
+            )
+            view_causes = (
+                missing_view_causes(
+                    ds,
+                    views,
+                    {
+                        key: (
+                            resolve_sequence_identity(key, entry_map),
+                            entry.missing_inputs,
+                        )
+                        for key, entry in compute_manifest.items()
+                    },
+                    empty_tables,
+                )
+                if views is not None and compute_manifest
+                else {}
+            )
             loader = EntryLoader(
                 manifest=compute_manifest,
                 resolved=resolved,
@@ -6070,6 +6126,8 @@ def _run_feature_impl(
                 if views is None
                 else tuple(camera for camera, _ in views.ordered()),
                 views_over_runs=views_over_runs,
+                empty_tables=empty_tables,
+                view_causes=view_causes,
             )
 
             # The walk each entry of a series run takes: the members its width walk

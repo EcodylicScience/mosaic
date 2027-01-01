@@ -15,6 +15,7 @@ from mosaic.behavior.feature_library.helpers import entry_identity
 from mosaic.core.dataset import Dataset
 from mosaic.core.entry import Entry, entry_token
 from mosaic.core.helpers import make_entry_key
+from mosaic.core.json_value import JsonValue
 from mosaic.core.params import Params
 from mosaic.core.pipeline._utils import ResolvedScope
 from mosaic.core.pipeline.graph import (
@@ -33,8 +34,6 @@ from mosaic.core.pipeline.index import (
     feature_run_root,
 )
 from mosaic.core.pipeline.input_size import NO_COVARIATES
-from mosaic.core.pipeline.inventory import inventory
-from mosaic.core.pipeline.inventory.model import AnyRecord
 from mosaic.core.pipeline.inventory.params import read_run_params
 from mosaic.core.pipeline.provenance import reached_by
 from mosaic.core.pipeline.run import AllEntriesFailed, run_feature
@@ -42,22 +41,24 @@ from mosaic.core.pipeline.track_space import (
     upstream_track_spaces,
     variant_track_spaces,
 )
-from mosaic.core.pipeline.tracks_identity import tracks_variant_root
 from mosaic.core.pipeline.tracks_index import tracks_index_path
 from mosaic.core.pipeline.types import InputRequire, Inputs, Result
 from mosaic.core.pipeline.verify import verify_plan
 from tests.helpers import (
     MediaDeclarer,
+    VIEWS_FEATURE,
     ViewsBelow,
     ViewsFeature,
     ViewsReader,
     add_tracks_table,
     camera_variant,
     camera_variants,
+    empty_entry,
     entry_error_reasons,
+    feature_record,
     lose_feature_row,
     make_dataset,
-    record_no_rows,
+    named_changed,
     output_mtimes,
     recipe_of,
     registered_features,
@@ -107,28 +108,6 @@ class _Lined:
     def result(self) -> Result:
         planned = self.step()
         return Result(feature=planned.storage_name, run_id=planned.run_id)
-
-
-def _record(ds: Dataset, result: Result) -> AnyRecord:
-    [found] = [
-        record
-        for record in inventory(ds, kinds=["feature"]).records
-        if (record.name, record.run_id) == (result.feature, result.run_id)
-    ]
-    return found
-
-
-def _named_changed(lined: _Lined) -> list[tuple[Entry, ...]]:
-    """The entries that status, inventory and plan name as changed."""
-    result = lined.result()
-    assert result.run_id is not None
-    root = feature_run_root(lined.ds, result.feature, result.run_id)
-    params = read_run_params(root).params
-    return [
-        drifted_entries(lined.ds, result.feature, result.run_id, params),
-        _record(lined.ds, result).drift,
-        lined.step().drift,
-    ]
 
 
 def _recompute_camera_b(lined: _Lined, entry: Entry) -> None:
@@ -202,7 +181,7 @@ def test_exchanged_camera_tables_are_named_and_computed_again(
     assert result.run_id is not None
     params = read_run_params(feature_run_root(ds, result.feature, result.run_id)).params
     assert drifted_entries(ds, result.feature, result.run_id, params) == (X,)
-    assert _record(ds, result).drift == (X,)
+    assert feature_record(ds, result).drift == (X,)
     step = plan_pipeline(ds, recipe).step(STEP)
     assert (step.run_id, step.drift) == (result.run_id, (X,))
     _ = run_pipeline(ds, recipe)
@@ -222,9 +201,9 @@ def test_an_entry_that_camera_b_computed_again_is_named(
 
     _recompute_camera_b(lined, X)
 
-    assert _named_changed(lined) == [(X,), (X,), (X,)]
+    assert named_changed(lined.ds, lined.step()) == [(X,), (X,), (X,)]
     lined.run()
-    assert _named_changed(lined) == [(), (), ()]
+    assert named_changed(lined.ds, lined.step()) == [(), (), ()]
 
 
 @pytest.mark.parametrize("over", OVER)
@@ -236,7 +215,7 @@ def test_an_entry_that_camera_b_lost_is_named_and_then_refused(
 
     _remove_row_of_camera_b(lined, X)
 
-    assert _named_changed(lined) == [(X,), (X,), (X,)]
+    assert named_changed(lined.ds, lined.step()) == [(X,), (X,), (X,)]
     # The one entry that is computed again fails, so the attempt produces nothing.
     with pytest.raises(AllEntriesFailed):
         _ = run_feature(
@@ -394,7 +373,7 @@ def test_an_unchanged_dataset_names_no_entry_and_serves_the_run(
     lined.run()
     written = output_mtimes(lined.ds, lined.result())
 
-    assert _named_changed(lined) == [(), (), ()]
+    assert named_changed(lined.ds, lined.step()) == [(), (), ()]
     assert lined.step().status == "complete"
     lined.run()
     assert output_mtimes(lined.ds, lined.result()) == written
@@ -444,28 +423,20 @@ def _passed(ds: Dataset, variant: str) -> dict[str, str]:
     return {"feature": result.feature, "run_id": str(result.run_id)}
 
 
-def _empty_entry(ds: Dataset, run_id: str, entry: Entry) -> None:
-    """Leave the table of *entry* in the variant *run_id* without a row."""
-    key = make_entry_key(*entry)
-    table = tracks_variant_root(ds.get_root("tracks"), run_id) / f"{key}.parquet"
-    pd.read_parquet(table).iloc[0:0].to_parquet(table)
-    record_no_rows(ds, run_id, entry)
-
-
 def test_an_entry_that_no_camera_holds_rows_of_is_settled_over_runs(
     tmp_path: Path,
 ) -> None:
     ds = make_dataset(tmp_path / "ds")
     variants = camera_variants(ds, X, Z)
     for run_id in variants.values():
-        _empty_entry(ds, run_id, Z)
+        empty_entry(ds, run_id, Z)
     runs = speed_references(ds, variants)
     recipe = views_recipe(runs)
 
     _ = run_pipeline(ds, recipe)
 
     step = plan_pipeline(ds, recipe, refuse=False).step(STEP)
-    record = _record(ds, Result(feature=step.storage_name, run_id=step.run_id))
+    record = feature_record(ds, Result(feature=step.storage_name, run_id=step.run_id))
     assert (step.status, step.finished) == ("complete", True)
     assert (record.status, record.drift) == ("complete", ())
 
@@ -475,7 +446,7 @@ def test_an_entry_that_one_camera_holds_rows_of_stays_missing_over_runs(
 ) -> None:
     ds = make_dataset(tmp_path / "ds")
     variants = camera_variants(ds, X, W)
-    _empty_entry(ds, variants["b"], W)
+    empty_entry(ds, variants["b"], W)
     lined_views = speed_references(ds, variants)
 
     result = run_feature(
@@ -487,7 +458,7 @@ def test_an_entry_that_one_camera_holds_rows_of_stays_missing_over_runs(
     }
     step = plan_pipeline(ds, views_recipe(lined_views), refuse=False).step(STEP)
     assert step.status != "complete"
-    assert W in _record(ds, result).coverage.missing
+    assert W in feature_record(ds, result).coverage.missing
 
 
 def test_an_entry_without_a_row_of_one_camera_stays_missing_over_variants(
@@ -498,7 +469,7 @@ def test_an_entry_without_a_row_of_one_camera_stays_missing_over_variants(
         "a": camera_variant(ds, "a", X, Z),
         "b": camera_variant(ds, "b", X),
     }
-    _empty_entry(ds, views["a"], Z)
+    empty_entry(ds, views["a"], Z)
 
     result = run_feature(ds, ViewsFeature(params={"views": views}), execution_id="ONE")
 
@@ -507,7 +478,7 @@ def test_an_entry_without_a_row_of_one_camera_stays_missing_over_variants(
     }
     step = plan_pipeline(ds, views_recipe(views), refuse=False).step(STEP)
     assert step.status != "complete"
-    assert Z in _record(ds, result).coverage.missing
+    assert Z in feature_record(ds, result).coverage.missing
 
 
 def test_an_entry_of_tables_without_rows_is_asked_for_over_variants(
@@ -516,16 +487,39 @@ def test_an_entry_of_tables_without_rows_is_asked_for_over_variants(
     ds = make_dataset(tmp_path / "ds")
     views = camera_variants(ds, X, Z)
     for run_id in views.values():
-        _empty_entry(ds, run_id, Z)
-    recipe = views_recipe(views)
+        empty_entry(ds, run_id, Z)
+    named: dict[str, JsonValue] = dict(views)
+    recipe = recipe_of(
+        {
+            "id": STEP,
+            "type": "feature",
+            "feature": VIEWS_FEATURE,
+            "inputs": [],
+            "params": {"views": named},
+        },
+        {
+            "id": "below",
+            "type": "feature",
+            "feature": ViewsBelow.name,
+            "inputs": [{"step": STEP}],
+        },
+    )
 
-    step = plan_pipeline(ds, recipe, refuse=False).step(STEP)
-    result = run_feature(ds, ViewsFeature(params={"views": views}), execution_id="Z")
+    with registered_features(ViewsBelow):
+        before = plan_pipeline(ds, recipe, refuse=False)
+        _ = run_pipeline(ds, recipe)
+        after = plan_pipeline(ds, recipe, refuse=False)
+        lined = after.step(STEP)
+        record = feature_record(
+            ds, Result(feature=lined.storage_name, run_id=lined.run_id)
+        )
 
-    assert step.status != "complete"
-    after = plan_pipeline(ds, recipe, refuse=False).step(STEP)
-    assert after.status != "complete"
-    assert Z in _record(ds, result).coverage.missing
+    assert before.step(STEP).status != "complete"
+    assert [after.step(step).status for step in (STEP, "below")] == [
+        "complete",
+        "complete",
+    ]
+    assert (record.status, record.coverage.missing) == ("complete", frozenset())
 
 
 class _Scaled(ViewsFeature):
@@ -572,7 +566,7 @@ def test_the_media_scale_of_every_view_is_read(tmp_path: Path) -> None:
 
         result = run_feature(ds, _Scaled(params={"views": views}), execution_id="CM")
         step = plan_pipeline(ds, recipe, refuse=False).step(STEP)
-        record = _record(ds, result)
+        record = feature_record(ds, result)
 
     assert sorted(result_outputs(ds, result)) == [make_entry_key(*Y)]
     assert list(entry_error_reasons(ds.base_dir, "CM")) == [make_entry_key(*X)]

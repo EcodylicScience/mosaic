@@ -144,6 +144,7 @@ __all__ = [
     "TimeIrregularRecord",
     "TERMINAL_STATUSES",
     "ViewsUnpairedPage",
+    "ViewsUnpairedPair",
     "ViewsUnpairedRecord",
     "attempt_commit_state",
     "attempt_outcome",
@@ -877,7 +878,7 @@ class TimeIrregularPage(TypedDict):
     has_more: bool
 
 
-class _ViewsPair(TypedDict):
+class ViewsUnpairedPair(TypedDict):
     """The counts of one camera pair, as a ``views_unpaired`` event holds them.
 
     Attributes:
@@ -908,7 +909,7 @@ class ViewsUnpairedRecord(TypedDict):
     """
 
     key: str
-    pairs: list[_ViewsPair]
+    pairs: list[ViewsUnpairedPair]
     recorded_at: str
 
 
@@ -3411,7 +3412,7 @@ def read_views_unpaired(
     return {"items": items, "total": len(found), "has_more": len(found) > len(items)}
 
 
-def _views_pairs(rec: Mapping[str, object]) -> list[_ViewsPair]:
+def _views_pairs(rec: Mapping[str, object]) -> list[ViewsUnpairedPair]:
     """The camera pairs of one ``views_unpaired`` record."""
     listed = rec.get("pairs")
     if not _is_list(listed):
@@ -3430,7 +3431,7 @@ def _views_pairs(rec: Mapping[str, object]) -> list[_ViewsPair]:
     ]
 
 
-def _has_unpaired_frame(pairs: Sequence[_ViewsPair]) -> bool:
+def _has_unpaired_frame(pairs: Sequence[ViewsUnpairedPair]) -> bool:
     """Whether any of *pairs* has a frame without a partner."""
     return any(pair["unpaired_a"] or pair["unpaired_b"] for pair in pairs)
 

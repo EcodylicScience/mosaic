@@ -57,6 +57,7 @@ from tests.helpers import (
     install_read_converters,
     logged_events,
     make_dataset,
+    record_no_rows,
     registered_read_converters,
     registered_track_schema,
     result_outputs,
@@ -179,7 +180,8 @@ def test_an_entry_without_the_first_camera_pairs_no_table_with_it(
 
     assert sorted(result_outputs(ds, result)) == [_key(X)]
     [event] = logged_events(ds.base_dir, "NO_A", "entry_error")
-    assert "camera 'a'," in str(event["error"])
+    assert "camera 'a' has no tracks table" in str(event["error"])
+    assert "camera 'b'" not in str(event["error"])
 
 
 def test_an_entry_that_only_the_last_camera_holds_is_an_entry_of_the_run(
@@ -585,7 +587,7 @@ def test_an_entry_that_no_run_holds_rows_of_is_not_a_loss(
     }
 
 
-def test_an_entry_of_tables_without_rows_over_variants_is_a_loss(
+def test_an_entry_of_tables_without_rows_over_variants_is_written(
     tmp_path: Path,
 ) -> None:
     ds = make_dataset(tmp_path / "ds")
@@ -593,13 +595,16 @@ def test_an_entry_of_tables_without_rows_over_variants_is_a_loss(
     for run_id in views.values():
         root = tracks_variant_root(ds.get_root("tracks"), run_id)
         _empty_table(root / f"{_key(Z)}.parquet")
+        record_no_rows(ds, run_id, Z)
 
     result = run_feature(
         ds, ViewsFeature(params={"views": views}), execution_id="EMPTY"
     )
 
-    assert sorted(result_outputs(ds, result)) == [_key(X)]
-    assert entry_error_reasons(ds.base_dir, "EMPTY") == {_key(Z): "view_missing"}
+    outputs = result_outputs(ds, result)
+    assert sorted(outputs) == [_key(X), _key(Z)]
+    assert len(outputs[_key(Z)]) == 0
+    assert entry_error_reasons(ds.base_dir, "EMPTY") == {}
 
 
 def test_a_run_over_views_reads_no_covariates(

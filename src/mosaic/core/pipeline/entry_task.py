@@ -26,7 +26,7 @@ import pickle
 import time
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import suppress
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Final
 
 import pandas as pd
@@ -239,8 +239,14 @@ class EntryLoad:
             A table of *file_specs* belongs to the next camera whose position is
             not in *missing_inputs*, and each is loaded on its own.
         views_over_runs: Whether each view is a feature run. An entry whose
-            tables all have no rows then writes nothing, and over tracks
-            variants it lacks every view.
+            tables all have no rows then writes nothing. Over tracks variants a
+            table of no rows is read as that camera's frame in *empty_tables*.
+        empty_tables: Over tracks variants, the frame of no rows of each camera
+            whose table of the entry has none, with the columns of its variant,
+            ``None`` when no table of the variant has rows. A camera whose table
+            has no rows and has no frame here lacks the entry.
+        view_causes: Over views, why each camera that the entry lacks has no
+            table (:func:`~mosaic.core.pipeline._views.missing_view_causes`).
     """
 
     entry_key: str
@@ -258,6 +264,10 @@ class EntryLoad:
     series: SeriesLoad[NeighborLoad] | None = None
     views: tuple[str, ...] | None = None
     views_over_runs: bool = False
+    empty_tables: Mapping[str, pd.DataFrame | None] = field(
+        default_factory=dict[str, pd.DataFrame | None], compare=False
+    )
+    view_causes: Mapping[str, str] = field(default_factory=dict[str, str])
 
 
 @dataclass(frozen=True, eq=False)
@@ -781,28 +791,42 @@ def _load_views(
     """The table of each camera of the entry, ``None`` for an entry of no rows.
 
     Each table is read on its own, under the memo of the footers that the run
-    parsed. A camera whose table has no rows lacks the entry.
+    parsed. Over tracks variants a table of no rows is replaced by the camera's
+    frame in ``load.empty_tables``, which has the columns of its variant, and a
+    camera without one lacks the entry. Over runs a camera whose table has no
+    rows lacks the entry.
 
     Raises:
-        ViewMissing: A camera holds no rows of the entry, or over tracks variants
-            every camera's table has none.
+        ViewMissing: A camera holds no table of the entry, or none with rows and
+            no frame for it. Over runs an entry whose tables all have no rows
+            raises nothing.
     """
     absent = [cameras[position] for position in load.missing_inputs]
     if absent:
-        raise ViewMissing(load.entry_key, absent)
+        raise ViewMissing(load.entry_key, absent, load.view_causes)
     if not load.file_specs:
         return None
     tables: dict[str, pd.DataFrame] = {}
     with memoized_footers(ParquetFooterMemo.from_records(load.footers)):
         for camera, (table, spec) in zip(cameras, load.file_specs, strict=True):
-            loaded = load_parquet_dataframe(table, spec, projection=load.projection)
+            loaded = load_parquet_dataframe(
+                table,
+                spec,
+                projection=load.projection,
+                keep_empty=not load.views_over_runs,
+            )
+            if loaded is not None and loaded.empty:
+                # A tracker's table of no rows has few columns. Each entry gets
+                # its own copy of the frame, which the run shares between them.
+                carried = load.empty_tables.get(camera)
+                loaded = None if carried is None else carried.copy()
             if loaded is not None:
                 tables[camera] = loaded
     if not tables and load.views_over_runs:
         return None
     empty = [camera for camera in cameras if camera not in tables]
     if empty:
-        raise ViewMissing(load.entry_key, empty)
+        raise ViewMissing(load.entry_key, empty, load.view_causes)
     return tables
 
 

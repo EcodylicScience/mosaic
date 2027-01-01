@@ -1723,8 +1723,9 @@ class DriftReads:
         if params is None:
             return False
         views = params.reads_views()
-        # Over views of variants an entry whose tables all have no rows lacks
-        # every view, which a run records as its loss, so nothing settles it.
+        # Over views of variants an entry whose tables all have no rows is
+        # computed and holds a row, or fails where a camera's variant has no
+        # table with rows. Nothing settles it.
         if views and "tracks" in params.input_sources():
             return False
         if not self.inputs_hold_no_rows(
