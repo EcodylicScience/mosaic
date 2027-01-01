@@ -1159,6 +1159,23 @@ class TestUnsafeArchive:
         assert names_in(directory) == set()
         assert not (tmp_path / "x").exists()
 
+    def test_members_named_from_the_current_directory_are_extracted(
+        self, example_server: ExampleServer, tmp_path: Path
+    ) -> None:
+        archive = tar_gz(
+            {f"./{name}": content for name, content in DATASET_MEMBERS.items()}
+        )
+        published = serve(
+            example_server,
+            example_fixture(
+                [GeneratedArchive(ARCHIVE_FILE, "tiny-tracks", archive, True)]
+            ),
+        )
+
+        fetched = fetch_tiny(published, tmp_path / "tiny")
+
+        assert (fetched.dataset / "tracks" / "a.txt").read_text() == "track a\n" * 100
+
     def test_a_symlink_inside_the_top_directory_is_extracted(
         self, example_server: ExampleServer, tmp_path: Path
     ) -> None:

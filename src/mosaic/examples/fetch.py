@@ -32,8 +32,8 @@ archive is unpacked into staging and moved into place with one ``os.rename``, an
 only then recorded, so an interruption never leaves a recorded directory that is
 incomplete.
 
-This module imports the standard library, ``mosaic.byte_sizes``, ``mosaic.user_paths``
-and ``mosaic.version`` only.
+This module imports the standard library, ``mosaic.archive_members``,
+``mosaic.byte_sizes``, ``mosaic.user_paths`` and ``mosaic.version`` only.
 """
 
 from __future__ import annotations
@@ -57,10 +57,11 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from typing import IO, Final, Literal, TypeGuard, TypeVar
 from urllib.parse import urljoin, urlsplit
 
+from mosaic.archive_members import UnsafeMember, checked_member
 from mosaic.byte_sizes import format_size
 from mosaic.examples import catalog as catalog_module
 from mosaic.examples.catalog import Example, ExampleArchive
@@ -720,41 +721,20 @@ def _lock_holder(lock: Path) -> str:
 def _extract(archive: Path, file: str, unpacks_to: str, staging: Path) -> None:
     """Unpack *archive* into *staging* under the checks that make it safe.
 
-    ``tarfile.data_filter`` refuses absolute names, names that leave the destination,
-    links that leave it and device or FIFO members, and clears set-user-id and
-    group or other write bits. Two refusals follow it: a member whose first path
-    component is not *unpacks_to*, and a link whose target lies outside
-    ``<staging>/<unpacks_to>``.
+    Each member passes :func:`~mosaic.archive_members.checked_member`, with
+    *unpacks_to* as the folder that it must lie in and links that stay there.
 
     Raises:
         UnsafeArchive: A member is refused. The caller removes the staging.
     """
-    root = Path(os.path.realpath(staging / unpacks_to))
-
-    def refuse(member: str, reason: str) -> UnsafeArchive:
-        return UnsafeArchive(f"{file} holds the unsafe member {member!r}: {reason}")
 
     def check(member: tarfile.TarInfo, path: str) -> tarfile.TarInfo:
-        original = member.name
         try:
-            checked = tarfile.data_filter(member, path)
-        except tarfile.FilterError as error:
-            raise refuse(original, str(error)) from error
-        parts = PurePosixPath(checked.name).parts
-        if not parts or parts[0] != unpacks_to:
-            raise refuse(original, f"it is not under {unpacks_to}/")
-        if checked.issym() or checked.islnk():
-            base = (
-                os.path.join(path, os.path.dirname(checked.name))
-                if checked.issym()
-                else path
-            )
-            target = Path(os.path.realpath(os.path.join(base, checked.linkname)))
-            if not target.is_relative_to(root):
-                raise refuse(
-                    original, f"it links to {checked.linkname!r}, outside {unpacks_to}/"
-                )
-        return checked
+            return checked_member(member, Path(path), top=unpacks_to, links=True)
+        except UnsafeMember as error:
+            raise UnsafeArchive(
+                f"{file} holds the unsafe member {error.member!r}: {error.reason}"
+            ) from error
 
     with tarfile.open(archive, "r:gz") as opened:
         opened.extractall(staging, filter=check)

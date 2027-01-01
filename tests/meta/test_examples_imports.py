@@ -25,8 +25,12 @@ from tests.helpers import (
 HEAVY_MODULES = ("mosaic.core", "numpy", "pandas", "cv2")
 """The modules that importing an example module must not load."""
 
-EXAMPLE_MODULES = ("mosaic.examples.catalog", "mosaic.examples.fetch")
-"""The modules of the example package that the import budget covers."""
+EXAMPLE_MODULES = (
+    "mosaic.archive_members",
+    "mosaic.examples.catalog",
+    "mosaic.examples.fetch",
+)
+"""The modules of the example package, and the leaf it shares, under the budget."""
 
 LIBRARY_PACKAGES = ("core", "behavior", "tracking", "agent")
 """The packages under ``src/mosaic`` that may not import ``mosaic.examples``."""
