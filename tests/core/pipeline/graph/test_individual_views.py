@@ -15,20 +15,29 @@ import pandas as pd
 import pytest
 
 from mosaic.behavior.feature_library.align_views import AlignViews
+from mosaic.behavior.feature_library.frame_aggregate import FrameAggregate
+from mosaic.behavior.feature_library.scale_to_cm import ScaleToCm
+from mosaic.behavior.feature_library.speed_angvel import SpeedAngvel
 from mosaic.core.dataset import Dataset
 from mosaic.core.json_value import JsonValue
-from mosaic.core.pipeline.graph import Recipe, plan_pipeline
+from mosaic.core.params import Params
+from mosaic.core.pipeline.index import feature_run_root
+from mosaic.core.pipeline.graph import Recipe, plan_pipeline, run_pipeline
 from mosaic.core.pipeline.run import AllEntriesFailed, run_feature
 from mosaic.tracking import register_ops
 from tests.helpers import (
+    run_reference,
     ENTRIES,
     TREX_STEP,
+    ViewsInputs,
+    ViewsReader,
     add_tracks_table,
     add_videos,
     declare_source,
     lined_study,
     make_dataset,
     recipe_of,
+    registered_features,
     track_table,
     view_clip,
     views_dir,
@@ -58,7 +67,7 @@ def _refusals(ds: Dataset, recipe: Recipe) -> list[str]:
     ]
 
 
-def _run(ds: Dataset, variants: Mapping[str, str], *, ids: str = "per_view") -> None:
+def _run(ds: Dataset, variants: Mapping[str, object], *, ids: str = "per_view") -> None:
     params: dict[str, object] = {
         "views": dict(variants),
         "reference_camera": "a",
@@ -236,3 +245,174 @@ def test_a_plan_judges_no_views_of_a_dataset_without_cameras(tmp_path: Path) -> 
     recipe = recipe_of(TREX_STEP, _lined({"step": "trex", "cameras": "all"}))
 
     assert _refusals(ds, recipe) == []
+
+
+class _NoParams(Params):
+    pass
+
+
+class _KeepsIds(ViewsReader):
+    """An undeclared feature that keeps the rows of its tracks."""
+
+    name = "test-views-keeps-ids"
+    Params = _NoParams
+
+    def __init__(
+        self,
+        inputs: ViewsInputs | None = None,
+        params: dict[str, object] | None = None,
+    ) -> None:
+        super().__init__(inputs or ViewsInputs(("tracks",)), params)
+
+
+class _FrameMeans(_KeepsIds):
+    """An undeclared feature that writes one row per frame, without an id."""
+
+    name = "test-views-frame-means"
+
+    def apply(self, df: pd.DataFrame) -> pd.DataFrame:
+        key = ["frame", "time", "group", "sequence"]
+        return df.groupby(key, as_index=False)[["X", "Y"]].mean()
+
+
+class _DropsRows(_KeepsIds):
+    """An undeclared feature that writes no rows of its tracks."""
+
+    name = "test-views-drops-rows"
+
+    def apply(self, df: pd.DataFrame) -> pd.DataFrame:
+        return df.iloc[0:0]
+
+
+def test_a_plan_accepts_stored_runs_without_rows(tmp_path: Path) -> None:
+    ds, variants = _tables(tmp_path)
+    with registered_features(_DropsRows):
+        runs: dict[str, JsonValue] = {
+            camera: {
+                **run_reference(run_feature(ds, _DropsRows(), tracks_run_id=variant))
+            }
+            for camera, variant in variants.items()
+        }
+
+        assert _refusals(ds, recipe_of(_lined(dict(runs)))) == []
+        _run(ds, runs)
+
+
+def test_a_plan_refuses_per_view_ids_over_stored_runs_of_individuals(
+    tmp_path: Path,
+) -> None:
+    ds, variants = _tables(tmp_path)
+    runs: dict[str, JsonValue] = {
+        camera: {**run_reference(run_feature(ds, SpeedAngvel(), tracks_run_id=variant))}
+        for camera, variant in variants.items()
+    }
+
+    [message] = _refusals(ds, recipe_of(_lined(dict(runs))))
+
+    _named(message)
+    with pytest.raises(AllEntriesFailed):
+        _run(ds, runs)
+
+
+def test_a_plan_accepts_an_aggregate_below_a_feature_of_individuals(
+    tmp_path: Path,
+) -> None:
+    ds, variants = _tables(tmp_path)
+    scale: dict[str, object] = {"cm_per_pixel": 0.1, "columns": ["X_mean", "Y_mean"]}
+    steps: list[Mapping[str, JsonValue]] = [
+        TREX_STEP,
+        {
+            "id": "agg",
+            "type": "feature",
+            "feature": "frame-aggregate",
+            "inputs": ["tracks"],
+            "tracks": {"step": "trex"},
+            "params": {"columns": ["X", "Y"], "aggs": ["mean"]},
+        },
+        {
+            "id": "cm",
+            "type": "feature",
+            "feature": "scale-to-cm",
+            "inputs": [{"step": "agg"}],
+            "params": {"cm_per_pixel": 0.1, "columns": ["X_mean", "Y_mean"]},
+        },
+    ]
+    assert (
+        _refusals(ds, recipe_of(*steps, _lined({"step": "cm", "cameras": "all"}))) == []
+    )
+
+    runs: dict[str, JsonValue] = {}
+    for camera, variant in variants.items():
+        means = run_feature(
+            ds,
+            FrameAggregate(params={"columns": ["X", "Y"], "aggs": ["mean"]}),
+            tracks_run_id=variant,
+        )
+        runs[camera] = {
+            **run_reference(
+                run_feature(ds, ScaleToCm(ScaleToCm.Inputs((means,)), params=scale))
+            )
+        }
+
+    assert _refusals(ds, recipe_of(_lined(dict(runs)))) == []
+    _run(ds, runs)
+
+
+def test_a_plan_accepts_an_undeclared_feature_that_drops_the_id(
+    tmp_path: Path,
+) -> None:
+    ds, variants = _tables(tmp_path)
+    means: dict[str, JsonValue] = {
+        "id": "means",
+        "type": "feature",
+        "feature": _FrameMeans.name,
+        "inputs": ["tracks"],
+        "tracks": {"step": "trex"},
+    }
+    with registered_features(_FrameMeans):
+        lined = _lined({"step": "means", "cameras": "all"})
+        assert _refusals(ds, recipe_of(TREX_STEP, means, lined)) == []
+
+        runs: dict[str, JsonValue] = {
+            camera: {
+                **run_reference(run_feature(ds, _FrameMeans(), tracks_run_id=variant))
+            }
+            for camera, variant in variants.items()
+        }
+        assert _refusals(ds, recipe_of(_lined(dict(runs)))) == []
+        _run(ds, runs)
+
+
+def test_a_plan_reads_the_table_of_a_computed_step(tmp_path: Path) -> None:
+    """A written run states its columns, where the declarations do not."""
+    ds = lined_study(tmp_path / "study", dict.fromkeys(ENTRIES, "ab"))
+    keeps: dict[str, JsonValue] = {
+        "id": "keeps",
+        "type": "feature",
+        "feature": _KeepsIds.name,
+        "inputs": ["tracks"],
+        "tracks": {"step": "trex"},
+    }
+    with registered_features(_KeepsIds):
+        lined = _lined({"step": "keeps", "cameras": "all"})
+        recipe = recipe_of(TREX_STEP, keeps, lined)
+        assert _refusals(ds, recipe) == []
+
+        _ = run_pipeline(ds, recipe_of(TREX_STEP, keeps))
+
+        [message] = _refusals(ds, recipe)
+        _named(message)
+
+
+def test_a_plan_judges_no_stored_run_whose_table_is_gone(tmp_path: Path) -> None:
+    ds, variants = _tables(tmp_path)
+    runs: dict[str, JsonValue] = {}
+    for camera, variant in variants.items():
+        result = run_feature(ds, SpeedAngvel(), tracks_run_id=variant)
+        runs[camera] = {**run_reference(result)}
+        for table in feature_run_root(ds, result.feature, result.run_id or "").glob(
+            "*.parquet"
+        ):
+            table.unlink()
+
+    assert _refusals(ds, recipe_of(_lined(dict(runs)))) == []

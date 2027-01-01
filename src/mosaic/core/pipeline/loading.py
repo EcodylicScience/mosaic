@@ -46,11 +46,13 @@ from ..multi_label import (
     refuse_multi_label,
 )
 from ..revision_labels import LabelInput, RevisionLabels, open_label_arrays
+from .._uncovered_labels import note_uncovered_rows
 from ..schema import ARENA_COLUMN
 from ..scope import Scope
 from ._loaders import JoblibLoadSpec, LoadSpec, ParquetLoadSpec
 from ._nullable import nullable_columns
 from .column_contract import (
+    INDIVIDUAL_COLUMNS,
     ParamColumn,
     Provides,
     contract_fields,
@@ -2567,7 +2569,10 @@ def labels_for_rows(
         individual_filter=row_individual_pairs(df),
     )
     if isinstance(labels, GroundTruthLabelsSource):
-        return labels.relabel(aligned)
+        aligned = labels.relabel(aligned)
+    identity = [name for name in INDIVIDUAL_COLUMNS if name in df.columns]
+    rows = df[identity].assign(**{COLUMNS.frame_col: _row_frames(df)})
+    note_uncovered_rows(path, rows, aligned)
     return aligned
 
 

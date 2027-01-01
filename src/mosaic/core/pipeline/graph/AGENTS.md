@@ -569,7 +569,9 @@ that it has not finished.
   (`IndividualViewsRefusal`) has a `Problem` at the condition's params field when its
   run refuses every entry it computes for rows of individuals (`individual_views.py`).
   The level of a view alone does not decide it: the tracks behind the view must count
-  ids, or a tracking op of the recipe must still be to write them
+  ids, or a tracking op of the recipe must still be to write them. The table of a view
+  over a feature run must have an identity column too, read from its footer where it is
+  written, and else guaranteed by its declarations (`planned_columns`)
   (`test_individual_views.py`).
 - A scope that names cameras and leaves out one that the views of a step name, of an
   entry of that step, is one problem at the field (`unread_view_problems`). A submitted

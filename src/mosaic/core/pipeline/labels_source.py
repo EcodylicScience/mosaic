@@ -31,6 +31,7 @@ from mosaic.core.annotations.behavior_events import (
     BehaviorEventSet,
     read_behavior_events,
 )
+from mosaic.core._uncovered_labels import LabeledFrames
 from mosaic.core.entry import Entry, make_entry_key
 from mosaic.core.pipeline._utils import LabelRevisionTerm, ResolvedScope
 from mosaic.core.pipeline.behavior_reads import (
@@ -52,6 +53,10 @@ from mosaic.core.pipeline.label_series_index import (
     resolve_series_refs,
 )
 from mosaic.core.pipeline.labels_content import authored_labels_digest
+from mosaic.core.pipeline.labels_identity import (
+    TRACKS_VARIANT_TERM,
+    read_labels_variant,
+)
 from mosaic.core.pipeline.labels_index import labels_rows, select_label_variant_rows
 from mosaic.core.pipeline.loading import reads_multi_label
 from mosaic.core.pipeline.manifest import (
@@ -59,7 +64,11 @@ from mosaic.core.pipeline.manifest import (
     upstream_tracks_variants,
 )
 from mosaic.core.pipeline.ops import IdentityDeferred
-from mosaic.core.pipeline.tracks_index import tracks_rows
+from mosaic.core.pipeline.tracks_index import (
+    FrameExtents,
+    read_frame_extents,
+    tracks_rows,
+)
 from mosaic.core.pipeline.types import (
     DependencyLookup,
     Feature,
@@ -89,6 +98,7 @@ __all__ = [
     "behavior_payload_entries",
     "behavior_records",
     "is_labels_source",
+    "labeled_frames",
     "labels_kinds_read",
     "labels_sources",
     "labels_terms",
@@ -428,6 +438,42 @@ def labels_kinds_read(feature: Feature) -> tuple[str, ...]:
 def reads_revisions(source: LabelsSource[str]) -> bool:
     """Whether *source* reads revisions of the ``behavior`` series."""
     return isinstance(source, GroundTruthLabelsSource) and source.revisions is not None
+
+
+def labeled_frames(
+    resolved: Mapping[str, ResolvedLabelsSource],
+) -> dict[Path, LabeledFrames]:
+    """The frames that each label file of *resolved* covers, where that is known.
+
+    A conversion that places timed events on tracks records the tracks variant in
+    its labels variant, and can label the frames of that table alone. The range of
+    a file of any other conversion, of an authored file and of a revision is not
+    known, and neither is that of an entry whose extent is unmeasured.
+    """
+    covered: dict[Path, LabeledFrames] = {}
+    for source in resolved.values():
+        if source.reads:
+            continue
+        variants: dict[Path, str | None] = {}
+        extents: dict[str, FrameExtents] = {}
+        for (group, sequence), found in source.lookup.items():
+            path = Path(str(found))
+            root = path.parent
+            if root not in variants:
+                record = read_labels_variant(root)
+                placed = (
+                    None if record is None else record.params.get(TRACKS_VARIANT_TERM)
+                )
+                variants[root] = placed if isinstance(placed, str) else None
+            variant = variants[root]
+            if variant is None:
+                continue
+            if variant not in extents:
+                extents[variant] = read_frame_extents(source.dataset, variant)
+            extent = extents[variant].get((group, sequence))
+            if extent is not None:
+                covered[path] = LabeledFrames(make_entry_key(group, sequence), *extent)
+    return covered
 
 
 def resolve_labels_source(

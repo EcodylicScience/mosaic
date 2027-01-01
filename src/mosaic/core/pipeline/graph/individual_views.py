@@ -8,17 +8,27 @@ entry after every step above was computed, so a plan names the refusal before.
 A plan must not refuse what the run accepts, so it reports a step only when its
 run certainly refuses every entry it computes. An entry is certainly refused when
 one of its views certainly gives rows about individuals: the level of what the
-view reads is ``individual`` or ``pair``, and the tracks behind it name animals.
+view reads is ``individual`` or ``pair``, the tracks behind it name animals, and
+the table that the view reads certainly has an identity column.
+
 Tracks name animals where their index rows count ids, and, for pairs, two in one
 frame. A variant that a tracking op of the recipe is still to write names an
 animal per detection. Every other variant without a row, such as one still to be
 converted, is not known to.
+
+A declared level says what a feature emits, not what an input left it: a feature
+of individuals over a per-frame aggregate writes no id. So the table of a view
+over a feature run is asked too. A written one states its columns, and one still
+to be written has the columns that its declarations guarantee
+(:func:`~.validate.planned_columns`). A view of tracks holds what the index rows
+count.
 """
 
 from __future__ import annotations
 
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass
+from functools import cached_property
 from typing import TYPE_CHECKING
 
 from pydantic import BaseModel
@@ -26,10 +36,12 @@ from pydantic import BaseModel
 from mosaic.core.entry import Entry
 
 from ..column_contract import (
+    INDIVIDUAL_COLUMNS,
     condition_holds,
     individual_views_refusal,
     param_values,
 )
+from ..index import DriftReads
 from ..index_csv import index_records
 from ..tracking_roots import reads_media
 from ..tracks_index import read_ids_per_frame, read_pair_frames
@@ -46,6 +58,10 @@ if TYPE_CHECKING:
 
     import pandas as pd
 
+    from mosaic.core.dataset import Dataset
+
+    from ..parquet_reader import ParquetFooter
+    from .columns import ColumnSet
     from .compatibility import EntityLevel
     from .plan import PlannedStep
 
@@ -65,6 +81,10 @@ class _Views:
             those that its camera filmed.
         level_of: The level of what a view reads, ``None`` where nothing gives it.
         behind: The tracks variants behind what a view reads.
+        recipe: The planned steps.
+        planned: What the plan made of each.
+        reads: The stored runs and their tables.
+        columns: The output columns of each feature step still to be written.
     """
 
     rows: Mapping[tuple[str, str, str], list[Mapping[str, str]]]
@@ -73,12 +93,50 @@ class _Views:
     left: Mapping[str, Collection[Entry]]
     level_of: Callable[[ViewSource], EntityLevel | None]
     behind: Callable[[ViewSource], frozenset[str]]
+    recipe: Recipe
+    planned: Mapping[str, PlannedStep]
+    reads: DriftReads
+    columns: Callable[[], Mapping[str, ColumnSet]]
+
+    @cached_property
+    def _declared(self) -> Mapping[str, ColumnSet]:
+        return self.columns()
 
     def individuals(self, source: ViewSource, entry: Entry) -> bool | None:
         """Whether *source* certainly gives rows about individuals for *entry*.
 
         ``None`` where *source* holds no table of the entry at all.
         """
+        behind = self._tracks_individuals(source, entry)
+        if behind:
+            return self._identified(source, entry)
+        return behind
+
+    def _identified(self, source: ViewSource, entry: Entry) -> bool:
+        """Whether the table that *source* reads certainly has an identity column.
+
+        A view of tracks does where its index rows count ids, which
+        :meth:`_tracks_individuals` asks.
+        """
+        if isinstance(source, str):
+            return True
+        if isinstance(source, tuple):
+            footer = self.reads.output_footer(*source, entry)
+            return footer is not None and _has_individuals(footer)
+        if not isinstance(self.recipe.step(source.step_id), FeatureStepSpec):
+            return True
+        made = self.planned[source.step_id]
+        if made.run_id:
+            written = self.reads.output_footer(made.storage_name, made.run_id, entry)
+            if written is not None:
+                return _has_individuals(written)
+        declared = self._declared.get(source.step_id)
+        if declared is None:
+            return False
+        return not declared.guaranteed.isdisjoint(INDIVIDUAL_COLUMNS)
+
+    def _tracks_individuals(self, source: ViewSource, entry: Entry) -> bool | None:
+        """:meth:`individuals` by the level of *source* and the tracks behind it."""
         if isinstance(source, ViewedStep) and entry not in self.left[source.step_id]:
             return None
         variants = self.behind(source)
@@ -101,7 +159,17 @@ class _Views:
                 return False
 
 
+def _has_individuals(footer: ParquetFooter) -> bool:
+    """Whether a table has rows, and a column that names individuals.
+
+    A table without rows has no identity to refuse.
+    """
+    names = {column.name for column in footer.columns}
+    return footer.n_rows > 0 and not names.isdisjoint(INDIVIDUAL_COLUMNS)
+
+
 def individual_view_problems(
+    ds: Dataset,
     recipe: Recipe,
     planned: Mapping[str, PlannedStep],
     views: Mapping[str, Mapping[str, ViewSource]],
@@ -112,10 +180,12 @@ def individual_view_problems(
     exempt: Collection[str],
     level_of: Callable[[ViewSource], EntityLevel | None],
     behind: Callable[[ViewSource], frozenset[str]],
+    columns: Callable[[], Mapping[str, ColumnSet]],
 ) -> list[Problem]:
     """The steps whose run refuses every entry it computes for rows of individuals.
 
     Args:
+        ds: The dataset, whose stored runs are read.
         recipe: The planned steps.
         planned: What the plan made of each.
         views: What each step over several cameras reads of each camera.
@@ -125,6 +195,8 @@ def individual_view_problems(
         exempt: The steps that are not executed, or are not judged.
         level_of: The level of what a view reads, ``None`` where nothing gives it.
         behind: The tracks variants behind what a view reads.
+        columns: The output columns of each feature step, asked once, and only
+            where a step is judged.
     """
     judged: list[tuple[FeatureStepSpec, PlannedStep]] = []
     for step in recipe.steps:
@@ -148,6 +220,10 @@ def individual_view_problems(
         left=left,
         level_of=level_of,
         behind=behind,
+        recipe=recipe,
+        planned=planned,
+        reads=DriftReads(ds),
+        columns=columns,
     )
     problems: list[Problem] = []
     for step, found in judged:

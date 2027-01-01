@@ -26,6 +26,7 @@ from mosaic.core.pipeline.tracks_identity import tracks_variant_root
 from mosaic.core.pipeline.types import Result
 from mosaic.core.scope import Scope
 from tests.helpers import (
+    run_reference,
     ViewsFeature,
     ViewsInputs,
     ViewsPassThrough,
@@ -113,10 +114,6 @@ def views_features() -> Generator[None]:
         yield
 
 
-def _reference(result: Result) -> dict[str, str]:
-    return {"feature": result.feature, "run_id": str(result.run_id)}
-
-
 def _means(ds: Dataset, speed: Mapping[str, str]) -> dict[str, str]:
     """The reference to ``frame-aggregate`` over the run *speed*."""
     upstream = Result(feature=speed["feature"], run_id=speed["run_id"])
@@ -124,7 +121,7 @@ def _means(ds: Dataset, speed: Mapping[str, str]) -> dict[str, str]:
         inputs=FrameAggregate.Inputs((upstream,)),
         params={"columns": ["speed"], "aggs": ["mean"]},
     )
-    return _reference(run_feature(ds, feature))
+    return run_reference(run_feature(ds, feature))
 
 
 def _errors(
@@ -186,7 +183,7 @@ def test_a_camera_whose_run_holds_no_row_has_no_output(
         scope=Scope(entries=[Y]) if why == "not-computed" else None,
         filter_start_frame=1000 if why == "filtered-out" else None,
     )
-    views["b"] = _reference(speed)
+    views["b"] = run_reference(speed)
 
     assert _errors(ds, views) == {make_entry_key(*X): _said(X, NO_OUTPUT)}
 
@@ -195,7 +192,7 @@ def test_a_camera_whose_run_wrote_no_rows_has_an_empty_output(tmp_path: Path) ->
     ds = make_dataset(tmp_path / "ds")
     variants = camera_variants(ds, X, Y)
     views = {
-        camera: _reference(
+        camera: run_reference(
             run_feature(ds, _Dropping(dropped), tracks_run_id=variants[camera])
         )
         for camera, dropped in (("a", ""), ("b", "x"))
@@ -241,7 +238,7 @@ def test_an_unlabeled_table_behind_a_run_is_a_tracks_table(tmp_path: Path) -> No
     _ = ds.add_link(DatasetLink(id="source", path=str(source.base_dir)))
     variant_a = camera_variant(ds, "a", X, Y)
     views = speed_references(ds, {"a": variant_a})
-    views["b"] = _reference(speed)
+    views["b"] = run_reference(speed)
 
     assert _errors(ds, views) == {make_entry_key(*X): _said(X, NO_OUTPUT)}
 

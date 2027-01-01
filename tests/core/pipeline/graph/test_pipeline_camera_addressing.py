@@ -46,6 +46,12 @@ from mosaic.core.pipeline.types import (
 from mosaic.core.scope import Scope
 from mosaic.tracking import register_ops
 from tests.helpers import (
+    VIEWS_FORMS,
+    SpeedViews,
+    ViewsForm,
+    bound_ref,
+    views_reader,
+    run_reference,
     SPEED_OF_TREX_STEP,
     TEMPLATES_OF_SPEED_STEP,
     TREX_STEP,
@@ -904,35 +910,13 @@ def test_each_camera_awaits_a_raw_file_that_names_no_sequence(
 
 # --- Steps that read views ------------------------------------------------------
 
-ViewsForm = Literal[
-    "reference", "literal-runs", "literal-variants", "bound-runs", "bound-variants"
-]
-VIEWS_FORMS: Final[tuple[ViewsForm, ...]] = (
-    "reference",
-    "literal-runs",
-    "literal-variants",
-    "bound-runs",
-    "bound-variants",
-)
 AXES: Final = "joins rows on different frame axes"
 TRACKS_ON_TREX: Final[Mapping[str, JsonValue]] = {"step": "trex"}
 
 
 @dataclass(frozen=True)
-class _Viewed:
-    """Two-camera entries with tracks and a speed run for each camera."""
-
-    ds: Dataset
-    variants: Mapping[str, str]
-    runs: Mapping[str, Mapping[str, str]]
-
-    def mapping(self, form: ViewsForm) -> dict[str, JsonValue]:
-        """The views of *form*, a camera mapping for every form but a reference."""
-        if form == "reference":
-            return {"step": "speed-angvel", "cameras": "all"}
-        if form.endswith("variants"):
-            return dict[str, JsonValue](self.variants)
-        return {camera: dict(run) for camera, run in self.runs.items()}
+class _Viewed(SpeedViews):
+    """:class:`~tests.helpers.SpeedViews` under a views step of a recipe."""
 
     def recipe(self, form: ViewsForm, *below: Mapping[str, JsonValue]) -> Recipe:
         """The tracker, the speed, the views step ``lined`` and the steps *below*."""
@@ -946,27 +930,7 @@ class _Viewed:
         result = run_feature(
             self.ds, ViewsFeature(params={"views": self.mapping(form)})
         )
-        return {"lined": _bound(result)}
-
-
-def _bound(result: Result) -> BoundRef:
-    assert result.run_id is not None
-    return BoundRef(feature=result.feature, run_id=result.run_id)
-
-
-def _reference(result: Result) -> dict[str, str]:
-    assert result.run_id is not None
-    return {"feature": result.feature, "run_id": result.run_id}
-
-
-def _reader(step_id: str, *inputs: str) -> dict[str, JsonValue]:
-    """A step over the outputs of the steps *inputs*, ``"tracks"`` for the tracks."""
-    return {
-        "id": step_id,
-        "type": "feature",
-        "feature": ViewsBelow.name,
-        "inputs": [name if name == "tracks" else {"step": name} for name in inputs],
-    }
+        return {"lined": bound_ref(result)}
 
 
 @pytest.fixture
@@ -981,7 +945,7 @@ def viewed(tmp_path: Path) -> Iterator[_Viewed]:
 def test_a_reader_of_a_views_step_has_no_problem(
     viewed: _Viewed, form: ViewsForm
 ) -> None:
-    recipe = viewed.recipe(form, _reader("reader", "lined"))
+    recipe = viewed.recipe(form, views_reader("reader", "lined"))
 
     plan = plan_pipeline(viewed.ds, recipe, bind=viewed.bind(form), refuse=False)
 
@@ -1007,10 +971,14 @@ def test_a_reader_of_a_bound_step_below_a_views_step_has_no_problem(
         ),
     )
     if lost:
-        lose_feature_row(viewed.ds, _reference(views), S1)
-    recipe = viewed.recipe(form, _reader("below", "lined"), _reader("reader", "below"))
+        lose_feature_row(viewed.ds, run_reference(views), S1)
+    recipe = viewed.recipe(
+        form, views_reader("below", "lined"), views_reader("reader", "below")
+    )
 
-    plan = plan_pipeline(viewed.ds, recipe, bind={"below": _bound(below)}, refuse=False)
+    plan = plan_pipeline(
+        viewed.ds, recipe, bind={"below": bound_ref(below)}, refuse=False
+    )
 
     assert plan.problems == ()
 
@@ -1033,7 +1001,7 @@ def _assert_frame_axes(plan: Plan, step_id: str, place: str) -> None:
 def test_a_join_of_a_views_step_with_one_camera_is_a_problem(
     viewed: _Viewed, form: ViewsForm, inputs: tuple[str, str]
 ) -> None:
-    merged = _reader("merged", *inputs)
+    merged = views_reader("merged", *inputs)
     if "tracks" in inputs:
         merged["tracks"] = dict(TRACKS_ON_TREX)
     recipe = viewed.recipe(form, merged)
@@ -1061,11 +1029,11 @@ def test_a_join_of_a_step_below_a_views_step_with_one_camera_is_a_problem(
         assert views.run_id is not None
         source = Result(feature=views.feature, run_id=views.run_id)
         below = run_feature(viewed.ds, ViewsBelow(ViewsBelow.Inputs((source,))))
-        bind = {"below": _bound(below)}
+        bind = {"below": bound_ref(below)}
     recipe = viewed.recipe(
         views_form,
-        _reader("below", "lined"),
-        _reader("merged", "below", "speed-angvel"),
+        views_reader("below", "lined"),
+        views_reader("merged", "below", "speed-angvel"),
     )
 
     plan = plan_pipeline(viewed.ds, recipe, bind=bind, refuse=False)
@@ -1083,7 +1051,7 @@ def test_a_views_step_beside_tracks_of_unknown_camera_is_accepted(
     recipe = recipe_of(
         views_step(viewed.mapping("literal-variants")),
         speed,
-        _reader("merged", "lined", "speed-angvel"),
+        views_reader("merged", "lined", "speed-angvel"),
     )
 
     plan = plan_pipeline(viewed.ds, recipe, tracks_run_id=unknown, refuse=False)
@@ -1096,7 +1064,7 @@ def test_two_views_steps_are_joined(viewed: _Viewed) -> None:
     recipe = recipe_of(
         views_step(viewed.mapping("literal-variants")),
         views_step(viewed.mapping("literal-runs"), step_id="other"),
-        _reader("merged", "lined", "other"),
+        views_reader("merged", "lined", "other"),
     )
 
     plan = plan_pipeline(viewed.ds, recipe, refuse=False)
@@ -1121,7 +1089,7 @@ def test_a_join_of_the_runs_of_two_cameras_is_refused(viewed: _Viewed) -> None:
         }
         for camera in "ab"
     ]
-    recipe = recipe_of(*trackers, *speeds, _reader("merged", "speed-a", "speed-b"))
+    recipe = recipe_of(*trackers, *speeds, views_reader("merged", "speed-a", "speed-b"))
 
     plan = plan_pipeline(viewed.ds, recipe, refuse=False)
 
@@ -1140,13 +1108,13 @@ def test_a_step_keeps_the_mark_of_a_views_step_that_two_runs_lost(
     source = Result(feature=mid.feature, run_id=mid.run_id)
     top = run_feature(viewed.ds, ViewsBelow(ViewsBelow.Inputs((source,))))
     for lost in (views, mid):
-        lose_feature_row(viewed.ds, _reference(lost), S1)
-    chain = (_reader("mid", "lined"), _reader("top", "mid"))
-    bind = {"top": _bound(top)}
+        lose_feature_row(viewed.ds, run_reference(lost), S1)
+    chain = (views_reader("mid", "lined"), views_reader("top", "mid"))
+    bind = {"top": bound_ref(top)}
 
-    recipe = viewed.recipe(form, *chain, _reader("reader", "top"))
+    recipe = viewed.recipe(form, *chain, views_reader("reader", "top"))
     alone = plan_pipeline(viewed.ds, recipe, bind=bind, refuse=False)
-    recipe = viewed.recipe(form, *chain, _reader("merged", "top", "speed-angvel"))
+    recipe = viewed.recipe(form, *chain, views_reader("merged", "top", "speed-angvel"))
     joined = plan_pipeline(viewed.ds, recipe, bind=bind, refuse=False)
 
     assert alone.problems == ()
@@ -1169,7 +1137,7 @@ def test_a_stacked_run_is_of_views_where_a_views_input_held_the_entry(
         # Runs over ``s1`` alone, so that no run behind the views run holds ``s3``.
         views = {
             camera: dict[str, JsonValue](
-                _reference(
+                run_reference(
                     run_feature(
                         viewed.ds,
                         SpeedAngvel(params={"step_size": 2}),
@@ -1197,7 +1165,7 @@ def test_a_stacked_run_is_of_views_where_a_views_input_held_the_entry(
         entry, holder = S1, lined
     else:
         entry, holder = S3, single
-    lose_feature_row(viewed.ds, _reference(holder), entry)
+    lose_feature_row(viewed.ds, run_reference(holder), entry)
 
     def plan(*inputs: str) -> Plan:
         recipe = recipe_of(
@@ -1209,13 +1177,16 @@ def test_a_stacked_run_is_of_views_where_a_views_input_held_the_entry(
                 "inputs": ["tracks"],
                 "params": {"step_size": 3},
             },
-            {**_reader("top", "lined", "single"), "feature": StackedViewsBelow.name},
-            _reader("merged", *inputs),
+            {
+                **views_reader("top", "lined", "single"),
+                "feature": StackedViewsBelow.name,
+            },
+            views_reader("merged", *inputs),
         )
         return plan_pipeline(
             viewed.ds,
             recipe,
-            bind={"top": _bound(top)},
+            bind={"top": bound_ref(top)},
             tracks_run_id=viewed.variants["a"],
             scope=Scope(entries=[entry]),
             refuse=False,
@@ -1255,7 +1226,7 @@ def test_views_over_a_step_that_names_its_source_are_of_each_camera(
         resampled,
         speed,
         views_step({"step": source, "cameras": "all"}),
-        _reader("merged", "lined", "speed"),
+        views_reader("merged", "lined", "speed"),
     )
 
     plan = plan_pipeline(viewed.ds, recipe, refuse=False)
@@ -1279,9 +1250,9 @@ def test_a_views_step_on_one_camera_covers_every_camera(
                 "reference_camera": "a",
             }
             result = run_feature(viewed.ds, FramedViewsFeature(params=params))
-            bind = {"lined": _bound(result)}
+            bind = {"lined": bound_ref(result)}
         recipe = recipe_of(
-            TREX_STEP, SPEED_OF_TREX_STEP, lined, _reader("reader", "lined")
+            TREX_STEP, SPEED_OF_TREX_STEP, lined, views_reader("reader", "lined")
         )
 
         plan = plan_pipeline(viewed.ds, recipe, bind=bind, refuse=False)

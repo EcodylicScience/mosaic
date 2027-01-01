@@ -22,7 +22,9 @@ New:
   for a feature that reads one table per camera. A recipe names the cameras with
   `{"step": ..., "cameras": ...}`. A client that reads `reference_fields` of the step
   catalog meets the new kind `views`.
-- The reason `view_missing`, for an entry without the table of a camera.
+- The reason `view_missing`, for an entry without the table of a camera, and the run-log
+  event `views_unpaired`, which `align-views` writes.
+- A `{"step": ...}` of a definition may name a step that reads camera views and no inputs.
 - A run over views records each camera's run as `views[<camera>]` in `_resolved`, or
   each camera's tracks variant beside the other tracks edges, and compares the cells of
   each camera. A run of `align-views` writes `_output_frame_camera` to its
@@ -37,6 +39,14 @@ New:
   that lack a camera, and of other entries without a camera that keep a score from
   being written, says when the scoring then ends without a score, and names the camera
   on whose frames the labels are read.
+- A plan refuses, at `params.views`, a mapping that gives a camera the run or variant of
+  another one, before any step runs. The run refused it only after the steps above were
+  computed.
+- A plan refuses `align-views` with `ids="per_view"` over views that certainly hold rows
+  of individuals, at `params.ids`, before any step runs.
+- Reading labels over rows outside the frames of the tracks that they were placed on
+  issues one `UncoveredRowsWarning` (`mosaic.core.pipeline`), from `load_values` and
+  from a feature run. Such rows read as the file's background class, as before.
 
 Refused over views: a table of another camera than the one that names it, a view over a
 run without a run id, other `inputs`, a `tracks` reference, `pair_filter`, a scoring
@@ -153,8 +163,7 @@ column `consumed_param_runs`.
   "<run id>"}`. `load_state` receives a map from each entry to its table in that run.
   A step without inputs may not name a run: give the step an input, or leave the field
   unset. A class with `_require = "empty"` and such a field is refused where it is
-  defined. A recipe refuses a `{"step": ...}` that names a step which reads neither
-  inputs nor camera views.
+  defined. A recipe refuses a `{"step": ...}` that names a step without inputs.
 - New: the refusal `definition_reference_missing` (reasons `unpinned`, `missing`,
   `no_output`). A run over no inputs holds no entry's table and counts as `no_output`.
   Mosaic does not fill in a reference with the newest run. An entry
@@ -280,7 +289,7 @@ older mosaic refuses to open that version. Other datasets keep their version. Th
   builds no clock and scans on. The MCP's `manage_dataset` `scan` lists the unused clock
   declarations, the clock notes and the undeclared cameras under `next_steps`.
 - New: the scan finding `clock_failed`, the refusal reason `clock_missing` and the
-  run-log event `views_unpaired`, which `align-views` writes.
+  run-log event `views_unpaired`, which no op or feature writes yet.
 - New: `mosaic scan --json` has a `clocks` key, with what a media scan built.
 - Fixed: a scan of a source whose folder is empty or cannot be listed dropped the
   source's rows. It keeps them, as for a missing path, asks every source again before it

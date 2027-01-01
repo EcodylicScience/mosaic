@@ -39,6 +39,7 @@ from mosaic.core.pipeline.tracks_index import tracks_compositions, tracks_index_
 from mosaic.core.pipeline.types import CameraViews, Inputs, Result
 from mosaic.core.scope import Scope
 from tests.helpers import (
+    run_reference,
     FeatureInputReader,
     ScopeViewsFeature,
     StackedViewsBelow,
@@ -73,11 +74,6 @@ def _cells(ds: Dataset, storage: str, run_id: str, column: str) -> dict[str, str
     rows = feature_index(feature_index_path(ds, storage)).read()
     rows = rows[rows["run_id"] == run_id]
     return {str(row["sequence"]): str(row[column]) for _, row in rows.iterrows()}
-
-
-def _reference(result: Result) -> dict[str, str]:
-    assert result.run_id is not None
-    return {"feature": result.feature, "run_id": result.run_id}
 
 
 def _cameras_of(
@@ -532,7 +528,9 @@ def test_a_loss_behind_the_run_of_a_view_leaves_the_views_run_unknown(
     ds = make_dataset(tmp_path / "ds")
     runs = speed_references(ds, camera_variants(ds, X))
     chains = {
-        camera: _reference(run_feature(ds, FeatureInputReader(Inputs((_input(run),)))))
+        camera: run_reference(
+            run_feature(ds, FeatureInputReader(Inputs((_input(run),))))
+        )
         for camera, run in runs.items()
     }
     views = run_feature(ds, ViewsFeature(params={"views": chains}))
@@ -583,7 +581,7 @@ def test_a_stacked_run_reads_each_entry_from_one_input(tmp_path: Path) -> None:
     stacked = run_feature(
         ds,
         StackedViewsBelow(
-            StackedViewsBelow.Inputs(tuple(_input(_reference(h)) for h in halves))
+            StackedViewsBelow.Inputs(tuple(_input(run_reference(h)) for h in halves))
         ),
     )
 
@@ -609,13 +607,13 @@ def test_the_scope_of_a_stacked_input_is_read_once_for_all_entries(
     stacked = run_feature(
         ds,
         StackedViewsBelow(
-            StackedViewsBelow.Inputs(tuple(_input(_reference(h)) for h in halves))
+            StackedViewsBelow.Inputs(tuple(_input(run_reference(h)) for h in halves))
         ),
     )
     if lost:
         for half, held in zip(halves, (first, second), strict=True):
             for entry in held:
-                lose_feature_row(ds, _reference(half), entry)
+                lose_feature_row(ds, run_reference(half), entry)
     asked: list[RunParams] = []
     asked_scope = RunParams.asked_scope
 
@@ -673,7 +671,7 @@ def test_a_run_read_through_a_link_keeps_its_camera(tmp_path: Path) -> None:
     ds = make_dataset(tmp_path / "ds")
     _ = ds.add_link(DatasetLink(id="source", path=str(source.base_dir)))
 
-    own = run_feature(ds, FeatureInputReader(Inputs((_input(_reference(linked)),))))
+    own = run_feature(ds, FeatureInputReader(Inputs((_input(run_reference(linked)),))))
 
     assert _cameras_of(ds, own) == ({X: {"a"}}, set())
 
@@ -687,12 +685,12 @@ def test_a_lost_input_does_not_change_the_media_scale_read(tmp_path: Path) -> No
         for step in (1, 3)
     ]
     joined = run_feature(
-        ds, FeatureInputReader(Inputs(tuple(_input(_reference(h)) for h in halves)))
+        ds, FeatureInputReader(Inputs(tuple(_input(run_reference(h)) for h in halves)))
     )
     assert joined.run_id is not None
     run = (joined.feature, joined.run_id)
 
-    lose_feature_row(ds, _reference(halves[1]), X)
+    lose_feature_row(ds, run_reference(halves[1]), X)
 
     assert DriftReads(ds).input_camera_reads({}, [run]).read == {X: "a"}
     assert DriftReads(ds).run_cameras(*run).unknown == {X}

@@ -638,9 +638,9 @@ def join_verdicts(
 ) -> dict[str, Verdict]:
     """Whether each of *offered* may join *existing* as an input of *consumer*.
 
-    The rule :func:`possible_connections` answers for every declared step type,
-    for producers a caller has already resolved: the steps of one recipe, each
-    at its resolved entity level.
+    The rule of :func:`possible_connections`, for producers given by the caller.
+    It takes every level as known. A recipe's validation, where a level can be
+    unknown, uses ``_level_verdict`` in ``validate.py``.
 
     Args:
         consumer: The step being wired into.

@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Final
 from mosaic.lazy_exports import lazy_export
 
 if TYPE_CHECKING:
+    from .._uncovered_labels import UncoveredRowsWarning as UncoveredRowsWarning
     from .index import (
         FeatureIndexRow as FeatureIndexRow,
         feature_index_path as feature_index_path,
@@ -120,6 +121,7 @@ _MODULE_OF: Final[dict[str, str]] = {
     "LabelsLeftOutWarning": ".run",
     "RowsUnmatchedWarning": ".run",
     "load_values": ".run",
+    "UncoveredRowsWarning": ".._uncovered_labels",
     "ValuesPlan": ".values",
     "ValuesPlanRefused": ".values",
     "iter_values": ".values",
@@ -185,6 +187,7 @@ __all__ = [
     "ConvertedOnRead",
     "SourceReadFailed",
     "TableReference",
+    "UncoveredRowsWarning",
     "build_manifest",
     "declared_run_tables",
     "declared_tables_of_run",

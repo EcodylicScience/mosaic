@@ -539,8 +539,8 @@ def _readable_runs(ds: Dataset, storage: str, run_ids: Sequence[str]) -> list[st
     """The runs of *run_ids* that a reference to *storage* may name, in order.
 
     Such a run has the index row of an entry in a dataset of the lookup order, or
-    settled with no rows by rule. The ``__global__`` row of a run over no inputs
-    is no entry's.
+    settled with no rows by rule. The ``__global__`` row of a run over neither
+    inputs nor camera views is no entry's.
     """
     rows = feature_rows(ds, storage)
     of_entries = rows[rows["sequence"] != GLOBAL_MARKER]

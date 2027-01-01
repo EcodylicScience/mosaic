@@ -35,6 +35,14 @@ from mosaic.runlog import (
     labels_left_out_sentence,
 )
 from mosaic.version import installed_version
+from mosaic.core._uncovered_labels import (
+    LabeledFrames,
+    UncoveredRows,
+    UncoveredRowsWarning,
+    collect_uncovered_rows,
+    covered_by_entry,
+    uncovered_rows_message,
+)
 from mosaic.core.annotations.tag_columns import tag_column
 from mosaic.core.filter_bounds import TimeWindow, check_one_filter_per_boundary
 from mosaic.core.helpers import UNLABELED, make_entry_key
@@ -244,6 +252,7 @@ from .labels_source import (
     behavior_payload_entries,
     behavior_records,
     is_labels_source,
+    labeled_frames,
     reads_revisions,
     resolve_labels_source,
     resolve_run_labels,
@@ -4330,6 +4339,12 @@ def _run_feature_impl(
     # The losses of each entry from the revisions the run reads, after the attempt's
     # start and before the run root is made or any entry runs.
     _report_labels_left_out(ctx, labels)
+    # The rows that the fit and the entries read outside the frames of their label
+    # files, said once after the entries.
+    uncovered = UncoveredRows(labeled_frames(labels))
+    # An entry's task takes the label files of that entry alone: a process worker
+    # is sent what its task holds.
+    entry_covered = covered_by_entry(uncovered.covered)
 
     # The tables that a definition's references name, read once, before the run
     # root is made. A refusal here writes nothing.
@@ -4909,17 +4924,19 @@ def _run_feature_impl(
                     before_fit = list_run_root(run_root)
                     fit_started = time.monotonic()
                     try:
-                        feature.fit(
-                            fit_input_stream(
-                                feature,
-                                fit_manifest,
-                                fit_filters,
-                                cross_join,
-                                widens_individuals,
-                                join,
-                                fit_resolved.series_layout,
+                        with collect_uncovered_rows(uncovered.covered) as noted:
+                            feature.fit(
+                                fit_input_stream(
+                                    feature,
+                                    fit_manifest,
+                                    fit_filters,
+                                    cross_join,
+                                    widens_individuals,
+                                    join,
+                                    fit_resolved.series_layout,
+                                )
                             )
-                        )
+                        uncovered.add(noted.counts)
                     finally:
                         _observe(watch.sample())
                         cost.end_fit(watch, time.monotonic() - fit_started)
@@ -4927,7 +4944,9 @@ def _run_feature_impl(
                         _refuse_writes_into(feature, scratch.path(), run_id)
                     _ = renew_run_root_claim(run_root, marker, kind, _FIT_IDLE_SECONDS)
                     before_save = list_run_root(run_root)
-                    feature.save_state(run_root)
+                    with collect_uncovered_rows(uncovered.covered) as noted:
+                        feature.save_state(run_root)
+                    uncovered.add(noted.counts)
                     after_save = list_run_root(run_root)
                     state_digest = saved_state_digest(run_root, before_save, after_save)
                     # A fit without a table it declares leaves nothing a later
@@ -5762,6 +5781,7 @@ def _run_feature_impl(
                     ctx.time_irregular(key, notice)
                 if outcome.pair_counts:
                     ctx.views_unpaired(key, outcome.pair_counts)
+                uncovered.add(outcome.uncovered)
                 _record_row(
                     FeatureIndexRow(
                         run_id=run_id,
@@ -6072,6 +6092,7 @@ def _run_feature_impl(
                         meta=build_feature_meta(group, sequence, run_root),
                         source=source,
                         arena_count=_arena_count(group, sequence),
+                        covered=entry_covered.get(make_entry_key(group, sequence), {}),
                     )
                 )
 
@@ -6484,6 +6505,12 @@ def _run_feature_impl(
         )
         raise AllEntriesFailed(msg)
     print(f"[feature:{storage_feature_name}] completed run_id={run_id} -> {run_root}")
+    if uncovered.counts:
+        warnings.warn(
+            uncovered_rows_message(f"[feature:{feature.name}]", uncovered.counts),
+            UncoveredRowsWarning,
+            stacklevel=3,
+        )
     return Result(
         feature=storage_feature_name,
         run_id=run_id,
@@ -6948,6 +6975,7 @@ def load_values(
     )
 
     labels: dict[int, DependencyLookup] = {}
+    covered: dict[Path, LabeledFrames] = {}
     label_sources = [s for s in selection.sources if is_labels_source(s)]
     for position, source in enumerate(label_sources):
         if reads_revisions(source):
@@ -6971,21 +6999,25 @@ def load_values(
                 labels_run_id=labels_run_id,
             )
         labels[position] = resolved.lookup
+        covered.update(labeled_frames({resolved.field: resolved}))
 
     frames: list[pd.DataFrame] = []
     unmatched: list[UnmatchedRows] = []
+    uncovered = UncoveredRows(covered)
     for key, entry in manifest.items():
         entry_unmatched: list[UnmatchedRows] = []
         try:
-            frame = selection.read_entry(
-                entry.group,
-                entry.sequence,
-                entry.file_specs,
-                filters=filter_factory(key) if filter_factory is not None else (),
-                labels=labels,
-                keep_first=keep_first,
-                unmatched=entry_unmatched,
-            )
+            with collect_uncovered_rows(covered) as noted:
+                frame = selection.read_entry(
+                    entry.group,
+                    entry.sequence,
+                    entry.file_specs,
+                    filters=filter_factory(key) if filter_factory is not None else (),
+                    labels=labels,
+                    keep_first=keep_first,
+                    unmatched=entry_unmatched,
+                )
+            uncovered.add(noted.counts)
         except JoinRefused as exc:
             # A repeated key is a refusal of the call, not an entry without rows.
             msg = f"load_values: {key!r}: {exc}"
@@ -7003,6 +7035,12 @@ def load_values(
         keep_first=keep_first,
         filtered=filter_factory is not None,
     )
+    if uncovered.counts:
+        warnings.warn(
+            uncovered_rows_message("load_values", uncovered.counts),
+            UncoveredRowsWarning,
+            stacklevel=2,
+        )
     if not frames:
         return pd.DataFrame(
             columns=[*sorted(META_COLS), *selection.names, *tag_columns.types]

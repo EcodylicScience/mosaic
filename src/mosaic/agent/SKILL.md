@@ -725,11 +725,17 @@ The rules are in https://ecodylicscience.github.io/mosaic/concepts/tracks/.
 
 - `align-views` puts the tables of several cameras of an entry on the frames of
   `reference_camera` by the camera clocks. Make that the camera the labels were made
-  on. It takes `"inputs": []` and `views`, such as `{"step": "<id>", "cameras":
-  "all"}`. Read the notes of `mosaic scan` and `mosaic clocks build` first: a counter
-  that started differently or stood still pairs wrong frames. The columns, the refused
-  tables and the cases that are not detected:
+  on. Labels placed on that camera's tracks cover only its frames: a row beyond them
+  reads as the file's background class, and reading it warns, in a recipe run in the
+  log only and not in the status. `mask` that class in the labels source to leave such
+  rows out, with every other frame of the class. The step takes `"inputs": []` and
+  `views`, such as `{"step": "<id>", "cameras": "all"}`. Read the notes of `mosaic
+  scan` and `mosaic clocks build` first: a counter that started differently or stood
+  still pairs wrong frames. The columns, the refused tables and the cases that are not
+  detected:
   https://ecodylicscience.github.io/mosaic/guides/analysis/features/#line-up-several-cameras.
+  Run `temporal-stack` and the wavelet features per camera before it: a frame without a
+  partner is a row of nulls that blanks the window around it without a warning.
 - A step that pairs the frames of an entry's cameras by their clocks records, for
   each entry, how many frames of each camera pair have no partner, in a
   `views_unpaired` event of the run-log. `mosaic status` and the status tools of a run
@@ -1562,13 +1568,13 @@ The rules are in https://ecodylicscience.github.io/mosaic/concepts/tracks/.
     in the table's docstring whether a bout's `stop` frame is included. A step without
     inputs may not name a run (`definition_invalid`; give the step an input or leave the
     field unset). A reference without a run id, to an absent run or to a run without
-    output (a run over no inputs is one) is refused with `definition_reference_missing`
-    (`unpinned`, candidates in `detail.candidates`; `missing`; `no_output`), and an
-    entry without a row while a features link is offline with `link_unreachable`. A
-    referred run computed again recomputes the entries whose tables changed and makes a
-    fit over them again. An entry to compute whose referred file is gone fails, and a
-    fit over it stops. A built-in's reference is not checked for a changed table. A
-    toolkit older than this refuses the definition;
+    output (a run over neither inputs nor camera views is one) is refused with
+    `definition_reference_missing` (`unpinned`, candidates in `detail.candidates`;
+    `missing`; `no_output`), and an entry without a row while a features link is offline
+    with `link_unreachable`. A referred run computed again recomputes the entries whose
+    tables changed and makes a fit over them again. An entry to compute whose referred
+    file is gone fails, and a fit over it stops. A built-in's reference is not checked
+    for a changed table. A toolkit older than this refuses the definition;
   - to apply its own fit in a later step, a feature that sets `fits = True` declares
     `model: Annotated[DefinitionModel | None, Declared(...)] = None`
     (`mosaic.core.pipeline.types`) and reads the fit's state in `load_state` from
@@ -2036,12 +2042,15 @@ https://ecodylicscience.github.io/mosaic/guides/tracking/train-a-pose-model/.
 
 ## Reading results with labels
 
-- A frame or row no annotation covers is unlabeled, `-1`, and not class 0. Scores and
-  templates leave it out and count it. Labels attach to rows: a pair row takes the
-  label of its own direction, so a CalMS21 label labels the resident-focal row only.
-  A table without ids aligns by frame alone, and a label file that holds a pair in one
-  direction with its first id the larger and no mirrored event is refused over it, naming
-  the file and the events. A `labels` array of more than one dimension is refused too.
+- A frame or row that no annotation covers takes the background class of its label file
+  where it has one, such as `none` (`0`) of a BORIS conversion, and is trained and
+  scored as that class. In a file without one, in a `multi_label_v1` file and in a
+  revision it is unlabeled, `-1`, and not class 0: scores and templates leave it out and
+  count it. Labels attach to rows: a pair row takes the label of its own direction, so a
+  CalMS21 label labels the resident-focal row only. A table without ids aligns by frame
+  alone, and a label file that holds a pair in one direction with its first id the
+  larger and no mirrored event is refused over it, naming the file and the events. A
+  `labels` array of more than one dimension is refused too.
 - `remap` (`{"2": 0}`, a class id of the label file to the id every step reads) and
   `mask` (`[3]`, class ids whose frames become unlabeled) go on `labels`, also in a
   `labels` step reference. They apply to every entry a step reads. Give them to each

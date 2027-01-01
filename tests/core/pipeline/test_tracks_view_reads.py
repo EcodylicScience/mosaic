@@ -27,7 +27,7 @@ from mosaic.core.pipeline.tracks_index import (
     write_tracks_row,
 )
 
-from tests.helpers import make_dataset, record_variant_camera
+from tests.helpers import drop_variant_rows, make_dataset, record_variant_camera
 
 ENTRY = ("", "s1")
 
@@ -94,12 +94,6 @@ def _write_row(
         known_tail_loss=known_tail_loss,
         first_frame=first_frame,
     )
-
-
-def _remove_rows(ds: Dataset, variant: str) -> None:
-    path = tracks_index_path(ds)
-    rows = pd.read_csv(path, dtype=str, keep_default_na=False)
-    rows[rows["run_id"] != variant].to_csv(path, index=False)
 
 
 def _tracker(
@@ -212,13 +206,13 @@ def _arenas_over_resampled(ds: Dataset) -> str:
 
 def _arenas_over_removed_resampled(ds: Dataset) -> str:
     _ = _arenas_over_resampled(ds)
-    _remove_rows(ds, RESAMPLED)
+    drop_variant_rows(ds, RESAMPLED)
     return ARENAS
 
 
 def _removed_resampled(ds: Dataset) -> str:
     _ = _resampled(ds)
-    _remove_rows(ds, RESAMPLED)
+    drop_variant_rows(ds, RESAMPLED)
     return RESAMPLED
 
 

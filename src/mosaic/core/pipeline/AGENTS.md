@@ -27,6 +27,16 @@ are in `graph/AGENTS.md`.
   carry `entries_views_unpaired`, `views_unpaired` and `views_unpaired_has_more` beside
   the `time_irregular` fields, and so do `StepAttempt` and `mosaic status`
   (`tests/core/test_views_unpaired_status.py`).
+- **Rows that the labels never covered are a warning.** A conversion that places events
+  on tracks records `tracks_variant` in its labels variant and labels the frames of that
+  table alone. `labeled_frames` (`labels_source.py`) gives each such file its extent,
+  `labels_for_rows` notes the rows outside it that read a class
+  (`core/_uncovered_labels.py`), and `load_values` and `run_feature` warn once
+  (`UncoveredRowsWarning`), a process worker's rows included through `EntryReport`. No
+  run-log event, id or row changes (`tests/core/pipeline/test_uncovered_label_rows.py`).
+  A collector counts each row once, by its frame and individuals, so calls per
+  individual add up and a second pass does not. Only what a run computes is counted: a
+  run served from its finished result does not warn.
 - **A behavior revision's losses are a run-log event.** `run_feature` counts the events
   and frames a run leaves out of each entry that reads a revision, from the resolutions
   its identity came from. It writes one `labels_left_out` event for each entry that
@@ -1367,28 +1377,27 @@ are in `graph/AGENTS.md`.
   rows, or an output whose row is left and whose file is gone, read over the variants
   behind the view (`variants_behind`), and ends with the advice to leave the entry out of
   the scope of the step. An unlabeled tracks row, which no run records, rules out "no
-  tracks row" over runs. `run_feature`
-  builds it in its own process, for the entries that lack a camera alone, and the load
-  carries it to the worker (`test_views_missing_message.py`).
-  Over variants a table of no rows is otherwise read as an empty frame
-  with the variant's columns (`variant_columns`), since the trackers write such a table
-  with few columns. The columns come from the footers of the variant's other tables, and
-  no record names those tables: a column that one of them gains leaves the entry with the
-  empty table current until a run with overwrite (`test_views_empty_table.py`). Over runs
-  an entry that no camera's run holds rows of writes nothing and is no loss
-  (`_rowless_entries`). `views_refusals` refuses, inside the attempt and before the run
-  is named, what cuts or joins rows entry by entry (overlap, the filter arguments,
-  `pair_filter`, `tracks_run_id`, a revision read) and a feature that fits. A feature over views whose `load_state` returns `False` is refused too, before
-  its `fit`. That refusal comes once the run has its root and name, so it leaves
+  tracks row" over runs. `run_feature` builds it in its own process, for the entries that
+  lack a camera alone, and the load carries it to the worker
+  (`test_views_missing_message.py`). Over variants a table of no rows is otherwise read as
+  an empty frame with the variant's columns (`variant_columns`), since the trackers write
+  such a table with few columns. The columns come from the footers of the variant's other
+  tables, and no record names those tables: a column that one of them gains leaves the
+  entry with the empty table current until a run with overwrite
+  (`test_views_empty_table.py`). Over runs an entry that no camera's run holds rows of
+  writes nothing and is no loss (`_rowless_entries`). `views_refusals` refuses, inside the
+  attempt and before the run is named, what cuts or joins rows entry by entry (overlap,
+  the filter arguments, `pair_filter`, `tracks_run_id`, a revision read) and a feature
+  that fits. A feature over views whose `load_state` returns `False` is refused too,
+  before its `fit`. That refusal comes once the run has its root and name, so it leaves
   `params.json` and no row. A views run records no fit inputs (`records_fit_inputs`), so
   `run_feature` ignores `refit` for it, as for a feature that applies a model, and a
   request that asks to fit a views step again is refused at `refit` (`_fits_again`,
   `graph/plan.py`; `test_apply_views.py`, `test_views_manifest.py`,
-  `test_pipeline_camera_views.py`).
-  A feature that pairs its cameras' frames calls `note_pair_counts`
-  (`core/_pair_counts.py`) once per camera pair in `apply_views`, and `run_feature`
-  records what an entry noted as that entry's one `views_unpaired` event. An entry that
-  notes nothing writes none (`test_view_pair_counts.py`).
+  `test_pipeline_camera_views.py`). A feature that pairs its cameras' frames calls
+  `note_pair_counts` (`core/_pair_counts.py`) once per camera pair in `apply_views`, and
+  `run_feature` records what an entry noted as that entry's one `views_unpaired` event. An
+  entry that notes nothing writes none (`test_view_pair_counts.py`).
 - **The runs of views over runs are pinned and checked.** `feature_references`
   (`_views.py`) lists the `Result`s of the inputs, the params and the views, and
   `resolve_references` refuses a view that names no run id and records each as

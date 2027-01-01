@@ -53,6 +53,7 @@ import json
 import shlex
 from collections import Counter
 from dataclasses import dataclass, field, replace
+from functools import partial
 from typing import TYPE_CHECKING, ClassVar, Final, Literal, cast
 
 from mosaic.core.annotations.behavior_events import (
@@ -302,6 +303,7 @@ from .validate import (
     missing_column_cautions,
     one_run_problems,
     pair_rules,
+    planned_columns,
     reject_unless_valid,
     unnarrowable_message,
     source_level,
@@ -2453,6 +2455,7 @@ def plan_pipeline(
         )
         problems.extend(
             individual_view_problems(
+                ds,
                 graph,
                 planned,
                 views,
@@ -2462,6 +2465,14 @@ def plan_pipeline(
                 exempt=unmeasured.union(expansion.refused_views),
                 level_of=levels.of_view,
                 behind=variants.of_view,
+                columns=partial(
+                    planned_columns,
+                    graph,
+                    catalog,
+                    tracks=findings.tracks,
+                    view_tracks=findings.view_tracks,
+                    view_levels=view_levels,
+                ),
             )
         )
         problems.extend(

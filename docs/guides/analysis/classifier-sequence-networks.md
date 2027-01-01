@@ -24,6 +24,10 @@ pooled statistics of a row read the rows of its individual. A row with a missing
 stays in the table with missing values. Feed `stacked_result` to
 `ExtractLabeledTemplates` and to the classifier in place of the raw features.
 
+A missing value blanks its column in each smoothed copy over 4 x `sigma_stack` rows to
+each side, 120 by default. Over several cameras, stack each one before
+[`align-views`](features.md#line-up-several-cameras).
+
 `individual-wavelet` gives each individual a spectral context instead: the log power of
 the columns `cols` names at `n_freq` frequencies from `f_min` to `f_max`. Wavelets of
 speeds and signed velocities (`keypoint-kinematics`) improved a classifier on CalMS21,

@@ -31,6 +31,7 @@ from mosaic.core.pipeline._nullable import nullable_columns
 from mosaic.core.pipeline._views import VariantsBehind, variants_behind
 from mosaic.core.pipeline.clock_index import read_entry_clocks
 from mosaic.core.pipeline.column_contract import (
+    INDIVIDUAL_COLUMNS,
     Column,
     Prefix,
     Provides,
@@ -59,9 +60,6 @@ from .helpers import entry_identity
 from .registry import register_feature
 
 __all__ = ["AlignViews", "aligned_table"]
-
-_IDENTITY: Final = (C.id_col, "id1", "id2", "perspective")
-"""The columns that can name the animals of a row, in the order of a result."""
 
 _REQUIRED: Final = (C.frame_col, C.group_col, C.seq_col)
 
@@ -203,7 +201,7 @@ def _checked_shape(
     if not any(len(tables[camera]) for camera in cameras):
         identity = tuple(
             name
-            for name in _IDENTITY
+            for name in INDIVIDUAL_COLUMNS
             if ids == "shared" and any(name in table for table in tables.values())
         )
         return _Shape(identity, ("", ""))
@@ -217,7 +215,9 @@ def _checked_shape(
             continue
 
         identity = tuple(
-            name for name in _IDENTITY if name in table and table[name].notna().any()
+            name
+            for name in INDIVIDUAL_COLUMNS
+            if name in table and table[name].notna().any()
         )
         if identity and ids == "per_view":
             message = f"{stated} has {', '.join(identity)}: {_PER_VIEW.reason}"
@@ -270,13 +270,20 @@ def _checked_shape(
 def _refuse_missing_columns(table: pd.DataFrame, camera: str, who: str) -> None:
     """Refuse a table without a column that says the frame or the entry of a row."""
     for name in _REQUIRED:
-        if name not in table:
+        if name in table:
+            continue
+        stated = f"[{who}] camera {camera!r} has no {name!r} column"
+        if name == C.frame_col:
             message = (
-                f"[{who}] camera {camera!r} has no {name!r} column: one row per frame "
-                f"is needed; {camera!r} has none. Align the per-frame table, then "
-                f"summarize it"
+                f"{stated}: one row per frame is needed; {camera!r} has none. Align "
+                f"the per-frame table, then summarize it"
             )
-            raise ValueError(message)
+        else:
+            message = (
+                f"{stated}, so its rows name no entry. The step that writes the table "
+                f"must keep it"
+            )
+        raise ValueError(message)
 
 
 def _refuse_unnamed_animals(

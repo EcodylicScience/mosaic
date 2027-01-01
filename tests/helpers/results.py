@@ -43,9 +43,15 @@ def output_bytes(ds: DatasetRoots, result: Result) -> dict[str, bytes]:
     }
 
 
+def run_reference(result: Result) -> dict[str, str]:
+    """Return the reference that names *result*'s run."""
+    assert result.run_id is not None
+    return {"feature": result.feature, "run_id": result.run_id}
+
+
 def model_reference(result: Result) -> dict[str, object]:
     """Return the ``model`` parameter that names the model fitted by *result*'s run."""
-    return {"feature": result.feature, "run_id": result.run_id}
+    return {**run_reference(result)}
 
 
 def neighbor_cells(ds: DatasetRoots, result: Result) -> dict[str, str]:

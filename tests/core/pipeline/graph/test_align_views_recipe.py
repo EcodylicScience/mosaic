@@ -1383,7 +1383,7 @@ PER_CAMERA_REMEDY: Final = (
 
 
 def _score(ds: Dataset, *cameras: str) -> None:
-    """Save the labels of each entry as a scoring linked in the variants of *cameras*."""
+    """Save the labels of each entry as a scoring linked to *cameras*' variants."""
     rows = pd.read_csv(tracks_index_path(ds), dtype=str, keep_default_na=False)
     variants: list[str] = []
     for camera in cameras:
@@ -1421,7 +1421,7 @@ def _score(ds: Dataset, *cameras: str) -> None:
 
 
 def _scored(suffix: str, *rows: str) -> list[dict[str, JsonValue]]:
-    """:func:`_classifier` over the steps *rows*, reading the scoring :data:`SCORING`."""
+    """:func:`_classifier` over the steps *rows*, reading :data:`SCORING`."""
     labeled, classify, evaluate = _classifier(suffix, rows[0])
     for step in (labeled, classify):
         step["inputs"] = [{"step": row} for row in rows]

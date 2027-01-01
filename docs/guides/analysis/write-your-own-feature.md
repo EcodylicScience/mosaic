@@ -769,7 +769,7 @@ field unset.
 - A run, `Pipeline` and `verify` refuse with `definition_reference_missing`, with the
   reason `unpinned` (no run id; `detail.candidates` lists the runs it could name),
   `missing` (no such run) or `no_output` (a run that holds no entry's table: every entry
-  failed, or the step takes no inputs).
+  failed, or the step reads neither inputs nor camera views).
   A run that wrote zero rows because its inputs contain none is accepted, and every
   entry reads as one without a row.
 - A toolkit older than this feature refuses a definition that declares a reference.

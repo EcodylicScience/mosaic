@@ -914,7 +914,9 @@ class ViewsUnpairedRecord(TypedDict):
 
 
 class ViewsUnpairedPage(TypedDict):
-    """The first entries of one attempt with unpaired frames, read by ``read_views_unpaired``.
+    """The first entries of an attempt with unpaired frames.
+
+    ``read_views_unpaired`` reads them.
 
     Attributes:
         items: The records, in the order the attempt wrote them.

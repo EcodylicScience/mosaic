@@ -933,7 +933,9 @@ mosaic pipeline run -m dataset.yaml @lined.json \
 ([Cameras in a recipe](../../concepts/tracks.md#cameras-in-a-recipe)), and `lined` runs
 once. `a` and `b` are the cameras here. `align-views` takes `"inputs": []`, and its
 `views` param names what each camera reads: a step for all cameras as above, or a
-mapping from camera to a tracks variant or to a feature run.
+mapping from camera to a tracks variant or to a feature run. A mapping that gives one
+camera the variant or run of another is refused by the plan, at `params.views`, before any
+step runs.
 
 ### What the table holds
 
@@ -978,6 +980,20 @@ fall under a column of another camera: `x__b` of camera `a` is written `x__b__a`
 - **Name the reference camera for the labels.** Labels name no camera and are read by
   frame number, so set `reference_camera` to the camera on whose video they were made.
   `mosaic pipeline score` says which camera it read them on.
+- **Check which frames the labels cover.** A conversion that places timed events on the
+  tracks, as for BORIS files, can label only the frames of those tracks, here those of
+  the reference camera. A row that another camera alone supplies before the first of
+  them or after the last reads as the background class of the label file, `none` by
+  default, and is trained and scored as that class. The class does not differ from that
+  of an unmarked frame. Reading such rows issues one `UncoveredRowsWarning`
+  (`mosaic.core.pipeline`), with the number of rows and the entries with the most. A
+  recipe run writes the warning to its log only, and `mosaic status` and the status
+  tools do not report it. A run warns only for what it computes, so one served from its
+  finished result is silent. `load_values` over the same rows and labels source warns.
+  To leave them out, mask the background class in the step's `labels`, such as `{"step":
+  "labels", "mask": [0]}`. This leaves out every frame of the class, not only the
+  uncovered ones. `background_label` renames the class and leaves these rows in it.
+  `label-statistics` reads events as they are, so it gives such a row no class.
 - **Read the notes** of `mosaic scan` and `mosaic clocks build`. A counter that started
   differently or stood still pairs wrong frames with `paired__` true. Two cameras exactly
   half a period apart pair on almost no frame, and a larger `pair_tolerance_s` does not
@@ -988,12 +1004,21 @@ fall under a column of another camera: `x__b` of camera `a` is written `x__b__a`
 - **Keep one row per frame and view.** Under the default `ids="per_view"` a view has no
   identity columns: reduce it with `frame-aggregate`, and reduce keypoints per view too.
   `ids="shared"` states that one id is one animal in every view, and the rows join on the
-  ids.
+  ids. A plan refuses `per_view` over rows of individuals before any step runs, where the
+  table of a view certainly has an id column, and the tracks count ids or a tracker of the
+  recipe is still to write them. Otherwise an entry with ids fails when the step runs.
 - **Keep one arena per view.** A view with rows of two arenas repeats its frames and is
   refused, so keep one arena with the `filter_expr` of `frame-aggregate`, such as
   `arena == 'left'`. `speed-angvel` drops `arena`, and a mean over its table mixes the
   arenas without a warning. Give that `frame-aggregate` the tracks as well, with
   `"inputs": ["tracks", {"step": "speed"}]` and `"tracks": {"step": "trex"}`.
+- **Give context before this step.** Run `temporal-stack` per camera, between `agg` and
+  `lined` in the recipe above. A frame without a partner is a row of nulls in the
+  lined-up table, and the smoothing of `temporal-stack` spreads each null over
+  4 x `sigma_stack` frames to each side, 120 by default, without a warning. Between
+  cameras of different rates this can empty every column of a camera. The columns are
+  then named such as `speed_mean__t+00__b`. `individual-wavelet` needs an `id`, so run it
+  per camera before `frame-aggregate`.
 - **Smooth before this step, sample after it.** Run `trajectory-smooth` and every other
   step that reads positions per camera, because the lined-up table is not a tracks table.
   Do not resample: a resampled view is refused, and `resample-tracks` cannot read the

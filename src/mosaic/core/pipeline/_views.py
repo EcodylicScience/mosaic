@@ -665,7 +665,7 @@ def _output_cause(
 def _tracks_cause(
     ds: Dataset, camera: str, rows: Sequence[Mapping[str, str]]
 ) -> str | None:
-    """Why the tracks *rows* of one entry give *camera* no table, ``None`` if they do not."""
+    """Why the tracks *rows* of an entry give *camera* no table, or ``None``."""
     if not rows:
         return (
             f"camera {camera!r} has no tracks table here: the tracker found no "

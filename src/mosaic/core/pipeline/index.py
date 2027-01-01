@@ -29,6 +29,11 @@ from mosaic.core.pipeline.index_csv import (
 )
 from mosaic.core.pipeline.row_families import register_row_family
 from mosaic.core.pipeline.linked_rows import merge_linked_rows
+from mosaic.core.pipeline.parquet_reader import (
+    ParquetFooter,
+    ParquetUnreadable,
+    read_footer,
+)
 from mosaic.core.pipeline.param_runs import (
     RunReference,
     encode_param_runs,
@@ -1849,6 +1854,19 @@ class DriftReads:
         """Is there an output of *entry* for the run, here or behind a link?"""
         name = f"{make_entry_key(*entry)}.parquet"
         return any((root / name).exists() for root in self._roots_of(storage, run_id))
+
+    def output_footer(
+        self, storage: str, run_id: str, entry: Entry
+    ) -> ParquetFooter | None:
+        """The footer of the run's output of *entry*, ``None`` where none is read."""
+        name = f"{make_entry_key(*entry)}.parquet"
+        for root in self._roots_of(storage, run_id):
+            if (root / name).exists():
+                try:
+                    return read_footer(root / name)
+                except ParquetUnreadable:
+                    return None
+        return None
 
     def inputs_hold_no_rows(
         self,

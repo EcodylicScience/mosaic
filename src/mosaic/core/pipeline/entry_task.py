@@ -27,6 +27,7 @@ import time
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import suppress
 from dataclasses import dataclass, field, replace
+from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
 import pandas as pd
@@ -34,6 +35,7 @@ import pandas as pd
 from mosaic.core._pair_counts import collect_pair_counts
 from mosaic.core.filter_bounds import TimeWindow
 from mosaic.core.helpers import make_entry_key
+from mosaic.core._uncovered_labels import LabeledFrames, collect_uncovered_rows
 from mosaic.core.timebase import IrregularNotice, collect_irregular_notices
 
 from ._loaders import LoadSpec
@@ -283,11 +285,16 @@ class EntryTask:
         arena_count: The arenas of the entry's recording, as
             :func:`~mosaic.core.pipeline.arena_guard.entry_arena_count` counts
             them, for an arena-blind feature. ``None`` for any other feature.
+        covered: The frames that each label file of this entry covers, by its
+            path (:mod:`~mosaic.core._uncovered_labels`).
     """
 
     meta: FeatureMeta
     source: pd.DataFrame | EntryLoad
     arena_count: int | None = None
+    covered: Mapping[Path, LabeledFrames] = field(
+        default_factory=dict[Path, LabeledFrames]
+    )
 
     @property
     def key(self) -> str:
@@ -328,6 +335,8 @@ class EntryReport:
         pair_counts: The counts of each camera pair that ``apply_views`` noted
             (:func:`~mosaic.core._pair_counts.note_pair_counts`), empty when it
             noted none.
+        uncovered: The rows that ``apply`` read outside the frames of their label
+            file, by entry key.
     """
 
     written: bool
@@ -343,6 +352,7 @@ class EntryReport:
     without_state: int = 0
     output_digest: str = ""
     pair_counts: tuple[PairCounts, ...] = ()
+    uncovered: Mapping[str, int] = field(default_factory=dict[str, int])
 
 
 def _nearest_neighbor_filters(
@@ -949,6 +959,7 @@ def run_entry(
     series = task.source.series if isinstance(task.source, EntryLoad) else None
     table: pd.DataFrame | None = None
     pair_counts: tuple[PairCounts, ...] = ()
+    uncovered: Mapping[str, int] = {}
     if isinstance(task.source, EntryLoad) and task.source.views is not None:
         views = _apply_views(
             feature, task.key, task.source, task.source.views, task.arena_count
@@ -979,7 +990,9 @@ def run_entry(
                 lambda core: apply_series(feature, source, series, core), table
             )
         else:
-            output, notices = apply_noting_irregular_time(feature.apply, table)
+            with collect_uncovered_rows(task.covered) as noted:
+                output, notices = apply_noting_irregular_time(feature.apply, table)
+            uncovered = noted.counts
     applied = time.monotonic()
     if after_apply is not None:
         after_apply()
@@ -1008,6 +1021,7 @@ def run_entry(
         reach=reach,
         output_digest=written_digest,
         pair_counts=pair_counts,
+        uncovered=uncovered,
     )
 
 

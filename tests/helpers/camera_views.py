@@ -29,8 +29,9 @@ import json
 import shutil
 from collections.abc import Generator, Mapping
 from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
-from typing import ClassVar, Literal
+from typing import ClassVar, Final, Literal
 
 import numpy as np
 import pandas as pd
@@ -46,6 +47,7 @@ from mosaic.core.pipeline._utils import ResolvedScope, hash_params
 from mosaic.core.pipeline.column_contract import Column, Provides, kept
 from mosaic.core.pipeline.feature_levels import EmitsLevel
 from mosaic.core.pipeline.graph import (
+    BoundRef,
     PlannedStep,
     Recipe,
     Request,
@@ -86,6 +88,7 @@ from mosaic.runlog import new_execution_id, now_iso, read_run, run_log_dir
 from tests.helpers.camera_plans import recipe_of
 from tests.helpers.catalogs import registered_features
 from tests.helpers.converters import scanned_read_dataset
+from tests.helpers.results import run_reference
 from tests.helpers.source_rows import as_source_rows
 from tests.helpers.stand_in_features import FeatureInputReader
 from tests.helpers.tracks import add_tracks_table, track_table
@@ -512,9 +515,7 @@ def speed_reference(ds: Dataset, variant: str) -> dict[str, str]:
     """Run ``speed-angvel`` over *variant* and return the reference to the run."""
     from mosaic.behavior.feature_library.speed_angvel import SpeedAngvel
 
-    result = run_feature(ds, SpeedAngvel(), tracks_run_id=variant)
-    assert result.run_id is not None
-    return {"feature": result.feature, "run_id": result.run_id}
+    return run_reference(run_feature(ds, SpeedAngvel(), tracks_run_id=variant))
 
 
 def lose_feature_row(ds: Dataset, run: Mapping[str, str], entry: Entry) -> None:
@@ -572,6 +573,51 @@ def speed_references(
 ) -> dict[str, dict[str, str]]:
     """The :func:`speed_reference` of each camera's variant in *variants*."""
     return {camera: speed_reference(ds, run_id) for camera, run_id in variants.items()}
+
+
+ViewsForm = Literal[
+    "reference", "literal-runs", "literal-variants", "bound-runs", "bound-variants"
+]
+VIEWS_FORMS: Final[tuple[ViewsForm, ...]] = (
+    "reference",
+    "literal-runs",
+    "literal-variants",
+    "bound-runs",
+    "bound-variants",
+)
+
+
+@dataclass(frozen=True)
+class SpeedViews:
+    """Two-camera entries with tracks and a speed run for each camera."""
+
+    ds: Dataset
+    variants: Mapping[str, str]
+    runs: Mapping[str, Mapping[str, str]]
+
+    def mapping(self, form: ViewsForm) -> dict[str, JsonValue]:
+        """The views of *form*, a camera mapping for every form but a reference."""
+        if form == "reference":
+            return {"step": "speed-angvel", "cameras": "all"}
+        if form.endswith("variants"):
+            return dict[str, JsonValue](self.variants)
+        return {camera: dict(run) for camera, run in self.runs.items()}
+
+
+def bound_ref(result: Result) -> BoundRef:
+    """The bind of a step to *result*'s run."""
+    assert result.run_id is not None
+    return BoundRef(feature=result.feature, run_id=result.run_id)
+
+
+def views_reader(step_id: str, *inputs: str) -> dict[str, JsonValue]:
+    """A step over the outputs of the steps *inputs*, ``"tracks"`` for the tracks."""
+    return {
+        "id": step_id,
+        "type": "feature",
+        "feature": ViewsBelow.name,
+        "inputs": [name if name == "tracks" else {"step": name} for name in inputs],
+    }
 
 
 def views_recipe(

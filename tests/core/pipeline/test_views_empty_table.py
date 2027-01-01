@@ -1,4 +1,4 @@
-"""A camera whose table has no rows is read as an empty table with its variant's columns."""
+"""A camera's table of no rows is read as empty, with its variant's columns."""
 
 from __future__ import annotations
 

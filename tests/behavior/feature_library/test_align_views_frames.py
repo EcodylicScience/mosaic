@@ -35,6 +35,7 @@ from mosaic.core.pipeline.types import Result
 from mosaic.tracking import register_ops
 from mosaic.tracking.common.bridge import publish_tracks_table
 from tests.helpers import (
+    drop_variant_rows,
     MediaClip,
     add_tracks_table,
     add_videos,
@@ -370,12 +371,6 @@ def _set_cells(path: Path, where: Mapping[str, str], **cells: str) -> None:
     rows.to_csv(path, index=False)
 
 
-def _drop_rows(ds: Dataset, variant: str) -> None:
-    path = tracks_index_path(ds)
-    rows = pd.read_csv(path, dtype=str, keep_default_na=False)
-    rows[rows["run_id"] != variant].to_csv(path, index=False)
-
-
 # --- Resampled tables and tables of unknown origin ---------------------------------
 
 
@@ -446,7 +441,7 @@ def test_a_table_over_one_whose_rows_are_gone_is_of_unknown_origin(
     )
     variants["b"] = _assign_arenas(ds, identities)
     views = _views(ds, variants, over)
-    _drop_rows(ds, identities)
+    drop_variant_rows(ds, identities)
 
     error = _refusal(ds, views, "RUN")
 
@@ -1086,7 +1081,7 @@ def _chained_over_a_gone_tool_row(
         frames_read=_FRAMES - 10 if lost else _FRAMES,
         moved=_STALE,
     )
-    _drop_rows(ds, source)
+    drop_variant_rows(ds, source)
     variants["b"] = identities
     if not lost:
         _transcode(ds, _FRAMES + 20)
@@ -1170,7 +1165,7 @@ def _run_without_its_tracks_row(ds: Dataset, variants: Mapping[str, str]) -> Vie
     for camera, variant in variants.items():
         record_variant_camera(ds, variant, camera)
     views = _means(ds, variants)
-    _drop_rows(ds, variants["b"])
+    drop_variant_rows(ds, variants["b"])
     return views
 
 

@@ -247,6 +247,7 @@ __all__ = [
     "read_recipe",
     "refuse_disallowed_definitions",
     "reject_unless_valid",
+    "planned_columns",
     "resolved_columns",
     "resolved_levels",
     "subgroup_cautions",
@@ -641,7 +642,7 @@ def check_planned_steps(
         view_tracks: The columns of the tracks variant that a step reads for a
             camera of its views, keyed by step id and camera.
         view_levels: The level of each stored run that a step reads as a view,
-            keyed by storage name and run id (:func:`resolved_levels`).
+            keyed by storage name and run id (:func:`step_levels`).
         ignore_unavailable: As :func:`check_recipe` takes it.
         broken: The steps that the plan already has a problem of. Nothing is
             reported for them, nor for what follows from them in a step below.
@@ -656,6 +657,29 @@ def check_planned_steps(
         view_tracks=view_tracks,
         view_levels=view_levels,
     ).problems
+
+
+def planned_columns(
+    recipe: Recipe,
+    catalog: DeclarationCatalog,
+    *,
+    tracks: Mapping[str, ColumnSet],
+    view_tracks: Mapping[tuple[str, str], ColumnSet] | None = None,
+    view_levels: Mapping[tuple[str, str], EntityLevel] | None = None,
+) -> dict[str, ColumnSet]:
+    """:func:`resolved_columns` of the steps that a plan walks.
+
+    The arguments are those of :func:`check_planned_steps`.
+    """
+    examined = _examine(
+        recipe,
+        catalog,
+        tracks,
+        planned=True,
+        view_tracks=view_tracks,
+        view_levels=view_levels,
+    )
+    return dict(examined.walk.columns)
 
 
 def missing_column_cautions(
@@ -2722,9 +2746,7 @@ def patch_validation_report(
 
 
 def resolved_levels(
-    recipe: Recipe,
-    catalog: DeclarationCatalog,
-    view_levels: Mapping[tuple[str, str], EntityLevel] | None = None,
+    recipe: Recipe, catalog: DeclarationCatalog
 ) -> dict[str, EntityLevel]:
     """The entity level each step's output resolves to, keyed by step id.
 
@@ -2733,15 +2755,14 @@ def resolved_levels(
     whose params do not build. ``as-input`` resolves through the first input,
     and for a step over views through its first view: the level of the step
     behind it, ``individual`` for a tracks variant, and for a stored run the
-    level its feature declares. A stored run of an ``as-input`` feature has the
-    level that *view_levels* gives it, keyed by storage name and run id, and
-    ``individual`` without one. A step the catalog does not declare is left out;
-    a reader of it gets ``individual``, the level of raw tracks.
+    level its feature declares. A stored run of an ``as-input`` feature is
+    ``individual``. A step the catalog does not declare is left out; a reader
+    of it gets ``individual``, the level of raw tracks.
 
     Raises:
         RecipeCycle: The recipe has a cycle, in which no step has an upstream.
     """
-    return step_levels(recipe, catalog, view_levels or {})[0]
+    return step_levels(recipe, catalog, {})[0]
 
 
 def step_levels(

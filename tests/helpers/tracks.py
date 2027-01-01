@@ -2638,6 +2638,13 @@ def record_variant_camera(dataset: Dataset, run_id: str, camera: str) -> None:
     )
 
 
+def drop_variant_rows(dataset: Dataset, run_id: str) -> None:
+    """Remove the rows of the variant *run_id* from the tracks index."""
+    path = tracks_index_path(dataset)
+    rows = pd.read_csv(path, dtype=str, keep_default_na=False)
+    rows[rows["run_id"] != run_id].to_csv(path, index=False)
+
+
 def drop_camera_column(dataset: Dataset, root: str = "tracks") -> None:
     """Rewrite the index of *root* without its ``camera`` column.
 

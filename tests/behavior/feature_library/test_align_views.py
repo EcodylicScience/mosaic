@@ -437,6 +437,7 @@ def _without(column: str) -> pd.DataFrame:
 
 
 _ONE_ROW = "one row per frame is needed"
+_NO_ENTRY = "so its rows name no entry"
 _INDIVIDUALS = (
     "rows are about individuals, and ids of two views do not name the same animals. "
     "Set ids='shared' if they do, or reduce each view with `frame-aggregate` first"
@@ -447,8 +448,8 @@ _INDIVIDUALS = (
     ("table", "ids", "stated"),
     [
         (_without("frame"), "per_view", [_ONE_ROW, "'frame'", "summarize it"]),
-        (_without("group"), "per_view", [_ONE_ROW, "'group'"]),
-        (_without("sequence"), "per_view", [_ONE_ROW, "'sequence'"]),
+        (_without("group"), "per_view", [_NO_ENTRY, "'group'"]),
+        (_without("sequence"), "per_view", [_NO_ENTRY, "'sequence'"]),
         (_table([0, 1], {"id": [1, 1]}), "per_view", [_INDIVIDUALS]),
         (
             _table([0, 1], {"id1": [1, 1], "id2": [2, 2]}),
@@ -507,6 +508,8 @@ def test_a_table_of_another_shape_is_refused(
         assert text in message
     if "such as" not in " ".join(stated):
         assert "such as" not in message
+    if _NO_ENTRY in stated:
+        assert _ONE_ROW not in message
 
 
 def test_two_entries_in_one_table_are_refused() -> None:
@@ -1117,7 +1120,7 @@ def test_views_without_an_entry_column_are_refused_before_any_clock(
     key = make_entry_key(*E)
     assert entry_error_reasons(ds.base_dir, "SHAPE") == {key: ""}
     (event,) = logged_events(ds.base_dir, "SHAPE", "entry_error")
-    assert _ONE_ROW in str(event["error"])
+    assert _NO_ENTRY in str(event["error"])
     assert f"'{column}'" in str(event["error"])
 
 

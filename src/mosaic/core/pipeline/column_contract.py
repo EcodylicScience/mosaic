@@ -61,6 +61,7 @@ __all__ = [
     "Conditional",
     "Derived",
     "Expressions",
+    "INDIVIDUAL_COLUMNS",
     "IndividualViewsRefusal",
     "Keypoints",
     "META_COLUMNS_KEPT",
@@ -339,6 +340,13 @@ class ParamIs:
     field: str
     equals: str | int | float | None = None
     negated: bool = False
+
+
+INDIVIDUAL_COLUMNS: Final = (COLUMNS.id_col, "id1", "id2", "perspective")
+"""The columns that say which individuals a row is about.
+
+An ``align-views`` result holds its identity columns in this order.
+"""
 
 
 @dataclass(frozen=True, slots=True)
