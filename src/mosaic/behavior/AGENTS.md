@@ -12,6 +12,13 @@ own environments.
   are `Feature` in `core/pipeline/types/feature.py`.
   `tests/behavior/feature_library/test_feature_conformance.py` fails on a feature that
   leaves `accepts_overlap` or `emits` undeclared.
+- **A feature over several cameras** has one `CameraViews` field in its params, an
+  `Inputs` with `_require = "empty"`, and `apply_views` (`AppliesViews` in
+  `core/pipeline/types/feature.py`). It fits nothing, and `load_state` returns `True`.
+  Where it reads the clocks, `consumed_roots` names `clocks`. `_frame_camera_param`
+  names the param of the camera whose frames its rows are on, `view_columns` in
+  `provides` declares the suffixed columns, and a feature that pairs frames calls
+  `note_pair_counts` once per pair. `align_views.py` is the one built-in.
 - **The column and prerequisite declarations** (`requires`, `provides`,
   `prerequisites`) are checked by the graph, whose rules are in
   `src/mosaic/core/pipeline/graph/AGENTS.md`.

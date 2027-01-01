@@ -723,6 +723,13 @@ The rules are in https://ecodylicscience.github.io/mosaic/concepts/tracks/.
 
 ### Time, labels and keypoints
 
+- `align-views` puts the tables of several cameras of an entry on the frames of
+  `reference_camera` by the camera clocks. Make that the camera the labels were made
+  on. It takes `"inputs": []` and `views`, such as `{"step": "<id>", "cameras":
+  "all"}`. Read the notes of `mosaic scan` and `mosaic clocks build` first: a counter
+  that started differently or stood still pairs wrong frames. The columns, the refused
+  tables and the cases that are not detected:
+  https://ecodylicscience.github.io/mosaic/guides/analysis/features/#line-up-several-cameras.
 - A step that pairs the frames of an entry's cameras by their clocks records, for
   each entry, how many frames of each camera pair have no partner, in a
   `views_unpaired` event of the run-log. `mosaic status` and the status tools of a run
@@ -2010,6 +2017,13 @@ https://ecodylicscience.github.io/mosaic/guides/tracking/train-a-pose-model/.
   copy, or `<step>@<camera>`; `bind` and `pins` take `<step>@<camera>` only. Step ids
   may not contain `@`.
   Details: https://ecodylicscience.github.io/mosaic/concepts/tracks/#cameras-in-a-recipe.
+- A `views` param (`align-views`) takes `{"step": "<id>", "cameras": "all"}` or a list
+  of cameras, and its step runs once. A plan cautions when the media index lists no
+  such camera of an entry: the run fails that entry `view_missing`, and a step below
+  that depends on its scope is then refused `coverage_shortfall`. Leave the entry out
+  with a step scope, or pass `allow_partial`. A scoring takes no `allow_partial`, so
+  leave it out with step scopes of the lined-up step and every step that reads it when
+  the classifier is to be scored.
 - A recipe with per-camera steps is scored once per name and camera, and no figure is
   averaged over cameras. Labels name no camera. Report only the camera the labels were
   made on, unless they hold for every camera. A camera whose evaluation does not finish,
@@ -2061,8 +2075,9 @@ https://ecodylicscience.github.io/mosaic/guides/tracking/train-a-pose-model/.
   variant place the events on tracked objects. Where only the step's `tracks` input
   holds more than one, name one with `tracks_run_id`. A step that joins runs or camera
   views of several variants is refused: read the scoring before the join, with one
-  classifier per camera and `align-views` over the classifiers, or use converted
-  labels. A scoring revision cannot label lined-up rows. In Python, `load_values(ds, [...,
+  classifier per camera and `align-views` over the classifiers, with `ids="shared"`
+  where an id names the same animal in every camera, or use converted labels. A scoring
+  revision cannot label lined-up rows. In Python, `load_values(ds, [...,
   GroundTruthLabelsSource(revisions=(LabelRevisionRef(key="7"),))], tracks_run_id=...)`
   reads them too
   (https://ecodylicscience.github.io/mosaic/guides/analysis/classifier-scoring-revisions/).

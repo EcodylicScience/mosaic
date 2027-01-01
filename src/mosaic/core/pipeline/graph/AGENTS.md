@@ -981,13 +981,18 @@ that it has not finished.
 - A held-out entry that lacks a camera ends in one of two ways. An entry that no step
   over camera views is planned over, such as one of a single camera, is left out of the
   score of the other entries, and `_left_out_warning` names it. An entry that such a
-  step reads and that lacks a camera (`Plan.view_gaps`) fails `view_missing`. A step
-  that reads it and covers the entry is then refused `coverage_shortfall`, which ends
-  the scoring unless the evaluations expand per camera. A step whose every entry still
-  to compute is such a gap fails as a whole (`AllEntriesFailed`), whether or not a step
-  reads it (`_fail_as_a_whole`). A warning says that a score is lost only where one is
-  (`_gaps_that_cost_scores`). A scoring has no `allow_partial` and sets the scope of
-  its evaluations itself, so its warnings and refusals name neither
+  step has still to compute, missing or drifted, and that lacks a camera
+  (`Plan.view_gaps`) fails `view_missing`. A drifted entry keeps its earlier rows,
+  which are read. A step that reads a missing one and covers it is refused
+  `coverage_shortfall`, which ends the scoring unless the evaluations expand per
+  camera. A step whose every entry still to compute is such a gap fails as a
+  whole (`AllEntriesFailed`), whether or not a step reads it (`_fail_as_a_whole`). A
+  warning says that a score is lost only where one is (`_gaps_that_cost_scores`). The
+  same rules cover an entry outside the held-out data, such as a training entry that an
+  `allow_partial` run left short, because the scoring run computes what a step still
+  lacks. An entry that the step has computed is reused, whatever cameras it has now, and
+  is not warned of (`_gaps_to_compute`). A scoring has no `allow_partial` and sets the
+  scope of its evaluations itself, so its warnings and refusals name neither
   (`test_align_views_recipe.py`).
 - A step scope and the request's scope narrow a `convert-tracks` step, and the step's
   effective scope is what both select. `_scoped_conversion` resolves them as

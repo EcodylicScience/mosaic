@@ -98,6 +98,18 @@ Two habits to avoid, because neither raises:
   `meta_columns(df)` from `feature_library/helpers.py`; a hand-written list is how
   `perspective` gets left behind, and mosaic reads it as part of a row's identity.
 
+### A feature over several cameras
+
+A feature that reads several cameras of an entry declares one `CameraViews` field in
+its params, takes no `inputs`, and defines `apply_views(views)`, which receives the
+table of each camera by name in place of `apply`. It fits no model. `view_columns` in
+its `provides` says that its output holds each view's columns as
+`<column>__<camera>`. A feature that pairs frames in time reads the clocks of the
+entry (see `clocks` under [The protocol](#the-protocol)) and asks for those of its
+cameras with `EntryClocks.require`, which refuses cameras that cannot be paired. A
+definition cannot declare a `CameraViews` field, so such a feature is a registered one
+([Ship a feature in a package](#ship-a-feature-in-a-package)).
+
 ## Parameters are a Pydantic model
 
 Never a bare dict. Add typed fields with defaults on the nested `Params` class; the

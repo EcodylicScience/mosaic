@@ -32,7 +32,7 @@ from mosaic.core.dataset import Dataset
 from mosaic.core.entry import Entry
 from mosaic.core.helpers import make_entry_key
 from mosaic.core.json_value import JsonValue
-from mosaic.core.manifest import DatasetLink, LabelsScanSource
+from mosaic.core.manifest import DatasetLink
 from mosaic.core.pipeline.graph import (
     BoundRef,
     Plan,
@@ -61,6 +61,16 @@ from mosaic.core.scope import Scope
 from mosaic.runlog import run_log_dir
 from mosaic.tracking import register_ops
 from tests.helpers import (
+    DROPPED,
+    ENTRIES,
+    FRAMES,
+    PERIOD,
+    TEST_ENTRY,
+    TRAIN_ENTRIES,
+    lined_labels,
+    lined_moments,
+    lined_study,
+    lined_tracks,
     CONVERT_LABELS_STEP,
     MediaClip,
     TREX_STEP,
@@ -71,8 +81,6 @@ from tests.helpers import (
     frame_times,
     invoke_json,
     make_dataset,
-    originals_index_path,
-    originals_rows,
     problem_places,
     recipe_of,
     run_log_names,
@@ -84,21 +92,12 @@ from tests.helpers import (
     write_revision,
     views_dir,
     views_step,
-    write_clocked_store,
     write_view_frametimes,
 )
 
 register_ops()
 
-FRAMES: Final = 120
-"""The frames of camera ``a`` of each entry."""
-DROPPED: Final = 47
-"""The frame of camera ``a`` that camera ``b`` does not hold."""
-PERIOD: Final = 0.1
 ALIGN: Final = "align-views"
-TRAIN_ENTRIES: Final[tuple[Entry, ...]] = (("train", "s1"), ("train", "s2"))
-TEST_ENTRY: Final[Entry] = ("test", "t1")
-ENTRIES: Final = (*TRAIN_ENTRIES, TEST_ENTRY)
 TRAIN: Final = Scope(groups=["train"])
 SCOPES: Final = {"labeled": TRAIN}
 """The step scopes of :data:`CLASSIFIED`."""
@@ -112,140 +111,6 @@ CAMERAS_ADVICE: Final = (
     "Read the score only if the labels that each step reads were made on the frames "
     "of the camera that its rows are lined up on"
 )
-
-
-def _labels(entry: Entry) -> np.ndarray:
-    """The class of each frame of camera ``a``, in runs of six frames."""
-    rng = np.random.default_rng([7, *make_entry_key(*entry).encode()])
-    return np.repeat(rng.integers(0, 2, size=FRAMES // 6), 6)
-
-
-def _moments(camera: str, frames: int) -> np.ndarray:
-    """The frames of camera ``a`` whose moments *camera* holds."""
-    moments = np.arange(frames)
-    dropped = {"b": DROPPED, "c": DROPPED + 30}.get(camera, frames)
-    return moments[moments != dropped]
-
-
-def _tracks(entry: Entry, camera: str, frames: int = FRAMES) -> pd.DataFrame:
-    """The tracks of two animals as *camera* sees them, in its own frame numbers."""
-    rng = np.random.default_rng([11, *make_entry_key(*entry).encode(), ord(camera)])
-    moments = _moments(camera, frames)
-    tables: list[pd.DataFrame] = []
-    for identity in range(2):
-        if camera == "b":
-            step = np.where(_labels(entry)[:frames] == 1, 10.0, 1.0)
-            step = step + rng.normal(scale=0.3, size=frames)
-        else:
-            step = rng.uniform(1.0, 10.0, size=frames)
-        position = np.cumsum(step)[moments] + 500.0 * identity
-        tables.append(
-            pd.DataFrame(
-                {
-                    "frame": np.arange(len(moments)),
-                    "time": moments * PERIOD,
-                    "id": identity,
-                    "group": entry[0],
-                    "sequence": entry[1],
-                    "X": position,
-                    "Y": 500.0 * identity,
-                }
-            )
-        )
-    return pd.concat(tables, ignore_index=True).sort_values(
-        ["frame", "id"], ignore_index=True
-    )
-
-
-def _write_labels(ds: Dataset, entries: Sequence[Entry]) -> None:
-    """One CalMS21 file per group, which the dataset reads its labels from."""
-    raw = ds.base_dir / "raw"
-    raw.mkdir(parents=True, exist_ok=True)
-    for group in {group for group, _ in entries}:
-        sequences = {
-            sequence: {
-                "keypoints": np.zeros((FRAMES, 2, 2, 7)),
-                "annotations": _labels((held, sequence)),
-            }
-            for held, sequence in entries
-            if held == group
-        }
-        payload = np.array({"annotator": sequences}, dtype=object)
-        np.save(raw / f"{group}.npy", payload, allow_pickle=True)
-    ds.add_scan_source(
-        LabelsScanSource(
-            id="labels",
-            path=str(raw),
-            patterns=("*.npy",),
-            src_format="calms21_npy",
-            multi_sequences_per_file=True,
-            group_from="filename",
-        )
-    )
-    ds.scan_labels()
-
-
-def _study(
-    base: Path,
-    cameras: Mapping[Entry, str],
-    *,
-    offsets: Mapping[str, float] | None = None,
-) -> Dataset:
-    """A labeled dataset of one store and one tracks table per camera of an entry.
-
-    Args:
-        base: The directory of the dataset.
-        cameras: The cameras of each entry, one letter each.
-        offsets: The offset of each camera that the media source declares, ``None``
-            for no declared clock.
-    """
-    ds = make_dataset(base.resolve())
-    folder = stores_dir(base.parent / f"{base.name}-recorded")
-    named: dict[str, tuple[Entry, str]] = {}
-    for entry, held in cameras.items():
-        for camera in held:
-            moments = _moments(camera, FRAMES)
-            store = write_clocked_store(
-                folder,
-                camera.upper(),
-                list(moments * PERIOD),
-                [int(moment) for moment in moments],
-                recording=f"{entry[0]}-{entry[1]}",
-            )
-            named[store.name] = (entry, camera)
-    ds.index_media([folder])
-    rows = originals_rows(ds)
-    for position, path in enumerate(rows["abs_path"]):
-        (group, sequence), camera = named[Path(str(path)).name]
-        for column, value in (
-            ("group", group),
-            ("group_safe", group),
-            ("sequence", sequence),
-            ("sequence_safe", sequence),
-            ("camera", camera),
-        ):
-            rows.loc[rows.index[position], column] = value
-    rows.to_csv(originals_index_path(ds), index=False)
-    if offsets is not None:
-        declare_source(
-            ds, folder, clock={"kind": "rate_offset", "offset_s": dict(offsets)}
-        )
-    assert not ds.build_clocks(list(cameras)).failed
-    _write_labels(ds, list(cameras))
-    for entry, held in cameras.items():
-        for camera in held:
-            table = _tracks(entry, camera)
-            stored = camera if len(held) > 1 else ""
-            add_tracks_table(
-                ds,
-                trex_step_variant(ds, entry, camera=stored),
-                table,
-                carries_tracklets=True,
-                camera=stored,
-                media_frames=len(_moments(camera, FRAMES)),
-            )
-    ds.set_splits("test", [TEST_ENTRY[0]])
-    return ds
 
 
 def _both(*entries: Entry) -> dict[Entry, str]:
@@ -389,7 +254,7 @@ class _Ran:
 @pytest.fixture(scope="module")
 def classified(tmp_path_factory: pytest.TempPathFactory) -> _Ran:
     base = tmp_path_factory.mktemp("classified")
-    ds = _study(base / "study", _both())
+    ds = lined_study(base / "study", _both())
     recipe = _with_one_camera()
     ran = run_pipeline(ds, recipe, step_scopes=BOTH_SCOPES)
     plan = plan_pipeline(ds, recipe, step_scopes=BOTH_SCOPES)
@@ -527,7 +392,7 @@ def test_a_score_names_the_reference_camera_of_a_linked_fit(
     classified: _Ran, tmp_path: Path
 ) -> None:
     """The fit and the lined rows it read are in a linked dataset."""
-    ds = _study(tmp_path / "study", _both())
+    ds = lined_study(tmp_path / "study", _both())
     link = DatasetLink(id="fitted", path=str(classified.study.base_dir))
     _ = ds.add_link(link)
     fit = _step(classified.plan, "classify")
@@ -588,7 +453,7 @@ def _score_named(
 def test_a_held_out_entry_without_a_camera_is_named_and_gives_no_score(
     tmp_path: Path,
 ) -> None:
-    ds = _study(tmp_path / "study", {**_both(), LACKING: "ac"})
+    ds = lined_study(tmp_path / "study", {**_both(), LACKING: "ac"})
     reason = "the media index lists no camera 'b' of test:t2"
 
     planned = _score_named(ds, tmp_path / "dry", dry_run=True)
@@ -613,7 +478,7 @@ def test_a_held_out_entry_without_a_camera_is_named_and_gives_no_score(
 def test_a_held_out_entry_of_one_camera_is_left_out_with_a_warning(
     tmp_path: Path,
 ) -> None:
-    ds = _study(tmp_path / "study", {**_both(), LACKING: "a"})
+    ds = lined_study(tmp_path / "study", {**_both(), LACKING: "a"})
 
     planned = _score_named(ds, tmp_path / "dry", dry_run=True)
     scored = _score_named(ds, tmp_path / "out")
@@ -632,7 +497,7 @@ def test_a_scoring_short_of_an_entry_offers_no_option_of_a_run(
     tmp_path: Path,
 ) -> None:
     """A held-out entry whose clock rows are gone, with both of its cameras."""
-    ds = _study(tmp_path / "study", {**_both(), LACKING: "ab"})
+    ds = lined_study(tmp_path / "study", {**_both(), LACKING: "ab"})
     index = ds.get_root("clocks") / "index.csv"
     rows = pd.read_csv(index, dtype=str, keep_default_na=False)
     rows[rows["sequence"] != LACKING[1]].to_csv(index, index=False)
@@ -649,7 +514,7 @@ def test_a_scoring_short_of_an_entry_offers_no_option_of_a_run(
 def test_a_step_scope_does_not_leave_a_held_out_entry_out_of_a_scoring(
     tmp_path: Path,
 ) -> None:
-    ds = _study(tmp_path / "study", {**_both(), LACKING: "ac"})
+    ds = lined_study(tmp_path / "study", {**_both(), LACKING: "ac"})
     kept = Scope(entries=list(ENTRIES))
     scopes = {**SCOPES, "lined": kept, "classify": kept, "evaluate": kept}
 
@@ -702,7 +567,7 @@ def _score_alone(
 def test_a_lacked_camera_that_no_score_reads_is_not_said_to_cost_one(
     tmp_path: Path,
 ) -> None:
-    ds = _study(tmp_path / "study", {**_both(), LACKING: "ac"})
+    ds = lined_study(tmp_path / "study", {**_both(), LACKING: "ac"})
     recipe = _with_a_lined_branch(read=False)
 
     planned = _score_alone(ds, recipe, tmp_path / "dry", dry_run=True)
@@ -721,7 +586,7 @@ def test_a_lacked_camera_under_an_unscored_step_costs_every_score(
     tmp_path: Path,
 ) -> None:
     """A guard: the step that reads the lined-up rows stops the scoring."""
-    ds = _study(tmp_path / "study", {**_both(), LACKING: "ac"})
+    ds = lined_study(tmp_path / "study", {**_both(), LACKING: "ac"})
     recipe = _with_a_lined_branch(read=True)
 
     planned = _score_alone(ds, recipe, tmp_path / "dry", dry_run=True)
@@ -737,7 +602,7 @@ def test_a_scoring_per_camera_loses_no_score_to_an_unscored_step(
     tmp_path: Path,
 ) -> None:
     held = dict.fromkeys(ENTRIES, "abc")
-    ds = _study(tmp_path / "study", {**held, LACKING: "ab"})
+    ds = lined_study(tmp_path / "study", {**held, LACKING: "ab"})
     recipe = recipe_of(
         *AGGREGATED,
         CONVERT_LABELS_STEP,
@@ -773,7 +638,7 @@ def test_a_scoring_in_which_the_lined_step_fails_as_a_whole_is_said_to_end(
 ) -> None:
     """The recipe has run on the training group, which leaves ``lined`` the one
     held-out entry to compute, and that entry lacks a camera."""
-    ds = _study(tmp_path / "study", {**_both(), TEST_ENTRY: "ac"})
+    ds = lined_study(tmp_path / "study", {**_both(), TEST_ENTRY: "ac"})
     recipe = _with_a_lined_branch(read=read)
     _ = run_pipeline(ds, recipe, scope=TRAIN, step_scopes=BOTH_SCOPES)
 
@@ -793,7 +658,7 @@ def test_a_scoring_in_which_the_lined_step_computes_an_entry_goes_on(
     tmp_path: Path,
 ) -> None:
     """A guard: the step has a second held-out entry with both cameras."""
-    ds = _study(tmp_path / "study", {**_both(), LACKING: "ac"})
+    ds = lined_study(tmp_path / "study", {**_both(), LACKING: "ac"})
     recipe = _with_a_lined_branch(read=False)
     _ = run_pipeline(ds, recipe, scope=TRAIN, step_scopes=BOTH_SCOPES)
 
@@ -814,7 +679,7 @@ def test_a_scoring_per_camera_says_which_scores_a_whole_failure_takes(
     """``lined`` fails as a whole. The scores per camera are written all the
     same, without the one over the lined-up rows."""
     held = dict.fromkeys(ENTRIES, "abc")
-    ds = _study(tmp_path / "study", {**held, TEST_ENTRY: "ab"})
+    ds = lined_study(tmp_path / "study", {**held, TEST_ENTRY: "ab"})
     recipe = recipe_of(
         *AGGREGATED,
         CONVERT_LABELS_STEP,
@@ -851,10 +716,193 @@ def test_a_scoring_per_camera_says_which_scores_a_whole_failure_takes(
     assert {model.name for model in results[1].models} == {"each"}
 
 
+OUTSIDE: Final[Entry] = ("train", "s3")
+"""A training entry without camera ``b``."""
+
+
+def _narrowed_readers() -> dict[str, Scope]:
+    """Step scopes that keep every reader of the lined-up rows off :data:`OUTSIDE`."""
+    kept = Scope(entries=list(ENTRIES))
+    return {
+        "labeled": Scope(entries=list(TRAIN_ENTRIES)),
+        "classify": kept,
+        "evaluate": kept,
+    }
+
+
+@pytest.mark.parametrize(
+    ("first", "raised"),
+    [(None, AllEntriesFailed), (TRAIN, CoverageShortfall)],
+    ids=["every-entry-run", "training-run"],
+)
+def test_a_dry_run_names_a_training_entry_that_ends_the_scoring(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    first: Scope | None,
+    raised: type[Exception],
+) -> None:
+    """The recipe has run under ``allow_partial``. Its lined-up step still has the
+    training entry without a camera to compute, and the scoring runs it."""
+    # A failed entry is not attempted again for a while.
+    monkeypatch.setattr(failures, "BACKOFF_SECONDS", 0.0)
+    ds = lined_study(tmp_path / "study", {**_both(), OUTSIDE: "ac"})
+    _ = run_pipeline(ds, NAMED, scope=first, step_scopes=SCOPES, allow_partial=True)
+
+    planned = _score_named(ds, tmp_path / "dry", dry_run=True)
+    with pytest.raises(raised):
+        _ = _score_named(ds, tmp_path / "out")
+
+    [warning] = [line for line in planned.warnings if "train:s3" in line]
+    assert warning.startswith(
+        "step 'lined' cannot read an entry outside the held-out data: "
+    )
+    assert "no camera 'b' of train:s3" in warning
+    assert "the scoring ends without a score" in warning
+    assert "narrow the step and every step that reads it" in warning
+
+
+def test_a_scoring_narrowed_to_the_entries_with_every_camera_scores_without_warning(
+    tmp_path: Path,
+) -> None:
+    """The remedy of the warning about a training entry."""
+    ds = lined_study(tmp_path / "study", {**_both(), OUTSIDE: "ac"})
+    _ = run_pipeline(ds, NAMED, step_scopes=SCOPES, allow_partial=True)
+    scopes = {**_narrowed_readers(), "lined": Scope(entries=list(ENTRIES))}
+
+    planned = _score_named(ds, tmp_path / "dry", dry_run=True, step_scopes=scopes)
+    scored = _score_named(ds, tmp_path / "out", step_scopes=scopes)
+
+    for result in (planned, scored):
+        assert not [line for line in result.warnings if "train:s3" in line]
+    assert [model.name for model in scored.models] == ["both"]
+
+
+def test_a_training_entry_that_no_step_reads_is_not_said_to_end_the_scoring(
+    tmp_path: Path,
+) -> None:
+    """A guard: the lined-up step also has held-out entries to compute, and no step
+    reads the rows of the entry that it fails."""
+    ds = lined_study(tmp_path / "study", {**_both(), OUTSIDE: "ac"})
+    scopes = _narrowed_readers()
+    _ = run_pipeline(ds, NAMED, scope=TRAIN, step_scopes=scopes, allow_partial=True)
+
+    planned = _score_named(ds, tmp_path / "dry", dry_run=True, step_scopes=scopes)
+    scored = _score_named(ds, tmp_path / "out", step_scopes=scopes)
+
+    for result in (planned, scored):
+        assert not [line for line in result.warnings if "train:s3" in line]
+    assert [model.name for model in scored.models] == ["both"]
+
+
+@pytest.mark.parametrize(
+    ("first", "lost"),
+    [(None, TRAIN_ENTRIES[0]), (TRAIN, TRAIN_ENTRIES[0]), (None, TEST_ENTRY)],
+    ids=["training", "training-beside-held-out-work", "held-out"],
+)
+def test_a_scoring_names_no_camera_that_a_computed_entry_has_since_lost(
+    tmp_path: Path, first: Scope | None, lost: Entry
+) -> None:
+    """The lined-up rows of the entry exist, and the scoring reuses them."""
+    ds = lined_study(tmp_path / "study", {**_both(), lost: "abc"})
+    _ = run_pipeline(ds, NAMED, scope=first, step_scopes=SCOPES)
+    _unlist_camera_b(ds, lost)
+
+    planned = _score_named(ds, tmp_path / "dry", dry_run=True)
+    scored = _score_named(ds, tmp_path / "out")
+
+    for result in (planned, scored):
+        assert not [line for line in result.warnings if "no camera 'b'" in line]
+    assert [model.name for model in scored.models] == ["both"]
+
+
+def _unlist_camera_b(ds: Dataset, entry: Entry) -> None:
+    """Remove the media index row of camera ``b`` of *entry*."""
+    index = ds.get_root("media_raw") / "index.csv"
+    rows = pd.read_csv(index, dtype=str, keep_default_na=False)
+    gone = (rows["sequence"] == entry[1]) & (rows["camera"] == "b")
+    assert int(gone.sum()) == 1
+    rows[~gone].to_csv(index, index=False)
+
+
+def _with_a_changed_offset(
+    base: Path,
+    lost: Entry,
+    built: Sequence[Entry],
+    *,
+    outside: bool = False,
+) -> Dataset:
+    """A study that ran :data:`NAMED`, whose entry *lost* then lost camera ``b``.
+
+    The offset of camera ``b`` changed in between, and the clocks of *built* were built
+    again, so the lined-up rows of those entries are of other frames than a run writes.
+    Under *outside* the study and its run also hold :data:`OUTSIDE`, with both cameras,
+    and no reader of the lined-up rows covers it.
+    """
+    also: dict[Entry, str] = {OUTSIDE: "ab"} if outside else {}
+    ds = lined_study(
+        base / "study",
+        {**_both(), **also, lost: "abc"},
+        offsets=dict.fromkeys("abc", 0.0),
+    )
+    _ = run_pipeline(
+        ds, NAMED, step_scopes=_narrowed_readers() if outside else SCOPES
+    )
+    offsets: dict[str, JsonValue] = {"a": 0.0, "b": PERIOD, "c": 0.0}
+    declare_source(
+        ds,
+        stores_dir(base / "study-recorded"),
+        clock={"kind": "rate_offset", "offset_s": offsets},
+    )
+    assert not ds.build_clocks(list(built)).failed
+    _unlist_camera_b(ds, lost)
+    return ds
+
+
+@pytest.mark.parametrize("outside", [False, True], ids=["all-read", "one-outside"])
+def test_a_drifted_entry_without_a_camera_that_is_alone_to_compute_ends_the_scoring(
+    tmp_path: Path, outside: bool
+) -> None:
+    lost = TRAIN_ENTRIES[0]
+    built = [lost, OUTSIDE] if outside else [lost]
+    ds = _with_a_changed_offset(tmp_path, lost, built, outside=outside)
+    scopes = SCOPES
+    if outside:
+        scopes = {**_narrowed_readers(), "lined": Scope(entries=list(ENTRIES))}
+
+    planned = _score_named(ds, tmp_path / "dry", dry_run=True, step_scopes=scopes)
+    with pytest.raises(AllEntriesFailed, match="train__s1"):
+        _ = _score_named(ds, tmp_path / "out", step_scopes=scopes)
+
+    [warning] = [line for line in planned.warnings if "no camera 'b'" in line]
+    assert "the step fails as a whole" not in warning
+    assert "the scoring ends without a score" in warning
+
+
+@pytest.mark.parametrize(
+    ("lost", "warned"),
+    [(TRAIN_ENTRIES[0], False), (TEST_ENTRY, True)],
+    ids=["training", "held-out"],
+)
+def test_a_drifted_entry_without_a_camera_beside_others_costs_no_score(
+    tmp_path: Path, lost: Entry, warned: bool
+) -> None:
+    """The run fails the entry, and its earlier rows are read."""
+    ds = _with_a_changed_offset(tmp_path, lost, ENTRIES)
+
+    planned = _score_named(ds, tmp_path / "dry", dry_run=True)
+    scored = _score_named(ds, tmp_path / "out")
+
+    for result in (planned, scored):
+        lines = [line for line in result.warnings if "no camera 'b'" in line]
+        assert len(lines) == int(warned)
+        assert all("keeps its earlier result" in line for line in lines)
+    assert [model.name for model in scored.models] == ["both"]
+
+
 def test_a_shortfall_names_no_camera_that_no_step_reads(tmp_path: Path) -> None:
     """An entry without its clock rows, beside a views step that nothing reads."""
     held = dict.fromkeys(ENTRIES, "abc")
-    ds = _study(tmp_path / "study", {**held, LACKING: "ab"})
+    ds = lined_study(tmp_path / "study", {**held, LACKING: "ab"})
     index = ds.get_root("clocks") / "index.csv"
     rows = pd.read_csv(index, dtype=str, keep_default_na=False)
     rows[rows["sequence"] != LACKING[1]].to_csv(index, index=False)
@@ -883,7 +931,7 @@ def test_the_remedy_of_a_refused_plan_is_a_sentence_of_its_own(
     tmp_path: Path,
 ) -> None:
     """The one held-out entry has one camera, so its evaluation selects nothing."""
-    ds = _study(tmp_path / "study", {**_both(), TEST_ENTRY: "a"})
+    ds = lined_study(tmp_path / "study", {**_both(), TEST_ENTRY: "a"})
 
     with pytest.raises(ScoreRefused) as refused:
         _ = _score_named(ds, tmp_path / "dry", dry_run=True)
@@ -895,7 +943,7 @@ def test_the_remedy_of_a_refused_plan_is_a_sentence_of_its_own(
 
 
 def test_an_entry_without_a_camera_is_refused_below(tmp_path: Path) -> None:
-    ds = _study(tmp_path / "study", {**_both(), ("train", "s3"): "ac"})
+    ds = lined_study(tmp_path / "study", {**_both(), ("train", "s3"): "ac"})
     before = run_log_names(ds)
 
     with pytest.raises(CoverageShortfall) as shortfall:
@@ -916,7 +964,7 @@ def test_an_entry_without_a_camera_is_refused_below(tmp_path: Path) -> None:
 
 
 def test_a_partial_run_goes_on_below_an_entry_without_a_camera(tmp_path: Path) -> None:
-    ds = _study(tmp_path / "study", {**_both(), ("train", "s3"): "ac"})
+    ds = lined_study(tmp_path / "study", {**_both(), ("train", "s3"): "ac"})
 
     ran = run_pipeline(ds, NAMED, step_scopes=SCOPES, allow_partial=True)
 
@@ -939,7 +987,7 @@ def test_a_changed_offset_names_the_lined_entries_and_the_next_run_computes_belo
     tmp_path: Path,
 ) -> None:
     """A step below the lined rows is named as changed only once they are computed."""
-    ds = _study(tmp_path / "study", _both(), offsets={"a": 0.0, "b": 0.0})
+    ds = lined_study(tmp_path / "study", _both(), offsets={"a": 0.0, "b": 0.0})
     _ = run_pipeline(ds, CLASSIFIED, step_scopes=SCOPES)
     before = plan_pipeline(ds, CLASSIFIED, step_scopes=SCOPES)
     old = _output(ds, _step(before, "lined"), TEST_ENTRY).set_index("frame")
@@ -980,7 +1028,7 @@ def test_an_entry_without_a_clock_fails_alone_until_a_build(
 ) -> None:
     # A failed entry is not attempted again for a while.
     monkeypatch.setattr(failures, "BACKOFF_SECONDS", 0.0)
-    ds = _study(tmp_path / "study", _both(TRAIN_ENTRIES[0], TEST_ENTRY))
+    ds = lined_study(tmp_path / "study", _both(TRAIN_ENTRIES[0], TEST_ENTRY))
     index = ds.get_root("clocks") / "index.csv"
     rows = pd.read_csv(index, dtype=str, keep_default_na=False)
     rows[rows["sequence"] != TEST_ENTRY[1]].to_csv(index, index=False)
@@ -1014,7 +1062,7 @@ def _tracked(ds: Dataset, entry: Entry, camera: str, frames: int) -> None:
     add_tracks_table(
         ds,
         variant,
-        _tracks(entry, camera, frames),
+        lined_tracks(entry, camera, frames),
         carries_tracklets=True,
         camera=camera,
         media_frames=frames,
@@ -1169,7 +1217,7 @@ def test_frame_times_of_a_longer_file_stay_refused_after_a_build(
 def test_the_counts_of_a_run_are_those_of_the_clock_report(
     tmp_path: Path, reference: str
 ) -> None:
-    ds = _study(tmp_path / "study", {TRAIN_ENTRIES[0]: "abc"})
+    ds = lined_study(tmp_path / "study", {TRAIN_ENTRIES[0]: "abc"})
     recipe = recipe_of(*AGGREGATED, _lined(ALL_AGGREGATES, reference=reference))
 
     ran = run_pipeline(ds, recipe)
@@ -1205,7 +1253,7 @@ ALL_SPEEDS: Final[JsonValue] = {"step": "speed", "cameras": "all"}
 
 
 def test_shared_ids_line_up_the_animals_of_each_camera(tmp_path: Path) -> None:
-    ds = _study(tmp_path / "study", _both(TEST_ENTRY))
+    ds = lined_study(tmp_path / "study", _both(TEST_ENTRY))
     speed = (TREX_STEP, _speed("speed", "trex"))
     shared = recipe_of(*speed, _lined(ALL_SPEEDS, ids="shared"))
 
@@ -1222,7 +1270,7 @@ def test_shared_ids_line_up_the_animals_of_each_camera(tmp_path: Path) -> None:
 
 
 def test_lined_up_tracks_feed_a_column_across_cameras(tmp_path: Path) -> None:
-    ds = _study(tmp_path / "study", _both(TEST_ENTRY))
+    ds = lined_study(tmp_path / "study", _both(TEST_ENTRY))
     recipe = recipe_of(
         TREX_STEP,
         _lined({"step": "trex", "cameras": "all"}, ids="shared"),
@@ -1239,7 +1287,7 @@ def test_lined_up_tracks_feed_a_column_across_cameras(tmp_path: Path) -> None:
 
     found = _output(ds, _step(plan_pipeline(ds, recipe), "apart"), TEST_ENTRY)
     seen = {
-        camera: _tracks(TEST_ENTRY, camera).set_index(["time", "id"])["X"]
+        camera: lined_tracks(TEST_ENTRY, camera).set_index(["time", "id"])["X"]
         for camera in "ab"
     }
     expected = (seen["a"] - seen["b"]).to_numpy()
@@ -1267,7 +1315,7 @@ def _joined(speed: str, reference: str) -> dict[str, JsonValue]:
 def test_a_lined_table_merges_with_a_table_of_its_reference_camera(
     tmp_path: Path, reference: str
 ) -> None:
-    ds = _study(tmp_path / "study", _both(TEST_ENTRY))
+    ds = lined_study(tmp_path / "study", _both(TEST_ENTRY))
     tracker: dict[str, JsonValue] = {
         **TREX_STEP,
         "id": "trex_one",
@@ -1282,7 +1330,7 @@ def test_a_lined_table_merges_with_a_table_of_its_reference_camera(
 
     assert plan.problems == ()
     found = _output(ds, _step(plan_pipeline(ds, one), "joined"), TEST_ENTRY)
-    frames = len(_moments(reference, FRAMES))
+    frames = len(lined_moments(reference, FRAMES))
     assert len(found) == 2 * frames
     own = found.groupby("frame")["own"].mean().dropna()
     assert len(own) == frames - 1
@@ -1303,7 +1351,7 @@ def test_labels_are_read_on_the_frames_of_the_reference_camera(
     tmp_path: Path, reference: str
 ) -> None:
     """Labels made on camera ``a`` are wrong on the frames of ``b`` after a drop."""
-    ds = _study(tmp_path / "study", _both(TEST_ENTRY))
+    ds = lined_study(tmp_path / "study", _both(TEST_ENTRY))
     recipe = recipe_of(
         *AGGREGATED,
         CONVERT_LABELS_STEP,
@@ -1316,12 +1364,12 @@ def test_labels_are_read_on_the_frames_of_the_reference_camera(
     read = labels_for_rows(path, lined, GroundTruthLabelsSource())
 
     moments = np.rint(lined["time"].to_numpy() / PERIOD).astype(int)
-    right = _labels(TEST_ENTRY)[moments]
+    right = lined_labels(TEST_ENTRY)[moments]
     wrong = lined.loc[read != right, "frame"].tolist()
     shifted = [
         frame
         for frame in range(DROPPED, FRAMES - 1)
-        if _labels(TEST_ENTRY)[frame] != _labels(TEST_ENTRY)[frame + 1]
+        if lined_labels(TEST_ENTRY)[frame] != lined_labels(TEST_ENTRY)[frame + 1]
     ]
     assert wrong == ([] if reference == "a" else shifted)
     assert shifted
@@ -1345,7 +1393,7 @@ def _score(ds: Dataset, *cameras: str) -> None:
         variants.append(variant)
     sequences: list[BehaviorSequence] = []
     for entry in sorted(ENTRIES):
-        edges = np.diff(np.r_[0, _labels(entry), 0])
+        edges = np.diff(np.r_[0, lined_labels(entry), 0])
         bouts = zip(np.flatnonzero(edges == 1), np.flatnonzero(edges == -1))
         events = tuple(
             BehaviorEvent(
@@ -1404,7 +1452,7 @@ ONE_CAMERA: Final = (
 def test_a_scoring_over_lined_rows_is_a_problem_before_and_after_they_exist(
     tmp_path: Path, rows: str
 ) -> None:
-    ds = _study(tmp_path / "study", _both())
+    ds = lined_study(tmp_path / "study", _both())
     _score(ds, "a", "b")
     steps = (*AGGREGATED, _lined({"step": rows, "cameras": "all"}, ids="shared"))
     recipe = recipe_of(*steps, *_scored("", "lined"))
@@ -1433,7 +1481,7 @@ def test_a_scoring_read_per_camera_is_lined_up_over_the_classifiers(
     tmp_path: Path,
 ) -> None:
     """The remedy that the refusal names."""
-    ds = _study(tmp_path / "study", _both())
+    ds = lined_study(tmp_path / "study", _both())
     _score(ds, "a", "b")
     labeled, classify, _ = _scored("", "speed")
     lined = _lined({"step": "classify", "cameras": "all"}, ids="shared")
@@ -1450,7 +1498,7 @@ def test_a_scoring_over_two_inputs_of_other_variants_is_a_problem(
     tmp_path: Path,
 ) -> None:
     """No step over views: a step reads the speeds of both cameras."""
-    ds = _study(tmp_path / "study", _both())
+    ds = lined_study(tmp_path / "study", _both())
     _score(ds, "a", "b")
     recipe = recipe_of(*ONE_CAMERA, *_scored("", "speed_a", "speed_b"))
 
@@ -1461,7 +1509,7 @@ def test_a_scoring_over_two_inputs_of_other_variants_is_a_problem(
 
 def test_a_scoring_over_one_variant_is_no_problem(tmp_path: Path) -> None:
     """A guard: two inputs of the same camera."""
-    ds = _study(tmp_path / "study", _both())
+    ds = lined_study(tmp_path / "study", _both())
     _score(ds, "a", "b")
     aggregate = _aggregate("agg_a", "speed_a")
     recipe = recipe_of(*ONE_CAMERA, aggregate, *_scored("", "speed_a", "agg_a"))
@@ -1473,7 +1521,7 @@ def test_a_scoring_over_one_variant_is_no_problem(tmp_path: Path) -> None:
 
 def test_converted_labels_over_lined_rows_are_no_problem(tmp_path: Path) -> None:
     """A guard."""
-    ds = _study(tmp_path / "study", _both())
+    ds = lined_study(tmp_path / "study", _both())
     lined = _lined({"step": "speed", "cameras": "all"}, ids="shared")
     recipe = recipe_of(
         *AGGREGATED, CONVERT_LABELS_STEP, lined, *_classifier("", "lined")
@@ -1486,7 +1534,7 @@ def test_converted_labels_over_lined_rows_are_no_problem(tmp_path: Path) -> None
 
 def test_a_bound_or_unread_reader_of_lined_rows_is_no_problem(tmp_path: Path) -> None:
     """``classify`` is bound, so ``labeled`` is unread and neither is computed."""
-    ds = _study(tmp_path / "study", _both())
+    ds = lined_study(tmp_path / "study", _both())
     _score(ds, "a", "b")
     lined = _lined({"step": "speed", "cameras": "all"}, ids="shared")
     labeled, classify, _ = _scored("", "lined")
@@ -1512,7 +1560,7 @@ def test_a_scoring_behind_templates_of_another_variant_is_a_problem(
     tmp_path: Path,
 ) -> None:
     """The clusters read camera ``a``, and their templates camera ``b``."""
-    ds = _study(tmp_path / "study", _both())
+    ds = lined_study(tmp_path / "study", _both())
     _score(ds, "a", "b")
     recipe = recipe_of(
         *ONE_CAMERA,

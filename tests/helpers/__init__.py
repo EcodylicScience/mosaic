@@ -34,6 +34,8 @@ What lives where:
   the registration of stand-in features for a block.
 - ``cli`` -- a ``mosaic`` command run for its exit status or its ``--json``
   output.
+- ``lined_study``: a labeled study of entries that several clocked cameras filmed,
+  with one tracks table per camera.
 - ``camera_clocks``: datasets of clocked cameras, stores written by hand and stub
   videos, and the edits of their media indexes.
 - ``carried_lengths`` -- a tracks table that holds the lengths a converter carries
@@ -932,6 +934,19 @@ from tests.helpers.guide_recipes import (
     step_states,
     with_params,
 )
+from tests.helpers.lined_study import (
+    DROPPED,
+    ENTRIES,
+    FRAMES,
+    PERIOD,
+    TEST_ENTRY,
+    TRAIN_ENTRIES,
+    lined_labels,
+    lined_moments,
+    lined_study,
+    lined_tracks,
+    write_lined_labels,
+)
 from tests.helpers.hidden_partner import (
     APPLY_PAIR_FEATURE,
     HIDDEN_COUNT,
@@ -1774,6 +1789,17 @@ from tests.helpers.unsourced_variants import (
 )
 
 __all__ = [
+    "DROPPED",
+    "ENTRIES",
+    "FRAMES",
+    "PERIOD",
+    "TEST_ENTRY",
+    "TRAIN_ENTRIES",
+    "lined_labels",
+    "lined_moments",
+    "lined_study",
+    "lined_tracks",
+    "write_lined_labels",
     "SPEED_STEP",
     "StubYOLO",
     "SPEED_STEP_OF_TREX",

@@ -1218,14 +1218,18 @@ _EVALUATION_REMEDY: Final = (
 )
 
 
-def _gap_reasons(gaps: Sequence[ViewGap]) -> list[str]:
-    """One sentence for each step of *gaps*, naming what its entries lack."""
+def _gap_reasons(gaps: Sequence[ViewGap], which: str = "a held-out entry") -> list[str]:
+    """One sentence for each step of *gaps*, naming what its entries lack.
+
+    Args:
+        gaps: The entries that a step over several cameras lacks some of.
+        which: What the sentence calls an entry of them.
+    """
     found: dict[str, list[str]] = {}
     for gap in gaps:
         found.setdefault(gap.step, []).append(gap.finding)
     return [
-        f"step {step!r} cannot read a held-out entry: "
-        f"{listed(findings, MISSING_SAMPLE)}"
+        f"step {step!r} cannot read {which}: {listed(findings, MISSING_SAMPLE)}"
         for step, findings in found.items()
     ]
 
@@ -1242,6 +1246,30 @@ def _read_below(recipe: Recipe, plan: Plan, gap: ViewGap) -> bool:
     )
 
 
+def _attempted(planned: PlannedStep) -> frozenset[Entry]:
+    """The entries that a run of *planned* computes.
+
+    Those of its target that it lacks, and those of its target that drifted.
+    """
+    coverage = planned.coverage
+    return coverage.missing | (set(planned.drift) & coverage.target)
+
+
+def _gaps_to_compute(plan: Plan) -> list[ViewGap]:
+    """The gaps of *plan* whose entry their step computes in a run.
+
+    The run reuses the rows of every other entry, whatever cameras the entry has now.
+    """
+    return [
+        gap for gap in plan.view_gaps if gap.entry in _attempted(plan.step(gap.step))
+    ]
+
+
+def _has_result(plan: Plan, gap: ViewGap) -> bool:
+    """Whether the step of *gap* holds rows of its entry, which a failure leaves."""
+    return gap.entry not in plan.step(gap.step).coverage.missing
+
+
 def _fail_as_a_whole(plan: Plan, gaps: Sequence[ViewGap]) -> frozenset[str]:
     """The steps of *gaps* whose every entry still to compute lacks a camera.
 
@@ -1253,8 +1281,7 @@ def _fail_as_a_whole(plan: Plan, gaps: Sequence[ViewGap]) -> frozenset[str]:
         lacking.setdefault(gap.step, set()).add(gap.entry)
     failing: set[str] = set()
     for step, entries in lacking.items():
-        planned = plan.step(step)
-        attempted = planned.coverage.missing | set(planned.drift)
+        attempted = _attempted(plan.step(step))
         if attempted and attempted <= entries:
             failing.add(step)
     return frozenset(failing)
@@ -1269,33 +1296,43 @@ def _gaps_that_cost_scores(
 ) -> list[ViewGap]:
     """The gaps of *gaps* that keep a score from being written.
 
-    A step of *failing* fails, and a step that reads the lined-up rows of another
-    entry of *gaps* is refused. Either ends the scoring, unless the evaluations
+    A step of *failing* fails, and a step that reads the lined-up rows of an entry
+    which gets none is refused. Either ends the scoring, unless the evaluations
     expand per camera: a step that does not finish then takes only the scores that
-    are computed from it.
+    are computed from it. A drifted entry of another step keeps its earlier rows,
+    which are read.
     """
     per_camera = any(each.camera is not None for each in evaluated)
     scored = {step for each in evaluated for step in ancestors_of(recipe, each.answer)}
     return [
         gap
         for gap in gaps
-        if (gap.step in failing or _read_below(recipe, plan, gap))
+        if (
+            gap.step in failing
+            or (not _has_result(plan, gap) and _read_below(recipe, plan, gap))
+        )
         and (not per_camera or gap.step in scored)
     ]
 
 
 def _gap_warnings(
+    plan: Plan,
     gaps: Sequence[ViewGap],
     costly: Sequence[ViewGap],
+    outside: Sequence[ViewGap],
     failing: Collection[str],
     *,
     per_camera: bool,
 ) -> list[str]:
-    """What the lined-up views of the held-out entries lack, before anything runs.
+    """What the lined-up views of the entries lack, before anything runs.
 
     Args:
-        gaps: Each held-out entry that a step over several cameras lacks some of.
+        plan: The plan of the scoring.
+        gaps: Each held-out entry that a step over several cameras has to compute
+            and lacks some of.
         costly: Those that keep a score from being written.
+        outside: The entries outside the held-out data that keep one from being
+            written.
         failing: The steps that fail as a whole.
         per_camera: Whether the evaluations expand per camera.
     """
@@ -1316,12 +1353,26 @@ def _gap_warnings(
         f"either. {_CAMERA_REMEDY}"
         for reason in _gap_reasons([gap for gap in costly if gap.step not in failing])
     ]
+    spared = [gap for gap in gaps if gap not in costly]
     unread = [
         f"{reason}. The run fails such an entry view_missing, and the scores do not "
         "read it"
-        for reason in _gap_reasons([gap for gap in gaps if gap not in costly])
+        for reason in _gap_reasons(
+            [gap for gap in spared if not _has_result(plan, gap)]
+        )
     ]
-    return whole + lost + unread
+    kept = [
+        f"{reason}. The run fails such an entry view_missing and keeps its earlier "
+        "result"
+        for reason in _gap_reasons([gap for gap in spared if _has_result(plan, gap)])
+    ]
+    beyond = [
+        f"{reason}. The run cannot compute the entry, so {ended}. Index and track "
+        "the camera, or narrow the step and every step that reads it to the entries "
+        "that have every camera, with step scopes of the scoring, in a new --out"
+        for reason in _gap_reasons(outside, "an entry outside the held-out data")
+    ]
+    return whole + lost + beyond + unread + kept
 
 
 def _scoring_shortfall(
@@ -1997,7 +2048,8 @@ def score_heldout(
     say("plan the recipe with the held-out data and the evaluations")
     after, request_scope = _plan(ds, scoring, all_scopes, scope)
     held_out = narrow_target(after.scope, scope)
-    gaps = [gap for gap in after.view_gaps if gap.entry in held_out]
+    unmet = _gaps_to_compute(after)
+    gaps = [gap for gap in unmet if gap.entry in held_out]
     about_evaluations = any(
         problem.step.startswith(EVALUATION_PREFIX) for problem in after.problems
     )
@@ -2020,10 +2072,20 @@ def score_heldout(
             "them too. They fit nothing, so no model changed"
         )
     evaluated = _evaluations(after, scored)
-    failing = _fail_as_a_whole(after, after.view_gaps)
+    failing = _fail_as_a_whole(after, unmet)
     costly = _gaps_that_cost_scores(scoring, after, gaps, evaluated, failing)
     per_camera = any(each.camera is not None for each in evaluated)
-    warnings.extend(_gap_warnings(gaps, costly, failing, per_camera=per_camera))
+    # The run computes what a step still lacks outside the held-out data too.
+    outside = _gaps_that_cost_scores(
+        scoring,
+        after,
+        [gap for gap in unmet if gap.entry not in held_out],
+        evaluated,
+        failing,
+    )
+    warnings.extend(
+        _gap_warnings(after, gaps, costly, outside, failing, per_camera=per_camera)
+    )
     for name, steps in answers.models.items():
         left_out = _left_out_warning(ds, name, steps, evaluated, held_out)
         if left_out is not None:

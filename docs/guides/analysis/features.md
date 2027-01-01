@@ -884,6 +884,191 @@ refused too, as a space mismatch, when the run recorded its output space (see [F
 and track spaces](#features-and-track-spaces)). A chain stored by an earlier release
 records none and reads as pixels, so run the conversion again before `roi-occupancy`.
 
+## Line up several cameras
+
+`align-views` writes one table per entry from the tables of several cameras of that
+entry. It places the rows of each camera on the frames of one reference camera by the
+[camera clocks](../../dataset.md#camera-clocks), so a classifier can read what every
+camera saw of one moment. This recipe tracks each camera, computes speeds per camera,
+lines them up and trains a classifier over them:
+
+```json
+{
+  "schema_version": 1,
+  "name": "lined-up-classifier",
+  "steps": [
+    {"id": "trex", "type": "op", "kind": "trex",
+     "params": {"detect_type": "background_subtraction"}},
+    {"id": "speed", "type": "feature", "feature": "speed-angvel",
+     "inputs": ["tracks"], "tracks": {"step": "trex"}},
+    {"id": "agg", "type": "feature", "feature": "frame-aggregate",
+     "inputs": [{"step": "speed"}],
+     "params": {"columns": ["speed"], "aggs": ["mean"]}},
+    {"id": "labels", "type": "op", "kind": "convert-labels",
+     "params": {"source_format": "calms21_npy"}},
+    {"id": "lined", "type": "feature", "feature": "align-views",
+     "inputs": [],
+     "params": {"views": {"step": "agg", "cameras": "all"},
+                "reference_camera": "a"}},
+    {"id": "labeled", "type": "feature", "feature": "extract-labeled-templates",
+     "inputs": [{"step": "lined"}],
+     "params": {"labels": {"step": "labels"}, "n_per_class": 500}},
+    {"id": "classify", "type": "feature", "feature": "xgboost",
+     "inputs": [{"step": "lined"}],
+     "params": {"templates": {"step": "labeled"}, "default_class": 0}},
+    {"id": "evaluate", "type": "feature", "feature": "evaluate-labels",
+     "inputs": [{"step": "classify"}],
+     "params": {"labels": {"step": "labels"}}}
+  ]
+}
+```
+
+```bash
+mosaic pipeline run -m dataset.yaml @lined.json \
+    --step-scope 'labeled={"groups": ["train"]}' \
+    --step-scope 'evaluate={"groups": ["test"]}'
+```
+
+`trex`, `speed` and `agg` run once per camera
+([Cameras in a recipe](../../concepts/tracks.md#cameras-in-a-recipe)), and `lined` runs
+once. `a` and `b` are the cameras here. `align-views` takes `"inputs": []`, and its
+`views` param names what each camera reads: a step for all cameras as above, or a
+mapping from camera to a tracks variant or to a feature run.
+
+### What the table holds
+
+The columns are `frame`, `time`, `group`, `sequence` and the identity columns, then for
+each camera, in name order, `paired__<camera>` and every other column of that camera's
+table as `<column>__<camera>`. The frames and `time` are those of `reference_camera`,
+which has no `paired__` column. Bookkeeping columns and `camera` are left out. Integer
+columns become `Int64` and boolean ones `boolean`.
+
+`time` is the time of the reference camera's table, not the camera clock. The tracks of a
+TRex, SLEAP, Lightning Pose or Ultralytics run count it from the frame number and the
+video's average frame rate, so after lost frames it can be apart from the clock by more
+than a second. Two lined-up tables of one entry with different reference cameras therefore
+do not share `time`, and are not to be joined on it. A frame without a time in the
+reference camera's table, such as one without a row there, gets a time interpolated over
+the camera clock between the frames around it that have one. Before the first or after the
+last of those, it gets its time on the clock, shifted as that first or last frame is.
+
+| Value | Means |
+| --- | --- |
+| a null beside `paired__<camera>` true | that camera has no row for the frame, or its row has a null |
+| a null beside `paired__<camera>` false | the camera has no frame paired with this one |
+| a null of the reference camera | it has no row for the frame, or its row has a null |
+
+A frame of another camera without a partner has no row.
+`mosaic status -m dataset.yaml --execution-id <id>`, with an id from
+`mosaic runs -m dataset.yaml`, prints a line for each of the first 20 entries with such
+frames, and `entries_views_unpaired` counts them all. Both cover the entries that the
+attempt computed. A step that reuses a result therefore shows 0. A full pairing there,
+or in `mosaic clocks report`, is no proof that the pairs are right.
+
+An expression names a column with its camera, such as `speed_mean__a - speed_mean__b`
+in `derive-columns`, which cannot name a camera whose name is not made of letters, digits
+and underscores. A `filter_expr` names such a column in backticks, such as
+`` `speed_mean__top-view` > 1 ``. Steps also read the names under `<column>__` as
+belonging to `<column>`. A view column whose name already contains `__` can therefore
+fall under a column of another camera: `x__b` of camera `a` is written `x__b__a`, under
+`x__b`, which is `x` of camera `b`.
+
+### Before you align
+
+- **Name the reference camera for the labels.** Labels name no camera and are read by
+  frame number, so set `reference_camera` to the camera on whose video they were made.
+  `mosaic pipeline score` says which camera it read them on.
+- **Read the notes** of `mosaic scan` and `mosaic clocks build`. A counter that started
+  differently or stood still pairs wrong frames with `paired__` true. Two cameras exactly
+  half a period apart pair on almost no frame, and a larger `pair_tolerance_s` does not
+  help.
+- **Name every camera.** A camera without a name cannot be a view. A camera renamed
+  after tracking is tracked again. A recipe leaves an entry of one camera out of the
+  step.
+- **Keep one row per frame and view.** Under the default `ids="per_view"` a view has no
+  identity columns: reduce it with `frame-aggregate`, and reduce keypoints per view too.
+  `ids="shared"` states that one id is one animal in every view, and the rows join on the
+  ids.
+- **Keep one arena per view.** A view with rows of two arenas repeats its frames and is
+  refused, so keep one arena with the `filter_expr` of `frame-aggregate`, such as
+  `arena == 'left'`. `speed-angvel` drops `arena`, and a mean over its table mixes the
+  arenas without a warning. Give that `frame-aggregate` the tracks as well, with
+  `"inputs": ["tracks", {"step": "speed"}]` and `"tracks": {"step": "trex"}`.
+- **Smooth before this step, sample after it.** Run `trajectory-smooth` and every other
+  step that reads positions per camera, because the lined-up table is not a tracks table.
+  Do not resample: a resampled view is refused, and `resample-tracks` cannot read the
+  lined-up table. Draw samples after aligning, because two cameras sampled out of phase
+  meet on few frames. Filter rows on either side with the `filter_expr` of
+  `frame-aggregate`. The step itself takes no `join`, `overlap_frames` or frame or time
+  filter.
+
+### Entries that fail
+
+An entry that lacks the table of a camera fails as `view_missing`, and the message says
+why. One failed entry stops a classifier's steps until you narrow the step's scope or set
+`allow_partial`. A scoring takes no `allow_partial`, so to score the classifier, narrow
+the lined-up step and every step that reads it to the entries that have every camera.
+`mosaic pipeline score` warns of held-out entries that are left out or lack a camera, and
+of another entry without a camera that keeps a score from being written. A pipeline step
+may not try a failed entry again for a minute
+([Failed entries](../../concepts/pipelines.md#failed-entries-waiting-and-quarantined)),
+so wait after a repair such as `mosaic clocks build`.
+
+**Identities.** Under `ids="shared"` a row with a missing or negative id is refused.
+Drop such rows with `frame-aggregate`, with the identity columns in `subgroup_col` and
+`filter_expr` `id >= 0`. A camera without an identified animal in an entry cannot be
+aligned that way. The ids of `assign-identities` are positions among the identity names
+of one run, so the runs of all cameras need the same names.
+
+**Animals that a camera never saw.** A camera whose table has no rows in an entry gets
+the columns that the other tables of its tracks variant have at the time of the run. A
+column that a later table adds is taken up by a run with overwrite.
+
+**Clocks.** `align-views` reads the clocks as they are written. A third camera of the
+entry, one that `views` does not name, does not fail it when it is a plain video without
+a clock, or when its clock is current and either the cameras of `views` share a
+`clock_id` or every clocked camera has an `offset_s`. It fails the entry when a clock of
+any camera is stale or damaged, a store has no clock, a clock names a camera that left
+the media index, or a clocked camera has no `offset_s` while `views` are on two
+`clock_id`s. [Build](../../dataset.md#build-and-report) the clocks again when a
+`clock_missing` refusal says so. Results already written are served until a build changes
+the clock. A replaced `frametimes.npy` is not noticed before a build.
+
+**Tables of other frames.** An entry fails when a view's table was resampled, when
+nothing records what it was made from, when it is numbered from another first frame than
+the clock, when it was made from a file of another length, or when its tool lost frames.
+The message names the camera. A recipe reuses the tables that a tracker has already
+written, so run the tracker or the conversion of that camera by itself, with overwrite,
+and then the steps after it.
+
+### What is not detected
+
+In these cases a row holds values of another moment, and `paired__` is true.
+
+| Case | What to do |
+| --- | --- |
+| A video was replaced by another. The status reports `media_drift` | Track it again, then run the steps after it again |
+| A video was transcoded to another rate with the same number of frames, or to another number while a camera of the entry also changed, was added or removed, or a linked dataset lists other cameras | Track it again, then the steps after it |
+| A video was transcoded to another number of frames after a tracker run under a frame window, or on a trimmed or decimated variant | Track it again, then the steps after it |
+| A table of an earlier transcode records no media composition, or the media are in the `media` root | Track it again, then the steps after it |
+| A tracker that records no number of frames read, as SLEAP, lost frames, or a tool read more frames than the video holds | Transcode the video and track it again |
+| A converted table was made by another tool on the original video, while the clock counts a transcoded file, as always with a variable frame rate | Make the table on the file that mosaic reads |
+| A feature run, or a table of `assign-arenas` or `assign-identities`, is older than the tracks | Compute it again after a tracker ran again |
+| The tracks row behind a feature run or an assigned table is gone, or one of the rows behind a resampled table was removed | Compute that run or table again from current tracks |
+| A table of `assign-arenas` or `assign-identities` was made from a tracks table without a variant id, and that table is of an earlier transcode or lost frames | Track the camera again, make the assigned table from the new tracks, then run the steps after it again |
+| A table records no first frame and is numbered from another one than the clock, also in a feature run that joins it with another input | Convert it again after the recordings of its continuous group changed |
+| A `frametimes.npy` was replaced after the clocks were built | Run `mosaic clocks build` |
+| The counters of two cameras started or stood still differently | Read the notes of the build and declare the [clock](../../dataset.md#declare-a-clock) that fits |
+| The labels were made on another camera than `reference_camera` | Set `reference_camera` to the labeled camera |
+
+### Where the result is used
+
+A recipe checks that a table that is joined with the lined-up one is on the frames of
+`reference_camera`. `mosaic run` and `run_feature` do not check it. A dataset without the
+media of the cameras reads a lined-up run of a linked dataset as an input. A scoring
+revision cannot label lined-up rows: see
+[Scoring revisions](classifier-scoring-revisions.md).
+
 ## The rule that catches most mistakes
 
 **Inputs must align at one entity level.** A per-individual result has one row per

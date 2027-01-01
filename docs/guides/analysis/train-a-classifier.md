@@ -3,7 +3,7 @@
 Supervised classification predicts an annotated behavior on frames nobody annotated.
 It needs labels: see [Import behavior annotations](import-labels.md) first.
 
-Four classifiers ship. All are features and cache by `run_id`.
+Four classifiers ship, all cached by `run_id`.
 
 | Feature | Reads | Install |
 | --- | --- | --- |
@@ -11,6 +11,8 @@ Four classifiers ship. All are features and cache by `run_id`.
 | `sequence-classifier` | per-frame feature columns, modeled as sequences by a registered network | `[deep-learning]` |
 | `lightning-action` | per-frame feature columns, modeled as sequences | `[lightning-action]` |
 | `feral` | video directly, through a V-JEPA backbone | `[feral]`, in its own environment |
+
+[Line up](features.md#line-up-several-cameras) the features of several cameras first.
 
 ## The XGBoost recipe
 
@@ -60,8 +62,8 @@ sequences. To score held-out groups, narrow the steps with `--step-scope`
 
 `n_per_class` caps the frames each behavior adds to the sample, and
 `default_class` names the majority or "other" class. `strategy` is `"multiclass"` by
-default, and `"one_vs_rest"` suits behaviors that co-occur. Class weights, the GPU and
-the rest are in [XGBoost parameters](classifier-score-and-evaluate.md#xgboost-parameters).
+default, and `"one_vs_rest"` suits behaviors that co-occur. The rest is in
+[XGBoost parameters](classifier-score-and-evaluate.md#xgboost-parameters).
 
 The `labeled` and `classifier` steps in Python, where `features_result` is the scaler's
 result and `ds` the open dataset:
@@ -97,13 +99,13 @@ xgb_result = ds.run_feature(XgboostFeature(
 - [Train on a scoring's revisions](classifier-scoring-revisions.md): labels from a
   platform scoring.
 - [Score and evaluate a classifier](classifier-score-and-evaluate.md): XGBoost
-  parameters, test-group scores, label remaps and masks, one behavior of a multi-label
-  file, outside predictions, another dataset, and reading them.
+  parameters, test-group scores, remaps and masks, multi-label files, outside
+  predictions and another dataset.
 - [Classify mouse behavior with HiDRA](hidra.md): pretrained heads, without labels of
   your own.
 - [Train a FERAL video classifier](classifier-feral.md): `feral`, from video, in an
   environment of its own.
 - [`calms21-template.ipynb`][template] runs this chain with wavelets and a temporal
-  stack on CalMS21, then draws the predictions onto the t-SNE embedding.
+  stack on CalMS21 and draws the predictions on a t-SNE embedding.
 
 [template]: https://github.com/EcodylicScience/mosaic/blob/main/notebooks/calms21-template.ipynb

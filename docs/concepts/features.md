@@ -183,6 +183,10 @@ one column, and so do the identity and bookkeeping columns of the inputs, such a
 Validation cautions where a step's param names a column of two inputs, and says which
 input it reads.
 
+Tables of several cameras of an entry count their frames apart, and
+[`align-views`](../guides/analysis/features.md#line-up-several-cameras) puts them on
+one camera's frames.
+
 ## Keeping every row of input 0
 
 A merge keeps the rows that every input covers. It drops a row of input 0 when a later

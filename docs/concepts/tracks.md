@@ -191,6 +191,11 @@ feature step without a `tracks` reference whose entries hold one variant per cam
 one tracking recipe. The recipe file does not change. Set `camera` in a step's `params`
 to read one camera alone.
 
+A `cameras` reference is written in a `views` param: `{"step": "<id>", "cameras":
+"all"}` names every camera that the step is copied for, and `{"step": "<id>",
+"cameras": ["a", "b"]}` names some. The step that holds it runs once, after the step of
+every camera, and an entry without one of the cameras fails `view_missing`.
+
 - `step_scopes` and `refit` take a step's id, which names every copy, or
   `<step>@<camera>`. `bind` and `pins` take `<step>@<camera>` only, and a `bind` to a
   run of another camera is refused. Step ids may not contain `@`.
@@ -287,6 +292,8 @@ stores whose counters started at different values. Two frames of two cameras pai
 each is the nearest to the other in session time, within half the smaller period by
 default. `mosaic clocks report` counts paired and unpaired frames. A clock leaves the
 tracks tables and every run id unchanged.
+[`align-views`](../guides/analysis/features.md#line-up-several-cameras) places the
+tables of several cameras on one camera's frames by these clocks.
 
 ## The schema families
 

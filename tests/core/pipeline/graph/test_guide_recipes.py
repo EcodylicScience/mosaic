@@ -1,4 +1,4 @@
-"""The recipes of the classifier guide run as written.
+"""The recipes of the classifier guide, and of lined-up cameras, run as written.
 
 The guide's JSON and shell blocks are read from its pages. A recipe that no longer
 validates, plans or runs fails here before a reader copies it.
@@ -14,19 +14,29 @@ from typing import Any
 import pandas as pd
 import pytest
 
+from mosaic.core.helpers import make_entry_key
 from mosaic.core.pipeline.graph import Recipe, plan_pipeline, run_pipeline
 from mosaic.core.pipeline.graph.validate import check_recipe
+from mosaic.tracking import register_ops
 from tests.helpers import (
+    ENTRIES,
     LA_WINDOW,
+    REPO_ROOT,
+    TEST_ENTRY,
     guide_blocks,
     guide_commands,
     guide_dataset,
     guide_recipe,
     install_lightning_action_stub,
+    lined_study,
     run_ids,
     step_scopes,
     step_states,
 )
+
+register_ops()
+
+FEATURES_PAGE = REPO_ROOT / "docs" / "guides" / "analysis" / "features.md"
 
 
 @pytest.fixture(scope="module")
@@ -354,3 +364,28 @@ def test_the_feral_recipe_validates_as_written() -> None:
     """FERAL is not installed here, so its availability is ignored and its wiring checked."""
     recipe = guide_recipe("feral-crops")
     assert check_recipe(recipe, ignore_unavailable=True) == ()
+
+
+def test_the_recipe_over_lined_up_cameras_trains_and_scores_as_written(
+    tmp_path: Path,
+) -> None:
+    (block,) = [
+        b
+        for b in guide_blocks("json", (FEATURES_PAGE,))
+        if '"name": "lined-up-classifier"' in b
+    ]
+    (command,) = guide_commands("lined.json", (FEATURES_PAGE,))
+    ds = lined_study(tmp_path / "study", dict.fromkeys(ENTRIES, "ab"))
+    recipe = Recipe.model_validate_json(block)
+    scopes = step_scopes(command)
+
+    run = run_pipeline(ds, recipe, step_scopes=scopes)
+
+    assert {"lined", "classify", "evaluate"} <= set(step_states(run))
+    plan = plan_pipeline(ds, recipe, step_scopes=scopes)
+    assert {step.status for step in plan.steps} == {"complete"}
+    root = ds.get_root("features") / plan.step("lined").storage_name
+    table = pd.read_parquet(
+        root / run_ids(run)["lined"] / f"{make_entry_key(*TEST_ENTRY)}.parquet"
+    )
+    assert {"paired__b", "speed_mean__a", "speed_mean__b"} <= set(table.columns)

@@ -8,6 +8,48 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
+## Unreleased: lined-up views of several cameras
+
+No run id, feature version, op version or golden line of an existing feature moves. The
+golden file gains the line of `align-views`.
+
+New:
+
+- The feature `align-views` (version 0.1) lines up the tables of several cameras of an
+  entry on the frames of a reference camera by the camera clocks
+  ([Line up several cameras](docs/guides/analysis/features.md#line-up-several-cameras)).
+- `CameraViews`, `select_view_rows`, the `apply_views` hook and `Provides.view_columns`,
+  for a feature that reads one table per camera. A recipe names the cameras with
+  `{"step": ..., "cameras": ...}`. A client that reads `reference_fields` of the step
+  catalog meets the new kind `views`.
+- The reason `view_missing`, for an entry without the table of a camera.
+- A run over views records each camera's run as `views[<camera>]` in `_resolved`, or
+  each camera's tracks variant beside the other tracks edges, and compares the cells of
+  each camera. A run of `align-views` writes `_output_frame_camera` to its
+  `params.json`.
+- Status reads report `entries_views_unpaired`, `views_unpaired` and
+  `views_unpaired_has_more`, and `mosaic.runlog` exports `read_views_unpaired`.
+- A run of `align-views` of a linked dataset serves as an input where the media of the
+  cameras are not there.
+- A plan states a caution at `params.<field>` where the run that a definition's step
+  names holds a table on another camera's frames than the step's inputs.
+- `mosaic pipeline score` warns of held-out entries that a step over views leaves out or
+  that lack a camera, and of other entries without a camera that keep a score from
+  being written, says when the scoring then ends without a score, and names the camera
+  on whose frames the labels are read.
+
+Refused over views: a table of another camera than the one that names it, a view over a
+run without a run id, other `inputs`, a `tracks` reference, `pair_filter`, a scoring
+revision, a fit, `overlap_frames`, frame and time filters, and tables of two schema
+families.
+
+Changed:
+
+- A plan refuses, at `params.<field>`, a step that reads a scoring revision over rows of
+  two tracks variants, before any run. A run that joins such rows is told to read the
+  scoring before the join or to use converted labels, and no longer only to name
+  `tracks_run_id`.
+
 ## 0.35.1: an Ultralytics run fails on a video that it cannot read to its end
 
 No run id, version or file format changes.
@@ -113,8 +155,6 @@ column `consumed_param_runs`.
   unset. A class with `_require = "empty"` and such a field is refused where it is
   defined. A recipe refuses a `{"step": ...}` that names a step which reads neither
   inputs nor camera views.
-- New: a plan states a caution at `params.<field>` where the run that a definition's
-  step names holds a table on another camera's frames than the step's inputs.
 - New: the refusal `definition_reference_missing` (reasons `unpinned`, `missing`,
   `no_output`). A run over no inputs holds no entry's table and counts as `no_output`.
   Mosaic does not fill in a reference with the newest run. An entry
@@ -240,7 +280,7 @@ older mosaic refuses to open that version. Other datasets keep their version. Th
   builds no clock and scans on. The MCP's `manage_dataset` `scan` lists the unused clock
   declarations, the clock notes and the undeclared cameras under `next_steps`.
 - New: the scan finding `clock_failed`, the refusal reason `clock_missing` and the
-  run-log event `views_unpaired`, which no op or feature writes yet.
+  run-log event `views_unpaired`, which `align-views` writes.
 - New: `mosaic scan --json` has a `clocks` key, with what a media scan built.
 - Fixed: a scan of a source whose folder is empty or cannot be listed dropped the
   source's rows. It keeps them, as for a missing path, asks every source again before it

@@ -46,9 +46,9 @@ GUIDE_CLASSES = 4
 """The classes of the dataset the guide's recipes run on: they name ``default_class: 3``."""
 
 
-def guide_blocks(language: str) -> list[str]:
-    """Return the fenced blocks of *language* on the guide's pages, in order."""
-    text = "\n".join(page.read_text() for page in GUIDE_PAGES)
+def guide_blocks(language: str, pages: tuple[Path, ...] = GUIDE_PAGES) -> list[str]:
+    """Return the fenced blocks of *language* on *pages*, in order."""
+    text = "\n".join(page.read_text() for page in pages)
     return re.findall(rf"```{language}\n(.*?)```", text, re.S)
 
 
@@ -58,11 +58,13 @@ def guide_recipe(name: str) -> Recipe:
     return Recipe.model_validate_json(block)
 
 
-def guide_commands(recipe_file: str) -> list[str]:
+def guide_commands(
+    recipe_file: str, pages: tuple[Path, ...] = GUIDE_PAGES
+) -> list[str]:
     """Return the ``--step-scope`` commands that run ``@<recipe_file>``, in page order."""
     return [
         block
-        for block in guide_blocks("bash")
+        for block in guide_blocks("bash", pages)
         if "--step-scope" in block and f"@{recipe_file}" in block
     ]
 
