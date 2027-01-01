@@ -296,6 +296,7 @@ def test_reading_an_entry_one_individual_at_a_time_counts_every_row(
     tmp_path: Path,
 ) -> None:
     """``sequence-classifier`` reads the labels of one individual per call."""
+    pytest.importorskip("torch")
     ds = _dataset(tmp_path, ids=3)
     speed = _speed(ds, WIDER)
     templates = run_feature(
