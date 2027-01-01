@@ -929,6 +929,7 @@ from tests.helpers.media_scans import (
     scan_changing_nothing,
 )
 from tests.helpers.driver_leases import write_driver_lease
+from tests.helpers.record_ages import age_lease, age_run_log, no_process_asked
 from tests.helpers.guide_recipes import (
     GUIDE_CLASSES,
     GUIDE_PAGES,
@@ -1802,6 +1803,9 @@ from tests.helpers.unsourced_variants import (
 )
 
 __all__ = [
+    "age_lease",
+    "age_run_log",
+    "no_process_asked",
     "DROPPED",
     "ENTRIES",
     "FRAMES",

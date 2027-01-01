@@ -76,6 +76,7 @@ from .markers import (
 __all__ = [
     "attempt_is_over",
     "attempt_liveness",
+    "heartbeat_deadline",
     "inflight_state",
     "is_local",
     "last_process_liveness",
@@ -142,16 +143,43 @@ def attempt_liveness(
         return "dead"
     if pid > 0 and is_local(host, pid_ns):
         return "alive" if process_running_since(pid, started_at) else "dead"
-    if liveness_interval > 0:
-        last = parse_instant(heartbeat_at) or parse_instant(started_at)
-        if last is None:
-            return "unknown"
-        moment = now or datetime.datetime.now(datetime.UTC)
-        silent = (moment - last).total_seconds()
-        return (
-            "dead" if silent > LIVENESS_STALE_INTERVALS * liveness_interval else "alive"
-        )
-    return "unknown"
+    deadline = heartbeat_deadline(
+        started_at=started_at,
+        heartbeat_at=heartbeat_at,
+        liveness_interval=liveness_interval,
+    )
+    if deadline is None:
+        return "unknown"
+    moment = now or datetime.datetime.now(datetime.UTC)
+    return "dead" if moment > deadline else "alive"
+
+
+def heartbeat_deadline(
+    *, started_at: str, heartbeat_at: str, liveness_interval: float
+) -> datetime.datetime | None:
+    """Return the instant after which an attempt's silence proves its process gone.
+
+    It is rule 4 of :func:`attempt_liveness` on its own, which reads the recorded
+    times and asks no pid, for a reader whose run-log names a process of another
+    dataset, as a copy's does.
+
+    Args:
+        started_at: When the process started, ISO-8601.
+        heartbeat_at: When the attempt's last process last wrote a line, ISO-8601.
+        liveness_interval: The seconds between ``alive`` events it promised, 0
+            for none.
+
+    Returns:
+        :data:`~mosaic.runlog.LIVENESS_STALE_INTERVALS` intervals after the last
+        line, or ``None`` when no interval is declared or no time reads.
+    """
+    if liveness_interval <= 0:
+        return None
+    last = parse_instant(heartbeat_at) or parse_instant(started_at)
+    if last is None:
+        return None
+    silence = LIVENESS_STALE_INTERVALS * liveness_interval
+    return last + datetime.timedelta(seconds=silence)
 
 
 def snapshot_liveness(

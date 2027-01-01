@@ -4,6 +4,8 @@ The process that receives SIGTERM cancels at its next checkpoint and records its
 own ending. :mod:`mosaic.core.pipeline.cancel` decides what to signal and what to
 record, and refuses a process on another host unless its run-log proves it gone.
 ``--assume-exited`` records one whose run-log cannot show it, on the user's word.
+``--record-only`` cancels a request by its records alone, as in a copy of a
+dataset, whose records name processes of the original.
 """
 
 from __future__ import annotations
@@ -54,6 +56,17 @@ def cancel_command(
             ),
         ),
     ] = False,
+    record_only: Annotated[
+        bool,
+        typer.Option(
+            "--record-only",
+            help=(
+                "With --request, signal no process and record the unended steps "
+                "cancelled: for a request copied from another dataset, as by "
+                "'mosaic import'. Refused while the request's records are recent."
+            ),
+        ),
+    ] = False,
     as_json: Annotated[
         bool, typer.Option("--json", help="Emit the result as JSON on stdout.")
     ] = False,
@@ -63,7 +76,12 @@ def cancel_command(
     With `--request`, cancel a pipeline request instead. A process on another
     host is not signalled. It is recorded cancelled when its run-log proves it
     gone, or with `--assume-exited`, and the command otherwise exits 1.
+    With `--record-only`, no process is signalled on any host.
     """
+    if record_only and assume_exited:
+        fail("--record-only cannot be used with --assume-exited.")
+    if record_only and execution_id is not None:
+        fail("--record-only cannot be used with --execution-id.")
     if request_id is not None:
         if execution_id is not None:
             fail("Provide exactly one of --execution-id or --request.")
@@ -71,10 +89,13 @@ def cancel_command(
             load_dataset(manifest),
             request_id,
             assume_exited=assume_exited,
+            record_only=record_only,
             as_json=as_json,
         )
         return
     if execution_id is None:
+        if record_only:
+            fail("--record-only needs --request.")
         fail("Provide exactly one of --execution-id or --request.")
     from mosaic.core.pipeline.cancel import cancel_attempt
 
@@ -89,13 +110,20 @@ def cancel_command(
 
 
 def _cancel_request(
-    ds: Dataset, request_id: str, *, assume_exited: bool, as_json: bool
+    ds: Dataset,
+    request_id: str,
+    *,
+    assume_exited: bool,
+    record_only: bool,
+    as_json: bool,
 ) -> None:
     """Cancel one pipeline request, and report what was done."""
     from mosaic.core.pipeline.cancel import cancel_request
 
     try:
-        result = cancel_request(ds, request_id, assume_exited=assume_exited)
+        result = cancel_request(
+            ds, request_id, assume_exited=assume_exited, record_only=record_only
+        )
     except ClassifiedError as error:
         fail_classified(error, as_json=as_json)
     _report_request(result, as_json=as_json)

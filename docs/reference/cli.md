@@ -159,6 +159,7 @@ Request cancellation of a running attempt (SIGTERM to its recorded pid).
 With `--request`, cancel a pipeline request instead. A process on another
 host is not signalled. It is recorded cancelled when its run-log proves it
 gone, or with `--assume-exited`, and the command otherwise exits 1.
+With `--record-only`, no process is signalled on any host.
 
 **Usage**:
 
@@ -172,6 +173,7 @@ $ mosaic cancel [OPTIONS]
 * `--execution-id <str>`: Attempt ULID to cancel.
 * `--request <str>`: Pipeline request to cancel: SIGTERM to its driver, or to its running steps without one, and its unstarted steps recorded cancelled. Not for a request whose steps a queue dispatches.
 * `--assume-exited`: Record as cancelled an attempt on another host whose run-log declares no heartbeat, asserting that its process has exited. Refused for one whose heartbeat is current.
+* `--record-only`: With --request, signal no process and record the unended steps cancelled: for a request copied from another dataset, as by 'mosaic import'. Refused while the request's records are recent.
 * `--json`: Emit the result as JSON on stdout.
 * `--help`: Show this message and exit.
 

@@ -23,6 +23,7 @@ from mosaic.core.pipeline import cancel as cancel_module
 from mosaic.core.pipeline.cancel import (
     AttemptNotFound,
     CannotSignal,
+    RequestCancel,
     RequestNotFound,
     cancel_attempt,
     cancel_request,
@@ -34,6 +35,8 @@ from mosaic.core.pipeline.graph import (
     Request,
     driver_lease_path,
     driver_log_path,
+    plan_fingerprint,
+    plan_with_cleanup,
     read_driver_lease,
     record_step_ended,
     request_rollup,
@@ -44,14 +47,18 @@ from mosaic.core.pipeline.markers import process_running
 from mosaic.runlog import JsonlRunLog, new_execution_id, read_run, run_log_dir
 from tests.helpers import (
     CHILD_TIMEOUT_SECONDS,
+    LOOSE,
     SLEEPER_COMMAND,
     add_tracks_variant,
+    age_lease,
+    age_run_log,
     chain_recipe,
     chain_with_sibling_recipe,
     dataset_of_cameras,
     exited_pid,
     in_pid_namespace,
     make_dataset,
+    no_process_asked,
     trex_step_variant,
     wait_for,
     write_driver_lease,
@@ -813,3 +820,230 @@ def test_a_stale_other_host_lease_step_pid_is_never_signalled_here(
 
     assert [step.outcome for step in result.steps] == ["recorded", "recorded"]
     assert sleeper.poll() is None, "a process of this host was signalled"
+
+
+# --- records only --------------------------------------------------------
+
+LONG_AGO = 3600.0
+"""Seconds that put a record outside every liveness window."""
+
+
+def _with_cleanup_due(ds: Dataset) -> tuple[Request, str]:
+    """The chain with a cleanup, every step finished, and the cleanup's attempt."""
+    plan = plan_with_cleanup(ds, chain_recipe(), cleanup=LOOSE)
+    request = submit_request(
+        ds, chain_recipe(), cleanup=LOOSE, expect_plan=plan_fingerprint(plan)
+    ).request
+    for execution_id in request.step_executions.values():
+        _start(ds, execution_id, pid=exited_pid(), end=True)
+    assert request.cleanup is not None
+    return request, request.cleanup.execution_id
+
+
+def _record_only(ds: Dataset, request: Request) -> RequestCancel:
+    """Cancel *request* by its records, failing on a signal or a pid look-up."""
+    with no_process_asked():
+        return cancel_request(ds, request.request_id, record_only=True)
+
+
+def _statuses(ds: Dataset, request: Request) -> list[str]:
+    return [_status(ds, eid) for eid in request.step_executions.values()]
+
+
+def test_a_records_only_cancel_records_a_silent_step_and_the_rest(
+    tracked: Dataset, submitted: Request, sleeper: subprocess.Popen[bytes]
+) -> None:
+    """The pid names a live process here, which a plain cancel would signal."""
+    speed = submitted.execution_of("speed")
+    _start(tracked, speed, pid=sleeper.pid, liveness_interval=60.0)
+    age_run_log(tracked.base_dir, speed, LONG_AGO)
+
+    result = _record_only(tracked, submitted)
+
+    assert (result.outcome, result.status, result.driver_pid) == (
+        "recorded",
+        "cancelled",
+        0,
+    )
+    assert _statuses(tracked, submitted) == ["cancelled"] * len(
+        submitted.step_executions
+    )
+    assert {step.outcome for step in result.steps} == {"recorded"}
+    assert not any(step.signalled for step in result.steps)
+    assert sleeper.poll() is None
+
+
+def test_a_records_only_cancel_records_a_request_that_never_started(
+    tracked: Dataset, submitted: Request
+) -> None:
+    result = _record_only(tracked, submitted)
+
+    assert (result.outcome, result.status) == ("recorded", "cancelled")
+    assert _statuses(tracked, submitted) == ["cancelled"] * len(
+        submitted.step_executions
+    )
+
+
+def test_a_records_only_cancel_accepts_a_step_without_a_heartbeat(
+    tracked: Dataset, submitted: Request, sleeper: subprocess.Popen[bytes]
+) -> None:
+    _start(tracked, submitted.execution_of("speed"), pid=sleeper.pid)
+
+    result = _record_only(tracked, submitted)
+
+    assert result.status == "cancelled"
+    assert sleeper.poll() is None
+
+
+@pytest.mark.parametrize("host", ["", OTHER_HOST], ids=["here", "elsewhere"])
+def test_a_records_only_cancel_records_a_silent_step_of_any_host(
+    host: str, tracked: Dataset, submitted: Request
+) -> None:
+    speed = submitted.execution_of("speed")
+    _start(tracked, speed, pid=1, host=host, liveness_interval=60.0)
+    age_run_log(tracked.base_dir, speed, LONG_AGO)
+
+    result = _record_only(tracked, submitted)
+
+    assert result.status == "cancelled"
+
+
+@pytest.mark.parametrize("host", ["", OTHER_HOST], ids=["here", "elsewhere"])
+def test_a_current_heartbeat_refuses_a_records_only_cancel(
+    host: str, tracked: Dataset, submitted: Request
+) -> None:
+    """Every step is checked before any is recorded, and the exited pid not asked."""
+    first, second = list(submitted.step_executions.values())[:2]
+    _start(tracked, first, pid=exited_pid(), host=host, liveness_interval=60.0)
+    age_run_log(tracked.base_dir, first, LONG_AGO)
+    _start(tracked, second, pid=exited_pid(), host=host, liveness_interval=60.0)
+    before = _statuses(tracked, submitted)
+    wrote = read_run(run_log_dir(tracked.base_dir), second)
+    assert wrote is not None
+
+    with pytest.raises(CannotSignal) as raised:
+        _ = _record_only(tracked, submitted)
+
+    assert error_envelope(raised.value).kind == "conflict"
+    assert raised.value.execution_id == second
+    written = datetime.datetime.fromisoformat(wrote["heartbeat_at"])
+    again = written + datetime.timedelta(seconds=600)
+    message = str(raised.value)
+    assert "records are recent" in message
+    assert "may still be running" in message
+    assert f"Try again after {again.isoformat()}" in message
+    assert _statuses(tracked, submitted) == before
+
+
+@pytest.mark.parametrize("in_process", [False, True], ids=["driver", "in_process"])
+def test_a_current_lease_refuses_a_records_only_cancel(
+    in_process: bool, tracked: Dataset, submitted: Request
+) -> None:
+    lease = write_driver_lease(
+        tracked.base_dir,
+        submitted.request_id,
+        stale=False,
+        pid=exited_pid(),
+        in_process=in_process,
+    )
+
+    with pytest.raises(CannotSignal) as raised:
+        _ = _record_only(tracked, submitted)
+
+    assert "driver lease" in str(raised.value)
+    refreshed = datetime.datetime.fromisoformat(lease.refreshed_at)
+    again = refreshed + datetime.timedelta(seconds=60)
+    assert f"Try again after {again.isoformat()}" in str(raised.value)
+    assert _statuses(tracked, submitted) == [""] * len(submitted.step_executions)
+
+    age_lease(tracked.base_dir, submitted.request_id, 61.0)
+
+    assert _record_only(tracked, submitted).status == "cancelled"
+
+
+def test_a_lease_that_names_an_unstarted_step_is_read_by_the_step_window(
+    tracked: Dataset, submitted: Request, sleeper: subprocess.Popen[bytes]
+) -> None:
+    """The step process may not have written its run-log yet."""
+    _ = write_driver_lease(
+        tracked.base_dir,
+        submitted.request_id,
+        stale=False,
+        pid=exited_pid(),
+        step_id="speed",
+        step_pid=sleeper.pid,
+    )
+    age_lease(tracked.base_dir, submitted.request_id, 120.0)
+
+    with pytest.raises(CannotSignal):
+        _ = _record_only(tracked, submitted)
+
+    age_lease(tracked.base_dir, submitted.request_id, LONG_AGO)
+
+    assert _record_only(tracked, submitted).status == "cancelled"
+    assert sleeper.poll() is None
+
+
+def test_an_old_lease_that_names_no_step_process_is_accepted(
+    tracked: Dataset, submitted: Request
+) -> None:
+    _ = write_driver_lease(
+        tracked.base_dir,
+        submitted.request_id,
+        stale=False,
+        pid=exited_pid(),
+        step_id="speed",
+    )
+    age_lease(tracked.base_dir, submitted.request_id, 120.0)
+
+    assert _record_only(tracked, submitted).status == "cancelled"
+
+
+@pytest.mark.parametrize("started", [False, True], ids=["unstarted", "started"])
+def test_a_records_only_cancel_records_a_due_cleanup(
+    started: bool, tracked: Dataset, sleeper: subprocess.Popen[bytes]
+) -> None:
+    """A request whose steps all finished keeps their verdict."""
+    request, cleanup = _with_cleanup_due(tracked)
+    if started:
+        _start(tracked, cleanup, pid=sleeper.pid, liveness_interval=60.0)
+        age_run_log(tracked.base_dir, cleanup, LONG_AGO)
+
+    result = _record_only(tracked, request)
+
+    assert (result.outcome, result.status) == ("recorded", "finished")
+    assert [step.execution_id for step in result.steps] == [cleanup]
+    assert _status(tracked, cleanup) == "cancelled"
+    assert sleeper.poll() is None
+
+
+def test_a_cleanup_with_a_current_heartbeat_refuses_a_records_only_cancel(
+    tracked: Dataset,
+) -> None:
+    request, cleanup = _with_cleanup_due(tracked)
+    _start(tracked, cleanup, pid=exited_pid(), liveness_interval=60.0)
+
+    with pytest.raises(CannotSignal) as raised:
+        _ = _record_only(tracked, request)
+
+    assert "its cleanup" in str(raised.value)
+    assert _status(tracked, cleanup) == "running"
+
+
+def test_a_records_only_cancel_leaves_an_ended_request(
+    tracked: Dataset, submitted: Request
+) -> None:
+    _ = _record_only(tracked, submitted)
+
+    assert _record_only(tracked, submitted).outcome == "ended"
+
+
+def test_a_records_only_cancel_does_not_take_assume_exited(
+    tracked: Dataset, submitted: Request
+) -> None:
+    with pytest.raises(ValueError, match="record_only"):
+        _ = cancel_request(
+            tracked, submitted.request_id, record_only=True, assume_exited=True
+        )
+
+    assert _statuses(tracked, submitted) == [""] * len(submitted.step_executions)

@@ -64,6 +64,7 @@ if TYPE_CHECKING:
     from .rollup import RequestRollup, StepAttempt
 
 __all__ = [
+    "TAKEOVER_GUARD_NAME",
     "DRIVER_LEASE_GRACE_SECONDS",
     "DRIVER_LEASE_REFRESH_SECONDS",
     "STALE_STEP_SECONDS",
@@ -77,7 +78,9 @@ __all__ = [
     "driver_lease_path",
     "driver_log_path",
     "drivers_root",
+    "lease_deadline",
     "lease_is_live",
+    "lease_step_deadline",
     "lease_step_may_run",
     "live_step_process",
     "read_driver_lease",
@@ -279,6 +282,10 @@ class StepProcess:
     liveness: AttemptLiveness = "alive"
 
 
+TAKEOVER_GUARD_NAME: Final = ".takeover"
+"""The empty file in the drivers folder that a change of a lease locks."""
+
+
 def drivers_root(base_dir: Path | str) -> Path:
     """Return ``<base_dir>/.mosaic/drivers``, the leases and logs of the drivers."""
     return Path(base_dir) / ".mosaic" / "drivers"
@@ -325,11 +332,25 @@ def lease_is_live(lease: DriverLease, *, now: datetime.datetime | None = None) -
     """
     if is_local(lease.host, lease.pid_ns) and not process_running(lease.pid):
         return False
+    deadline = lease_deadline(lease)
+    if deadline is None:
+        return False
+    return (now or datetime.datetime.now(datetime.UTC)) <= deadline
+
+
+def lease_deadline(lease: DriverLease) -> datetime.datetime | None:
+    """Return the last instant at which the refresh of *lease* keeps it live.
+
+    It reads the recorded time alone and asks no pid.
+
+    Returns:
+        :data:`DRIVER_LEASE_GRACE_SECONDS` after ``refreshed_at``, or ``None``
+        when that does not parse.
+    """
     refreshed = parse_instant(lease.refreshed_at)
     if refreshed is None:
-        return False
-    moment = now or datetime.datetime.now(datetime.UTC)
-    return (moment - refreshed).total_seconds() <= DRIVER_LEASE_GRACE_SECONDS
+        return None
+    return refreshed + datetime.timedelta(seconds=DRIVER_LEASE_GRACE_SECONDS)
 
 
 def driver_alive(base_dir: Path | str, request_id: str) -> bool | None:
@@ -423,13 +444,34 @@ def lease_step_may_run(
     """
     if is_local(lease.host, lease.pid_ns):
         return process_running_since(lease.step_pid, lease.refreshed_at)
+    deadline = lease_step_deadline(lease, attempts)
+    if deadline is None:
+        return False
+    return (now or datetime.datetime.now(datetime.UTC)) <= deadline
+
+
+def lease_step_deadline(
+    lease: DriverLease, attempts: Sequence[StepAttempt]
+) -> datetime.datetime | None:
+    """Return the last instant at which the refresh of *lease* counts for its step.
+
+    It is the rule of :func:`lease_step_may_run` for a step process whose pid
+    cannot be asked, and reads the recorded times alone.
+
+    Args:
+        lease: The driver lease that names the step process.
+        attempts: The attempts of the request that the lease belongs to.
+
+    Returns:
+        The liveness window of *attempts* after ``refreshed_at``, or ``None`` when
+        that does not parse.
+    """
     refreshed = parse_instant(lease.refreshed_at)
     if refreshed is None:
-        return False
-    moment = now or datetime.datetime.now(datetime.UTC)
+        return None
     longest = max((attempt.liveness_interval for attempt in attempts), default=0.0)
     window = liveness_window_seconds({"liveness_interval": longest})
-    return (moment - refreshed).total_seconds() <= window
+    return refreshed + datetime.timedelta(seconds=window)
 
 
 def refuse_live_driver(base_dir: Path | str, request_id: str) -> None:
@@ -508,7 +550,7 @@ def _takeover_lock(base_dir: Path | str) -> AbstractContextManager[None]:
     Holding it makes reading a lease and rewriting it one step, so a driver that
     went stale cannot overwrite the lease of the driver that took it over.
     """
-    return index_lock(drivers_root(base_dir) / ".takeover")
+    return index_lock(drivers_root(base_dir) / TAKEOVER_GUARD_NAME)
 
 
 class LeaseKeeper:

@@ -17,12 +17,18 @@ caller asserts that its process has exited (``assume_exited``, ``mosaic cancel
 --assume-exited``). Otherwise a request with a process on another host is left as
 it is.
 
+The records of a copy of a dataset name processes of the original, which a cancel
+in the copy must not signal. A cancel by the records alone (``record_only``,
+``mosaic cancel --record-only``) signals nothing and asks no pid. It refuses
+while a record is recent, by the recorded times.
+
 Importing this module leaves pandas, cv2, av and the feature library unloaded
 (``tests/meta/test_status_imports.py``).
 """
 
 from __future__ import annotations
 
+import datetime
 import os
 import signal
 import socket
@@ -40,9 +46,15 @@ from mosaic.runlog import (
 
 from .error_kind import ClassifiedError, ErrorKind
 from .graph.cancel_grace import STEP_CANCEL_GRACE_SECONDS
-from .graph.driver_lease import lease_is_live, lease_step_may_run, read_driver_lease
+from .graph.driver_lease import (
+    lease_deadline,
+    lease_is_live,
+    lease_step_deadline,
+    lease_step_may_run,
+    read_driver_lease,
+)
 from .graph.liveness import step_liveness
-from .process_liveness import is_local, snapshot_liveness
+from .process_liveness import heartbeat_deadline, is_local, snapshot_liveness
 from .graph.rollup import RequestStatus, request_rollup
 from .graph.store import load_request
 from .markers import boots_differ, current_boot_id, process_running_since
@@ -54,7 +66,7 @@ if TYPE_CHECKING:
 
     from .graph.driver_lease import DriverLease
     from .graph.model import Request
-    from .graph.rollup import StepAttempt
+    from .graph.rollup import RequestRollup, StepAttempt
 
 __all__ = [
     "AttemptCancel",
@@ -178,7 +190,10 @@ class RequestNotFound(ClassifiedError, LookupError):
 
 
 class CannotSignal(ClassifiedError):
-    """A running process that this process may not signal, or a run-log without one.
+    """A process that a cancel may not signal, or may not take to be gone.
+
+    It may lack the permission, the run-log may record no pid, or a record may be
+    current, which says that the process has not exited.
 
     Attributes:
         execution_id: The attempt, ``""`` for a driver.
@@ -318,7 +333,11 @@ def cancel_attempt(
 
 
 def cancel_request(
-    ds: Dataset, request_id: str, *, assume_exited: bool = False
+    ds: Dataset,
+    request_id: str,
+    *,
+    assume_exited: bool = False,
+    record_only: bool = False,
 ) -> RequestCancel:
     """Cancel a pipeline request that has not ended.
 
@@ -345,11 +364,22 @@ def cancel_request(
     that dispatches its steps holds no lease, and a step that the queue starts
     after the cancel appends its own ending after the recorded ``cancelled``.
 
+    With *record_only* the request's processes are taken to be another dataset's,
+    as in a copy. No process is signalled or looked up, on any host. Every unended
+    step, and a cleanup that is due, is recorded ``cancelled``. The rollup then
+    reads ``cancelled``, except that of a request whose steps had all finished,
+    which keeps their verdict. It refuses, recording nothing, while the run-log
+    of a started, unended step or the driver lease was written within its
+    liveness window. A run-log that declares no heartbeat cannot be judged and is
+    accepted.
+
     Args:
         ds: The dataset the request was submitted against.
         request_id: The request.
         assume_exited: The caller asserts that the request's processes on
             another host have exited, though their run-logs cannot show it.
+        record_only: Record the unended steps without signalling or looking up a
+            process, for a request whose processes do not belong to *ds*.
 
     Returns:
         What the cancel did.
@@ -361,8 +391,13 @@ def cancel_request(
         CannotSignal: A running step's run-log records a pid of 0, this
             process may not signal the driver or a step, or *assume_exited*
             names a step on another host whose run-log is current. A step
-            refused before any is signalled leaves the request as it was.
+            refused before any is signalled leaves the request as it was. With
+            *record_only*, a run-log or the driver lease of the request is
+            recent.
+        ValueError: Both *assume_exited* and *record_only* are given.
     """
+    if assume_exited and record_only:
+        raise ValueError("record_only does not take assume_exited")
     request = read_request(ds.base_dir, request_id)
     rollup = request_rollup(ds.base_dir, request)
     if rollup.is_terminal:
@@ -375,6 +410,8 @@ def cancel_request(
             message=f"request {request_id} already {rollup.status}; nothing to cancel.",
         )
     lease = read_driver_lease(ds.base_dir, request_id)
+    if record_only:
+        return _record_request(ds, request, rollup, lease)
     elsewhere = _other_host(
         request_id, lease, rollup.steps, assume_exited=assume_exited
     )
@@ -422,12 +459,8 @@ def cancel_request(
         for attempt in rollup.steps
         if not attempt.terminal
     )
-    cleanup = rollup.cleanup
-    if (
-        cleanup is not None
-        and not cleanup.terminal
-        and all(attempt.status == "finished" for attempt in rollup.steps)
-    ):
+    cleanup = _due_cleanup(rollup)
+    if cleanup is not None:
         steps = (*steps, _cancel_cleanup(logs, cleanup, assume_exited=assume_exited))
     signalled = any(step.signalled for step in steps)
     after = request_rollup(ds.base_dir, request).status
@@ -448,6 +481,132 @@ def cancel_request(
             if signalled
             else f"recorded {len(steps)} unended steps as cancelled."
         ),
+    )
+
+
+def _record_request(
+    ds: Dataset,
+    request: Request,
+    rollup: RequestRollup,
+    lease: DriverLease | None,
+) -> RequestCancel:
+    """Record every unended step of *request* ``cancelled``, asking no process.
+
+    Raises:
+        CannotSignal: A record of the request is recent
+            (:func:`_refuse_recent_records`). Nothing is recorded.
+    """
+    _refuse_recent_records(rollup, lease)
+    logs = run_log_dir(ds.base_dir)
+    steps = tuple(
+        _record_started(logs, attempt)
+        if attempt.started
+        # Without its lease, which could name a step process to signal.
+        else _cancel_unstarted(ds, request, attempt, None)
+        for attempt in rollup.steps
+        if not attempt.terminal
+    )
+    cleanup = _due_cleanup(rollup)
+    if cleanup is not None:
+        ended = (
+            _record_started(logs, cleanup)
+            if cleanup.started
+            else _cancel_cleanup(logs, cleanup, assume_exited=False)
+        )
+        steps = (*steps, ended)
+    return RequestCancel(
+        request_id=request.request_id,
+        outcome="recorded",
+        status=request_rollup(ds.base_dir, request).status,
+        driver_pid=0,
+        steps=steps,
+        message=(
+            f"recorded {len(steps)} unended steps of request {request.request_id} "
+            "as cancelled, and signalled no process."
+        ),
+    )
+
+
+def _refuse_recent_records(rollup: RequestRollup, lease: DriverLease | None) -> None:
+    """Raise while a record of an unended request may still be written.
+
+    A record is recent within the window that its own readers give it: a run-log
+    for its heartbeat window
+    (:func:`~mosaic.core.pipeline.process_liveness.heartbeat_deadline`), and the
+    lease for its grace
+    (:func:`~mosaic.core.pipeline.graph.driver_lease.lease_deadline`). A lease
+    that names a step without a run-log counts for the step window
+    (:func:`~mosaic.core.pipeline.graph.driver_lease.lease_step_deadline`),
+    because it is the one record of that step's process. No pid is asked.
+
+    Raises:
+        CannotSignal: A record is recent. The message names the one that stays
+            recent longest, and the instant it no longer is.
+    """
+    recent: list[tuple[datetime.datetime, str, str, int]] = []
+    for attempt in (*rollup.steps, _due_cleanup(rollup)):
+        if attempt is None or not attempt.started or attempt.terminal:
+            continue
+        deadline = heartbeat_deadline(
+            started_at=attempt.started_at,
+            heartbeat_at=attempt.heartbeat_at,
+            liveness_interval=attempt.liveness_interval,
+        )
+        if deadline is None:
+            continue
+        # A cleanup's attempt has no step id.
+        name = f"step {attempt.step_id!r}" if attempt.step_id else "its cleanup"
+        what = f"the run-log of {name}"
+        recent.append((deadline, what, attempt.execution_id, attempt.pid))
+    if lease is not None:
+        deadlines = [lease_deadline(lease)]
+        if lease.step_pid > 0 and any(
+            attempt.step_id == lease.step_id and not attempt.started
+            for attempt in rollup.steps
+        ):
+            deadlines.append(lease_step_deadline(lease, rollup.steps))
+        recent.extend(
+            (deadline, "its driver lease", "", lease.pid)
+            for deadline in deadlines
+            if deadline is not None
+        )
+    if not recent:
+        return
+    deadline, what, execution_id, pid = max(recent)
+    if datetime.datetime.now(datetime.UTC) > deadline:
+        return
+    raise CannotSignal(
+        f"the records are recent: {what} of request {rollup.request_id} was "
+        "written within its liveness window, so the job may still be running, on "
+        "this computer or another. Nothing was recorded. Try again after "
+        f"{deadline.isoformat()}, if nothing has written the records by then.",
+        execution_id=execution_id,
+        pid=pid,
+    )
+
+
+def _due_cleanup(rollup: RequestRollup) -> StepAttempt | None:
+    """Return the cleanup of a request when it is due and has not ended."""
+    cleanup = rollup.cleanup
+    if (
+        cleanup is None
+        or cleanup.terminal
+        or any(attempt.status != "finished" for attempt in rollup.steps)
+    ):
+        return None
+    return cleanup
+
+
+def _record_started(logs: Path, attempt: StepAttempt) -> AttemptCancel:
+    """Record a started attempt ``cancelled``, asking nothing about its process."""
+    record_exited_attempt(logs, attempt.execution_id, "cancelled")
+    return _attempt_result(
+        attempt.execution_id,
+        "recorded",
+        "cancelled",
+        pid=attempt.pid,
+        host=attempt.host,
+        message=f"recorded run {attempt.execution_id} as cancelled.",
     )
 
 

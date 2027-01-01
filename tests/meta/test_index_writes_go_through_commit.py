@@ -308,7 +308,7 @@ _FILE_SITES: Final = _listing(
     core/pipeline/graph/claims.py | _move_facts | .rename | source / name | a moved failure file
     core/pipeline/graph/claims.py | _move_single_file | .replace | source | a moved failure record
     core/pipeline/graph/driver_lease.py | LeaseKeeper._rewrite | atomic_write | path | a driver lease record
-    core/pipeline/graph/driver_lease.py | _takeover_lock | index_lock | drivers_root(base_dir) / '.takeover' | a lock on the driver takeover
+    core/pipeline/graph/driver_lease.py | _takeover_lock | index_lock | drivers_root(base_dir) / TAKEOVER_GUARD_NAME | a lock on the driver takeover
     core/pipeline/graph/run.py | _end_on_invalid_recipe | .open | log_path | a driver's log
     core/pipeline/graph/run.py | run_request | .open | log_path | a driver's log
     core/pipeline/graph/run.py | start_detached_driver | .open | log_path | a driver's log

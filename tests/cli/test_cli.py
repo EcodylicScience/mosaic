@@ -383,6 +383,28 @@ def test_cancel_assume_exited_records_an_attempt_on_another_host(
     assert snapshot["status"] == "cancelled"
 
 
+@pytest.mark.parametrize(
+    ("extra", "message"),
+    [
+        (["--request", "01X", "--assume-exited"], "--assume-exited"),
+        (["--execution-id", "01X"], "--execution-id"),
+        (["--request", "01X", "--execution-id", "01X"], "--execution-id"),
+    ],
+    ids=["assume_exited", "execution_id", "both_targets"],
+)
+def test_cancel_record_only_takes_a_request_alone(
+    extra: list[str], message: str, dataset: tuple[Path, Dataset]
+) -> None:
+    manifest, _ = dataset
+
+    result = runner.invoke(
+        app, ["cancel", "-m", str(manifest), "--record-only", *extra]
+    )
+
+    assert result.exit_code == 1
+    assert f"--record-only cannot be used with {message}." in result.stderr
+
+
 def test_cancel_records_an_unstarted_request_cancelled(
     dataset: tuple[Path, Dataset],
 ) -> None:
