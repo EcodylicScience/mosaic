@@ -1473,7 +1473,7 @@ def _run_extract_frames(
             #
             # ``video_abs_path`` is made relative the same way and for the same
             # reason. It was the one path cell in this row left absolute, and
-            # "frames" is absent from ``_INDEX_PATH_COLUMNS``, so no portability
+            # "frames" is absent from ``INDEX_PATH_COLUMNS``, so no portability
             # pass ever reached it -- a moved or synced dataset kept a frames
             # index pointing at the old machine's tree. Registering it there
             # instead would not work: those passes do prefix substring

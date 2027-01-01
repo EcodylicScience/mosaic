@@ -30,7 +30,14 @@ from mosaic.tracking.external.runner.ultralytics_protocol import (
 )
 from mosaic.tracking.pose_training.ultralytics_train import TrainingOutcome
 
-__all__ = ["FakeTrainer", "healthy_probe", "pretrained_folder", "write_data_yaml"]
+__all__ = [
+    "YOLO_TRAIN_LABEL",
+    "FakeTrainer",
+    "healthy_probe",
+    "pretrained_folder",
+    "write_data_yaml",
+    "write_yolo_dataset",
+]
 
 
 def healthy_probe(**overrides: object) -> ProbeResponse:
@@ -168,3 +175,33 @@ def pretrained_folder(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
     monkeypatch.setenv("TORCH_HOME", str(tmp_path / "torch-home"))
     monkeypatch.delenv("XDG_CACHE_HOME", raising=False)
     return folder
+
+
+def _write_bytes(path: Path, content: bytes) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    _ = path.write_bytes(content)
+
+
+YOLO_TRAIN_LABEL = b"0 0.5 0.5 0.2 0.2 0.40 0.50 2 0.60 0.50 2\n"
+
+
+def write_yolo_dataset(
+    root: Path, *, image: bytes = b"train-image", label: bytes = YOLO_TRAIN_LABEL
+) -> Path:
+    """A minimal YOLO dataset: a data.yaml naming two split directories.
+
+    Each image has its label file under the sibling ``labels`` directory.
+    ``path`` is written absolute because that is what ``make_data_yaml`` writes
+    (``os.path.abspath(dataset_root)``), which is exactly the spelling the
+    fingerprint must not depend on.
+    """
+    _write_bytes(root / "train" / "images" / "a.png", image)
+    _write_bytes(root / "valid" / "images" / "b.png", b"val-image")
+    _write_bytes(root / "train" / "labels" / "a.txt", label)
+    _write_bytes(root / "valid" / "labels" / "b.txt", b"0 0.5 0.5 0.1 0.1\n")
+    data_yaml = root / "data.yaml"
+    _ = data_yaml.write_text(
+        f"path: {root.resolve()}\ntrain: train/images\nval: valid/images\n"
+        "nc: 1\nnames: [bee]\n"
+    )
+    return data_yaml

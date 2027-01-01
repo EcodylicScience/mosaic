@@ -103,7 +103,7 @@ class DatasetIndex:
 
 # Which roots hold indexes, and in which shape. Ordered for a stable report:
 # sources, then derived, then the generated roots under `_tracking`.
-_ROOT_SHAPES: Final[tuple[tuple[str, IndexShape], ...]] = (
+ROOT_SHAPES: Final[tuple[tuple[str, IndexShape], ...]] = (
     ("media_raw", "root"),
     ("tracks_raw", "root"),
     # ``labels_raw`` belongs beside ``tracks_raw``, and its absence was an
@@ -255,7 +255,7 @@ def iter_dataset_indexes(
     """
     lookup = path_columns or {}
     found: list[DatasetIndex] = []
-    for key, shape in _ROOT_SHAPES:
+    for key, shape in ROOT_SHAPES:
         root_key = MEDIA_ROOT_KEY if shape == "media_kind" else key
         if not ds.has_root(root_key):
             continue

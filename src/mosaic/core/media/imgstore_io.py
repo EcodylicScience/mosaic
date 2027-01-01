@@ -89,7 +89,7 @@ STORE_VERDICT: Final = Verdict(
 )
 
 # imgstore on-disk constants, inlined so detection needs no imgstore import.
-_STORE_MD_FILENAME = "metadata.yaml"
+STORE_MD_FILENAME: Final = "metadata.yaml"
 _STORE_MD_KEY = "__store"
 
 
@@ -115,14 +115,14 @@ def is_imgstore(path: Path | str) -> bool:
     """
     p = Path(path)
     if p.is_dir():
-        md = p / _STORE_MD_FILENAME
-    elif p.name == _STORE_MD_FILENAME:
+        md = p / STORE_MD_FILENAME
+    elif p.name == STORE_MD_FILENAME:
         md = p
     else:
         return False
-    if not md.is_file():
-        return False
     try:
+        if not md.is_file():
+            return False
         with md.open("r") as f:
             data = yaml.safe_load(f)
     except Exception:
@@ -192,8 +192,8 @@ def _store_metadata(path: Path | str) -> Mapping[str, object] | None:
     ``None`` for a path that is not a readable store's metadata.
     """
     p = Path(path)
-    md = p / _STORE_MD_FILENAME if p.is_dir() else p
-    if md.name != _STORE_MD_FILENAME or not md.is_file():
+    md = p / STORE_MD_FILENAME if p.is_dir() else p
+    if md.name != STORE_MD_FILENAME or not md.is_file():
         return None
     try:
         with md.open("r") as f:
@@ -639,7 +639,7 @@ def _store_files(basedir: Path) -> list[StoreFile]:
     covered: list[tuple[int | None, Path]] = []
     for entry in sorted(basedir.iterdir()):
         name = entry.name
-        if name == _STORE_MD_FILENAME:
+        if name == STORE_MD_FILENAME:
             covered.append((None, entry))
         elif name.isdigit() and entry.is_dir():
             covered.extend(

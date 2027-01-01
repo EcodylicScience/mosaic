@@ -1520,6 +1520,8 @@ from tests.helpers.training import (
     healthy_probe,
     pretrained_folder,
     write_data_yaml,
+    write_yolo_dataset,
+    YOLO_TRAIN_LABEL,
 )
 from tests.helpers.state_writes import (
     load_results_after_each_failed_write,
@@ -2907,6 +2909,8 @@ __all__ = [
     "verify_saves_without",
     "with_step_scope",
     "write_data_yaml",
+    "write_yolo_dataset",
+    "YOLO_TRAIN_LABEL",
     "write_mat_with_oversized_dimensions",
     "write_mat_elements",
     "mat_compressed_element",

@@ -63,6 +63,7 @@ if TYPE_CHECKING:
     from mosaic.core.scope import Scope
 
 __all__ = [
+    "SUBMISSION_GUARD_NAME",
     "DUPLICATE_STEP_SAMPLE",
     "NamedDuplicate",
     "OpenDuplicate",
@@ -815,6 +816,10 @@ def current_digest(
     return current[named]
 
 
+SUBMISSION_GUARD_NAME: Final = ".submit"
+"""The empty file in the requests folder that a submission locks."""
+
+
 @contextmanager
 def submission_lock(base_dir: Path | str) -> Generator[None]:
     """Serialize the duplicate check and the request write of one submission.
@@ -826,7 +831,7 @@ def submission_lock(base_dir: Path | str) -> Generator[None]:
     to one synced folder are not serialized.
     """
     root = requests_root(base_dir)
-    with index_lock(root / ".submit"):
+    with index_lock(root / SUBMISSION_GUARD_NAME):
         yield
 
 

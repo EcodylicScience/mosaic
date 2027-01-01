@@ -21,9 +21,12 @@ Note:
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+import os
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
+
+from mosaic.core.json_value import JsonValue
 
 if TYPE_CHECKING:
     from mosaic.core.dataset import Dataset, LinkedDataset
@@ -40,6 +43,67 @@ there as a trained model has to be told which ones are not. Named here, once,
 because the two readers that need it -- the trained-model inventory and the
 prepared-dataset one -- would otherwise each keep a list that drifts.
 """
+
+
+DATA_YAML_KINDS: Final[frozenset[str]] = frozenset(
+    {"convert-points", "prepare-training-data"}
+)
+"""The :data:`PREPARED_DATA_KINDS` whose op writes ``models/<kind>/<run_id>/data.yaml``."""
+
+
+YOLO_SPLIT_KEYS: Final = ("train", "val", "test")
+"""The keys of a YOLO / POLO ``data.yaml`` that name its splits."""
+
+
+def yolo_dataset_root(folder: Path, path: object) -> Path:
+    """The folder that the splits of a ``data.yaml`` are relative to.
+
+    Args:
+        folder: The folder of the ``data.yaml``.
+        path: The value of its ``path`` key. A string names the root, which is
+            joined to *folder* when it is relative. Without one the root is *folder*.
+    """
+    if not isinstance(path, str):
+        return folder
+    return Path(path) if Path(path).is_absolute() else folder / path
+
+
+def yolo_split_roots(declared: JsonValue, base: Path) -> list[Path]:
+    """Resolve one split declaration to the roots it names.
+
+    A split is a string or a list of strings, each joined to *base* and resolved,
+    as ``check_det_dataset`` of Ultralytics 8.4.121 does. A string naming nothing
+    that starts with ``../`` is tried again without that prefix.
+    """
+    if isinstance(declared, str):
+        root = (base / declared).resolve()
+        if not root.exists() and declared.startswith("../"):
+            root = (base / declared[3:]).resolve()
+        return [root]
+    if isinstance(declared, list):
+        return [(base / item).resolve() for item in declared if isinstance(item, str)]
+    return []
+
+
+def yolo_list_entries(
+    listing: Path, lines: Iterable[str]
+) -> Iterator[tuple[str, Path]]:
+    """The lines of a ``.txt`` split list, each with the image path it names.
+
+    Mirrors ``get_img_files`` of Ultralytics 8.4.121: a line starting with ``./``
+    is placed under the folder of the list, any other is used as written.
+
+    Args:
+        listing: The list file.
+        lines: Its lines, without their line breaks.
+
+    Yields:
+        ``(line, path)`` of each line.
+    """
+    parent = f"{listing.parent}{os.sep}"
+    for line in lines:
+        spelled = line.replace("./", parent, 1) if line.startswith("./") else line
+        yield line, Path(spelled)
 
 
 def holds_trained_models(kind: str) -> bool:

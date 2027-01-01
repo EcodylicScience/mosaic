@@ -20,6 +20,7 @@ one function.
 from __future__ import annotations
 
 import hashlib
+from collections.abc import Iterable
 from pathlib import Path
 from typing import BinaryIO, Final
 
@@ -27,6 +28,7 @@ __all__ = [
     "MODEL_DIGEST_HEX",
     "file_digest",
     "handle_digest",
+    "listing_digest",
     "md5_digest",
     "output_digest",
     "output_digest_or_blank",
@@ -108,27 +110,43 @@ def output_digest(path: Path) -> str:
     """The digest an index row records for the output at *path*.
 
     A file is digested by its bytes (:func:`file_digest`). A directory, such as a
-    frame run or a tracker's working directory, is digested by its listing: the
-    relative path and the size of each file under it, in sorted order, so the digest
-    costs no read of a file's content and is the same wherever the directory is. An
-    entry whose name begins with ``.``, and everything under such a directory, is
-    left out: a claim marker, a takeover token or a temporary file of a writer that
-    is still running is no part of what the directory holds.
+    frame run or a tracker's working directory, is digested by its listing
+    (:func:`listing_digest`).
 
     Raises:
         FileNotFoundError: *path* does not exist.
     """
     if not path.is_dir():
         return file_digest(path)
-    listing: list[tuple[str, int]] = []
-    for member in path.rglob("*"):
-        relative = member.relative_to(path)
-        if any(part.startswith(".") for part in relative.parts) or not member.is_file():
-            continue
-        listing.append((relative.as_posix(), member.stat().st_size))
+    return listing_digest(
+        (name, member.stat().st_size)
+        for member in path.rglob("*")
+        if not _is_hidden(name := member.relative_to(path).as_posix())
+        and member.is_file()
+    )
+
+
+def _is_hidden(name: str) -> bool:
+    """Whether *name*, a POSIX path below a directory, is left out of its listing."""
+    return any(part.startswith(".") for part in name.split("/"))
+
+
+def listing_digest(entries: Iterable[tuple[str, int]]) -> str:
+    """The digest of a directory that holds the files *entries* lists.
+
+    The listing is the relative path and the size of each file, in sorted order, so
+    the digest costs no read of a file's content and is the same wherever the
+    directory is. An entry whose name begins with ``.``, and everything under such a
+    directory, is left out: a claim marker, a takeover token or a temporary file of a
+    writer that is still running is no part of what the directory holds.
+
+    Args:
+        entries: Each file's POSIX path below the directory, and its size.
+    """
     digest = hashlib.blake2b(digest_size=MODEL_DIGEST_HEX // 2)
-    for name, size in sorted(listing):
-        digest.update(f"{name}\0{size}\n".encode())
+    for name, size in sorted(entries):
+        if not _is_hidden(name):
+            digest.update(f"{name}\0{size}\n".encode())
     return digest.hexdigest()
 
 

@@ -60,7 +60,7 @@ class TrainedModelIndexRow(RunIndexRowBase):
 
     ``best_model_path`` and ``metrics_path`` are stored dataset-root-relative so
     the index survives a move. A new path column here must also be added to
-    ``_INDEX_PATH_COLUMNS["models"]`` in ``core/dataset.py``, or the two
+    ``INDEX_PATH_COLUMNS["models"]`` in ``core/dataset.py``, or the two
     path-repair passes will not see it and it silently stops being portable.
     """
 
@@ -84,7 +84,7 @@ class TrainedModelIndexRow(RunIndexRowBase):
     # The artifact root, when it is not the weights file: a Lightning Pose model
     # directory, or the ordered directory a SLEAP run leaves behind. Empty falls
     # back to ``best_model_path``. Root-relative, and listed in the ``models``
-    # entry of ``_INDEX_PATH_COLUMNS`` so it survives a dataset move.
+    # entry of ``INDEX_PATH_COLUMNS`` so it survives a dataset move.
     artifact_path: str = ""
     # Which head or architecture the artifact carries, read from its config.
     # Provenance, never identity -- the tracker rows already record this and the
@@ -96,7 +96,7 @@ class TrainedModelIndexRow(RunIndexRowBase):
     # model back to the annotations behind it. Before these columns the data
     # path survived only in whatever submitted the run, so nothing reading the
     # dataset alone could say what a model had seen. ``data_path`` is listed in
-    # the ``models`` entry of ``_INDEX_PATH_COLUMNS``.
+    # the ``models`` entry of ``INDEX_PATH_COLUMNS``.
     data_path: str = ""
     data_fingerprint: str = ""
     # Which linked dataset served the base weights, as ``<link id>@<uuid>``.

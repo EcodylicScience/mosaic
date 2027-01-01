@@ -7,9 +7,8 @@ the ``convert-points`` op share.
 from __future__ import annotations
 
 import glob
-import os
 from pathlib import Path
-from typing import TYPE_CHECKING, Final, cast
+from typing import TYPE_CHECKING, cast
 
 from pydantic import ValidationError
 
@@ -23,8 +22,12 @@ from mosaic.core.pipeline._utils import hash_params
 from mosaic.core.pipeline.file_digest import file_digest
 from mosaic.core.pipeline.models import (
     PREPARED_DATA_KINDS,
+    YOLO_SPLIT_KEYS,
     model_index_row_holder,
     prepared_artifact_cell,
+    yolo_dataset_root,
+    yolo_list_entries,
+    yolo_split_roots,
 )
 from mosaic.core.pipeline.op_identity import parse_op_run_id
 
@@ -81,28 +84,6 @@ def fingerprint_dataset(path: Path) -> str:
     return hash_params({"listing": listing})
 
 
-# The keys a YOLO / POLO ``data.yaml`` uses to name its splits. ``path`` is
-# deliberately absent: it is a location, not content.
-_SPLIT_KEYS: Final = ("train", "val", "test")
-
-
-def _split_roots(declared: JsonValue, base: Path) -> list[Path]:
-    """Resolve one split declaration to the roots it names.
-
-    A split is a string or a list of strings, each joined to *base* and resolved,
-    as ``check_det_dataset`` of Ultralytics 8.4.121 does. A string naming nothing
-    that starts with ``../`` is tried again without that prefix.
-    """
-    if isinstance(declared, str):
-        root = (base / declared).resolve()
-        if not root.exists() and declared.startswith("../"):
-            root = (base / declared[3:]).resolve()
-        return [root]
-    if isinstance(declared, list):
-        return [(base / item).resolve() for item in declared if isinstance(item, str)]
-    return []
-
-
 def _split_images(root: Path, listed: str | None) -> list[tuple[str, Path]]:
     """The images one split root names, each with its location-free key.
 
@@ -128,10 +109,7 @@ def _split_images(root: Path, listed: str | None) -> list[tuple[str, Path]]:
             path = Path(found)
             named.append((path.relative_to(root).as_posix(), path))
     else:
-        parent = f"{root.parent}{os.sep}"
-        for line in listed.strip().splitlines():
-            spelled = line.replace("./", parent, 1) if line.startswith("./") else line
-            named.append((line, Path(spelled)))
+        named = list(yolo_list_entries(root, listed.strip().splitlines()))
     return [
         (key, path) for key, path in named if path.suffix.lower() in YOLO_IMAGE_SUFFIXES
     ]
@@ -196,13 +174,10 @@ def _declared_split_roots(
     The base is the directory of *data_yaml* unless a ``path`` key names another,
     which is joined to it when relative.
     """
-    root = parsed.get("path")
-    base = data_yaml.parent
-    if isinstance(root, str):
-        base = Path(root) if Path(root).is_absolute() else data_yaml.parent / root
+    base = yolo_dataset_root(data_yaml.parent, parsed.get("path"))
     return {
-        key: _split_roots(declaration, base)
-        for key in _SPLIT_KEYS
+        key: yolo_split_roots(declaration, base)
+        for key in YOLO_SPLIT_KEYS
         if (declaration := parsed.get(key)) is not None
     }
 

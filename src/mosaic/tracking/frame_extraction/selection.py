@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING, Annotated, ClassVar, Final, Self
 import pandas as pd
 from pydantic import Field, field_validator, model_validator
 
+from mosaic.core.pipeline.tracking_roots import EXTRACT_PARAMS_FILE_NAME
 from mosaic.core.entry import Entry, make_entry_key
 from mosaic.core.helpers import text_cell
 from mosaic.core.keypoint_refs import resolve_keypoint_refs
@@ -96,7 +97,6 @@ from .dataset_runs import (
 from .sampling import DEFAULT_FRAMES_PER_CAMERA
 from .selection_index import (
     SELECTION_FAMILY,
-    EXTRACT_PARAMS_FILE_NAME,
     SELECTION_FILE_NAME,
     SELECTION_KEY_COLUMNS,
     SELECT_FRAMES_KIND,

@@ -222,6 +222,7 @@ from __future__ import annotations
 
 import json
 import sys
+import shlex
 import time
 from collections.abc import Callable, Collection, Generator, Mapping, Sequence
 from contextlib import contextmanager
@@ -508,9 +509,17 @@ class RowsUncommitted(Refusal, RuntimeError):
         self.cause: Exception = cause
 
 
-def leave_out_command(batch: str, files: Sequence[str]) -> str:
-    """The ``mosaic runs commit`` command that leaves *files* of *batch* out."""
-    return f"mosaic runs commit -m dataset.yaml --batch {batch}" + "".join(
+def leave_out_command(
+    batch: str, files: Sequence[str], manifest: str = "dataset.yaml"
+) -> str:
+    """The ``mosaic runs commit`` command that leaves *files* of *batch* out.
+
+    Args:
+        batch: The batch.
+        files: The rows files to leave out.
+        manifest: The manifest as a shell takes it.
+    """
+    return f"mosaic runs commit -m {manifest} --batch {batch}" + "".join(
         f" --leave-out {name}" for name in files
     )
 
@@ -574,17 +583,21 @@ class UncommittedRows(ClassifiedError):
 
     error_kind: ClassVar[ErrorKind] = "conflict"
 
-    def __init__(self, pending: Sequence[_PendingBatch]) -> None:
+    def __init__(
+        self, pending: Sequence[_PendingBatch], manifest: str = "dataset.yaml"
+    ) -> None:
         open_batches = [item for item in pending if not item.finished]
         finished = [item for item in pending if item.finished]
         self.batches: tuple[str, ...] = tuple(item.batch for item in open_batches)
-        self.commands: tuple[str, ...] = tuple(item.command() for item in open_batches)
+        self.commands: tuple[str, ...] = tuple(
+            item.command(manifest) for item in open_batches
+        )
         self.finished_batches: tuple[str, ...] = tuple(item.batch for item in finished)
         self.finished_files: tuple[tuple[str, ...], ...] = tuple(
             item.files for item in finished
         )
         self.finished_commands: tuple[str, ...] = tuple(
-            leave_out_command(item.batch, item.files) for item in finished
+            leave_out_command(item.batch, item.files, manifest) for item in finished
         )
         parts: list[str] = []
         if open_batches:
@@ -1757,15 +1770,17 @@ class _PendingBatch:
     files: tuple[str, ...] = ()
     finished: bool = False
 
-    def command(self) -> str:
-        """The ``mosaic runs commit`` command that commits the batch."""
-        head = f"mosaic runs commit -m dataset.yaml --batch {self.batch}"
+    def command(self, manifest: str) -> str:
+        """The ``mosaic runs commit`` command that commits the batch of *manifest*."""
+        head = f"mosaic runs commit -m {manifest} --batch {self.batch}"
         if self.tasks is not None:
             return f"{head} --expect-tasks {self.tasks}"
         return head + "".join(f" --attempt {name}" for name in self.attempts)
 
 
-def refuse_uncommitted_rows(base_dir: Path, *, view: SharedView = OS_VIEW) -> None:
+def refuse_uncommitted_rows(
+    base_dir: Path, *, manifest: Path | None = None, view: SharedView = OS_VIEW
+) -> None:
     """Refuse while a rows file belongs to an attempt that no generation record names.
 
     A rows file is uncommitted when an index it names a record of (a record of a run's
@@ -1776,6 +1791,8 @@ def refuse_uncommitted_rows(base_dir: Path, *, view: SharedView = OS_VIEW) -> No
 
     Args:
         base_dir: The dataset root.
+        manifest: The manifest that the commands name by its absolute path, so
+            that they run from any folder; ``dataset.yaml`` without one.
         view: The file operations of this host's view of the mount.
 
     Raises:
@@ -1797,7 +1814,9 @@ def refuse_uncommitted_rows(base_dir: Path, *, view: SharedView = OS_VIEW) -> No
         if found is not None:
             pending.append(found)
     if pending:
-        raise UncommittedRows(pending)
+        if manifest is None:
+            raise UncommittedRows(pending)
+        raise UncommittedRows(pending, shlex.quote(str(manifest.absolute())))
 
 
 def _holder(view: SharedView, base_dir: Path) -> Callable[[str, str], bool]:

@@ -7,7 +7,7 @@ and entry, written under ``index_lock`` through
 :func:`frame_selection_index`, the inventory reads it through
 :func:`frame_selection_records`, and :func:`selected_frames` returns a run's
 frames as the ``frames`` argument of a ``list`` extraction. A run's
-:data:`EXTRACT_PARAMS_FILE_NAME` contains the same frames as the params of that
+:data:`~mosaic.core.pipeline.tracking_roots.EXTRACT_PARAMS_FILE_NAME` contains the same frames as the params of that
 extraction.
 
 The selections have a separate root, because the inventory reads every child of
@@ -53,7 +53,6 @@ if TYPE_CHECKING:
     from mosaic.core.pipeline.inventory.model import InventoryScope
 
 __all__ = [
-    "EXTRACT_PARAMS_FILE_NAME",
     "FRAME_SELECTION_COLUMNS",
     "SELECTIONS_ROOT",
     "SELECTION_FILE_NAME",
@@ -76,9 +75,6 @@ SELECT_FRAMES_KIND: Final = "select-frames"
 
 SELECTION_FILE_NAME: Final = "selection.parquet"
 """What an entry's selection is called, in the entry's directory of its run."""
-
-EXTRACT_PARAMS_FILE_NAME: Final = "extract-frames.params.json"
-"""The params of the ``list`` extraction of a run's frames, in the run's directory."""
 
 SELECTION_KEY_COLUMNS: Final = ("group", "sequence")
 """The columns that key a row of the selections index within its run."""

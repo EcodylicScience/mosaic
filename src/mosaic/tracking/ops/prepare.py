@@ -304,7 +304,7 @@ class PreparedDatasetIndexRow(RunIndexRowBase):
     """Typed row for ``models/prepare-training-data/index.csv``.
 
     ``artifact_path`` is root-relative and already listed for the ``models`` root
-    in ``_INDEX_PATH_COLUMNS``. ``consumed_sets`` is the provenance link from a
+    in ``INDEX_PATH_COLUMNS``. ``consumed_sets`` is the provenance link from a
     prepared dataset back to the annotation revisions behind it: a JSON list of
     ``{origin_uuid, set_key, revision, digest}``, in the sorted order the run
     identifier was taken over. ``held_out_sets`` lists the hold-out's revisions

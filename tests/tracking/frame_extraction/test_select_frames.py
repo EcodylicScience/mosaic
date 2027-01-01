@@ -21,6 +21,7 @@ from pydantic import TypeAdapter, ValidationError
 
 import mosaic.tracking.frame_extraction.dataset_runs as dataset_runs
 import mosaic.tracking.frame_extraction.selection as selection
+from mosaic.core.pipeline.tracking_roots import EXTRACT_PARAMS_FILE_NAME
 from mosaic.core.dataset import Dataset
 from mosaic.core.entry import Entry, make_entry_key
 from mosaic.core.helpers import text_cell
@@ -79,7 +80,6 @@ from mosaic.tracking.frame_extraction.selection import (
     select_entry_frames,
 )
 from mosaic.tracking.frame_extraction.selection_index import (
-    EXTRACT_PARAMS_FILE_NAME,
     SELECTION_FILE_NAME,
     FrameSelectionRow,
     frame_selection_index,

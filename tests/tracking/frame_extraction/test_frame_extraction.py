@@ -367,7 +367,7 @@ def test_a_frames_row_stores_its_video_paths_root_relative(
 ) -> None:
     """The one path cell in this row that no portability pass ever reached.
 
-    ``"frames"`` is absent from ``_INDEX_PATH_COLUMNS``, so a moved or synced
+    ``"frames"`` is absent from ``INDEX_PATH_COLUMNS``, so a moved or synced
     dataset kept a frames index pointing at the old tree. Registering it there
     would not help -- those passes do prefix substring replacement and this cell
     is multi-valued -- so it is made portable by construction instead.

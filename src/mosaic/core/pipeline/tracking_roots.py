@@ -39,6 +39,7 @@ from mosaic.core.pipeline.refusal import Refusal
 from mosaic.core.pipeline.toolenv import FailedToolStreams
 
 __all__ = [
+    "EXTRACT_PARAMS_FILE_NAME",
     "DECODE_PROBE_IMPORT_FAILED",
     "TRACKING_ROOT",
     "TRACKING_ROOTS",
@@ -55,6 +56,9 @@ __all__ = [
     "tracking_root",
     "tracking_root_default",
 ]
+
+EXTRACT_PARAMS_FILE_NAME: Final = "extract-frames.params.json"
+"""The params of the ``list`` extraction of a run's frames, in the run's directory."""
 
 TRACKING_ROOT: Final = "_tracking"
 """The parent root, and the one string this programme wants written once.

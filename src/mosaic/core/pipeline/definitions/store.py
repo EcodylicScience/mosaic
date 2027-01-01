@@ -38,6 +38,7 @@ if TYPE_CHECKING:
     from mosaic.core.pipeline.definitions.sidecar import DefinitionSidecar
 
 __all__ = [
+    "CURRENT_NAME",
     "DEFINITIONS_PACKAGE",
     "DEFINITIONS_ROOT",
     "DIGEST_PREFIX_MIN",
@@ -117,7 +118,7 @@ _NAME = re.compile(NAME_PATTERN)
 _DIGEST = re.compile(rf"[0-9a-f]{{{DIGEST_PREFIX_MIN},{_DIGEST_LENGTH}}}")
 _STEM = re.compile(r"(?P<day>[0-9]{4}-[0-9]{2}-[0-9]{2})_(?P<digest>[0-9a-f]{64})")
 _VERSION_FILE = re.compile(r"(?P<stem>[^.]+)\.(?P<suffix>py|json)")
-_CURRENT: Final = "current"
+CURRENT_NAME: Final = "current"
 _HELPER_NAME: Final = re.compile(r"_?[a-z][a-z0-9_]*")
 _FILES_FORMAT: Final = "mosaic-definition-files/1"
 _SLUG_HEAD: Final = "def:"
@@ -752,7 +753,7 @@ def read_current(directory: Path) -> VersionStem | None:
         DefinitionCorrupt: ``current`` holds text that is not a version stem, or
             bytes that are not UTF-8.
     """
-    path = directory / _CURRENT
+    path = directory / CURRENT_NAME
     try:
         text = path.read_text(encoding="utf-8").strip()
     except FileNotFoundError:
@@ -1020,7 +1021,7 @@ def write_definition(
             f"the sidecar of {name!r} records other helper files than those given"
         )
     directory = root / name
-    with index_lock(directory / _CURRENT):
+    with index_lock(directory / CURRENT_NAME):
         try:
             previous = read_current(directory)
         except DefinitionCorrupt:
@@ -1054,7 +1055,7 @@ def write_definition(
         moved = previous != stem
         if moved:
             atomic_write(
-                directory / _CURRENT,
+                directory / CURRENT_NAME,
                 lambda path: path.write_text(f"{stem.stem}\n", encoding="utf-8"),
             )
     return DefinitionRecord(

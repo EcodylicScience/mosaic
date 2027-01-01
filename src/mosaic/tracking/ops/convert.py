@@ -84,7 +84,7 @@ class ConvertedDatasetIndexRow(RunIndexRowBase):
     """Typed row for a converted-dataset index CSV (``models/convert-points/index.csv``).
 
     ``data_yaml`` is stored dataset-root-relative so the index survives a move. A
-    new path column here must also be added to ``_INDEX_PATH_COLUMNS["models"]``
+    new path column here must also be added to ``INDEX_PATH_COLUMNS["models"]``
     in ``core/dataset.py``, or the two path-repair passes will not see it and it
     silently stops being portable.
     """

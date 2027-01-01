@@ -89,6 +89,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     "CLOCK_BUILDER_VERSION",
+    "FRAMETIMES_NAME",
     "ClockBuildError",
     "ClockBuildFailure",
     "ClockBuildReport",
@@ -115,7 +116,7 @@ tolerance of ``align-views``. A change of the period rule must move the digest o
 that feature's version.
 """
 
-_FRAMETIMES_NAME: Final = "frametimes.npy"
+FRAMETIMES_NAME: Final = "frametimes.npy"
 
 _PERIOD_FACTOR: Final = 2.0
 """How far a companion's median interval may be from the media's frame period."""
@@ -298,7 +299,7 @@ def clock_media(
     if "variable_frame_rate" in reasons:
         refusal = (
             "the video has a variable_frame_rate, and its transcode resamples the "
-            f"frames that {_FRAMETIMES_NAME} times"
+            f"frames that {FRAMETIMES_NAME} times"
         )
         if made is None:
             return ClockMedia(original, None, companion_refusal=refusal)
@@ -310,7 +311,7 @@ def clock_media(
         return ClockMedia(original, original)
     refusal = (
         f"the video has {_described(original)} and its analysis derivative "
-        f"{_described(made)}, so {_FRAMETIMES_NAME} does not time the derivative's "
+        f"{_described(made)}, so {FRAMETIMES_NAME} does not time the derivative's "
         "frames"
     )
     return ClockMedia(original, made, made.video_uuid, made.frame_count, refusal)
@@ -626,9 +627,9 @@ def _reader_note(camera: str, source: MediaScanSource | None) -> str | None:
 def _companion_path(plan: _Plan, files: Sequence[ClockFile]) -> Path:
     folders = {file.path.parent for file in files}
     if len(folders) > 1:
-        reason = f"its files must lie in one folder, beside one {_FRAMETIMES_NAME}"
+        reason = f"its files must lie in one folder, beside one {FRAMETIMES_NAME}"
         raise plan.error(reason)
-    return folders.pop() / _FRAMETIMES_NAME
+    return folders.pop() / FRAMETIMES_NAME
 
 
 def _companion_cell(plan: _Plan, files: Sequence[ClockFile]) -> dict[str, object]:

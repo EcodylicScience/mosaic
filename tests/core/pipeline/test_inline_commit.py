@@ -33,6 +33,7 @@ import pytest
 from pydantic import TypeAdapter
 from typer.testing import CliRunner
 
+from mosaic.core.pipeline.tracking_roots import EXTRACT_PARAMS_FILE_NAME
 from mosaic.cli import app
 from mosaic.core.dataset import Dataset
 from mosaic.core.entry import make_entry_key
@@ -78,7 +79,6 @@ from mosaic.runlog import (
 )
 from mosaic.tracking.frame_extraction.selection import rebuild_extract_params
 from mosaic.tracking.frame_extraction.selection_index import (
-    EXTRACT_PARAMS_FILE_NAME,
     frame_selection_index,
     selection_index_path,
     selections_kind_root,

@@ -41,6 +41,7 @@ if TYPE_CHECKING:
     from mosaic.core.json_value import JsonValue
 
 __all__ = [
+    "GUARD_NAME",
     "SELECTION_FORMAT",
     "Selection",
     "SelectionExists",
@@ -67,7 +68,7 @@ SELECTION_FORMAT: Final[SelectionFormat] = "mosaic-selection/1"
 MAX_NAME_BYTES: Final = 128
 """The longest selection name, in UTF-8 bytes."""
 
-_GUARD: Final = ".guard"
+GUARD_NAME: Final = ".guard"
 _SUFFIX: Final = ".json"
 
 
@@ -355,7 +356,7 @@ def save_selection(
         tokens = [f"{group}:{sequence}" for group, sequence in outside]
         raise ValueError(not_in_dataset_message(ds, {"entries": tokens}))
     directory = selections_directory(ds)
-    with index_lock(directory / _GUARD):
+    with index_lock(directory / GUARD_NAME):
         for existing in _names(directory):
             if existing.casefold() == name.casefold():
                 raise SelectionExists(name, existing)
@@ -422,7 +423,7 @@ def delete_selection(ds: Dataset, name: str) -> None:
         SelectionNotFound: The dataset holds no file for that name.
     """
     directory = selections_directory(ds)
-    with index_lock(directory / _GUARD):
+    with index_lock(directory / GUARD_NAME):
         if not _is_valid(name):
             raise _not_found(directory, name)
         try:

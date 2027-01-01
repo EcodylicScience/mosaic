@@ -92,6 +92,7 @@ __all__ = [
     "INFLIGHT_MARKER_NAME",
     "INFLIGHT_MIN_TTL_SECONDS",
     "MARKER_SCHEMA_VERSION",
+    "PROCESS_CLAIM_SUFFIX",
     "PROCESS_START_SLACK_SECONDS",
     "InflightMarker",
     "InflightState",
@@ -110,6 +111,7 @@ __all__ = [
     "inflight_marker_path",
     "is_atomic_temp",
     "is_claim_file",
+    "is_process_claim",
     "names_this_process",
     "new_inflight",
     "phase_fields",
@@ -435,6 +437,16 @@ def clear_phase_markers(work_dir: Path) -> None:
 # --- In-flight claims -----------------------------------------------------
 
 
+PROCESS_CLAIM_SUFFIX: Final = ".process"
+"""The end of the name of a process claim."""
+
+
+def is_process_claim(name: str) -> bool:
+    """Is *name* a process claim or a takeover token of one?"""
+    token = f"{PROCESS_CLAIM_SUFFIX}.taken-"
+    return name.endswith(PROCESS_CLAIM_SUFFIX) or token in name
+
+
 def process_claim_name(execution_id: str) -> str:
     """Return the file name of the process claim of *execution_id*.
 
@@ -442,7 +454,7 @@ def process_claim_name(execution_id: str) -> str:
     :class:`InflightMarker`. The functions below that take a ``claim_name`` read,
     write, take over and refresh it as they do a directory's claim.
     """
-    return f"{execution_id}.process"
+    return f"{execution_id}{PROCESS_CLAIM_SUFFIX}"
 
 
 def inflight_marker_path(

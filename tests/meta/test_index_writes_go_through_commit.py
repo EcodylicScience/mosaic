@@ -299,11 +299,11 @@ _FILE_SITES: Final = _listing(
     core/pipeline/definitions/declare.py | declare_source | .write_bytes | path | a definition's source file
     core/pipeline/definitions/define.py | _declare_in_child | .write_bytes | helper_path | a definition's helper file
     core/pipeline/definitions/define.py | _declare_in_child | .write_bytes | path | a definition's source file
-    core/pipeline/definitions/store.py | write_definition | atomic_write | directory / _CURRENT | a definition's pointer, record, source or helper file
+    core/pipeline/definitions/store.py | write_definition | atomic_write | directory / CURRENT_NAME | a definition's pointer, record, source or helper file
     core/pipeline/definitions/store.py | write_definition | atomic_write | helper_path | a definition's pointer, record, source or helper file
     core/pipeline/definitions/store.py | write_definition | atomic_write | sidecar_path | a definition's pointer, record, source or helper file
     core/pipeline/definitions/store.py | write_definition | atomic_write | source_path | a definition's pointer, record, source or helper file
-    core/pipeline/definitions/store.py | write_definition | index_lock | directory / _CURRENT | a lock on a definition's current pointer
+    core/pipeline/definitions/store.py | write_definition | index_lock | directory / CURRENT_NAME | a lock on a definition's current pointer
     core/pipeline/fit_scope.py | write_fit_scope | atomic_write | run_root / FIT_SCOPE_NAME | a run marker
     core/pipeline/graph/claims.py | _move_facts | .rename | source / name | a moved failure file
     core/pipeline/graph/claims.py | _move_single_file | .replace | source | a moved failure record
@@ -318,7 +318,7 @@ _FILE_SITES: Final = _listing(
     core/pipeline/graph/score.py | score_heldout | .write_text | ds.base_dir / SCORES_TXT | a scoring study's state, marker, recipe or scores
     core/pipeline/graph/score.py | score_heldout | .write_text | work / 'scoring-recipe.json' | a scoring study's state, marker, recipe or scores
     core/pipeline/graph/store.py | _write_json | atomic_write | path | a request or driver record
-    core/pipeline/graph/store.py | submission_lock | index_lock | root / '.submit' | a lock on the submission directory
+    core/pipeline/graph/store.py | submission_lock | index_lock | root / SUBMISSION_GUARD_NAME | a lock on the submission directory
     core/pipeline/identity_scheme.py | write_identity_scheme | atomic_write | run_root / MARKER_NAME | a run marker
     core/annotations/readers/image_size.py | image_size | .open | Image | a read of an image's header, which opens no file for writing
     core/track_library/safe_load.py | _declared_bytes | .open | archive | a read of an archive member, which opens no file for writing
@@ -358,9 +358,9 @@ _FILE_SITES: Final = _listing(
     core/pipeline/visibility.py | OsView.rename | .replace | source | the shared-file view's rename, which publishes an index when index_commit.py or generations.py calls it under the index lock; an exception to rw-safe-concurrency, because the view cannot take that lock, and a view call from any other module fails the check
     core/pipeline/writers.py | write_parquet_atomic | atomic_write | path | the table that write_parquet_atomic publishes
     core/pipeline/writers.py | write_parquet_digested | atomic_write_digested | path | the table that write_parquet_digested publishes
-    core/selections.py | delete_selection | index_lock | directory / _GUARD | a lock on a selections directory
+    core/selections.py | delete_selection | index_lock | directory / GUARD_NAME | a lock on a selections directory
     core/selections.py | save_selection | atomic_write | directory / f'{name}{_SUFFIX}' | a saved selection
-    core/selections.py | save_selection | index_lock | directory / _GUARD | a lock on a selections directory
+    core/selections.py | save_selection | index_lock | directory / GUARD_NAME | a lock on a selections directory
     core/track_library/lmt.py | write_lmt_sequence_tags | .open | csv_path | a sequence tags CSV
     core/track_library/lmt_rebuild.py | RebuildManifest.write | atomic_write | entry_dir / REBUILD_MANIFEST_NAME | a rebuild manifest
     examples/fetch.py | _unpack | os.rename | directory / archive.unpacks_to | a fetched example's unpacked directory or record

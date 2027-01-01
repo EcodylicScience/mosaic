@@ -179,6 +179,9 @@ else:
 
 LOCK_SUFFIX: Final = ".lock"
 
+LOCK_PROBE_NAME: Final = ".mosaic-lock-probe"
+"""The file that :func:`probe_lock_support` locks and removes, without the suffix."""
+
 
 def lock_path_for(resolved: Path) -> Path:
     """The sidecar whose inode holds the lock for the index at *resolved*.
@@ -784,7 +787,7 @@ def probe_lock_support(directory: Path) -> None:
     Raises:
         IndexLockUnsupported: The filesystem refused to lock.
     """
-    probe = directory / f".mosaic-lock-probe{LOCK_SUFFIX}"
+    probe = directory / f"{LOCK_PROBE_NAME}{LOCK_SUFFIX}"
     fd = os.open(probe, os.O_RDWR | os.O_CREAT, 0o666)
     try:
         # A contended probe met a real holder, which can only happen if two
