@@ -36,10 +36,12 @@ silently rewritten by someone merely looking at it.
 from __future__ import annotations
 
 import dataclasses
+import itertools
 import math
+import re
 import threading
 import warnings
-from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, fields
 from pathlib import Path
 from typing import TYPE_CHECKING, Final, Literal, Protocol, cast, get_args, override
@@ -130,6 +132,7 @@ from mosaic.core.pipeline.tracks_axis import (
     recorded_tail_loss,
 )
 from mosaic.core.pipeline.tracks_identity import (
+    CHAINED_OPS,
     TracksRecipe,
     converted_format,
     names_model_by_path,
@@ -228,6 +231,8 @@ __all__ = [
     "legacy_view",
     "media_drift",
     "read_first_frame",
+    "Regridding",
+    "cell_first_frames",
     "read_frames_read",
     "read_ids_per_frame",
     "read_known_tail_loss",
@@ -4393,6 +4398,17 @@ def tracks_compositions(
     return {entry: "|".join(sorted(d)) for entry, d in per_entry.items()}
 
 
+type Regridding = Literal["resampled", "unknown_origin"]
+"""Why a table cannot be taken to number the frames of its entry's media.
+
+``resampled``: ``resample-tracks`` wrote it, or wrote a table that it was made
+from. ``unknown_origin``: nothing says what it was made from.
+"""
+
+_RESAMPLE_OP: Final = "resample-tracks"
+"""The op whose tables number the frames of another rate than their source's."""
+
+
 class TracksCameras:
     """The camera that each tracks row of one dataset was read at, for one pass.
 
@@ -4402,6 +4418,11 @@ class TracksCameras:
     a variant that was made from another names none, so a blank row of one reads
     the camera of the row that it was made from. A row for which none of these
     names a camera is of unknown camera.
+
+    The same walk from a row to the row it was made from (:meth:`sources`) answers
+    what else a table's chain says of it: :meth:`regridded`, :meth:`first_frames`,
+    :meth:`older_media` and :meth:`short_read`. Those take the tracks variants
+    behind one input and the entry, and read the variants in sorted order.
 
     An instance reads each record at most once and writes nothing.
     """
@@ -4422,6 +4443,7 @@ class TracksCameras:
         )
         self._recorded: dict[str, str] = {}
         self._rows: dict[tuple[str, str, str], dict[str, str]] | None = None
+        self._indexed: set[str] = set()
         self._runs: dict[tuple[str, str, str, str], dict[str, str]] | None = None
 
     def sidecar(self, tracks_root: Path, variant: str) -> VariantSidecar | None:
@@ -4486,17 +4508,28 @@ class TracksCameras:
             if camera := text_cell(row.get(_CAMERA)) or self.recorded(variant):
                 return camera, False
             seen.add(variant)
-            source = source_variant(row)
-            if not source or source in seen:
-                return "", reads_media(text_cell(row.get("producer")))
             entry = (text_cell(row.get("group")), text_cell(row.get("sequence")))
-            while (made_from := self._row(source, entry)) is None:
-                seen.add(source)
-                if camera := self.recorded(source):
+            gone = ""
+            for source, made_from in self.sources(row):
+                if source in seen:
+                    break
+                if made_from is None:
+                    gone = source
+                    break
+                row = made_from
+                if camera := text_cell(row.get(_CAMERA)) or self.recorded(source):
                     return camera, False
-                if converted_format(source) is not None:
+                seen.add(source)
+            if not gone:
+                return "", reads_media(text_cell(row.get("producer")))
+            # Past a source whose row is gone, the records name what came before.
+            while (made_from := self._row(gone, entry)) is None:
+                seen.add(gone)
+                if camera := self.recorded(gone):
+                    return camera, False
+                if converted_format(gone) is not None:
                     return "", False
-                sidecar = self._record(source)
+                sidecar = self._record(gone)
                 before = (
                     None
                     if sidecar is None
@@ -4504,8 +4537,185 @@ class TracksCameras:
                 )
                 if not isinstance(before, str) or not before or before in seen:
                     return "", True
-                source = before
+                gone = before
             row = made_from
+
+    def sources(self, row: CellRow) -> Iterator[tuple[str, dict[str, str] | None]]:
+        """Yield the variant and row of each table behind the tracks *row*.
+
+        The table that *row*'s was made from comes first (:func:`source_variant`),
+        then the one that it was made from, to the table that records none. A
+        source whose row is gone is yielded without a row and ends the walk.
+
+        A source without a variant id, directly under the tracks root, is yielded
+        under the name of that directory and without its row, so
+        :meth:`older_media` and :meth:`short_read` do not judge a table made from
+        one.
+        """
+        entry = (text_cell(row.get("group")), text_cell(row.get("sequence")))
+        seen = {text_cell(row.get("run_id"))}
+        while (source := source_variant(row)) and source not in seen:
+            seen.add(source)
+            made_from = self._row(source, entry)
+            yield source, made_from
+            if made_from is None:
+                return
+            row = made_from
+
+    def regridded(
+        self, variants: Iterable[str], entry: Entry
+    ) -> tuple[str, Regridding] | None:
+        """The first table behind *entry* that may not number its media's frames.
+
+        Each of *variants* is followed to what it was made from. Where one of
+        them holds a row of *entry*, a variant that has rows of other entries
+        only is left out, as a run reads one variant for one entry and another
+        for another. A row without a producer, a variant without a row and a
+        source whose row is gone are judged by the kind that the variant's id
+        names.
+
+        The index does not say which entries a run read a variant for. A
+        resampled variant is therefore missed when only the row of *entry* was
+        removed and another of *variants* holds one. A variant that only other
+        entries read, and whose rows were all removed, is judged for *entry* too.
+
+        Returns:
+            The variant of the table and why, or ``None`` when every chain ends
+            at a table that numbers the frames of its media.
+        """
+        found = [(name, self._row(name, entry)) for name in sorted(set(variants))]
+        held = any(row is not None for _, row in found)
+        for variant, row in found:
+            if row is None and held and variant in self._indexed:
+                continue
+            behind = () if row is None else self.sources(row)
+            for name, made in itertools.chain([(variant, row)], behind):
+                producer = "" if made is None else text_cell(made.get("producer"))
+                if not producer:
+                    parsed = parse_op_run_id(name)
+                    producer = "" if parsed is None else parsed.kind
+                if producer == _RESAMPLE_OP:
+                    return name, "resampled"
+                if converted_format(producer) is not None:
+                    break
+                roots = (
+                    "" if made is None else text_cell(made.get("consumed_source_roots"))
+                )
+                if made is not None and _made_from_tracks(roots):
+                    if not source_variant(made):
+                        return name, "unknown_origin"
+                    continue
+                # A chained row without roots, as index_tracks_variant writes
+                # it, does not say which table it was made from.
+                if not roots and producer in CHAINED_OPS:
+                    return name, "unknown_origin"
+                break
+            else:
+                # Only a cycle of sources runs out, so no table is its origin.
+                return variant, "unknown_origin"
+        return None
+
+    def first_frames(self, variants: Iterable[str], entry: Entry) -> frozenset[int]:
+        """The first frames that the rows of *variants* record for *entry*.
+
+        Each is what :func:`read_first_frame` gives. A variant without a row of
+        *entry*, and a row whose first frame is unknown, add nothing.
+        """
+        rows = (self._row(variant, entry) for variant in set(variants))
+        numbered = (read_first_frame(row) for row in rows if row is not None)
+        return frozenset(frame for frame in numbered if frame is not None)
+
+    def older_media(
+        self,
+        variants: Iterable[str],
+        entry: Entry,
+        *,
+        frames: int,
+        composition: str,
+    ) -> tuple[str, int] | None:
+        """A table of *entry* that was made from a file of another length.
+
+        Judged where the row that the tool wrote records *composition* as its
+        media composition, so that the entry's recordings are the ones the tool
+        read. A blank *composition*, a blank cell and a source whose row is gone
+        are unknown.
+
+        Args:
+            variants: The tracks variants behind the input.
+            entry: The entry.
+            frames: The number of frames that the entry's media holds now.
+            composition: The entry's present media composition.
+
+        Returns:
+            The variant of the first row on the way to the tool's that records
+            another number of media frames than *frames*, and that number, or
+            ``None``.
+        """
+        if not composition:
+            return None
+        for variant in sorted(set(variants)):
+            way = self._way_to_tool(variant, entry)
+            if way is None:
+                continue
+            _, tool = way[-1]
+            if text_cell(tool.get("consumed_media_composition")) != composition:
+                continue
+            for name, row in way:
+                held = read_media_frames(row)
+                if held is not None and held != frames:
+                    return name, held
+        return None
+
+    def short_read(
+        self, variants: Iterable[str], entry: Entry
+    ) -> FrameAxisMismatch | None:
+        """A table of *entry* whose tool read fewer frames than its media holds.
+
+        Judged on the row that the tool wrote, and a loss at the end of the file
+        that the tool is allowed (:func:`frame_axis_verdict`) is none. A copied
+        row is not judged: where its tail loss is blank, the verdict would allow
+        what the copying op loses.
+
+        Returns:
+            The first such row with both counts, or ``None``.
+        """
+        for variant in sorted(set(variants)):
+            way = self._way_to_tool(variant, entry)
+            if way is None:
+                continue
+            name, tool = way[-1]
+            read, media = read_frames_read(tool), read_media_frames(tool)
+            if read is None or media is None or read >= media:
+                continue
+            verdict = frame_axis_verdict(
+                text_cell(tool.get("producer")),
+                read=read,
+                media=media,
+                known_tail_loss=read_known_tail_loss(tool),
+            )
+            if verdict == "mismatch":
+                return FrameAxisMismatch(name, *entry, read=read, media=media)
+        return None
+
+    def _way_to_tool(
+        self, variant: str, entry: Entry
+    ) -> list[tuple[str, dict[str, str]]] | None:
+        """The rows from *variant*'s to the one that the tool wrote, for *entry*.
+
+        ``None`` when one of them is not indexed or names no source.
+        """
+        row = self._row(variant, entry)
+        if row is None:
+            return None
+        way = [(variant, row)]
+        for source, made_from in self.sources(row):
+            if made_from is None:
+                return None
+            way.append((source, made_from))
+        _, last = way[-1]
+        if _made_from_tracks(text_cell(last.get("consumed_source_roots"))):
+            return None
+        return way
 
     def of_producer_run(self, producer: str, run_id: str, entry: Entry) -> str:
         """The camera of the row that the run *run_id* of *producer* wrote.
@@ -4532,6 +4742,7 @@ class TracksCameras:
                 (row["run_id"], row["group"], row["sequence"]): row
                 for row in index_records(tracks_rows(self._ds))
             }
+            self._indexed = {run_id for run_id, _, _ in self._rows}
         return self._rows.get((variant, *entry))
 
 
@@ -4609,6 +4820,18 @@ def _numbered_composition(row: CellRow) -> str:
         term = f"{_TABLE_TERM}={digest}"
         composition = f"{composition};{term}" if composition else term
     return composition
+
+
+def cell_first_frames(cell: str) -> frozenset[int]:
+    """The first frames that the tracks cell *cell* records.
+
+    These are the numbers of its ``first_frame`` terms
+    (:func:`_numbered_composition`), of every variant and input that the cell
+    joins. A table numbered from frame 0 adds no term.
+    """
+    return frozenset(
+        int(number) for number in re.findall(rf";{_FIRST_FRAME}=(\d+)", cell)
+    )
 
 
 def names_table_values(cell: str) -> bool:

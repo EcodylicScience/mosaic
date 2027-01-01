@@ -143,7 +143,9 @@ class CameraClock:
         max_gap_s: The longest session time across a hole, 0 without one.
         residual_s: The residual of an estimated clock, else ``None``.
         frame: The media frame of each recorded frame.
-        session_time: The session time of each recorded frame, in seconds.
+        session_time: The session time of each recorded frame, in seconds. It
+            never decreases with the frame. A counter, a trigger slot and a rate
+            make it increase, and two recorded ``timestamps`` can be equal.
     """
 
     camera: str

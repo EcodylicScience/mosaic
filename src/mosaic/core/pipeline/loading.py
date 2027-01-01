@@ -49,6 +49,7 @@ from ..revision_labels import LabelInput, RevisionLabels, open_label_arrays
 from ..schema import ARENA_COLUMN
 from ..scope import Scope
 from ._loaders import JoblibLoadSpec, LoadSpec, ParquetLoadSpec
+from ._nullable import nullable_columns
 from .column_contract import (
     ParamColumn,
     Provides,
@@ -1388,24 +1389,6 @@ def _record_unmatched(
         )
 
 
-def _nullable_columns(incoming: pd.DataFrame, keys: Collection[str]) -> pd.DataFrame:
-    """*incoming* with its integer and boolean payload columns nullable.
-
-    A left join gives a row that matches nothing null cells, which an integer or
-    a boolean numpy column cannot hold.
-    """
-    casts: dict[str, str] = {}
-    for name in _column_names(incoming):
-        if name in keys:
-            continue
-        dtype = incoming[name].dtype
-        if pd.api.types.is_bool_dtype(dtype):
-            casts[name] = "boolean"
-        elif pd.api.types.is_integer_dtype(dtype):
-            casts[name] = "Int64"
-    return incoming.astype(casts) if casts else incoming
-
-
 def _unmatched_refusal(
     declared: int,
     count: int,
@@ -1516,7 +1499,7 @@ def _merge_declared(
             merged_first,
             incoming_first,
         )
-    named = _nullable_columns(_named(incoming, step.naming), on)
+    named = nullable_columns(_named(incoming, step.naming), on)
     joined = merged.merge(named, how="left", on=on)
     return joined if step.keys else joined.drop(columns=[_ENTRY_KEY])
 
@@ -1653,7 +1636,7 @@ def merge_onto_first(
                 (),
                 (),
             )
-        taken = _nullable_columns(incoming, ()).reset_index(drop=True).reindex(matched)
+        taken = nullable_columns(incoming, ()).reset_index(drop=True).reindex(matched)
         taken.index = merged.index
         row_keys = [name for name in names if name in _ROW_KEYS]
         naming = merge_naming(
