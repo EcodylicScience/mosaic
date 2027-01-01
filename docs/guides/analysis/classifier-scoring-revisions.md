@@ -44,8 +44,13 @@ scoring:
 - **A revision labels objects through the links of one tracks variant.** An event names
   an individual of the scoring, and the scoring links it to a tracked object of a
   variant. The step reads the variant its `tracks` input names, or the one its input
-  runs read. Where that is not one variant, name it with `--tracks-run-id` or
-  `tracks_run_id`. A plan refuses a step whose input rows lack an individual. When
+  runs read. Where only the `tracks` input holds more than one, name one with
+  `--tracks-run-id` or `tracks_run_id`.
+- **A scoring revision cannot label lined-up rows.** Rows joined from two variants, such
+  as those of [`align-views`](features.md), are refused, and `tracks_run_id` does not
+  help there. Read the scoring before the join, with one classifier per camera and
+  `align-views` over the classifiers, or use
+  [converted labels](import-labels.md). A plan refuses a step whose input rows lack an individual. When
   `mosaic reconcile` gives the variant another id, [save a revision that links the new
   id](../pipelines/keep-organized.md#tracks-of-several-cameras-that-name-none) before
   you apply it.

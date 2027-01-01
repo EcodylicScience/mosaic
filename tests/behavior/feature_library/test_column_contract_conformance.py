@@ -122,6 +122,7 @@ from tests.helpers import (
     stored_specs,
     view_clip,
     views_dir,
+    write_lineage_run,
 )
 
 PARAMS: dict[str, dict[str, JsonValue]] = {
@@ -293,6 +294,13 @@ The params of :data:`PARAMS` name the same step under ``views``.
 """
 
 VIEW_CAMERAS = ("a", "b")
+
+VIEW_RUN_ID = "0.1-aaaaaaaaaa"
+"""The run of a step of :data:`VIEWS` that the views name.
+
+A plan names a run of each view, and ``align-views`` reads that run's
+``params.json`` to say what tracks its table was made from.
+"""
 
 _NO_ONE_TABLE = "it has no inputs, and reads one table per camera in place of one"
 
@@ -831,8 +839,13 @@ def _built(recipe: Recipe, step: FeatureStepSpec) -> Feature:
 
     Each step's output is stored under its id, which is its feature's slug.
     """
+    viewed = set(VIEWS.values()) if step.feature in VIEWS else set[str]()
     resolved = {
-        other.id: ResolvedStep(step_id=other.id, storage_name=other.id)
+        other.id: ResolvedStep(
+            step_id=other.id,
+            storage_name=other.id,
+            run_id=VIEW_RUN_ID if other.id in viewed else None,
+        )
         for other in recipe.steps
     }
     spec = resolve_step_spec(recipe, step.id, resolved)
@@ -893,6 +906,10 @@ def _views_dataset(directory: Path, entries: Entries) -> Dataset:
     )
     report = dataset.build_clocks([(GROUP, sequence) for sequence, _ in entries])
     assert not report.failed
+    # The views read tables that the harness computes in memory, from tracks
+    # without a variant, which is what the record of each run says.
+    for storage in VIEWS.values():
+        _ = write_lineage_run(dataset.get_root("features"), storage, VIEW_RUN_ID, {})
     return dataset
 
 

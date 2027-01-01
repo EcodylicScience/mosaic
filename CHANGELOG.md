@@ -113,6 +113,8 @@ column `consumed_param_runs`.
   unset. A class with `_require = "empty"` and such a field is refused where it is
   defined. A recipe refuses a `{"step": ...}` that names a step which reads neither
   inputs nor camera views.
+- New: a plan states a caution at `params.<field>` where the run that a definition's
+  step names holds a table on another camera's frames than the step's inputs.
 - New: the refusal `definition_reference_missing` (reasons `unpinned`, `missing`,
   `no_output`). A run over no inputs holds no entry's table and counts as `no_output`.
   Mosaic does not fill in a reference with the newest run. An entry

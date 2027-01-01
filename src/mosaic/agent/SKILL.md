@@ -1540,27 +1540,28 @@ The rules are in https://ecodylicscience.github.io/mosaic/concepts/tracks/.
   - to read another run's table, a top-level params field (not `model`) typed
     `Result | None = None`, as `bouts: Annotated[Result | None, Declared(...)] = None`.
     A recipe names a step that has inputs or reads camera views,
-    `"params": {"bouts": {"step": "bouts"}}`, and elsewhere the value is `{"feature": "<storage>", "run_id": "<run id>"}`.
+    `"params": {"bouts": {"step": "bouts"}}`, and elsewhere the value is
+    `{"feature": "<storage>", "run_id": "<run id>"}`.
     `dependency_lookups["bouts"]` maps `(group, sequence)` to the parquet file of that
     entry in the run, and lacks an entry without a row. The table is not merged with the
     inputs. Its frames must be those of the camera that the step's inputs are of,
     because two cameras count their frames apart: the plan states a caution at
     `params.<field>` where they differ (a table of `align-views` is on the frames of its
-    `reference_camera`). `apply` reads the table of the entry it computes and of no other, and `fit`
-    the tables of its stream, because a row records the referred row of its entry alone.
-    With `overlap_frames` or a series read, look up the table by each row's `group` and
-    `sequence`, and do not let the output of one entry depend on marks made on another
-    entry's rows: a change of that entry's table is not noticed. State in the table's
-    docstring whether a bout's `stop` frame is included. A step without inputs may not
-    name a run (`definition_invalid`; give the step an input or leave the field unset).
-    A reference without a run id, to an absent run or to a run without output (a run
-    over no inputs is one) is refused with `definition_reference_missing` (`unpinned`,
-    candidates in `detail.candidates`; `missing`; `no_output`), and an entry without a
-    row while a features link is offline with `link_unreachable`. A referred run
-    computed again recomputes the entries whose tables changed and makes a fit over them
-    again. An entry to compute whose referred file is gone fails, and a fit over it
-    stops. A built-in's reference is not checked for a changed table. A toolkit older
-    than this refuses the definition;
+    `reference_camera`). `apply` reads the table of the entry it computes and of no
+    other, and `fit` the tables of its stream, because a row records the referred row of
+    its entry alone. With `overlap_frames` or a series read, look up the table by each
+    row's `group` and `sequence`, and do not let the output of one entry depend on marks
+    made on another entry's rows: a change of that entry's table is not noticed. State
+    in the table's docstring whether a bout's `stop` frame is included. A step without
+    inputs may not name a run (`definition_invalid`; give the step an input or leave the
+    field unset). A reference without a run id, to an absent run or to a run without
+    output (a run over no inputs is one) is refused with `definition_reference_missing`
+    (`unpinned`, candidates in `detail.candidates`; `missing`; `no_output`), and an
+    entry without a row while a features link is offline with `link_unreachable`. A
+    referred run computed again recomputes the entries whose tables changed and makes a
+    fit over them again. An entry to compute whose referred file is gone fails, and a
+    fit over it stops. A built-in's reference is not checked for a changed table. A
+    toolkit older than this refuses the definition;
   - to apply its own fit in a later step, a feature that sets `fits = True` declares
     `model: Annotated[DefinitionModel | None, Declared(...)] = None`
     (`mosaic.core.pipeline.types`) and reads the fit's state in `load_state` from
@@ -2057,8 +2058,11 @@ https://ecodylicscience.github.io/mosaic/guides/tracking/train-a-pose-model/.
   id is a category id, `0` is a frame inside an individual's scored span that no event
   covers, and `-1` is unlabeled. `behavior` (an interval category's name) or
   `multi-head-classifier` reads bouts as `multi_label_v1` does. The links of one tracks
-  variant place the events on tracked objects. Name the variant with `tracks_run_id`
-  when the step reads more than one. In Python, `load_values(ds, [...,
+  variant place the events on tracked objects. Where only the step's `tracks` input
+  holds more than one, name one with `tracks_run_id`. A step that joins runs or camera
+  views of several variants is refused: read the scoring before the join, with one
+  classifier per camera and `align-views` over the classifiers, or use converted
+  labels. A scoring revision cannot label lined-up rows. In Python, `load_values(ds, [...,
   GroundTruthLabelsSource(revisions=(LabelRevisionRef(key="7"),))], tracks_run_id=...)`
   reads them too
   (https://ecodylicscience.github.io/mosaic/guides/analysis/classifier-scoring-revisions/).

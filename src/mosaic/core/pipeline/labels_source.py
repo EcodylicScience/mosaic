@@ -98,6 +98,7 @@ __all__ = [
     "resolve_labels_sources",
     "resolve_run_labels",
     "scoring_revisions_read",
+    "several_variants_refusal",
 ]
 
 
@@ -624,14 +625,32 @@ def _tracks_variant(
         )
         raise ValueError(msg)
     if len(variants) > 1:
-        msg = (
-            f"{where}: {subject} reads more than one tracks variant "
-            f"({', '.join(sorted(variants))}), and a revision's links name one. "
-            "Name one variant with tracks_run_id"
-        )
-        raise ValueError(msg)
+        raise ValueError(several_variants_refusal(where, variants, reader=reader))
     (variant,) = variants
     return variant, None
+
+
+def several_variants_refusal(
+    where: str, variants: Collection[str], *, reader: Literal["run", "call"] = "run"
+) -> str:
+    """Why a run or a call cannot read a revision over rows of two or more *variants*.
+
+    A call picks one with ``tracks_run_id``. That keyword leaves the variants of
+    the runs that a run joins as they are, so a run is told to read the revision
+    before they are joined.
+    """
+    refusal = (
+        f"{where}: the {reader} reads more than one tracks variant "
+        f"({', '.join(sorted(variants))}), and a revision's links name one. "
+    )
+    if reader == "call":
+        return refusal + "Name one variant with tracks_run_id"
+    return refusal + (
+        "Read the scoring before the variants are joined, over camera views with "
+        "one classifier for each camera and align-views over the classifiers, or "
+        "use converted labels. Where the tracks input alone holds them, name one "
+        "variant with tracks_run_id"
+    )
 
 
 def _refuse_controls(

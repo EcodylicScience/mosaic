@@ -19,8 +19,8 @@ and :class:`ScopeViewsBelow` one whose run identity depends on its scope.
 :class:`ViewsHeightOnly` one that carries ``Z`` and is not.
 :func:`two_source_cameras` converts two cameras from raw files.
 :func:`lose_feature_row`, :func:`lose_feature_output` and :func:`record_no_rows`
-take rows and outputs from under a stored run. :func:`named_changed` gives the entries of a step that status,
-inventory and plan name as changed.
+take rows and outputs from under a stored run. :func:`named_changed` gives the
+entries of a step that status, inventory and plan name as changed.
 """
 
 from __future__ import annotations

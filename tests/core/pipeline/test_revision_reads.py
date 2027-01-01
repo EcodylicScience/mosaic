@@ -667,8 +667,13 @@ def test_two_revisions_of_disjoint_entries_with_one_ethogram_are_read(
 
 
 def test_a_set_of_two_tracks_variants_is_refused(ds: Dataset) -> None:
-    with pytest.raises(ValueError, match="more than one tracks variant"):
+    with pytest.raises(ValueError, match="more than one tracks variant") as refused:
         _ = _resolve(ds, _feature(), _scope(variants=(FIRST_VARIANT, SECOND_VARIANT)))
+
+    message = str(refused.value)
+    assert "align-views over the classifiers, or use converted labels" in message
+    assert "tracks input alone" in message
+    assert "tracks_run_id" in message
 
 
 def test_an_empty_set_of_tracks_variants_is_refused(ds: Dataset) -> None:

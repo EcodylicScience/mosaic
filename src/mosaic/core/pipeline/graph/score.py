@@ -83,25 +83,45 @@ from mosaic.core.wording import and_listed
 from mosaic.runlog import read_entry_errors, run_log_dir
 from mosaic.user_paths import user_path
 
+from .._views import written_frame_camera
 from ..conversion_output import STORE_TABLE_REMEDY, SourceConversionRefused
 from ..dataset_lock import dataset_lock_holders_path
 from ..error_kind import ClassifiedError, ErrorKind
 from ..index_lock import LOCK_SUFFIX
+from ..inventory.params import RunKey, linked_run_params, upstream_runs
 from ..inventory.scan import narrow_target, tracked_entries
+from ..entry_cameras import indexed_cameras
 from ..entry_keys import media_index_entries
 from ..labels_index import labels_rows, select_label_variant_rows
+from ..track_universe import current_run_id
 from .digest import recipe_digest
 from .heldout import listed
-from .model import FeatureStepSpec, OpStepSpec, Recipe, StepRef, UnknownCameraWire
-from .plan import MISSING_SAMPLE, Plan, PlannedStep, plan_pipeline
+from .model import (
+    FeatureStepSpec,
+    OpStepSpec,
+    Recipe,
+    StepRef,
+    UnknownCameraWire,
+    params_step_refs,
+)
+from .plan import (
+    MISSING_SAMPLE,
+    Plan,
+    PlannedStep,
+    ViewGap,
+    plan_pipeline,
+    step_target,
+)
 from .cameras import request_recipe
 from .request import PlanChanged, Request, submit_request
+from .resolve import feature_class_for_slug
 from .rollup import blocked_by
 from .run import CoverageShortfall, run_pipeline
 from .step_ids import expanded_step_id, split_step_id
 from ..tracks_index import unknown_camera_message
 from .serialize import plan_fingerprint, unknown_camera_wire
 from .step_preflight import EarlierResultKept
+from .topo import ancestors_of, children_of
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Collection, Mapping, Sequence
@@ -595,9 +615,12 @@ def _plan(
     return narrowed, kept
 
 
-def _refuse_problems(plan: Plan, what: str) -> None:
+def _refuse_problems(plan: Plan, what: str, remedy: str = "") -> None:
     if plan.problems:
         listed = "; ".join(str(problem) for problem in plan.problems)
+        if remedy:
+            # A problem may or may not end its last sentence.
+            listed = f"{listed.removesuffix('.')}. {remedy}"
         raise ScoreRefused(f"the {what} plan has problems: {listed}")
 
 
@@ -1178,6 +1201,265 @@ _EARLIER_RESULT_REMEDY: Final = (
     "and a new --out copies the study as it is."
 )
 
+_CAMERA_REMEDY: Final = (
+    "Index and track the camera, or score held-out data without the entry, in a new "
+    "--out"
+)
+
+_SHORTFALL_REMEDY: Final = (
+    "Complete the steps above it, or score held-out data without the missing "
+    "entries, in a new --out"
+)
+
+_EVALUATION_REMEDY: Final = (
+    "A scoring sets the scope of its evaluations itself, so a step scope cannot "
+    "leave an entry out of one. Score held-out data without the entry, or index and "
+    "track a camera that it lacks, in a new --out"
+)
+
+
+def _gap_reasons(gaps: Sequence[ViewGap]) -> list[str]:
+    """One sentence for each step of *gaps*, naming what its entries lack."""
+    found: dict[str, list[str]] = {}
+    for gap in gaps:
+        found.setdefault(gap.step, []).append(gap.finding)
+    return [
+        f"step {step!r} cannot read a held-out entry: "
+        f"{listed(findings, MISSING_SAMPLE)}"
+        for step, findings in found.items()
+    ]
+
+
+def _read_below(recipe: Recipe, plan: Plan, gap: ViewGap) -> bool:
+    """Whether a step that reads the step of *gap* covers its entry.
+
+    Such a step is refused ``coverage_shortfall`` once the run has failed the entry.
+    """
+    return any(
+        not planned.emptied and gap.entry in step_target(planned, plan)
+        for child in children_of(recipe, gap.step)
+        for planned in map(plan.step, plan.expansions.get(child, (child,)))
+    )
+
+
+def _fail_as_a_whole(plan: Plan, gaps: Sequence[ViewGap]) -> frozenset[str]:
+    """The steps of *gaps* whose every entry still to compute lacks a camera.
+
+    A run of such a step fails every entry that it attempts, and therefore fails as
+    a whole (:class:`~mosaic.core.pipeline.run.AllEntriesFailed`).
+    """
+    lacking: dict[str, set[Entry]] = {}
+    for gap in gaps:
+        lacking.setdefault(gap.step, set()).add(gap.entry)
+    failing: set[str] = set()
+    for step, entries in lacking.items():
+        planned = plan.step(step)
+        attempted = planned.coverage.missing | set(planned.drift)
+        if attempted and attempted <= entries:
+            failing.add(step)
+    return frozenset(failing)
+
+
+def _gaps_that_cost_scores(
+    recipe: Recipe,
+    plan: Plan,
+    gaps: Sequence[ViewGap],
+    evaluated: Sequence[_Evaluation],
+    failing: Collection[str],
+) -> list[ViewGap]:
+    """The gaps of *gaps* that keep a score from being written.
+
+    A step of *failing* fails, and a step that reads the lined-up rows of another
+    entry of *gaps* is refused. Either ends the scoring, unless the evaluations
+    expand per camera: a step that does not finish then takes only the scores that
+    are computed from it.
+    """
+    per_camera = any(each.camera is not None for each in evaluated)
+    scored = {step for each in evaluated for step in ancestors_of(recipe, each.answer)}
+    return [
+        gap
+        for gap in gaps
+        if (gap.step in failing or _read_below(recipe, plan, gap))
+        and (not per_camera or gap.step in scored)
+    ]
+
+
+def _gap_warnings(
+    gaps: Sequence[ViewGap],
+    costly: Sequence[ViewGap],
+    failing: Collection[str],
+    *,
+    per_camera: bool,
+) -> list[str]:
+    """What the lined-up views of the held-out entries lack, before anything runs.
+
+    Args:
+        gaps: Each held-out entry that a step over several cameras lacks some of.
+        costly: Those that keep a score from being written.
+        failing: The steps that fail as a whole.
+        per_camera: Whether the evaluations expand per camera.
+    """
+    ended = (
+        "no score that is computed from it is written"
+        if per_camera
+        else "the scoring ends without a score"
+    )
+    whole = [
+        f"{reason}. Every entry that the step still has to compute lacks a camera "
+        f"that it reads, so the step fails as a whole and {ended}. {_CAMERA_REMEDY}"
+        for reason in _gap_reasons([gap for gap in costly if gap.step in failing])
+    ]
+    lost = [
+        f"{reason}. The run fails such an entry view_missing, and a step below that "
+        "depends on its scope, such as an evaluation, is then refused "
+        "coverage_shortfall, so the other held-out entries get no score from it "
+        f"either. {_CAMERA_REMEDY}"
+        for reason in _gap_reasons([gap for gap in costly if gap.step not in failing])
+    ]
+    unread = [
+        f"{reason}. The run fails such an entry view_missing, and the scores do not "
+        "read it"
+        for reason in _gap_reasons([gap for gap in gaps if gap not in costly])
+    ]
+    return whole + lost + unread
+
+
+def _scoring_shortfall(
+    error: CoverageShortfall, gaps: Sequence[ViewGap]
+) -> CoverageShortfall:
+    """*error* with what a scoring can do, in place of the options of a run."""
+    detail = str(error.detail["detail"])
+    reasons = "".join(f" {reason}." for reason in _gap_reasons(gaps))
+    remedy = _CAMERA_REMEDY if gaps else _SHORTFALL_REMEDY
+    return CoverageShortfall(
+        error.step_id,
+        error.covered,
+        error.target,
+        detail,
+        message=(
+            f"step {error.step_id!r} would run over {error.covered} of "
+            f"{error.target} entries: {detail}.{reasons} {remedy}"
+        ),
+    )
+
+
+def _left_out_warning(
+    ds: Dataset,
+    name: str,
+    steps: Collection[str],
+    evaluated: Sequence[_Evaluation],
+    heldout: frozenset[Entry],
+) -> str | None:
+    """The held-out entries that no evaluation of a step of *name* covers.
+
+    Args:
+        ds: The dataset that is scored.
+        name: A name of the answers.
+        steps: The answer steps of the name.
+        evaluated: The evaluations of the plan.
+        heldout: The held-out entries.
+
+    Returns:
+        The warning, ``None`` when each step is evaluated over every entry.
+    """
+    missed: set[Entry] = set()
+    for step in steps:
+        covered = [
+            each.planned.coverage.target for each in evaluated if each.answer == step
+        ]
+        missed |= heldout.difference(*covered)
+    if not missed:
+        return None
+    cameras = indexed_cameras(ds)
+    named = listed(
+        [
+            f"{entry_token(*entry)} ("
+            + (
+                "it has one camera, and a step over camera views reads the entries "
+                "of several cameras alone"
+                if len(cameras.get(entry, ())) == 1
+                else "it has no table of the cameras that the step reads"
+            )
+            + ")"
+            for entry in sorted(missed)
+        ],
+        MISSING_SAMPLE,
+    )
+    return (
+        f"{name} is not scored on {named}. The score covers the other held-out entries"
+    )
+
+
+def _reference_cameras(ds: Dataset, recipe: Recipe, answer: str) -> list[str]:
+    """The cameras on whose frames lined-up rows behind the step *answer* are, sorted.
+
+    The walk follows the inputs and the params references of *answer*, up to each step
+    whose feature states a frame camera
+    (:func:`~.._views.written_frame_camera`). A param that names a run ends the walk
+    over the recipe, and each such run records its own
+    (:attr:`~..inventory.params.RunParams.output_frame_camera`), as do the runs
+    upstream of it, fits included.
+    """
+    cameras: set[str] = set()
+    runs: list[RunKey] = []
+    pending = [answer]
+    seen: set[str] = set()
+    while pending:
+        step = recipe.step(pending.pop())
+        if step.id in seen or not isinstance(step, FeatureStepSpec):
+            continue
+        seen.add(step.id)
+        feature_class = feature_class_for_slug(step.feature)
+        if feature_class is not None:
+            camera = written_frame_camera(feature_class, step.params)
+            if camera is not None:
+                cameras.add(camera)
+                continue
+        pending.extend(item.step for item in step.inputs if isinstance(item, StepRef))
+        pending.extend(ref.step for ref in params_step_refs(step.params).values())
+        for value in step.params.values():
+            match value:
+                case {"feature": str(storage), "run_id": str(run_id)}:
+                    runs.append((storage, run_id))
+                case {"feature": str(storage)}:
+                    runs.append((storage, current_run_id(ds, storage)))
+                case _:
+                    pass
+    for _, params in upstream_runs(ds, runs, read_params=linked_run_params(ds)):
+        if params is not None and params.output_frame_camera is not None:
+            cameras.add(params.output_frame_camera)
+    return sorted(cameras)
+
+
+def _reference_warning(name: str, cameras: Collection[str]) -> str | None:
+    """What a reader of the scores of *name* has to know of lined-up rows behind it.
+
+    Args:
+        name: The name of the answers.
+        cameras: The reference cameras behind its steps.
+
+    Returns:
+        The warning, ``None`` when no camera is named.
+    """
+    if not cameras:
+        return None
+    quoted = and_listed([repr(camera) for camera in sorted(cameras)])
+    subject = (
+        f"the reference camera, camera {quoted}"
+        if len(cameras) == 1
+        else f"the reference cameras, {quoted}"
+    )
+    condition = (
+        "the labels were made on the frames of that camera"
+        if len(cameras) == 1
+        else "the labels that each step reads were made on the frames of the camera "
+        "that its rows are lined up on"
+    )
+    return (
+        f"{name} is scored over lined-up views. The labels name no camera and are "
+        f"read on the frames of {subject}. Read the score only if {condition}"
+    )
+
 
 def _lost_entries(ds: Dataset, request: Request, failed: Collection[str]) -> list[str]:
     """One line for each step of *request* that lost entries, naming the first.
@@ -1714,7 +1996,14 @@ def score_heldout(
     all_scopes = {**scopes, **{step.id: scope for step in evaluations}}
     say("plan the recipe with the held-out data and the evaluations")
     after, request_scope = _plan(ds, scoring, all_scopes, scope)
-    _refuse_problems(after, "scoring")
+    held_out = narrow_target(after.scope, scope)
+    gaps = [gap for gap in after.view_gaps if gap.entry in held_out]
+    about_evaluations = any(
+        problem.step.startswith(EVALUATION_PREFIX) for problem in after.problems
+    )
+    _refuse_problems(
+        after, "scoring", _EVALUATION_REMEDY if gaps or about_evaluations else ""
+    )
     fingerprint = plan_fingerprint(after)
     if after.unknown_camera:
         say(unknown_camera_message(after.unknown_camera))
@@ -1731,7 +2020,14 @@ def score_heldout(
             "them too. They fit nothing, so no model changed"
         )
     evaluated = _evaluations(after, scored)
+    failing = _fail_as_a_whole(after, after.view_gaps)
+    costly = _gaps_that_cost_scores(scoring, after, gaps, evaluated, failing)
+    per_camera = any(each.camera is not None for each in evaluated)
+    warnings.extend(_gap_warnings(gaps, costly, failing, per_camera=per_camera))
     for name, steps in answers.models.items():
+        left_out = _left_out_warning(ds, name, steps, evaluated, held_out)
+        if left_out is not None:
+            warnings.append(left_out)
         caution = _camera_warning(
             name,
             {
@@ -1742,6 +2038,16 @@ def score_heldout(
         )
         if caution is not None:
             warnings.append(caution)
+        lined = _reference_warning(
+            name,
+            {
+                camera
+                for step in steps
+                for camera in _reference_cameras(ds, scoring, step)
+            },
+        )
+        if lined is not None:
+            warnings.append(lined)
     result = ScoreResult(
         out=str(ds.base_dir),
         dry_run=dry_run,
@@ -1785,10 +2091,11 @@ def score_heldout(
             on_step_error=failures.__setitem__,
         )
     except Exception as error:
-        per_camera = any(each.camera is not None for each in evaluated)
         if not per_camera or error not in failures.values():
             if isinstance(error, EarlierResultKept):
                 raise error.with_remedy(_EARLIER_RESULT_REMEDY) from error
+            if isinstance(error, CoverageShortfall):
+                raise _scoring_shortfall(error, costly) from error
             raise
         warnings.extend(
             f"{step} failed: {_failure(failed)}" for step, failed in failures.items()

@@ -748,8 +748,8 @@ the step an input, such as the referred run where the definition accepts it, or 
 field unset.
 
 - Validating a recipe reports, at `params.<field>`, a feature without a run id, a
-  reference to an op step, and a reference to a step that reads neither inputs nor camera views, whose run holds no
-  entry's table.
+  reference to an op step, and a reference to a step that reads neither inputs nor
+  camera views, whose run holds no entry's table.
 - Planning reports the run id of an absent run, or of a run without output. A run id
   written by hand must exist when the plan is made, also when another step of the recipe
   would write that run. A `{"step": ...}` reference to a step that the request runs is

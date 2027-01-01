@@ -97,7 +97,11 @@ from ..convert_ops import (
 )
 from .._views import entries_without_rows, variant_columns, written_frame_camera
 from ..converted_table import SourceTableRefused
-from ..manifest import MixedTrackSchemas, tracks_table_columns
+from ..manifest import (
+    MixedTrackSchemas,
+    tracks_table_columns,
+    upstream_tracks_variants,
+)
 from ..tracks_index import (
     AmbiguousTracksVariant,
     rows_without_tracklets,
@@ -132,7 +136,7 @@ from ..index import (
     feature_run_roots,
     fit_drift,
 )
-from ..inventory.params import read_linked_run_params
+from ..inventory.params import named_references, read_linked_run_params
 from ..inventory.scan import (
     converted_entries,
     inventory as scan_inventory,
@@ -163,6 +167,7 @@ from ..labels_source import (
     recorded_cells_now,
     reads_revisions,
     scoring_revisions_read,
+    several_variants_refusal,
 )
 from ..run import resolve_feature_identity
 from ..storage_names import feature_slug_of
@@ -349,6 +354,7 @@ __all__ = [
     "step_target",
     "takes_no_entries",
     "unscoped_expansion_target",
+    "ViewGap",
 ]
 
 MISSING_SAMPLE: Final = 5
@@ -753,6 +759,21 @@ class GrowthNote:
 
 
 @dataclass(frozen=True, slots=True)
+class ViewGap:
+    """An entry that a step over several cameras reads and that lacks some of them.
+
+    Attributes:
+        step: The step that reads the cameras.
+        entry: The entry, which the run fails ``view_missing``.
+        finding: What the entry lacks, as the plan's caution says it.
+    """
+
+    step: str
+    entry: Entry
+    finding: str
+
+
+@dataclass(frozen=True, slots=True)
 class Plan:
     """What a recipe would do to a dataset, resolved and not submitted.
 
@@ -818,6 +839,9 @@ class Plan:
             no such camera for, and those whose camera it lists and that have no
             tracks of it, neither of which a submitted request has. The payload
             lists them with *column_cautions*, and the fingerprint leaves them out.
+        view_gaps: Each entry of *view_cautions* and of the problems of the same
+            kind that lacks a camera, for a caller that words its own remedy. Not
+            part of the wire, the fingerprint or plan equality.
         column_cautions: The steps whose output will or may lack a column that
             follows from an input column (:func:`~.validate.missing_column_cautions`).
         reach_cautions: The classifiers planned for block cross-validation whose
@@ -924,6 +948,7 @@ class Plan:
     reach_cautions: tuple[Problem, ...] = ()
     column_cautions: tuple[Problem, ...] = ()
     view_cautions: tuple[Problem, ...] = ()
+    view_gaps: tuple[ViewGap, ...] = field(default=(), compare=False)
     bound: frozenset[str] = frozenset()
     pinned: frozenset[str] = frozenset()
     refit: frozenset[str] = frozenset()
@@ -1414,6 +1439,88 @@ class _InputLevels:
         if self.resolved is None:
             self.resolved = resolved_levels(self.recipe, self.catalog, self.run_levels)
         return self.resolved.get(step_id)
+
+
+@dataclass(frozen=True, slots=True)
+class _PlannedVariants:
+    """The tracks variants that each planned step reads, known before it runs.
+
+    A run reads the variants of its own tracks and views, and those of the runs
+    upstream of it (:class:`~..inventory.params.TracksVariantWalk`). The steps above
+    name them while their runs are unwritten. A variant that the plan cannot name is
+    left out, so each one returned is read by the run.
+
+    Attributes:
+        stand_ins: The steps that a bound or pinned run stands in for, which is
+            read for what it recorded.
+        views: What each step over several cameras reads of each camera
+            (:func:`_planned_views`).
+        resolved: The walk's own mapping, which holds every step above the one asked.
+        planned: As *resolved*.
+    """
+
+    ds: Dataset
+    recipe: Recipe
+    stand_ins: Collection[str]
+    views: Mapping[str, Mapping[str, ViewSource]]
+    resolved: Mapping[str, ResolvedStep]
+    planned: Mapping[str, PlannedStep]
+    reads: PlanReads
+    known: dict[str, frozenset[str]] = field(default_factory=dict[str, frozenset[str]])
+
+    def read_by(self, step: FeatureStepSpec, spec: StepSpec) -> frozenset[str]:
+        """The variants of the tracks, the views and the inputs of a run of *step*."""
+        found: set[str] = set()
+        for item in step.inputs:
+            if isinstance(item, StepRef):
+                found |= self._of(item.step)
+            elif spec.tracks_run_id is not None:
+                found.add(spec.tracks_run_id)
+            elif step.tracks is None:
+                try:
+                    found.update(self.reads.tracks_variants())
+                except AmbiguousTracksVariant:
+                    pass  # The step that reads the tracks reports it.
+        for source in self.views.get(step.id, {}).values():
+            if isinstance(source, str):
+                found.add(source)
+            elif isinstance(source, tuple):
+                found |= self._recorded(*source)
+            elif isinstance(self.recipe.step(source.step_id), OpStepSpec):
+                above = self.resolved.get(source.step_id)
+                found.add("" if above is None else above.tracks_variant)
+            else:
+                found |= self._of(source.step_id)
+        return frozenset(found - {""})
+
+    def _of(self, step_id: str) -> frozenset[str]:
+        """The variants that a run of step *step_id* reads, itself or upstream."""
+        known = self.known.get(step_id)
+        if known is None:
+            known = self.known[step_id] = self._walk(step_id)
+        return known
+
+    def _walk(self, step_id: str) -> frozenset[str]:
+        step = self.recipe.step(step_id)
+        if not isinstance(step, FeatureStepSpec):
+            return frozenset()
+        if step_id in self.stand_ins:
+            run = self.resolved.get(step_id)
+            if run is None or run.run_id is None:
+                return frozenset()
+            return self._recorded(run.storage_name, run.run_id)
+        found = set(self.read_by(step, self.planned[step_id].spec))
+        # A run is also made from the runs that its params name, such as templates.
+        for reference in params_step_refs(step.params).values():
+            if reference.cameras is None:
+                found |= self._of(reference.step)
+        literal, _ = named_references(step.params)
+        for run_key in literal:
+            found |= self._recorded(*run_key)
+        return frozenset(found)
+
+    def _recorded(self, storage: str, run_id: str) -> frozenset[str]:
+        return upstream_tracks_variants(self.ds, storage, run_id) or frozenset()
 
 
 @dataclass(frozen=True, slots=True)
@@ -1922,6 +2029,9 @@ def plan_pipeline(
 
         resolved: dict[str, ResolvedStep] = {}
         planned: dict[str, PlannedStep] = {}
+        variants = _PlannedVariants(
+            ds, graph, stand_ins, views, resolved, planned, reads
+        )
         steps: list[PlannedStep] = []
         findings = _Findings(problems=[*expansion.problems, *named.problems])
         if intended.cameras_named:
@@ -2048,6 +2158,7 @@ def plan_pipeline(
                 tags=tags,
                 scorings=scorings,
                 levels=levels,
+                variants=variants,
                 asks_currency=currency_of is None or step.id in currency_of,
                 scoped=scoped_conversions.get(step.id),
                 emptied=emptied,
@@ -2310,7 +2421,7 @@ def plan_pipeline(
         problems = list(findings.problems)
         problems.extend(_pinned_input_problems(graph, pins))
         problems.extend(reached.problems)
-        view_problems, view_cautions = _view_camera_findings(
+        view_problems, view_cautions, view_gaps = _view_camera_findings(
             graph, planned, expanded, unmeasured, recipe_scoped=scope_notes.phrases
         )
         problems.extend(view_problems)
@@ -2494,6 +2605,7 @@ def plan_pipeline(
             scanned_files=0 if viewed else _scanned_tracks_files(ds),
             reach_cautions=reached.cautions,
             view_cautions=(*view_cautions, *reference_cautions),
+            view_gaps=tuple(view_gaps),
             column_cautions=missing_column_cautions(
                 graph,
                 catalog,
@@ -3531,6 +3643,7 @@ def _plan_step(
     tags: _TagSource,
     scorings: _ScoringSource,
     levels: _InputLevels,
+    variants: _PlannedVariants,
     asks_currency: bool = True,
     scoped: _ScopedConversion | None = None,
     emptied: bool = False,
@@ -3695,6 +3808,7 @@ def _plan_step(
             tags=tags,
             scorings=scorings,
             levels=levels,
+            variants=variants,
         )
         problems.extend(resolution.problems)
         if resolution.ambiguous_labels is not None and ambiguous_labels is not None:
@@ -4843,7 +4957,7 @@ def _view_camera_findings(
     exempt: Collection[str],
     *,
     recipe_scoped: Collection[str],
-) -> tuple[list[Problem], list[Problem]]:
+) -> tuple[list[Problem], list[Problem], list[ViewGap]]:
     """The problems and the cautions of the entries that lack a camera of a view.
 
     Of each entry of a views step that the step of a camera does not hold before
@@ -4867,16 +4981,17 @@ def _view_camera_findings(
         recipe_scoped: The steps whose step scope came from the recipe.
 
     Returns:
-        The problems, then the cautions.
+        The problems, then the cautions, then each entry that either names.
     """
     problems: list[Problem] = []
     cautions: list[Problem] = []
+    gaps: list[ViewGap] = []
     effect = (
         "The run fails these entries view_missing, and a step below that depends on "
         "its scope is then refused coverage_shortfall"
     )
     if not expanded.entry_cameras:
-        return problems, cautions
+        return problems, cautions, gaps
     for step in recipe.steps:
         if step.id in exempt or step.id in expanded.expansion.refused_views:
             continue
@@ -4899,14 +5014,24 @@ def _view_camera_findings(
             where = f"params.{field_name}"
             advice = leaving_entries_out(step.id, f"step {step.id!r}", recipe_scoped)
             remedies = f"{advice[0].upper()}{advice[1:]}, or pass allow_partial"
+            absent = {
+                entry: f"{cameras_as_text(cameras)} of {entry_token(*entry)}"
+                for entry, cameras in sorted(unfilmed.items())
+            }
+            without = {
+                entry: f"{entry_token(*entry)} has no tracks of "
+                f"{cameras_as_text(cameras)}"
+                for entry, cameras in sorted(untracked.items())
+            }
+            gaps.extend(
+                ViewGap(step.id, entry, f"the media index lists no {text}")
+                for entry, text in absent.items()
+            )
+            gaps.extend(
+                ViewGap(step.id, entry, text) for entry, text in without.items()
+            )
             if unfilmed:
-                shown = listed(
-                    [
-                        f"{cameras_as_text(cameras)} of {entry_token(*entry)}"
-                        for entry, cameras in sorted(unfilmed.items())
-                    ],
-                    MISSING_SAMPLE,
-                )
+                shown = listed(list(absent.values()), MISSING_SAMPLE)
                 message = (
                     f"the media index lists no {shown}, which step {step.id!r} "
                     f"reads. {effect}. {remedies}"
@@ -4914,13 +5039,7 @@ def _view_camera_findings(
                 cautions.append(Problem(step.id, where, message))
             if not untracked:
                 continue
-            shown = listed(
-                [
-                    f"{entry_token(*entry)} has no tracks of {cameras_as_text(cameras)}"
-                    for entry, cameras in sorted(untracked.items())
-                ],
-                MISSING_SAMPLE,
-            )
+            shown = listed(list(without.values()), MISSING_SAMPLE)
             unread = f"{shown}, which step {step.id!r} reads."
             if found.kind == "feature" and found.scope_dependent:
                 message = (
@@ -4933,7 +5052,7 @@ def _view_camera_findings(
                     f"{unread} {effect}. {remedies}. Tracking the camera also works"
                 )
                 cautions.append(Problem(step.id, where, message))
-    return problems, cautions
+    return problems, cautions, gaps
 
 
 @dataclass(frozen=True)
@@ -5589,6 +5708,7 @@ def _resolve_feature_step(
     tags: _TagSource,
     scorings: _ScoringSource,
     levels: _InputLevels,
+    variants: _PlannedVariants,
 ) -> _Resolution:
     """One feature step's identity, from its params plus what is above it.
 
@@ -5713,14 +5833,16 @@ def _resolve_feature_step(
             )
         tag_revision, tag_payload = tags.pin()
 
-    unidentified = _unidentified_input_problems(step, feature, levels)
-    if unidentified:
+    unreadable = _unidentified_input_problems(step, feature, levels)
+    if not unreadable and not (pinned or unread):
+        unreadable = _several_variants_problems(step, spec, feature, variants)
+    if unreadable:
         return _Resolution(
-            step=_unresolved_feature(step, spec, unidentified[0].message),
+            step=_unresolved_feature(step, spec, unreadable[0].message),
             scope_dependent=scope_dependent,
             fits=fits,
             reach=reach,
-            problems=unidentified,
+            problems=unreadable,
         )
 
     labels_read: dict[str, ResolvedLabelsSource] = {}
@@ -5838,6 +5960,38 @@ def _unidentified_input_problems(
         )
         for field_name, source in labels_sources(feature)
         if reads_revisions(source)
+    )
+
+
+def _several_variants_problems(
+    step: FeatureStepSpec,
+    spec: StepSpec,
+    feature: Feature,
+    variants: _PlannedVariants,
+) -> tuple[Problem, ...]:
+    """A problem at each revisions source of a step over rows of two tracks variants.
+
+    A run refuses it (:func:`~..labels_source.several_variants_refusal`), and only
+    reads the variants of runs that exist. The plan names them from the steps above,
+    so the step is refused before any of those runs.
+    """
+    fields = [
+        field_name
+        for field_name, source in labels_sources(feature)
+        if reads_revisions(source)
+    ]
+    if not fields:
+        return ()
+    read = variants.read_by(step, spec)
+    if len(read) < 2:
+        return ()
+    return tuple(
+        Problem(
+            step.id,
+            f"params.{field_name}",
+            several_variants_refusal(f"{feature.name}: params.{field_name}", read),
+        )
+        for field_name in fields
     )
 
 

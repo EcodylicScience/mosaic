@@ -673,6 +673,11 @@ that it has not finished.
   revision or payload it reads and not the latest revision (`_over_revisions_read`), so
   the plan over a payload and the plan after its write have one fingerprint
   (`test_pipeline_scoring_revisions.py`).
+  A revision's links name one tracks variant, so a step whose inputs read two or more
+  planned ones is also a problem at `params.<field>` before any run (`_PlannedVariants`),
+  with the message that the run raises. A bound, pinned or unread step is not checked,
+  and a part whose variant the plan does not know is not counted
+  (`test_align_views_recipe.py`).
 - `refuse_mixed_schemas` (`step_preflight.py`) runs in `plan_pipeline` before the walk
   when `refuse` is set, and in `execute_step` for the starting step alone (`only`). A
   step answers for the variant it reads and no other. With no variant, a feature step
@@ -967,6 +972,23 @@ that it has not finished.
   scored, less those that failed or are below a failed step, whose earlier run may be
   stale. Every other error of the run, and each step error of a recipe that does not
   expand, is raised.
+- Labels name no camera, so `score_heldout` warns for each name of the answers with
+  lined-up views behind a step, with the reference camera (`_reference_cameras`). The
+  walk follows inputs and params references up to each feature that states
+  `_frame_camera_param`. From a params value that names a run it follows the recorded
+  `_output_frame_camera` of that run and of the runs upstream of it, fits included
+  (`test_align_views_recipe.py`).
+- A held-out entry that lacks a camera ends in one of two ways. An entry that no step
+  over camera views is planned over, such as one of a single camera, is left out of the
+  score of the other entries, and `_left_out_warning` names it. An entry that such a
+  step reads and that lacks a camera (`Plan.view_gaps`) fails `view_missing`. A step
+  that reads it and covers the entry is then refused `coverage_shortfall`, which ends
+  the scoring unless the evaluations expand per camera. A step whose every entry still
+  to compute is such a gap fails as a whole (`AllEntriesFailed`), whether or not a step
+  reads it (`_fail_as_a_whole`). A warning says that a score is lost only where one is
+  (`_gaps_that_cost_scores`). A scoring has no `allow_partial` and sets the scope of
+  its evaluations itself, so its warnings and refusals name neither
+  (`test_align_views_recipe.py`).
 - A step scope and the request's scope narrow a `convert-tracks` step, and the step's
   effective scope is what both select. `_scoped_conversion` resolves them as
   `resolve_op_scope` does, against the raw rows of the step's format
