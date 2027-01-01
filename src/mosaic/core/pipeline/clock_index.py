@@ -416,13 +416,24 @@ class EntryClocks:
         camera of the entry that has a clock has an ``offset_s``.
 
         Raises:
-            ClockMissing: If a camera has no clock, or the cameras are on several
-                clocks that are not placed on one session time.
+            ClockMissing: If the entry has no such camera, a camera has no clock,
+                or the cameras are on several clocks that are not placed on one
+                session time.
         """
         found: dict[str, CameraClock] = {}
         for camera in cameras:
             clock = self.clocks.get(camera)
             if clock is None:
+                if camera not in self.without_clock:
+                    named = sorted((*self.clocks, *self.without_clock))
+                    listed = ", ".join(repr(name) for name in named)
+                    raise _missing(
+                        self.entry,
+                        camera,
+                        f"the entry has no camera {camera!r}. Its cameras are {listed}",
+                        "Track it again under its present name, and name that in "
+                        "`views`.",
+                    )
                 raise _missing(
                     self.entry,
                     camera,
@@ -1005,8 +1016,8 @@ def _without_media(ds: Dataset, reads: _ClockReads, entry: Entry) -> ClockMissin
         f"({ds.resolve_link_path(link)})"
     )
     remedy = (
-        "Build the clocks and run the product in that dataset, or index the videos "
-        "here first."
+        "Build the clocks and run the product in that dataset and use the linked "
+        "result as an input, or index the videos here first."
     )
     return _missing(entry, "", reason, remedy)
 

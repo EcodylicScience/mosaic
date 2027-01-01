@@ -62,6 +62,7 @@ from tests.helpers import (
     registered_views_steps,
     track_table,
     trex_step_variant,
+    views_step,
 )
 
 ENTRY: Final[Entry] = ("g", "s")
@@ -83,13 +84,7 @@ def views_steps() -> Generator[None]:
 
 
 def _views(views: JsonValue, step_id: str = "lined") -> dict[str, JsonValue]:
-    return {
-        "id": step_id,
-        "type": "feature",
-        "feature": ViewsColumns.name,
-        "inputs": [],
-        "params": {"views": views},
-    }
+    return views_step(views, step_id=step_id, feature=ViewsColumns.name)
 
 
 def _of_step(step: str, cameras: JsonValue) -> dict[str, JsonValue]:
@@ -564,7 +559,7 @@ def test_a_step_type_detail_lists_the_flag_where_it_is_set() -> None:
 
     assert detail.model_dump()["view_columns"] is True
     assert "view_columns" not in other.model_dump()
-    assert listed == {ViewsColumns.name}
+    assert listed == {"align-views", ViewsColumns.name}
 
 
 def test_an_at_sign_in_a_camera_is_part_of_the_column(tmp_path: Path) -> None:

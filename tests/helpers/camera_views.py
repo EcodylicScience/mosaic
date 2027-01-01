@@ -1,11 +1,14 @@
 """A feature and an op that read several camera variants of one sequence.
 
-No registered feature has a ``CameraViews`` field, so the tests of a recipe, a
-plan and a run over views register these. :class:`ViewsFeature` hands
+The tests of a recipe, a plan and a run over views register these small probes,
+which need none of the clocks that ``align-views`` reads.
+:class:`ViewsFeature` hands
 ``apply_views`` the table of each camera and returns them one below the other,
 each with its camera in ``camera``. :class:`ViewsReader` is the same feature
 without ``apply_views``, and :class:`ParallelViewsFeature` one that a worker
-process can run. :class:`ViewsBelow` is a step that a recipe can put below one.
+process can run. :class:`FramedViewsFeature`
+writes the rows of one camera and names it.
+:class:`ViewsBelow` is a step that a recipe can put below one.
 :class:`ViewsOp` writes tracks, so a step can read it through ``tracks``.
 :class:`ViewsColumns` declares ``view_columns`` and writes the columns of every
 camera into one row. :class:`PairGaps` reads tracks and writes a symmetric pair
@@ -140,6 +143,27 @@ class ViewsFeature(ViewsReader):
         return pd.concat(
             [views[camera].assign(camera=camera) for camera in sorted(views)]
         )
+
+
+class FramedViewsParams(ViewsParams):
+    reference_camera: str
+    note: str = ""
+    """Read by nothing: it tells two runs of the same views apart."""
+
+
+class FramedViewsFeature(ViewsFeature):
+    """A :class:`ViewsFeature` whose rows are on the frames of one camera.
+
+    It returns the table of its ``reference_camera``.
+    """
+
+    name = "views-probe-framed"
+    Params: type[params_module.Params] = FramedViewsParams
+    _frame_camera_param: ClassVar[str] = "reference_camera"
+
+    def apply_views(self, views: Mapping[str, pd.DataFrame]) -> pd.DataFrame:
+        assert isinstance(self.params, FramedViewsParams)
+        return views[self.params.reference_camera]
 
 
 class ScopeViewsFeature(ViewsFeature):
@@ -573,16 +597,11 @@ def lined_step(
 ) -> Mapping[str, JsonValue]:
     """The step ``lined``, which reads the *cameras* of *step*, as an op under *op*."""
     listed: JsonValue = cameras if isinstance(cameras, str) else list(cameras)
-    params: dict[str, JsonValue] = {"views": {"step": step, "cameras": listed}}
+    views: JsonValue = {"step": step, "cameras": listed}
     if op:
+        params: dict[str, JsonValue] = {"views": views}
         return {"id": "lined", "type": "op", "kind": VIEWS_OP, "params": params}
-    return {
-        "id": "lined",
-        "type": "feature",
-        "feature": feature,
-        "inputs": [],
-        "params": params,
-    }
+    return views_step(views, feature=feature)
 
 
 def assert_run_refused(

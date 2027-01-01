@@ -34,6 +34,7 @@ from tests.helpers import (
 type Document = dict[str, object]
 
 CATALOG_REFERENCE_FIELDS: Final[dict[str, dict[str, str]]] = {
+    "align-views": {"views": "views"},
     "arhmm": {"model": "result"},
     "calibrate-probabilities": {"labels": "labels"},
     "evaluate-labels": {"labels": "labels", "label_map": "result"},
@@ -103,7 +104,9 @@ def test_the_catalog_lists_the_reference_fields_of_every_registered_feature() ->
 
 def test_the_cleanup_reads_the_result_fields_of_every_registered_feature() -> None:
     expected = {
-        name: frozenset(field for field, kind in fields.items() if kind == "result")
+        name: frozenset(
+            field for field, kind in fields.items() if kind in ("result", "views")
+        )
         for name, fields in CATALOG_REFERENCE_FIELDS.items()
     }
     found = {name: run_reference_fields(name) for name in _feature_entries()}

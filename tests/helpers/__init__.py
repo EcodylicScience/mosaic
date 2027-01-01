@@ -413,6 +413,8 @@ from tests.helpers.camera_plans import (
 from tests.helpers.camera_views import (
     VIEWS_FEATURE,
     VIEWS_OP,
+    FramedViewsFeature,
+    FramedViewsParams,
     ParallelViewsFeature,
     ScopeViewsBelow,
     ScopeViewsFeature,
@@ -2680,6 +2682,8 @@ __all__ = [
     "registered_features",
     "VIEWS_FEATURE",
     "VIEWS_OP",
+    "FramedViewsFeature",
+    "FramedViewsParams",
     "ParallelViewsFeature",
     "ScopeViewsBelow",
     "ScopeViewsFeature",

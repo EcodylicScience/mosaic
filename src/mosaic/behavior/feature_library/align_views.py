@@ -4,26 +4,59 @@
 The rows of every other camera are placed on the frames of a reference camera by
 session time (:func:`~mosaic.core.session_clock.pair_frames`), and the tables are
 joined on the frame and on the identity columns that name the same animals in
-every view.
+every view. :class:`AlignViews` is the feature that does so for each entry of a
+dataset, with the clocks that ``mosaic clocks build`` wrote, and refuses a table
+whose rows are on other frames than its camera's clock.
 """
 
 from __future__ import annotations
 
+import threading
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from numbers import Real
-from typing import Final, Literal
+from pathlib import Path
+from typing import Annotated, ClassVar, Final, Literal, Self, final
 
 import numpy as np
 import numpy.typing as npt
 import pandas as pd
+from pydantic import Field, model_validator
 
+from mosaic.core._pair_counts import note_pair_counts
+from mosaic.core.dataset import Dataset
+from mosaic.core.entry import Entry
+from mosaic.core.params import Declared, Params, has_fields
 from mosaic.core.pipeline._nullable import nullable_columns
+from mosaic.core.pipeline._views import VariantsBehind, variants_behind
+from mosaic.core.pipeline.clock_index import read_entry_clocks
+from mosaic.core.pipeline.column_contract import (
+    Column,
+    Prefix,
+    Provides,
+    Requirement,
+)
+from mosaic.core.pipeline.feature_levels import EmitsLevel, RelatesLevel
+from mosaic.core.pipeline.index import DriftReads, RecordedTracksReads
+from mosaic.core.pipeline.sequence_index import media_compositions_for
+from mosaic.core.pipeline.tracks_index import TracksCameras, cell_first_frames
 from mosaic.core.pipeline.types import COLUMNS as C
+from mosaic.core.pipeline.types import (
+    DependencyLookup,
+    InputRequire,
+    Inputs,
+    InputStream,
+    Result,
+)
 from mosaic.core.pipeline.types.data_config import NON_PAYLOAD_COLS
+from mosaic.core.pipeline.types.views import CameraViews, is_stand_in
 from mosaic.core.session_clock import CameraClock, PairCounts, pair_frames
+from mosaic.core.spaces import TRACK_SPACES, TrackSpace
 
-__all__ = ["aligned_table"]
+from .helpers import entry_identity
+from .registry import register_feature
+
+__all__ = ["AlignViews", "aligned_table"]
 
 _IDENTITY: Final = (C.id_col, "id1", "id2", "perspective")
 """The columns that can name the animals of a row, in the order of a result."""
@@ -168,13 +201,7 @@ def _checked_shape(
     for camera in cameras:
         table = tables[camera]
         stated = f"[{who}] camera {camera!r}"
-        for name in _REQUIRED:
-            if name not in table:
-                message = (
-                    f"{stated} has no {name!r} column: one row per frame is needed; "
-                    f"{camera!r} has none. Align the per-frame table, then summarize it"
-                )
-                raise ValueError(message)
+        _refuse_missing_columns(table, camera, who)
         if not len(table):
             continue
 
@@ -233,6 +260,18 @@ def _checked_shape(
     return first[1]
 
 
+def _refuse_missing_columns(table: pd.DataFrame, camera: str, who: str) -> None:
+    """Refuse a table without a column that says the frame or the entry of a row."""
+    for name in _REQUIRED:
+        if name not in table:
+            message = (
+                f"[{who}] camera {camera!r} has no {name!r} column: one row per frame "
+                f"is needed; {camera!r} has none. Align the per-frame table, then "
+                f"summarize it"
+            )
+            raise ValueError(message)
+
+
 def _refuse_unnamed_animals(
     table: pd.DataFrame, identity: Sequence[str], stated: str
 ) -> None:
@@ -264,9 +303,13 @@ def _refuse_unnamed_animals(
     for name in identity:
         missing = int(table[name].isna().sum())
         if missing:
+            # A query that orders text against a number raises.
+            present: list[object] = table[name].dropna().tolist()
+            text = any(isinstance(value, str) for value in present)
+            keeps = f"{name}.notna()" if text else f"{name} >= 0"
             message = (
                 f"{stated} has {missing} of its rows without `{name}`, and a missing "
-                f"id names no animal. Drop them {remedy} `{name} >= 0`"
+                f"id names no animal. Drop them {remedy} `{keeps}`"
             )
             raise ValueError(message)
         if name == "perspective":
@@ -436,3 +479,329 @@ def _times(
     at_later = known_session[later] == session
     filled[at_later] = times[later][at_later]
     return filled
+
+
+class _TableChecks:
+    """Refuse the table of a camera whose frames are not those of its clock.
+
+    A table holds a frame number for each row, and the clock gives each frame a
+    time. The two disagree where the rows were resampled, numbered from another
+    first frame, or made from a file of another length or with frames lost, and
+    every row would then be placed at another moment.
+
+    One instance answers for one run of a feature over one dataset. It reads each
+    index and each run record once, and the threads of the run share it.
+    """
+
+    def __init__(self, ds: Dataset, views: CameraViews, who: str) -> None:
+        self._ds = ds
+        self._views = dict(views.ordered())
+        self._who = who
+        self._lock = threading.Lock()
+        self._cameras = TracksCameras(ds)
+        self._reads = DriftReads(ds)
+        self._behind: dict[str, VariantsBehind] = {}
+        self._runs: dict[tuple[str, str], dict[Entry, RecordedTracksReads]] = {}
+        self._compositions: dict[Entry, str] | None = None
+
+    def refuse(self, entry: Entry, clocks: Mapping[str, CameraClock]) -> None:
+        """Refuse the first table of *entry* that is not on the frames of its clock.
+
+        The cameras of *clocks* are checked in sorted order, each for its first
+        frame, then for resampling and origin, then for the file that the table
+        was made from, then for the frames that the tool lost.
+
+        Raises:
+            ValueError: A table is refused.
+        """
+        with self._lock:
+            for camera in sorted(clocks):
+                stated = f"[{self._who}] camera {camera!r}"
+                behind = self._behind.get(camera)
+                if behind is None:
+                    behind = variants_behind(self._ds, self._views[camera])
+                    self._behind[camera] = behind
+                clock = clocks[camera]
+                self._refuse_first_frame(entry, camera, behind, int(clock.frame[0]))
+                self._refuse_origin(entry, behind, stated)
+                self._refuse_other_file(entry, camera, behind, clock.frame.size)
+                short = self._cameras.short_read(behind.variants, entry)
+                if short is not None:
+                    message = (
+                        f"{stated}: the tool of variant {short.run_id!r} read "
+                        f"{short.read} of the {short.media} frames of its media, so "
+                        f"the frame numbers of its table no longer address the video. "
+                        f"Run the tracker of {camera!r} again, then the steps "
+                        f"between it and this one"
+                    )
+                    raise ValueError(message)
+
+    def _refuse_first_frame(
+        self, entry: Entry, camera: str, behind: VariantsBehind, start: int
+    ) -> None:
+        """Refuse a table that is numbered from another frame than *start*."""
+        other = sorted(self._first_frames(entry, camera, behind) - {start})
+        if other:
+            message = (
+                f"[{self._who}] camera {camera!r}: its table is numbered from frame "
+                f"{other[0]}, and its clock starts at frame {start}. The recordings "
+                f"before this one in the group changed, or the group's "
+                f"`continuous_groups` entry did. Run the tracker or the conversion of "
+                f"{camera!r} again, which renumbers its table, then the steps between "
+                f"it and this one"
+            )
+            raise ValueError(message)
+
+    def _first_frames(
+        self, entry: Entry, camera: str, behind: VariantsBehind
+    ) -> frozenset[int]:
+        """The frames that the table of *camera* is recorded as numbered from.
+
+        A view over a variant reads the variant's row. A view over a run reads
+        what the run recorded of the tables it was computed from, which is older
+        than the variants' rows after a tracker ran again. A table numbered from
+        frame 0 adds no term to its part of the run's cell, so the rows of the
+        variants say whether a part without one was: where no part has a term, one
+        row that records a first frame says so, and beside a part with a term,
+        each row must record one. Empty when nothing records a first frame.
+        """
+        view = self._views[camera]
+        if isinstance(view, str):
+            found = self._cameras.first_frames(behind.variants, entry)
+            return frozenset(frame for frame in found if frame is not None)
+        run = (view.feature, str(view.run_id))
+        if run not in self._runs:
+            self._runs[run] = self._reads.tracks_reads(*run)
+        recorded = self._runs[run].get(entry)
+        cell = "" if recorded is None else recorded.composition
+        numbered = cell_first_frames(cell)
+        # One part per input of the run, blank for an input without tracks.
+        if all(cell_first_frames(part) for part in cell.split("+") if part):
+            return numbered
+        rows = self._cameras.first_frames(behind.variants, entry)
+        if rows - {None} and (not numbered or None not in rows):
+            return numbered | {0}
+        return numbered
+
+    def _refuse_origin(self, entry: Entry, behind: VariantsBehind, stated: str) -> None:
+        """Refuse a table that was resampled, or whose origin nothing records."""
+        found = self._cameras.regridded(behind.variants, entry)
+        if found is not None and found[1] == "resampled":
+            message = (
+                f"{stated}: variant {found[0]!r} was resampled, so its frame numbers "
+                f"are not those of its media: align before resampling"
+            )
+            raise ValueError(message)
+        if found is not None:
+            message = (
+                f"{stated}: nothing says what the table of variant {found[0]!r} was "
+                f"made from. Compute that variant again"
+            )
+            raise ValueError(message)
+        if behind.unread:
+            storage, run_id = behind.unread[0]
+            message = (
+                f"{stated}: nothing says what run {run_id!r} of {storage!r} read, "
+                f"since its params.json is lost, unreadable or too old to say. "
+                f"Compute that run again"
+            )
+            raise ValueError(message)
+
+    def _refuse_other_file(
+        self, entry: Entry, camera: str, behind: VariantsBehind, frames: int
+    ) -> None:
+        """Refuse a table made from a file that had another number of frames."""
+        if self._compositions is None:
+            self._compositions = media_compositions_for(
+                self._ds, self._ds.media_entries()
+            )
+        found = self._cameras.older_media(
+            behind.variants,
+            entry,
+            frames=frames,
+            composition=self._compositions.get(entry, ""),
+        )
+        if found is not None:
+            message = (
+                f"[{self._who}] camera {camera!r}: its table was made from a file of "
+                f"{found[1]} frames, and its clock counts {frames}. The video was "
+                f"transcoded again. Run the tracker of {camera!r} again, then the "
+                f"steps between it and this one"
+            )
+            raise ValueError(message)
+
+
+@final
+@register_feature
+class AlignViews:
+    """One table per entry from the tables of several cameras, lined up in time.
+
+    ``views`` names what each camera reads, a tracks variant or a feature run,
+    and ``reference_camera`` the camera on whose frames the rows are. A frame of
+    another camera goes to the reference frame nearest to it in session time,
+    within ``pair_tolerance_s``. The rows of a frame join on ``id`` (and ``id1``,
+    ``id2`` and ``perspective``) under ``ids="shared"``, which states that one id
+    is one animal in every view. A column of a view is written as
+    ``<column>__<camera>``, and ``paired__<camera>`` says whether the camera has
+    a frame paired with the row's. :func:`aligned_table` states the columns and
+    what is refused.
+
+    The clocks of the entry's cameras come from ``mosaic clocks build``. An entry
+    fails as ``clock_missing`` when a camera of ``views`` or a store of the entry
+    has no clock, when a clock of any camera of the entry is stale or its camera
+    has left the media, or when the cameras of ``views`` are on clocks that are
+    not placed together. An entry whose tables hold no row reads no clock.
+
+    An entry also fails when the table of a camera is not on the frames of its
+    clock: it is numbered from another first frame, its rows were resampled,
+    nothing records what it was made from, it was made from a file of another
+    length, or its tool lost frames. These are judged by what the tracks rows and
+    the runs record. A first frame, a media length or a number of frames read
+    that is not recorded is no reason to fail.
+    """
+
+    category: ClassVar[str] = "per-frame"
+    name: str = "align-views"
+    version: str = "0.1"
+    parallelizable: bool = True
+    scope_dependent: bool = False
+    accepts_overlap: bool = False
+    relates: RelatesLevel = "none"
+    consumed_roots: tuple[str, ...] = ("clocks",)
+    emits: EmitsLevel = "as-input"
+    follows_ids: bool = False
+    temporal_reach: ClassVar[int] = 0
+    track_spaces: ClassVar[frozenset[TrackSpace]] = frozenset(TRACK_SPACES)
+    requires: ClassVar[tuple[Requirement, ...]] = ()
+    provides: ClassVar[Provides] = Provides(
+        adds=(
+            Column(C.frame_col),
+            Column(C.time_col),
+            Column(C.group_col),
+            Column(C.seq_col),
+            Prefix("paired__"),
+        ),
+        view_columns=True,
+    )
+    _frame_camera_param: ClassVar[str] = "reference_camera"
+
+    class Inputs(Inputs[Result]):
+        _require: ClassVar[InputRequire] = "empty"
+
+    class Params(Params):
+        views: Annotated[
+            CameraViews,
+            Declared(
+                "What each camera reads: a mapping from camera to a tracks variant, "
+                "or from camera to a feature run.",
+                descriptive_name="Camera views",
+            ),
+        ]
+        reference_camera: Annotated[
+            str,
+            Declared(
+                "The camera of views on whose frames the rows are written.",
+                descriptive_name="Reference camera",
+            ),
+        ]
+        ids: Annotated[
+            Literal["per_view", "shared"],
+            Declared(
+                "Whether an id names the same animal in every view. 'per_view' "
+                "takes views of one row per frame, and 'shared' joins the rows of "
+                "a frame on their ids.",
+                descriptive_name="Identity across views",
+            ),
+        ] = "per_view"
+        pair_tolerance_s: Annotated[
+            float | None,
+            Declared(
+                "The largest time between two frames that pair, in seconds. Unset "
+                "is half the smaller frame period of the two cameras.",
+                descriptive_name="Pairing tolerance",
+            ),
+        ] = Field(default=None, gt=0, allow_inf_nan=False)
+
+        @model_validator(mode="after")
+        def _refuse_an_unknown_reference(self) -> Self:
+            if not has_fields(self, "views", "reference_camera"):
+                return self
+            # A stand-in names no camera that a reference could be.
+            if is_stand_in(self.views) or self.reference_camera in self.views.root:
+                return self
+            message = (
+                f"reference_camera {self.reference_camera!r} is not a camera of "
+                f"views: {', '.join(sorted(self.views.root))}"
+            )
+            raise ValueError(message)
+
+    def __init__(
+        self,
+        inputs: AlignViews.Inputs = Inputs(()),
+        params: dict[str, object] | None = None,
+    ) -> None:
+        self.inputs = inputs
+        self.params = self.Params.from_overrides(params)
+        self._ds: Dataset | None = None
+        self._checks: _TableChecks | None = None
+
+    def bind_dataset(self, ds: Dataset) -> None:
+        """Keep the dataset that :meth:`apply_views` reads."""
+        self._ds = ds
+        self._checks = _TableChecks(ds, self.params.views, self.name)
+
+    def load_state(
+        self,
+        run_root: Path,
+        artifact_paths: dict[str, Path],
+        dependency_lookups: dict[str, DependencyLookup],
+    ) -> bool:
+        return True
+
+    def fit(self, inputs: InputStream) -> None:
+        pass
+
+    def save_state(self, run_root: Path) -> None:
+        pass
+
+    def apply(self, df: pd.DataFrame) -> pd.DataFrame:
+        message = (
+            f"[{self.name}] reads one table per camera, which its `views` param "
+            f"names, and no merged input"
+        )
+        raise ValueError(message)
+
+    def apply_views(self, views: Mapping[str, pd.DataFrame]) -> pd.DataFrame:
+        """Line up the table of each camera of one entry.
+
+        Raises:
+            ClockMissing: If a camera of *views* or a store of the entry has no
+                clock, a clock of any camera of the entry is stale or its camera
+                has left the media, or the cameras of *views* are on clocks that
+                are not placed together.
+            ValueError: As :func:`aligned_table` raises, the clocks index
+                cannot be used, or the table of a camera is not on the frames of
+                its clock.
+        """
+        params = self.params
+        named = next((name for name in sorted(views) if len(views[name])), None)
+        clocks: dict[str, CameraClock] = {}
+        if named is not None:
+            # A table without the column would name another entry.
+            _refuse_missing_columns(views[named], named, self.name)
+            entry = entry_identity(views[named])
+            assert self._ds is not None, "run_feature binds the dataset"
+            assert self._checks is not None, "run_feature binds the dataset"
+            clocks = read_entry_clocks(self._ds, [entry])[entry].require(sorted(views))
+            self._checks.refuse(entry, clocks)
+        table, counts = aligned_table(
+            views,
+            clocks,
+            reference=params.reference_camera,
+            ids=params.ids,
+            tolerance_s=params.pair_tolerance_s,
+            who=self.name,
+        )
+        for pair in counts:
+            note_pair_counts(pair)
+        return table

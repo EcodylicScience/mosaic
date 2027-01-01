@@ -156,6 +156,7 @@ __all__ = [
     "registry_snapshot",
     "resolve_step_spec",
     "run_reference_fields",
+    "views_reference_field",
     "step_type_detail",
     "step_type_lane",
     "toolkit_model_for_ref",
@@ -1884,6 +1885,21 @@ def params_reference_site(kind: str, name: str, field_name: str) -> ReferenceSit
     if field_name not in types:
         return "unknown"
     return _reference_site_of(kind, types[field_name])
+
+
+def views_reference_field(name: str) -> str | None:
+    """The params field of feature *name* that takes a ``cameras`` reference.
+
+    ``None`` for a feature without a ``CameraViews`` field.
+    """
+    return next(
+        (
+            field_name
+            for field_name, annotation in _params_field_types("feature", name).items()
+            if _reference_site_of("feature", annotation) == "views"
+        ),
+        None,
+    )
 
 
 def run_reference_fields(name: str) -> frozenset[str]:

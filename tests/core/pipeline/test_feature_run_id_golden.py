@@ -1419,6 +1419,17 @@ CASES: tuple[Case, ...] = (
         ],
         params={"step_size": 4, "smooth_window": 5},
     ),
+    # --- a feature over the views of several cameras ---
+    Case(
+        case_id="align-views/variants",
+        feature="align-views",
+        inputs=[],
+        params={
+            "views": {"a": "trex.0.1-aaaaaaaaaa", "b": "trex.0.1-bbbbbbbbbb"},
+            "reference_camera": "a",
+        },
+        tracks_variants=("trex.0.1-aaaaaaaaaa", "trex.0.1-bbbbbbbbbb"),
+    ),
 )
 
 

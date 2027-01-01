@@ -761,6 +761,7 @@ def test_declared_keywords_are_distinct_lowercase_stripped_phrases(cls: type) ->
         ("sequence-tag-columns", False),
         ("derive-columns", False),
         ("track-coverage", True),
+        ("align-views", False),
     ],
 )
 def test_these_features_declare_follows_ids(slug: str, follows: bool) -> None:
@@ -864,6 +865,7 @@ TRACK_SPACES_DECLARED: dict[str, frozenset[TrackSpace]] = {
     "global-identity-model": _CROP_SPACES,
     "global-identity-embedding": _CROP_SPACES,
     "global-identity-dinov2-temporal": _CROP_SPACES,
+    "align-views": _EVERY_SPACE,
 }
 """The features that declare their track spaces, and the spaces each declares.
 

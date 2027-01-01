@@ -14,6 +14,8 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from mosaic.core.entry import Entry
+from mosaic.core.json_value import JsonValue
+from mosaic.core.params import Params
 
 from .loading import EntryRowsMissing, named_pair_filter
 from .parquet_reader import FooterColumn, ParquetUnreadable, empty_frame
@@ -27,6 +29,7 @@ if TYPE_CHECKING:
 
     from mosaic.core.dataset import Dataset
 
+    from .inventory.params import RunKey
     from .types import Feature
 
 __all__ = [
@@ -35,6 +38,7 @@ __all__ = [
     "empty_view_tables",
     "entries_without_rows",
     "feature_references",
+    "frame_camera",
     "inputs_beside_views",
     "is_view_edge",
     "missing_view_causes",
@@ -46,11 +50,15 @@ __all__ = [
     "view_camera",
     "views_fields",
     "views_of",
+    "written_frame_camera",
     "views_refusals",
 ]
 
 _VIEW_EDGE = "views["
 """How the ``where`` of a view's reference starts."""
+
+_FRAME_CAMERA_PARAM = "_frame_camera_param"
+"""The class attribute by which a feature names its param of the frame camera."""
 
 
 class ViewMissing(Refusal, EntryRowsMissing):
@@ -79,7 +87,7 @@ class ViewMissing(Refusal, EntryRowsMissing):
             stated = "; ".join(causes[camera] for camera in cameras)
             message = (
                 f"entry {entry_key!r}: {stated}. If this stays so, leave the entry "
-                f"out with a step scope."
+                f"out of the scope of the step."
             )
         else:
             named = ", ".join(repr(camera) for camera in cameras)
@@ -113,6 +121,52 @@ def views_of(feature: Feature) -> CameraViews | None:
     """
     found = views_fields(feature)
     return found[0][1] if found else None
+
+
+def _frame_camera_name(feature_class: type) -> str | None:
+    """The params field in which *feature_class* states its frame camera."""
+    name: object = getattr(feature_class, _FRAME_CAMERA_PARAM, None)
+    return name if isinstance(name, str) else None
+
+
+def frame_camera(feature: Feature) -> str | None:
+    """The camera on whose frames *feature* writes its rows, ``None`` when unstated.
+
+    A feature over views states it with a class attribute, ``_frame_camera_param``,
+    which names the param that holds the camera.
+
+    Raises:
+        TypeError: The named param holds no text.
+    """
+    name = _frame_camera_name(type(feature))
+    if name is None:
+        return None
+    camera: object = getattr(feature.params, name)
+    if not isinstance(camera, str):
+        message = f"{feature.name}: params.{name} names no camera"
+        raise TypeError(message)
+    return camera
+
+
+def written_frame_camera(
+    feature_class: type, params: Mapping[str, JsonValue]
+) -> str | None:
+    """The :func:`frame_camera` that *params* give *feature_class*, before it is built.
+
+    A field that *params* leave out has the default of the params model. ``None``
+    also where neither holds text.
+    """
+    name = _frame_camera_name(feature_class)
+    if name is None:
+        return None
+    if name in params:
+        camera: object = params[name]
+    else:
+        model: object = getattr(feature_class, "Params", None)
+        if not (isinstance(model, type) and issubclass(model, Params)):
+            return None
+        camera = model.model_fields[name].get_default()
+    return camera if isinstance(camera, str) else None
 
 
 def reads_no_entries(feature: Feature) -> bool:
@@ -437,12 +491,12 @@ class VariantsBehind:
 
     Attributes:
         variants: The variants. A run over unlabeled tracks tables records none.
-        unread: Whether a run on the way has no ``params.json`` that names what it
-            read, so that *variants* can be short of one.
+        unread: The runs on the way that have no ``params.json`` that names what
+            they read, so that *variants* can be short of one.
     """
 
     variants: frozenset[str]
-    unread: bool
+    unread: tuple[RunKey, ...]
 
 
 def variants_behind(ds: Dataset, view: str | Result[str]) -> VariantsBehind:
@@ -453,22 +507,22 @@ def variants_behind(ds: Dataset, view: str | Result[str]) -> VariantsBehind:
     (``RunParams.input_runs``), in *ds* or in a dataset that *ds* links.
     """
     if isinstance(view, str):
-        return VariantsBehind(frozenset({view}), unread=False)
+        return VariantsBehind(frozenset({view}), unread=())
     from .inventory.params import RunParams, linked_run_params, upstream_runs
 
     variants: set[str] = set()
-    unread = False
-    for _, params in upstream_runs(
+    unread: list[RunKey] = []
+    for run, params in upstream_runs(
         ds,
         [(view.feature, str(view.run_id))],
         read_params=linked_run_params(ds),
         follow=RunParams.input_runs,
     ):
         if params is None or not params.records_resolutions:
-            unread = True
+            unread.append(run)
         else:
             variants.update(params.consumed_tracks_variants())
-    return VariantsBehind(frozenset(variants), unread)
+    return VariantsBehind(frozenset(variants), tuple(unread))
 
 
 def _output_rows(ds: Dataset, view: Result[str]) -> dict[Entry, int | None]:
@@ -571,7 +625,9 @@ def missing_view_causes(
                         f"camera {camera!r} has a tracks row whose table file is gone"
                     )
             if cause is None and isinstance(view, Result):
-                cause = _output_cause(camera, outputs[camera], entry, walked.unread)
+                cause = _output_cause(
+                    camera, outputs[camera], entry, bool(walked.unread)
+                )
             if cause is not None:
                 found.setdefault(key, {})[camera] = cause
     return found

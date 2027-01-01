@@ -13,12 +13,13 @@ from __future__ import annotations
 import datetime
 from collections.abc import Generator, Mapping
 from pathlib import Path
-from typing import Final, Literal
+from typing import ClassVar, Final, Literal
 
 import pytest
 
 from mosaic.core.dataset import Dataset
 from mosaic.core.json_value import JsonValue
+from mosaic.core.pipeline.column_contract import ParamColumn, Requirement
 from mosaic.core.pipeline.graph import (
     BoundRef,
     Plan,
@@ -36,8 +37,13 @@ from mosaic.tracking import register_ops
 from tests.helpers import (
     LOOSE,
     SPEED_STEP,
+    FramedViewsFeature,
     ScopeViewsFeature,
     TracksFit,
+    ViewsBelow,
+    ViewsFeature,
+    ViewsParams,
+    camera_variants,
     dataset_of_cameras,
     lined_step,
     reasons_by_run,
@@ -48,6 +54,7 @@ from tests.helpers import (
     track_cameras,
     tracked_camera_dataset,
     trex_step_variant,
+    views_step,
 )
 
 register_ops()
@@ -90,9 +97,30 @@ SCOPED: Final[Mapping[Scoped, tuple[str, ...]]] = {
 }
 
 
+class _RequiringParams(ViewsParams):
+    column: str = "unwritten"
+
+
+class _Requiring(ViewsFeature):
+    """A :class:`ViewsFeature` that requires the column that its params name.
+
+    No table has the default, and no declaration names it, so only the columns of
+    the tables show that it is missing.
+    """
+
+    name = "views-probe-requiring"
+    Params = _RequiringParams
+    requires: ClassVar[tuple[Requirement, ...]] = (ParamColumn("column"),)
+
+
 @pytest.fixture(autouse=True)
 def views_steps() -> Generator[None]:
-    with registered_views_steps(), registered_features(ScopeViewsFeature, TracksFit):
+    with (
+        registered_views_steps(),
+        registered_features(
+            ScopeViewsFeature, TracksFit, FramedViewsFeature, ViewsBelow, _Requiring
+        ),
+    ):
         yield
 
 
@@ -315,6 +343,50 @@ def test_a_fit_planned_per_camera_is_told_what_the_whole_scope_does(
         """'fit={}' (step_entries: {"fit": null}) to cover the whole request """
         "scope. The step then fits on every entry of it."
     )
+
+
+def test_a_views_step_whose_scope_does_not_resolve_has_that_problem_alone(
+    roles: Dataset,
+) -> None:
+    variants: dict[str, JsonValue] = {**camera_variants(roles, X, W, Y)}
+    step = views_step(variants, feature=_Requiring.name)
+
+    measured = plan_pipeline(roles, recipe_of(step), refuse=False)
+    unresolved = plan_pipeline(
+        roles, recipe_of({**step, "scope": NO_ROLE}), refuse=False
+    )
+
+    assert "needs 'unwritten'" in _message(measured, "lined")
+    assert _places(unresolved.problems) == [("lined", "step_scopes.lined")]
+
+
+@pytest.mark.parametrize("camera", ["a", "b"])
+def test_a_scoped_views_step_joins_the_tracks_of_its_camera(
+    tmp_path: Path, camera: str
+) -> None:
+    ds = _with_roles(tracked_camera_dataset(tmp_path, {X: "ab", Y: "ab"}))
+    variants = camera_variants(ds, X, Y)
+    views: dict[str, JsonValue] = {**variants}
+    lined = views_step(views, feature=FramedViewsFeature.name)
+    params: dict[str, JsonValue] = {"views": views, "reference_camera": "a"}
+    merged: Mapping[str, JsonValue] = {
+        "id": "merged",
+        "type": "feature",
+        "feature": ViewsBelow.name,
+        "inputs": [{"step": "lined"}, "tracks"],
+        "scope": TRAIN,
+    }
+    recipe = recipe_of({**lined, "params": params, "scope": TRAIN}, merged)
+
+    plan = plan_pipeline(ds, recipe, tracks_run_id=variants[camera], refuse=False)
+
+    if camera == "a":
+        assert plan.problems == ()
+    else:
+        (problem,) = plan.problems
+        assert problem.step == "merged"
+        assert "In day1:x" in problem.message
+        assert "day2" not in problem.message
 
 
 # --- A views step with no run id --------------------------------------------------

@@ -7,20 +7,26 @@ neither. A views step, one whose params hold a
 the cameras on purpose and writes rows on one frame axis, which its ``apply_views``
 chose. Three questions therefore have three answers.
 
-**Does a step join two cameras?** The rows of a views step bring no camera to this
-question, and neither do those of a step below one, so a step that reads them has no
-problem of it.
+Some views steps write their rows on the frames of one camera, which their feature
+states (:func:`~mosaic.core.pipeline._views.frame_camera`) and their run records.
+Such rows, and those below them, count as of that camera in the first two questions,
+so two such inputs are judged: on one camera they join, on two they do not.
 
-**Are the rows on one frame axis?** The rows of a views step, and of every step below
-it, are on an axis of their own. A step that joins them with rows of a known camera
-would pair two moments, so it has a problem. Two inputs that both come from views
-steps are not judged.
+**Does a step join two cameras?** The rows of any other views step bring no camera to
+this question, and neither do those of a step below one, so a step that reads them has
+no problem of it.
+
+**Are the rows on one frame axis?** The rows of any other views step, and of every
+step below it, are on an axis of their own. A step that joins them with rows of a
+known camera would pair two moments, so it has a problem. Two such inputs are not
+judged.
 
 **Which cameras does a run cover?** (:meth:`JoinedCameras.of`.) The rows of a views
 step cover the cameras that its views name, by which a cleanup compares a superseded
 run with its replacement (:mod:`~.covered_cameras`).
 
-For the first two, a row is of the camera of the tracks that it was computed from:
+For the first two, any other row is of the camera of the tracks that it was computed
+from:
 
 - of a ``tracks`` input, the camera of the variant that the step reads, or of the op
   step that is to write it;
@@ -29,7 +35,10 @@ For the first two, a row is of the camera of the tracks that it was computed fro
   and the runs behind it recorded. A tracks input of such a run read one table per
   entry. Where the run recorded variants of several cameras, the camera is that of the
   table whose digest its row recorded, and unknown when no variant holds that table.
-  It is on the axis of a views step where a run over views is behind its data inputs.
+  A path ends at a run that records its frame camera. The rows are on the axis of a
+  views step where a run over views without that record is behind the data inputs, and
+  where a stacked run lost the row and the inputs that could have supplied it differ
+  on its frame axis.
 
 A reference in ``params``, such as a fitted model, joins no rows. Neither does an
 ``after``. Tracks that record no camera are joined with any. An op reads no feature run
@@ -113,7 +122,8 @@ class _Brought:
     Attributes:
         where: The place of the input in the step.
         step_id: The feature step that the input names, ``""`` for the tracks.
-        rows: The cameras, empty when none is known, or the mark of a views step.
+        rows: The cameras, empty when none is known, or the mark of a views step
+            without a frame camera.
     """
 
     where: str
@@ -172,6 +182,8 @@ class JoinedCameras:
         targets: The entries of each step.
         views: Each planned views step, with what it reads of each camera. Empty
             for one whose views the plan could not resolve.
+        frame_cameras: The camera of each planned views step whose feature states on
+            which camera's frames its rows are.
     """
 
     ds: Dataset
@@ -182,6 +194,7 @@ class JoinedCameras:
     served: Mapping[str, tuple[str, str]]
     targets: Mapping[str, frozenset[Entry]]
     views: Mapping[str, Mapping[str, ViewSource]]
+    frame_cameras: Mapping[str, str]
     _found: dict[tuple[str, Entry], frozenset[str]] = field(
         default_factory=dict[tuple[str, Entry], frozenset[str]], init=False, repr=False
     )
@@ -283,7 +296,9 @@ class JoinedCameras:
             supplied = self._supplied(self.served[step_id])
             if entry in supplied.over_views:
                 return _OVER_VIEWS
-            return frozenset(supplied.named.get(entry, ()))
+            return frozenset(supplied.frame_cameras.get(entry, ()))
+        if step_id in self.frame_cameras:
+            return frozenset({self.frame_cameras[step_id]})
         if step_id in self.views:
             return _OVER_VIEWS
         step = self.graph.step(step_id)

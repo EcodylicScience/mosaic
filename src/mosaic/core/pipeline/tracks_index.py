@@ -4615,15 +4615,17 @@ class TracksCameras:
                 return variant, "unknown_origin"
         return None
 
-    def first_frames(self, variants: Iterable[str], entry: Entry) -> frozenset[int]:
+    def first_frames(
+        self, variants: Iterable[str], entry: Entry
+    ) -> frozenset[int | None]:
         """The first frames that the rows of *variants* record for *entry*.
 
-        Each is what :func:`read_first_frame` gives. A variant without a row of
-        *entry*, and a row whose first frame is unknown, add nothing.
+        Each is what :func:`read_first_frame` gives, so ``None`` stands for a row
+        whose first frame is unknown. A variant without a row of *entry* adds
+        nothing.
         """
         rows = (self._row(variant, entry) for variant in set(variants))
-        numbered = (read_first_frame(row) for row in rows if row is not None)
-        return frozenset(frame for frame in numbered if frame is not None)
+        return frozenset(read_first_frame(row) for row in rows if row is not None)
 
     def older_media(
         self,

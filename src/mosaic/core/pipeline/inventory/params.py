@@ -272,6 +272,10 @@ class RunParams(BaseModel):
     before the key existed. Typed as text, so a space a later release adds costs
     this one answer rather than the whole document."""
 
+    output_frame_camera: str | None = Field(None, alias="_output_frame_camera")
+    """The camera on whose frames a run over views wrote its rows, ``None`` for any
+    other run."""
+
     @property
     def output_track_space(self) -> TrackSpace | None:
         """The recorded space of the run's output, ``None`` when it records none.

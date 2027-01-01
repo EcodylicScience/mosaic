@@ -45,6 +45,7 @@ from mosaic.core.pipeline.types import (
 )
 
 from . import (
+    align_views,
     arhmm,
     approach_avoidance,
     attention_target,
@@ -113,6 +114,7 @@ from . import (
     visual_network,
     xgboost_feature,
 )
+from .align_views import AlignViews
 from .arhmm import ArHmmFeature
 from .approach_avoidance import ApproachAvoidance
 from .attention_target import AttentionTarget
@@ -200,6 +202,8 @@ from .feral_feature import FeralFeature, FeralTrainingConfig, feral_setup_check
 
 
 __all__ = [
+    "AlignViews",
+    "align_views",
     # Registry
     "Feature",
     "FEATURES",

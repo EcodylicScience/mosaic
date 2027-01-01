@@ -35,6 +35,7 @@ from mosaic.core.pipeline.types import Result
 from mosaic.core.scope import Scope
 from mosaic.tracking import register_ops
 from tests.helpers import (
+    FramedViewsFeature,
     LOOSE,
     SPEED_OF_TREX_STEP,
     TEMPLATES_OF_SPEED_STEP,
@@ -54,6 +55,7 @@ from tests.helpers import (
     runs_by_id,
     speed_references,
     trex_step_variant,
+    views_step,
 )
 
 register_ops()
@@ -386,18 +388,13 @@ def _three_cameras(tmp_path: Path) -> Dataset:
     return ds
 
 
-def _views_step(views: Mapping[str, JsonValue]) -> dict[str, JsonValue]:
-    return {
-        "id": "lined",
-        "type": "feature",
-        "feature": ViewsFeature.name,
-        "inputs": [],
-        "params": {"views": dict(views)},
-    }
-
-
 def _replacement(
-    ds: Dataset, over: Over, named: Named, cameras: str, *below: Mapping[str, JsonValue]
+    ds: Dataset,
+    over: Over,
+    named: Named,
+    cameras: str,
+    *below: Mapping[str, JsonValue],
+    feature: str = ViewsFeature.name,
 ) -> Recipe:
     """A recipe whose views step reads other data of *cameras*, and *below* it.
 
@@ -426,7 +423,10 @@ def _replacement(
                 camera: dict(run)
                 for camera, run in speed_references(ds, variants).items()
             }
-    return recipe_of(*steps, _views_step(views), *below)
+    lined = views_step(dict(views))
+    if feature == FramedViewsFeature.name:
+        lined["params"] = {"views": dict(views), "reference_camera": "a"}
+    return recipe_of(*steps, {**lined, "feature": feature}, *below)
 
 
 @pytest.mark.parametrize("below", [False, True], ids=["views-run", "run-below"])
@@ -506,6 +506,34 @@ def test_a_views_run_keeps_a_camera_whose_run_owes_its_entries_nothing(
             record_no_rows(ds, variants["b"], entry)
             lose_feature_row(ds, runs["b"], entry)
             lose_feature_output(ds, runs["b"], entry)
+
+        plan = plan_with_cleanup(ds, recipe, cleanup=LOOSE, now=LATER)
+
+    assert plan.cleanup is not None
+    assert old.run_id is not None
+    run = runs_by_id(plan.cleanup)[old.run_id]
+    assert (run.reason, run.detail) == (
+        "wider_coverage",
+        "it holds camera 'b' of 2 entries, which its replacement does not cover",
+    )
+
+
+@pytest.mark.parametrize("over", ["runs", "variants"])
+def test_a_run_on_the_frames_of_one_camera_is_compared_by_every_camera(
+    tmp_path: Path, over: Over
+) -> None:
+    """The rows are on camera ``a``, and they hold the data of camera ``b`` too."""
+    ds = _three_cameras(tmp_path)
+    variants = {camera: camera_variant(ds, camera, S1, S3) for camera in "ab"}
+    views: Mapping[str, object] = (
+        speed_references(ds, variants) if over == "runs" else variants
+    )
+    with registered_features(FramedViewsFeature):
+        params: dict[str, object] = {"views": dict(views), "reference_camera": "a"}
+        old = run_feature(ds, FramedViewsFeature(params=params))
+        recipe = _replacement(
+            ds, over, "literal", "ac", feature=FramedViewsFeature.name
+        )
 
         plan = plan_with_cleanup(ds, recipe, cleanup=LOOSE, now=LATER)
 

@@ -262,16 +262,46 @@ def test_errors_records_one_entry_and_returns_the_others(tmp_path: Path) -> None
 
 
 def test_require_refuses_a_camera_without_a_clock(tmp_path: Path) -> None:
-    ds = _built(rate_views(tmp_path, view_clip("a"), view_clip("b")))
-    found = _read(ds)
+    """``c`` is a video of the entry whose source declares no clock."""
+    ds = rate_views(tmp_path, view_clip("a"), view_clip("b"))
+    add_videos(ds, view_clip("c", folder="other"))
+    found = _read(_built(ds))
+    assert found.without_clock == ("c",)
 
     assert list(found.require(["b", "a"])) == ["b", "a"]
     with pytest.raises(ClockMissing) as caught:
-        _ = found.require(["a", "z"])
+        _ = found.require(["a", "c"])
 
-    assert caught.value.camera == "z"
+    assert caught.value.camera == "c"
     message = str(caught.value)
+    assert "camera 'c' has no clock" in message
     assert message.index("`clock`") < message.index(_command(ds))
+
+
+def test_require_refuses_a_camera_that_the_entry_does_not_have(
+    tmp_path: Path,
+) -> None:
+    """A scan gave ``b`` the name ``top``, and tracks made before still say ``b``."""
+    ds = rate_views(
+        tmp_path,
+        view_clip("a"),
+        view_clip("b"),
+        offsets={"a": 0.0, "b": 0.0, "top": 0.0},
+    )
+    add_videos(ds, view_clip("c", folder="other"))
+    edit_originals(ds, "b", camera="top")
+    found = _read(_built(ds))
+
+    with pytest.raises(ClockMissing) as caught:
+        _ = found.require(["a", "b"])
+
+    assert caught.value.camera == "b"
+    message = str(caught.value)
+    assert "the entry has no camera 'b'. Its cameras are 'a', 'c', 'top'." in message
+    assert message.endswith(
+        "Track it again under its present name, and name that in `views`."
+    )
+    assert "mosaic clocks build" not in message
 
 
 @pytest.mark.parametrize("video", ["0", "v"])

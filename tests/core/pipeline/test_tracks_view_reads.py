@@ -375,15 +375,15 @@ def test_first_frames_of_one_variant_and_of_two(ds: Dataset) -> None:
     assert cameras.first_frames([TREX, TREX_TWO], ENTRY) == {100, 120}
 
 
-def test_first_frames_leaves_out_an_unknown_one(ds: Dataset) -> None:
+def test_first_frames_gives_none_for_an_unknown_one(ds: Dataset) -> None:
     """A conversion with a blank cell records none, and a tracker before the
     column, which records its media, numbered from frame 0."""
     _write_row(ds, CONVERTED, "convert-trex_npz", roots=("tracks_raw",), media=PRESENT)
     _tracker(ds, media=PRESENT)
     cameras = TracksCameras(ds)
 
-    assert cameras.first_frames([CONVERTED], ENTRY) == frozenset()
-    assert cameras.first_frames([CONVERTED, TREX, TREX_TWO], ENTRY) == {0}
+    assert cameras.first_frames([CONVERTED], ENTRY) == {None}
+    assert cameras.first_frames([CONVERTED, TREX, TREX_TWO], ENTRY) == {None, 0}
 
 
 def _composition_cells(ds: Dataset, variants: Sequence[str]) -> str:

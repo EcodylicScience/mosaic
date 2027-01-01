@@ -55,6 +55,7 @@ from tests.helpers import (
     StackedViewsBelow,
     ViewsFeature,
     add_raw_track_files,
+    FramedViewsFeature,
     add_trex_groups,
     completed_plan,
     dataset_of_cameras,
@@ -67,6 +68,7 @@ from tests.helpers import (
     speed_references,
     step_targets,
     trex_step_variant,
+    views_step,
 )
 
 register_ops()
@@ -934,7 +936,7 @@ class _Viewed:
 
     def recipe(self, form: ViewsForm, *below: Mapping[str, JsonValue]) -> Recipe:
         """The tracker, the speed, the views step ``lined`` and the steps *below*."""
-        lined = _views_step("lined", self.mapping(form))
+        lined = views_step(self.mapping(form))
         return recipe_of(TREX_STEP, SPEED_OF_TREX_STEP, lined, *below)
 
     def bind(self, form: ViewsForm) -> dict[str, BoundRef]:
@@ -955,16 +957,6 @@ def _bound(result: Result) -> BoundRef:
 def _reference(result: Result) -> dict[str, str]:
     assert result.run_id is not None
     return {"feature": result.feature, "run_id": result.run_id}
-
-
-def _views_step(step_id: str, views: Mapping[str, JsonValue]) -> dict[str, JsonValue]:
-    return {
-        "id": step_id,
-        "type": "feature",
-        "feature": ViewsFeature.name,
-        "inputs": [],
-        "params": {"views": dict(views)},
-    }
 
 
 def _reader(step_id: str, *inputs: str) -> dict[str, JsonValue]:
@@ -1089,7 +1081,7 @@ def test_a_views_step_beside_tracks_of_unknown_camera_is_accepted(
         name: value for name, value in SPEED_OF_TREX_STEP.items() if name != "tracks"
     }
     recipe = recipe_of(
-        _views_step("lined", viewed.mapping("literal-variants")),
+        views_step(viewed.mapping("literal-variants")),
         speed,
         _reader("merged", "lined", "speed-angvel"),
     )
@@ -1102,8 +1094,8 @@ def test_a_views_step_beside_tracks_of_unknown_camera_is_accepted(
 
 def test_two_views_steps_are_joined(viewed: _Viewed) -> None:
     recipe = recipe_of(
-        _views_step("lined", viewed.mapping("literal-variants")),
-        _views_step("other", viewed.mapping("literal-runs")),
+        views_step(viewed.mapping("literal-variants")),
+        views_step(viewed.mapping("literal-runs"), step_id="other"),
         _reader("merged", "lined", "other"),
     )
 
@@ -1172,7 +1164,7 @@ def test_a_stacked_run_is_of_views_where_a_views_input_held_the_entry(
 
     The input that held the entry asked for is then without its row.
     """
-    views: Mapping[str, JsonValue] = dict(viewed.variants)
+    views: dict[str, JsonValue] = {**viewed.variants}
     if form == "literal-runs":
         # Runs over ``s1`` alone, so that no run behind the views run holds ``s3``.
         views = {
@@ -1209,7 +1201,7 @@ def test_a_stacked_run_is_of_views_where_a_views_input_held_the_entry(
 
     def plan(*inputs: str) -> Plan:
         recipe = recipe_of(
-            _views_step("lined", views),
+            views_step(views),
             {
                 "id": "single",
                 "type": "feature",
@@ -1262,7 +1254,7 @@ def test_views_over_a_step_that_names_its_source_are_of_each_camera(
         TREX_STEP,
         resampled,
         speed,
-        _views_step("lined", {"step": source, "cameras": "all"}),
+        views_step({"step": source, "cameras": "all"}),
         _reader("merged", "lined", "speed"),
     )
 
@@ -1270,3 +1262,30 @@ def test_views_over_a_step_that_names_its_source_are_of_each_camera(
 
     assert plan.row_cameras("lined", S1) == {"a", "b"}
     _assert_frame_axes(plan, "merged", "inputs[1]")
+
+
+@pytest.mark.parametrize("form", VIEWS_FORMS)
+def test_a_views_step_on_one_camera_covers_every_camera(
+    viewed: _Viewed, form: ViewsForm
+) -> None:
+    lined = views_step(viewed.mapping(form))
+    lined["feature"] = FramedViewsFeature.name
+    lined["params"] = {"views": viewed.mapping(form), "reference_camera": "a"}
+    bind: dict[str, BoundRef] = {}
+    with registered_features(FramedViewsFeature):
+        if form.startswith("bound"):
+            params: dict[str, object] = {
+                "views": viewed.mapping(form),
+                "reference_camera": "a",
+            }
+            result = run_feature(viewed.ds, FramedViewsFeature(params=params))
+            bind = {"lined": _bound(result)}
+        recipe = recipe_of(
+            TREX_STEP, SPEED_OF_TREX_STEP, lined, _reader("reader", "lined")
+        )
+
+        plan = plan_pipeline(viewed.ds, recipe, bind=bind, refuse=False)
+
+    assert plan.problems == ()
+    assert plan.row_cameras("lined", S1) == {"a", "b"}
+    assert plan.row_cameras("reader", S1) == {"a", "b"}

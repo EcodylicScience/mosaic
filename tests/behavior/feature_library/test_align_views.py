@@ -5,15 +5,52 @@ from __future__ import annotations
 import tracemalloc
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import Literal
+from typing import Final, Literal
 
 import numpy as np
 import numpy.typing as npt
 import pandas as pd
 import pytest
 
-from mosaic.behavior.feature_library.align_views import aligned_table
+from mosaic.behavior.feature_library.align_views import AlignViews, aligned_table
+from mosaic.behavior.feature_library.frame_aggregate import FrameAggregate
+from mosaic.core.dataset import Dataset
+from mosaic.core.entry import Entry
+from mosaic.core.helpers import make_entry_key
+from mosaic.core.manifest import DatasetLink
+from mosaic.core.pipeline.clock_index import (
+    EntryClocks,
+    clock_index_path,
+    read_entry_clocks,
+)
+from mosaic.core.pipeline.graph import validation_report
+from mosaic.core.pipeline.index import drifted_entries, feature_run_root
+from mosaic.core.pipeline.inventory.params import read_run_params
+from mosaic.core.pipeline.run import AllEntriesFailed, run_feature
+from mosaic.core.pipeline.tracks_identity import tracks_variant_root
+from mosaic.core.pipeline.types import Result
+from mosaic.core.pipeline.types.views import stand_in_views
 from mosaic.core.session_clock import CameraClock, PairCounts, pair_frames
+from mosaic.tracking import register_ops
+from tests.helpers import (
+    TREX_STEP,
+    add_videos,
+    camera_variant,
+    declare_source,
+    empty_entry,
+    entry_error_reasons,
+    feature_record,
+    frame_times,
+    logged_events,
+    make_dataset,
+    output_bytes,
+    result_outputs,
+    stores_dir,
+    view_clip,
+    views_dir,
+    write_clocked_store,
+    write_view_frametimes,
+)
 
 _META = ["frame", "time", "group", "sequence"]
 _NULL = float("nan")
@@ -480,6 +517,22 @@ def test_two_entries_in_one_table_are_refused() -> None:
         _ = _aligned({"a": _table([0, 1]), "b": table}, _two_cameras(2))
 
 
+@pytest.mark.parametrize("dtype", [object, "string", "category"])
+def test_the_filter_for_a_missing_text_id_drops_the_rows_without_one(
+    dtype: str | type,
+) -> None:
+    """``frame-aggregate`` applies it with ``DataFrame.query``."""
+    ids = pd.Series(["left", None], dtype=dtype)
+    table = _table([0, 1], {"id": ids})
+
+    with pytest.raises(ValueError) as refused:
+        _ = _aligned({"a": table, "b": table}, _two_cameras(2), ids="shared")
+
+    stated = str(refused.value).rsplit("Drop them", 1)[1]
+    expression = stated.split("`filter_expr` such as `")[1].split("`")[0]
+    assert list(table.query(expression)["id"]) == ["left"]
+
+
 def _pair_ids(id2: int) -> dict[str, npt.ArrayLike]:
     return {"id1": [0, 0], "id2": [1, id2]}
 
@@ -834,3 +887,559 @@ def test_a_camera_at_half_the_rate_pairs_every_other_frame(
     )
     assert int(out[f"paired__{other}"].sum()) == paired
     assert len(out) == (12 if reference == "a" else 6)
+
+
+# --- A run of the feature ---------------------------------------------------------
+
+E: Final[Entry] = ("g", "rec")
+F: Final[Entry] = ("g", "rec2")
+_FRAMES = 40
+_FPS = 30.0
+_OFFSETS: Final = {"a": 0.0, "b": 2 / _FPS + 0.005}
+"""Camera ``b`` starts two frames and 5 ms after camera ``a``."""
+
+
+def _clocked(
+    base: Path,
+    offsets: Mapping[str, float] = _OFFSETS,
+    entries: Sequence[Entry] = (E,),
+    *,
+    fps: Mapping[tuple[Entry, str], float] | None = None,
+    built: Sequence[Entry] | None = None,
+) -> Dataset:
+    """A dataset of one video per camera of *offsets*, timed by a declared rate.
+
+    *fps* names the videos at another rate than 30, and *built* the entries whose
+    clocks are built, by default all.
+    """
+    ds = make_dataset(base)
+    rates: dict[tuple[Entry, str], float] = dict(fps or {})
+    add_videos(
+        ds,
+        *(
+            view_clip(
+                camera,
+                group=group,
+                sequence=sequence,
+                frames=_FRAMES,
+                fps=rates.get(((group, sequence), camera), _FPS),
+            )
+            for group, sequence in entries
+            for camera in offsets
+        ),
+    )
+    _declare_offsets(ds, offsets)
+    assert not ds.build_clocks(list(entries if built is None else built)).failed
+    return ds
+
+
+def _declare_offsets(ds: Dataset, offsets: Mapping[str, float]) -> None:
+    declare_source(
+        ds, views_dir(ds), clock={"kind": "rate_offset", "offset_s": dict(offsets)}
+    )
+
+
+def _variants(ds: Dataset, *entries: Entry) -> dict[str, str]:
+    """A tracks variant of each of the cameras ``a`` and ``b``, that of ``b`` moved."""
+    return {
+        "a": camera_variant(ds, "a", *entries),
+        "b": camera_variant(ds, "b", *entries, moved=100.0),
+    }
+
+
+def _aggregates(
+    ds: Dataset, variants: Mapping[str, str], agg: str = "mean"
+) -> dict[str, dict[str, str]]:
+    """A run of ``frame-aggregate`` over each camera's variant."""
+    runs: dict[str, dict[str, str]] = {}
+    for camera, variant in variants.items():
+        feature = FrameAggregate(params={"columns": ["X"], "aggs": [agg]})
+        result = run_feature(ds, feature, tracks_run_id=variant)
+        assert result.run_id is not None
+        runs[camera] = {"feature": result.feature, "run_id": result.run_id}
+    return runs
+
+
+def _aligner(views: object, **params: object) -> AlignViews:
+    return AlignViews(
+        params={"views": views, "reference_camera": "a", "ids": "shared", **params}
+    )
+
+
+def _camera_tables(
+    ds: Dataset, views: Mapping[str, str | Mapping[str, str]], entry: Entry
+) -> dict[str, pd.DataFrame]:
+    """The stored table of *entry* of each view."""
+    name = f"{make_entry_key(*entry)}.parquet"
+    tables: dict[str, pd.DataFrame] = {}
+    for camera, view in views.items():
+        root = (
+            tracks_variant_root(ds.get_root("tracks"), view)
+            if isinstance(view, str)
+            else feature_run_root(ds, view["feature"], view["run_id"])
+        )
+        tables[camera] = pd.read_parquet(root / name)
+    return tables
+
+
+def _expected(
+    ds: Dataset,
+    scratch: Path,
+    views: Mapping[str, str | Mapping[str, str]],
+    entry: Entry,
+    *,
+    ids: Literal["per_view", "shared"] = "shared",
+) -> pd.DataFrame:
+    """What :func:`aligned_table` gives for *entry*, as a parquet file holds it."""
+    clocks = read_entry_clocks(ds, [entry])[entry].require(views)
+    table, _ = aligned_table(
+        _camera_tables(ds, views, entry),
+        clocks,
+        reference="a",
+        ids=ids,
+        tolerance_s=None,
+        who="align-views",
+    )
+    path = scratch / "expected.parquet"
+    table.to_parquet(path, index=False)
+    return pd.read_parquet(path)
+
+
+def _assert_output(found: pd.DataFrame, expected: pd.DataFrame) -> None:
+    pd.testing.assert_frame_equal(found.reset_index(drop=True), expected)
+
+
+@pytest.mark.parametrize("over", ["variants", "runs"])
+def test_each_entry_is_the_aligned_table_of_its_cameras(
+    tmp_path: Path, over: str
+) -> None:
+    """Camera ``b`` of the second entry runs at half the rate, so its pairs differ."""
+    ds = _clocked(tmp_path / "ds", entries=(E, F), fps={(F, "b"): _FPS / 2})
+    variants = _variants(ds, E, F)
+    views: Mapping[str, str | Mapping[str, str]] = variants
+    ids: Literal["per_view", "shared"] = "shared"
+    if over == "runs":
+        views, ids = _aggregates(ds, variants), "per_view"
+
+    result = run_feature(ds, _aligner(views, ids=ids))
+
+    outputs = result_outputs(ds, result)
+    assert sorted(outputs) == [make_entry_key(*E), make_entry_key(*F)]
+    for entry in (E, F):
+        expected = _expected(ds, tmp_path, views, entry, ids=ids)
+        _assert_output(outputs[make_entry_key(*entry)], expected)
+    assert outputs[make_entry_key(*E)]["paired__b"].sum() == _FRAMES - 2
+
+
+def test_thread_and_process_workers_write_equal_bytes(tmp_path: Path) -> None:
+    ds = _clocked(tmp_path / "ds", entries=(E, F))
+    feature = _aligner(_variants(ds, E, F))
+
+    threads = run_feature(ds, feature, parallel_workers=2, parallel_mode="thread")
+    written = output_bytes(ds, threads)
+    processes = run_feature(
+        ds, feature, parallel_workers=2, parallel_mode="process", overwrite=True
+    )
+
+    assert len(written) == 2
+    assert output_bytes(ds, processes) == written
+
+
+def test_the_tolerance_bounds_the_offset_of_a_pair(tmp_path: Path) -> None:
+    """Every frame of camera ``b`` is 5 ms from its nearest frame of ``a``."""
+    ds = _clocked(tmp_path / "ds")
+    views = _variants(ds, E)
+
+    narrow = run_feature(ds, _aligner(views, pair_tolerance_s=0.001))
+
+    (output,) = result_outputs(ds, narrow).values()
+    assert not output["paired__b"].any()
+
+
+@pytest.mark.parametrize("mode", ["thread", "process"])
+@pytest.mark.parametrize("emptied", ["a", "b"])
+def test_an_entry_is_read_from_the_camera_with_rows(
+    tmp_path: Path, mode: str, emptied: str
+) -> None:
+    ds = _clocked(tmp_path / "ds", entries=(E, F))
+    views = _variants(ds, E, F)
+    empty_entry(ds, views[emptied], E)
+
+    result = run_feature(ds, _aligner(views), parallel_workers=2, parallel_mode=mode)
+
+    output = result_outputs(ds, result)[make_entry_key(*E)]
+    _assert_output(output, _expected(ds, tmp_path, views, E))
+    assert len(output) > 0
+    assert set(output["sequence"]) == {E[1]}
+    assert output[f"X__{emptied}"].isna().all()
+
+
+@pytest.mark.parametrize("mode", ["thread", "process"])
+def test_an_entry_without_a_row_reads_no_clock(tmp_path: Path, mode: str) -> None:
+    """The entry has no built clock, so reading one would refuse it."""
+    ds = _clocked(tmp_path / "ds", entries=(E, F), built=(F,))
+    views = _variants(ds, E, F)
+    for variant in views.values():
+        empty_entry(ds, variant, E)
+
+    result = run_feature(
+        ds,
+        _aligner(views),
+        parallel_workers=2,
+        parallel_mode=mode,
+        execution_id="EMPTY",
+    )
+
+    assert not result.failed_entries
+    outputs = result_outputs(ds, result)
+    empty, full = outputs[make_entry_key(*E)], outputs[make_entry_key(*F)]
+    assert empty.empty
+    assert list(empty.columns) == list(full.columns)
+    events = logged_events(ds.base_dir, "EMPTY", "views_unpaired")
+    assert [event["key"] for event in events] == [make_entry_key(*F)]
+
+
+@pytest.mark.parametrize("column", ["group", "sequence"])
+def test_views_without_an_entry_column_are_refused_before_any_clock(
+    tmp_path: Path, column: str
+) -> None:
+    """A blank read for the column would ask for the clocks of another entry."""
+    ds = _clocked(tmp_path / "ds")
+    runs = _aggregates(ds, _variants(ds, E))
+    for view in runs.values():
+        root = feature_run_root(ds, view["feature"], view["run_id"])
+        path = root / f"{make_entry_key(*E)}.parquet"
+        pd.read_parquet(path).drop(columns=column).to_parquet(path, index=False)
+
+    with pytest.raises(AllEntriesFailed):
+        _ = run_feature(ds, _aligner(runs, ids="per_view"), execution_id="SHAPE")
+
+    key = make_entry_key(*E)
+    assert entry_error_reasons(ds.base_dir, "SHAPE") == {key: ""}
+    (event,) = logged_events(ds.base_dir, "SHAPE", "entry_error")
+    assert _ONE_ROW in str(event["error"])
+    assert f"'{column}'" in str(event["error"])
+
+
+_VIEWS: Final = {"a": "trex.0.1-aaaaaaaaaa", "b": "trex.0.1-bbbbbbbbbb"}
+
+
+@pytest.mark.parametrize(
+    ("params", "stated"),
+    [
+        ({"views": _VIEWS, "reference_camera": "c"}, "reference_camera 'c'"),
+        (
+            {"views": {"": "x", "b": "y"}, "reference_camera": "b"},
+            "blank camera",
+        ),
+        ({"reference_camera": "a"}, "views"),
+        (
+            {"views": _VIEWS, "reference_camera": "a", "pair_tolerance_s": 0},
+            "pair_tolerance_s",
+        ),
+        (
+            {"views": _VIEWS, "reference_camera": "a", "pair_tolerance_s": np.inf},
+            "pair_tolerance_s",
+        ),
+        (
+            {"views": _VIEWS, "reference_camera": "a", "pair_tolerance_s": _NULL},
+            "pair_tolerance_s",
+        ),
+    ],
+    ids=["unknown-reference", "blank-camera", "no-views", "zero", "inf", "nan"],
+)
+def test_params_that_name_no_run_are_refused(
+    params: dict[str, object], stated: str
+) -> None:
+    with pytest.raises(ValueError, match=stated):
+        _ = AlignViews(params=params)
+
+
+def test_any_reference_camera_fits_cameras_that_are_not_known_yet() -> None:
+    views = stand_in_views("trex.0.1-aaaaaaaaaa")
+
+    assert AlignViews(params={"views": views, "reference_camera": "left"})
+
+
+def test_a_recipe_over_every_camera_is_valid() -> None:
+    register_ops()
+    speed = {
+        "id": "speed",
+        "type": "feature",
+        "feature": "speed-angvel",
+        "inputs": ["tracks"],
+        "tracks": {"step": "trex"},
+    }
+    lined: dict[str, object] = {
+        "id": "lined",
+        "type": "feature",
+        "feature": "align-views",
+        "inputs": [],
+        "params": {
+            "views": {"step": "speed", "cameras": "all"},
+            "reference_camera": "a",
+            "ids": "shared",
+        },
+    }
+
+    report = validation_report({"steps": [dict(TREX_STEP), speed, lined]})
+
+    assert report.problems == ()
+
+
+# --- The clocks of an entry -------------------------------------------------------
+
+
+def _spy_require(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
+    """The cameras of each call of ``EntryClocks.require``."""
+    asked: list[list[str]] = []
+    original = EntryClocks.require
+
+    def require(self: EntryClocks, cameras: Sequence[str]) -> dict[str, CameraClock]:
+        named = list(cameras)
+        asked.append(sorted(named))
+        return original(self, named)
+
+    monkeypatch.setattr(EntryClocks, "require", require)
+    return asked
+
+
+@pytest.mark.parametrize("third", ["without-clock", "with-clock"])
+def test_a_third_camera_is_not_asked_for_its_clock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, third: str
+) -> None:
+    offsets = {**_OFFSETS, "c": 0.0} if third == "with-clock" else dict(_OFFSETS)
+    ds = _clocked(tmp_path / "ds", offsets)
+    if third == "without-clock":
+        add_videos(
+            ds,
+            view_clip("c", group=E[0], sequence=E[1], frames=_FRAMES, folder="other"),
+        )
+        assert not ds.build_clocks([E]).failed
+    assert sorted(read_entry_clocks(ds, [E])[E].clocks) == sorted(offsets)
+    views = _variants(ds, E)
+    asked = _spy_require(monkeypatch)
+
+    result = run_feature(ds, _aligner(views))
+
+    assert not result.failed_entries
+    assert asked == [["a", "b"]]
+
+
+REC: Final[Entry] = ("", "rec")
+
+
+def _three_stores(tmp_path: Path) -> Dataset:
+    """A dataset of one synchronized store for each of ``a``, ``b`` and ``c``."""
+    ds = make_dataset(tmp_path / "ds")
+    for serial in "abc":
+        _ = write_clocked_store(
+            stores_dir(tmp_path), serial, frame_times(_FRAMES, period=1 / _FPS)
+        )
+    ds.index_media([stores_dir(tmp_path)])
+    assert not ds.build_clocks([REC]).failed
+    return ds
+
+
+def _edit_rows(path: Path, camera: str, **cells: str) -> None:
+    """Set *cells* in the rows of *camera*, or drop them when there are none."""
+    rows = pd.read_csv(path, dtype=str, keep_default_na=False)
+    named = rows["camera"] == camera
+    assert named.any()
+    if not cells:
+        rows = rows[~named]
+    for column, value in cells.items():
+        rows.loc[named, column] = value
+    rows.to_csv(path, index=False)
+
+
+@pytest.mark.parametrize("fault", ["no-row", "stale", "left-the-media"])
+def test_a_third_camera_without_a_current_clock_refuses_the_entry(
+    tmp_path: Path, fault: str
+) -> None:
+    ds = _three_stores(tmp_path)
+    views = _variants(ds, REC)
+    if fault == "no-row":
+        _edit_rows(clock_index_path(ds), "c")
+    elif fault == "stale":
+        _edit_rows(clock_index_path(ds), "c", builder_version="0")
+    else:
+        _edit_rows(ds.get_root("media_raw") / "index.csv", "c")
+
+    with pytest.raises(AllEntriesFailed):
+        _ = run_feature(ds, _aligner(views), execution_id="LOST")
+
+    key = make_entry_key(*REC)
+    assert entry_error_reasons(ds.base_dir, "LOST") == {key: "clock_missing"}
+    (event,) = logged_events(ds.base_dir, "LOST", "entry_error")
+    assert "camera 'c'" in str(event["error"])
+
+
+def _sources_of(tmp_path: Path, clocks: Mapping[str, Mapping[str, object]]) -> Dataset:
+    """A dataset of one video and ``frametimes.npy`` per camera of *clocks*.
+
+    Each value is the camera's source folder and its declaration.
+    """
+    ds = make_dataset(tmp_path / "ds")
+    times = frame_times(_FRAMES, start=100.0, period=1 / _FPS)
+    folders: dict[str, dict[str, object]] = {}
+    for camera, declared in clocks.items():
+        folder = str(declared["folder"])
+        add_videos(
+            ds, view_clip(camera, frames=_FRAMES, fps=_FPS, folder=folder, group="")
+        )
+        _ = write_view_frametimes(ds, camera, times, folder=folder)
+        kept = folders.setdefault(folder, {"offset_s": {}})
+        for name, value in declared.items():
+            if name == "offset_s":
+                offsets = kept["offset_s"]
+                assert isinstance(offsets, dict)
+                offsets[camera] = value
+            elif name != "folder":
+                kept[name] = value
+    for folder, declared in folders.items():
+        declare_source(
+            ds,
+            ds.get_root("media_raw") / folder,
+            clock={"kind": "timestamps", "reader": "frametimes_npy", **declared},
+        )
+    assert not ds.build_clocks([REC]).failed
+    return ds
+
+
+@pytest.mark.parametrize("apart", [False, True], ids=["one-clock", "two-clocks"])
+def test_a_third_camera_without_an_offset_refuses_views_on_two_clocks(
+    tmp_path: Path, apart: bool
+) -> None:
+    first: dict[str, object] = {"folder": "one", "clock_id": "host"}
+    second = dict(first)
+    if apart:
+        first["offset_s"] = 0.0
+        second = {"folder": "two", "clock_id": "host2", "offset_s": 0.0}
+    ds = _sources_of(
+        tmp_path,
+        {"a": first, "b": second, "c": {"folder": "three", "clock_id": "far"}},
+    )
+    feature = _aligner(_variants(ds, REC))
+
+    if not apart:
+        assert not run_feature(ds, feature).failed_entries
+        return
+    with pytest.raises(AllEntriesFailed):
+        _ = run_feature(ds, feature, execution_id="APART")
+
+    (event,) = logged_events(ds.base_dir, "APART", "entry_error")
+    assert "camera 'c' has no offset_s" in str(event["error"])
+
+
+def _run_id(ds: Dataset, views: object, **params: object) -> str:
+    result = run_feature(ds, _aligner(views, **params))
+    assert result.run_id is not None
+    return result.run_id
+
+
+def test_the_run_id_moves_with_each_param(tmp_path: Path) -> None:
+    ds = _clocked(tmp_path / "ds")
+    variants = _variants(ds, E)
+    runs = _aggregates(ds, variants)
+    other_runs = {**runs, "b": _aggregates(ds, variants, "max")["b"]}
+    base = _run_id(ds, runs, ids="per_view")
+
+    moved = [
+        _run_id(ds, runs, ids="shared"),
+        _run_id(ds, runs, ids="per_view", reference_camera="b"),
+        _run_id(ds, runs, ids="per_view", pair_tolerance_s=0.01),
+        _run_id(ds, other_runs, ids="per_view"),
+    ]
+
+    assert len({base, *moved}) == 5
+    assert _run_id(ds, dict(reversed(runs.items())), ids="per_view") == base
+
+
+def _drifted(ds: Dataset, result: Result) -> tuple[Entry, ...]:
+    assert result.run_id is not None
+    root = feature_run_root(ds, result.feature, result.run_id)
+    params = read_run_params(root).params
+    return drifted_entries(ds, result.feature, result.run_id, params)
+
+
+@pytest.mark.parametrize("changed", ["b", "c"])
+def test_a_rebuilt_clock_computes_the_entry_again(tmp_path: Path, changed: str) -> None:
+    """A clock of a camera that the views leave out names the entry too."""
+    offsets = {**_OFFSETS, "c": 0.0}
+    ds = _clocked(tmp_path / "ds", offsets)
+    views = _variants(ds, E)
+    feature = _aligner(views)
+    result = run_feature(ds, feature)
+    assert _drifted(ds, result) == ()
+
+    _declare_offsets(ds, {**offsets, changed: offsets[changed] + 3 / _FPS})
+    assert not ds.build_clocks([E]).failed
+
+    assert _drifted(ds, result) == (E,)
+    again = run_feature(ds, feature)
+    assert again.run_id == result.run_id
+    (output,) = result_outputs(ds, again).values()
+    _assert_output(output, _expected(ds, tmp_path, views, E))
+
+
+def test_an_unusable_clocks_index_fails_each_entry(tmp_path: Path) -> None:
+    ds = _clocked(tmp_path / "ds", entries=(E, F))
+    views = _variants(ds, E, F)
+    path = clock_index_path(ds)
+    pd.read_csv(path).drop(columns="digest").to_csv(path, index=False)
+
+    with pytest.raises(AllEntriesFailed):
+        _ = run_feature(ds, _aligner(views), execution_id="BROKEN")
+
+    events = logged_events(ds.base_dir, "BROKEN", "entry_error")
+    assert len(events) == 2
+    for event in events:
+        assert str(path) in str(event["error"])
+    assert list(ds.get_root("features").rglob("*.parquet")) == []
+
+
+def test_replaced_frame_times_are_noticed_by_the_next_build(tmp_path: Path) -> None:
+    """A current clock is not compared with its companion file."""
+    frametimes: dict[str, object] = {"folder": "one", "clock_id": "host"}
+    ds = _sources_of(tmp_path, {"a": frametimes, "b": frametimes})
+    feature = _aligner(_variants(ds, REC))
+    first = output_bytes(ds, run_feature(ds, feature))
+
+    later = frame_times(_FRAMES, start=100.0 + 2 / _FPS, period=1 / _FPS)
+    _ = write_view_frametimes(ds, "b", later, folder="one")
+    unbuilt = output_bytes(ds, run_feature(ds, feature, overwrite=True))
+    assert not ds.build_clocks([REC]).failed
+    rebuilt = output_bytes(ds, run_feature(ds, feature))
+
+    assert unbuilt == first
+    assert rebuilt != first
+
+
+def test_a_linked_run_is_read_where_it_cannot_be_computed(tmp_path: Path) -> None:
+    """The reader links the tracks and the run of another dataset and has no media."""
+    source = _clocked(tmp_path / "source")
+    views = _variants(source, E)
+    aligned = run_feature(source, _aligner(views))
+    ds = make_dataset(tmp_path / "reader")
+    _ = ds.add_link(DatasetLink(id="source", path=str(source.base_dir)))
+
+    assert feature_record(ds, aligned).drift == (E,)
+    with pytest.raises(AllEntriesFailed):
+        _ = run_feature(ds, _aligner(views), execution_id="LINKED")
+
+    key = make_entry_key(*E)
+    assert entry_error_reasons(ds.base_dir, "LINKED") == {key: "clock_missing"}
+    (event,) = logged_events(ds.base_dir, "LINKED", "entry_error")
+    error = str(event["error"])
+    assert "come through the link 'source'" in error
+    assert "use the linked result as an input" in error
+
+    below = FrameAggregate(
+        inputs=FrameAggregate.Inputs((aligned,)),
+        params={"columns": ["X__a"], "aggs": ["mean"]},
+    )
+    result = run_feature(ds, below)
+
+    assert not result.failed_entries
+    assert list(result_outputs(ds, result)) == [key]

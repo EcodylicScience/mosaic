@@ -95,7 +95,7 @@ from ..convert_ops import (
     ConvertTracksOp,
     ConvertTracksParams,
 )
-from .._views import entries_without_rows, variant_columns
+from .._views import entries_without_rows, variant_columns, written_frame_camera
 from ..converted_table import SourceTableRefused
 from ..manifest import MixedTrackSchemas, tracks_table_columns
 from ..tracks_index import (
@@ -1448,6 +1448,13 @@ def _op_reads_unpinned(planned: PlannedStep) -> bool:
     )
 
 
+def _unexecuted(
+    bound: Iterable[str], pinned: Iterable[str], unread: frozenset[str]
+) -> frozenset[str]:
+    """The steps that a plan does not execute."""
+    return unread.union(bound, pinned)
+
+
 def plan_pipeline(
     ds: Dataset,
     recipe: Recipe,
@@ -1872,7 +1879,7 @@ def plan_pipeline(
         # A bound or pinned step, or one that no step reads, is not executed: it
         # reads no tracks and fits nothing.
         unread: frozenset[str] = unread_steps(graph, bind)
-        exempt: frozenset[str] = frozenset(bind) | frozenset(pins) | unread
+        exempt = _unexecuted(bind, pins, unread)
         # A step whose scope did not resolve is measured over the whole request,
         # which says nothing about it.
         unmeasured: frozenset[str] = exempt.union(unresolved)
@@ -2134,7 +2141,8 @@ def plan_pipeline(
                         step_entries,
                     )
                 for camera, source in views.get(step.id, {}).items():
-                    if isinstance(source, str):
+                    # A step whose scope did not resolve has that problem alone.
+                    if isinstance(source, str) and step.id not in unresolved:
                         findings.read_view_tracks(
                             ds,
                             step.id,
@@ -2280,6 +2288,7 @@ def plan_pipeline(
             },
             targets=targets,
             views=views,
+            frame_cameras=_planned_frame_cameras(planned, views),
         )
         findings.problems += joined.problems(
             skip=unmeasured.union(problem.step for problem in other_camera)
@@ -3899,6 +3908,29 @@ def _planned_views(graph: Recipe) -> dict[str, dict[str, ViewSource]]:
         if isinstance(step, FeatureStepSpec)
         and views_params("feature", step.feature, step.params)
     }
+
+
+def _planned_frame_cameras(
+    planned: Mapping[str, PlannedStep], views: Collection[str]
+) -> dict[str, str]:
+    """The frame camera of each planned step of *views* whose feature states one.
+
+    Read from the params that the step is written with
+    (:func:`~.._views.written_frame_camera`), so a step that cannot be built yet, such
+    as one over a tracker without an identity, states it too.
+    """
+    cameras: dict[str, str] = {}
+    for step_id in views:
+        if step_id not in planned:
+            continue
+        spec = planned[step_id].spec
+        feature_class = feature_class_for_slug(spec.feature)
+        if feature_class is None:
+            continue
+        camera = written_frame_camera(feature_class, spec.params)
+        if camera is not None:
+            cameras[step_id] = camera
+    return cameras
 
 
 def _recorded_view_levels(

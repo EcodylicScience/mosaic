@@ -919,16 +919,43 @@ class SuppliedCameras:
         unknown: The entries that a path of unknown camera supplies.
         lost: Per unknown entry of a run that read a run without rows of it now, one
             such run as ``(storage, run_id)``.
-        over_views: The entries that a run over views supplied anywhere on the
-            paths, over runs or over variants (``RunParams.reads_views``), with
-            those that :meth:`DriftReads.supplied_cameras` marks by the record of a
-            run that lost its rows.
+        over_views: The entries that a run over views with no recorded frame camera
+            supplied anywhere on the paths, over runs or over variants
+            (``RunParams.reads_views``), with those that
+            :meth:`DriftReads.supplied_cameras` marks by the records behind a run
+            that lost its rows.
+        frame_cameras: Per entry, the cameras on whose frames the rows are. A path
+            ends at a run that records its frame camera
+            (``RunParams.output_frame_camera``) and brings that camera, and any
+            other path brings the cameras of its tracks.
     """
 
     named: dict[Entry, set[str]]
     unknown: frozenset[Entry]
     lost: dict[Entry, tuple[str, str]]
     over_views: frozenset[Entry]
+    frame_cameras: dict[Entry, set[str]]
+
+
+@dataclass(frozen=True, slots=True)
+class _ViewsBehind:
+    """What the views runs behind some data say of its frame axis.
+
+    Attributes:
+        unrecorded: Whether a views run with no recorded frame camera is among them.
+        cameras: The frame cameras that the others record.
+    """
+
+    unrecorded: bool = False
+    cameras: frozenset[str] = frozenset()
+
+
+def _runs_to_frame_camera(params: RunParams) -> tuple[tuple[str, str], ...]:
+    """The data inputs of a run, none where it records its frame camera.
+
+    The rows of such a run are on that camera's frames, whatever its inputs are on.
+    """
+    return () if params.output_frame_camera is not None else params.input_runs()
 
 
 @dataclass(frozen=True, slots=True)
@@ -995,7 +1022,7 @@ class DriftReads:
         self._fit_states: dict[FitReference, str] = {}
         self._upstream_params: dict[tuple[str, str], RunParams | None] = {}
         self._asked: dict[tuple[str, str], frozenset[Entry]] = {}
-        self._views_behind: dict[tuple[str, str], bool] = {}
+        self._views_behind: dict[tuple[tuple[str, str], Entry], _ViewsBehind] = {}
         self._camera_reader: TracksCameras | None = None
         self._listed: dict[Entry, set[str]] | None = None
         self._series: tuple[RunParams, SeriesNow] | None = None
@@ -1261,11 +1288,13 @@ class DriftReads:
         run of each camera, so that an input that lost its rows leaves the entry of
         unknown camera besides.
 
-        ``over_views`` holds the entries of a views run's rows and, under
-        *one_per_input*, those where the run that supplied them lost its rows and a
-        record still tells that views are behind it: of a lost input
-        (:meth:`_behind_views`), and of a stacked run
-        (:meth:`_stacked_behind_views`).
+        ``over_views`` holds the entries of the rows of a views run with no recorded
+        frame camera and, under *one_per_input*, those where the run that supplied
+        them lost its rows and a record still tells that such views are behind it:
+        of a lost input (:meth:`_behind_views`), and of a stacked run
+        (:meth:`_stacked_behind_views`). ``frame_cameras`` follows the same paths up
+        to the first run of each that records its frame camera
+        (``RunParams.output_frame_camera``).
 
         Args:
             direct: As for :meth:`input_camera_reads`.
@@ -1281,44 +1310,74 @@ class DriftReads:
         unknown: set[Entry] = set()
         lost: dict[Entry, tuple[str, str]] = {}
         over_views: set[Entry] = set()
+        frame_cameras: dict[Entry, set[str]] = {}
 
-        def supply(entry: Entry, cameras: AbstractSet[str]) -> None:
-            if cameras:
-                named.setdefault(entry, set()).update(cameras)
-            else:
+        def supply(entry: Entry, cameras: AbstractSet[str], on_axis: bool) -> None:
+            if not cameras:
                 unknown.add(entry)
+                return
+            named.setdefault(entry, set()).update(cameras)
+            if on_axis:
+                frame_cameras.setdefault(entry, set()).update(cameras)
 
         for entry, cameras in direct.items():
-            supply(entry, cameras)
+            supply(entry, cameras, True)
+        starts = list(feature_inputs)
+        read_params = linked_run_params(self._ds)
+        # The runs that a path reaches before any that records its frame camera.
+        reached = {
+            run
+            for run, _ in upstream_runs(
+                self._ds,
+                starts,
+                self._upstream_params,
+                read_params=read_params,
+                follow=_runs_to_frame_camera,
+            )
+        }
         for run, params in upstream_runs(
             self._ds,
-            feature_inputs,
+            starts,
             self._upstream_params,
-            read_params=linked_run_params(self._ds),
+            read_params=read_params,
             follow=RunParams.input_runs,
         ):
             if params is None:
                 for entry in self.tracks_reads(*run):
-                    supply(entry, set())
+                    supply(entry, set(), run in reached)
                 continue
+            recorded = params.output_frame_camera
+            if recorded is not None and run in reached:
+                for entry in self.tracks_reads(*run):
+                    frame_cameras.setdefault(entry, set()).add(recorded)
+            # Whether what the run holds and read is on its rows' frame axis.
+            on_axis = recorded is None and run in reached
             if one_per_input:
                 for entry in self.tracks_reads(*run):
+                    behind: list[_ViewsBehind] = []
                     if gone := self._lost_inputs(params, entry):
-                        supply(entry, set())
+                        supply(entry, set(), on_axis)
                         _ = lost.setdefault(entry, gone[0])
                         # A lost run has no row to say what it supplied.
-                        if any(self._behind_views(source) for source in gone):
+                        if on_axis:
+                            behind = [
+                                self._behind_views(source, entry) for source in gone
+                            ]
+                    elif on_axis and params.scope.stacks_inputs is True:
+                        behind = [self._stacked_behind_views(params, entry)]
+                    for found in behind:
+                        if found.unrecorded:
                             over_views.add(entry)
-                    elif params.scope.stacks_inputs is True:
-                        if self._stacked_behind_views(params, entry):
-                            over_views.add(entry)
+                        if found.cameras:
+                            frame_cameras.setdefault(entry, set()).update(found.cameras)
             sources = params.input_sources()
             if params.reads_views():
                 held = self.tracks_reads(*run)
-                over_views.update(held)
+                if on_axis:
+                    over_views.update(held)
                 cameras = params.view_cameras()
                 for entry in held:
-                    supply(entry, cameras)
+                    supply(entry, cameras, on_axis)
                 continue
             unnamed = any(
                 isinstance(source, tuple) and not source[1] for source in sources
@@ -1330,16 +1389,19 @@ class DriftReads:
             by_row = one_per_input and not self._of_one_camera(variants)
             for entry, row in self.tracks_reads(*run).items():
                 if unnamed:
-                    supply(entry, set())
+                    supply(entry, set(), on_axis)
                 if reads_tracks:
                     if by_row:
                         # The row joins the cells of its inputs, the first one's first.
                         first = row.composition.partition("+")[0]
                         cell = first if sources[0] == "tracks" else ""
-                        supply(entry, self._recorded_camera(variants, entry, cell))
+                        found_cameras = self._recorded_camera(variants, entry, cell)
                     else:
-                        supply(entry, self.variant_cameras(variants, entry))
-        return SuppliedCameras(named, frozenset(unknown), lost, frozenset(over_views))
+                        found_cameras = self.variant_cameras(variants, entry)
+                    supply(entry, found_cameras, on_axis)
+        return SuppliedCameras(
+            named, frozenset(unknown), lost, frozenset(over_views), frame_cameras
+        )
 
     def _lost_inputs(self, params: RunParams, entry: Entry) -> list[tuple[str, str]]:
         """The runs read for *entry* that are without a row of it that they owe.
@@ -1366,30 +1428,45 @@ class DriftReads:
             and not self.owes_nothing(*source, entry)
         ]
 
-    def _behind_views(self, run: tuple[str, str]) -> bool:
-        """Whether *run*, or a run behind its data inputs, records that it read views.
+    def _behind_views(self, run: tuple[str, str], entry: Entry) -> _ViewsBehind:
+        """What the views runs behind *entry* of *run* say of its frame axis.
 
-        The records answer whatever rows the runs hold now. A run whose
+        *run* and the runs behind its data inputs are walked, up to a run that
+        records its frame camera. A stacked run leads to the inputs that hold
+        *entry* now and, where none does, is answered by
+        :meth:`_stacked_behind_views`. Any other run leads to every input. The
+        records answer whatever rows the other runs hold. A run whose
         ``params.json`` cannot be read leads no further.
-
-        The walk takes no entry. A stacked run that lost rows therefore counts as
-        over views for every entry of them where one input is, also for one that it
-        read from another input.
         """
-        from .inventory.params import RunParams, linked_run_params, upstream_runs
-
-        behind = self._views_behind.get(run)
-        if behind is None:
-            behind = self._views_behind[run] = any(
-                params is not None and params.reads_views()
-                for _, params in upstream_runs(
-                    self._ds,
-                    [run],
-                    self._upstream_params,
-                    read_params=linked_run_params(self._ds),
-                    follow=RunParams.input_runs,
+        key = (run, entry)
+        behind = self._views_behind.get(key)
+        if behind is not None:
+            return behind
+        # Ends a walk of records that name each other.
+        self._views_behind[key] = _ViewsBehind()
+        params = self.upstream_params(*run)
+        if params is None:
+            behind = _ViewsBehind()
+        elif params.output_frame_camera is not None:
+            behind = _ViewsBehind(False, frozenset({params.output_frame_camera}))
+        else:
+            sources = list(params.input_runs())
+            stacked = params.scope.stacks_inputs is True
+            if stacked:
+                sources = [
+                    source
+                    for source in sources
+                    if entry in self._rows_by_entry(*source)
+                ]
+            if stacked and not sources:
+                behind = self._stacked_behind_views(params, entry)
+            else:
+                found = [self._behind_views(source, entry) for source in sources]
+                behind = _ViewsBehind(
+                    params.reads_views() or any(each.unrecorded for each in found),
+                    frozenset[str]().union(*(each.cameras for each in found)),
                 )
-            )
+        self._views_behind[key] = behind
         return behind
 
     def _asked_of(self, run: tuple[str, str]) -> frozenset[Entry]:
@@ -1402,19 +1479,21 @@ class DriftReads:
             )
         return asked
 
-    def _stacked_behind_views(self, params: RunParams, entry: Entry) -> bool:
-        """Whether views are behind *entry* of a stacked run whose inputs lost it.
+    def _stacked_behind_views(self, params: RunParams, entry: Entry) -> _ViewsBehind:
+        """What views say of the axis of *entry* of a stacked run whose inputs lost it.
 
         A stacked run reads each entry from the one input that holds it. When no
         input holds *entry* now, it was one that was asked for it, and views are
         behind the entry when they are behind each of those whose record can be
-        read.
+        read. Where those differ, the supplier and so the axis is not known: the
+        entry counts as over views with no recorded camera, which refuses a join
+        and names no camera that the rows may not be of.
 
         Which input supplied the entry is not read from the run's row, so two cases
         answer by the other inputs. An input without a readable record is left out,
         so an entry that it supplied counts as over views where every other input
-        that was asked for it is. An input that holds the entry now answers
-        ``False``, also where it was run again with a wider scope after another
+        that was asked for it is. An input that holds the entry now says nothing
+        of views, also where it was run again with a wider scope after another
         input, over views, had supplied the entry and lost it.
 
         Args:
@@ -1425,12 +1504,21 @@ class DriftReads:
         for source in params.input_sources():
             # The tracks, or an input that names no run, may hold the entry.
             if not isinstance(source, tuple) or not source[1]:
-                return False
+                return _ViewsBehind()
             if entry in self._rows_by_entry(*source):
-                return False
+                return _ViewsBehind()
             sources.append(source)
-        asked = [source for source in sources if entry in self._asked_of(source)]
-        return bool(asked) and all(self._behind_views(source) for source in asked)
+        behind = [
+            self._behind_views(source, entry)
+            for source in sources
+            if entry in self._asked_of(source)
+        ]
+        if not behind or not all(each.unrecorded or each.cameras for each in behind):
+            return _ViewsBehind()
+        cameras = {each.cameras for each in behind}
+        if len(cameras) > 1:
+            return _ViewsBehind(unrecorded=True)
+        return _ViewsBehind(any(each.unrecorded for each in behind), cameras.pop())
 
     def run_cameras(self, storage: str, run_id: str) -> SuppliedCameras:
         """The cameras of the tracks behind the rows of one stored run, by entry.

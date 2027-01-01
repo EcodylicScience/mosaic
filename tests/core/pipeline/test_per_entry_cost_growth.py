@@ -16,13 +16,15 @@ from __future__ import annotations
 import gc
 import sys
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 import pytest
 
+from mosaic.behavior.feature_library.align_views import AlignViews
+from mosaic.behavior.feature_library.frame_aggregate import FrameAggregate
 from mosaic.behavior.feature_library.speed_angvel import SpeedAngvel
 from mosaic.core.dataset import Dataset
 from mosaic.core import dataset as dataset_module
@@ -34,21 +36,27 @@ from mosaic.core.pipeline import (
     memory_watch,
     pacing,
     parquet_reader,
+    sequence_index,
     tracks_index,
 )
+from mosaic.core.pipeline import index as pipeline_index
 from mosaic.core.pipeline._utils import ResolvedScope
 from mosaic.core.pipeline.clock_index import ClockRow, read_entry_clocks
+from mosaic.core.pipeline.index import feature_run_root
 from mosaic.core.pipeline.index_csv import IndexCSV
+from mosaic.core.pipeline.inventory import params as inventory_params
 from mosaic.core.pipeline.loading import input_projection
 from mosaic.core.pipeline.memory_watch import ESTIMATE_SAMPLE_INTERVAL_SECONDS
 from mosaic.core.pipeline.parallelism import ParallelSettings
 from mosaic.core.pipeline.run import run_feature
+from mosaic.core.pipeline.sequence_index import SequenceComposition, SourceRoot
 from mosaic.core.pipeline.types import NNResult
 from mosaic.core.pipeline.tracks_index import (
     TracksIndexRow,
     read_tracks_index,
     tracks_index_path,
 )
+from mosaic.core.pipeline.verified_view import VerifiedView
 from tests.helpers import (
     MediaClip,
     add_tracks_variant_in_bulk,
@@ -298,23 +306,25 @@ def test_converting_timed_events_reads_the_tracks_index_a_fixed_number_of_times(
 
 
 def _clocked_dataset(
-    root: Path, entries: int, group: str
+    root: Path, entries: int, group: str, cameras: tuple[str, ...] = ("a",)
 ) -> tuple[Dataset, list[Entry]]:
-    """A dataset of *entries* videos at a declared rate, one a derivative, with clocks.
+    """A dataset of *entries* at a declared rate, one video a derivative, with clocks.
 
-    A named *group* is declared continuous.
+    Each entry has a video of each of *cameras*. A named *group* is declared
+    continuous.
     """
     ds = make_dataset(root / f"clocks{entries}", name=f"clocks{entries}")
     clips = [
         MediaClip(
             group=group,
             sequence=f"seq_{index:05d}",
-            camera="a",
-            filename=f"views/seq_{index:05d}.mp4",
-            video_uuid=f"uid-{index}",
+            camera=camera,
+            filename=f"views/seq_{index:05d}-{camera}.mp4",
+            video_uuid=f"uid-{index}-{camera}",
             frame_count=10,
         )
         for index in range(entries)
+        for camera in cameras
     ]
     media_root = ds.get_root("media_raw")
     (media_root / "views").mkdir(parents=True, exist_ok=True)
@@ -325,24 +335,19 @@ def _clocked_dataset(
             id="views",
             path=str(media_root / "views"),
             clock=MediaClock.model_validate(
-                {"kind": "rate_offset", "offset_s": {"a": 0.0}}
+                {"kind": "rate_offset", "offset_s": dict.fromkeys(cameras, 0.0)}
             ),
         )
     )
     if group:
         ds.set_continuous_groups([group])
-    named = [(group, clip.sequence) for clip in clips]
+    named = [(group, f"seq_{index:05d}") for index in range(entries)]
     assert not ds.build_clocks(named).failed
     return ds, named
 
 
-@pytest.mark.slow
-@pytest.mark.parametrize("group", ["", "run"], ids=["undivided", "continuous"])
-@pytest.mark.parametrize("entries", [SMALL, ENTRIES])
-def test_reading_clocks_entry_by_entry_reads_each_index_once(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, entries: int, group: str
-) -> None:
-    ds, named = _clocked_dataset(tmp_path, entries, group)
+def _count_index_reads(monkeypatch: pytest.MonkeyPatch) -> Counter[str]:
+    """Count each parse of the clocks, media, derivatives and tracks indexes."""
     reads: Counter[str] = Counter()
     read_rows = clock_index.read_clock_rows
     read_media = dataset_module.load_media_index_frame
@@ -363,12 +368,108 @@ def test_reading_clocks_entry_by_entry_reads_each_index_once(
     monkeypatch.setattr(clock_index, "read_clock_rows", counting_rows)
     monkeypatch.setattr(dataset_module, "load_media_index_frame", counting_media)
     monkeypatch.setattr(tracks_index, "read_tracks_index", counting_tracks)
+    return reads
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("group", ["", "run"], ids=["undivided", "continuous"])
+@pytest.mark.parametrize("entries", [SMALL, ENTRIES])
+def test_reading_clocks_entry_by_entry_reads_each_index_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, entries: int, group: str
+) -> None:
+    ds, named = _clocked_dataset(tmp_path, entries, group)
+    reads = _count_index_reads(monkeypatch)
 
     for entry in named:
         assert read_entry_clocks(ds, [entry])[entry].clocks["a"].frame.size == 10
 
     continuous = {"tracks": 1} if group else {}
     assert reads == {"clocks": 1, "media_raw": 1, "media": 1, **continuous}
+
+
+def _count_view_reads(monkeypatch: pytest.MonkeyPatch, reads: Counter[str]) -> None:
+    """Count the reads of feature indexes, run records and media compositions."""
+    read_index = pipeline_index.feature_rows
+    read_record = inventory_params.read_run_params
+    compose = sequence_index.composed_compositions
+
+    def counting_index(
+        ds: Dataset,
+        storage: str,
+        *,
+        run_id: str | None = None,
+        read_frame: Callable[[Path], pd.DataFrame] | None = None,
+    ) -> pd.DataFrame:
+        reads[f"feature index {storage}"] += 1
+        if read_frame is None:
+            return read_index(ds, storage, run_id=run_id)
+        return read_index(ds, storage, run_id=run_id, read_frame=read_frame)
+
+    def counting_record(
+        run_root: Path, *, view: VerifiedView | None = None
+    ) -> inventory_params.RunParamsRead:
+        reads[f"params.json {run_root.parent.name}"] += 1
+        return read_record(run_root, view=view)
+
+    def counting_compositions(
+        ds: Dataset, root: SourceRoot
+    ) -> dict[Entry, SequenceComposition]:
+        reads[f"{root} compositions"] += 1
+        return compose(ds, root)
+
+    monkeypatch.setattr(pipeline_index, "feature_rows", counting_index)
+    monkeypatch.setattr(inventory_params, "read_run_params", counting_record)
+    monkeypatch.setattr(sequence_index, "composed_compositions", counting_compositions)
+
+
+def _aligned_reads(
+    root: Path, monkeypatch: pytest.MonkeyPatch, entries: int, over: str
+) -> Counter[str]:
+    """The index reads of one ``align-views`` run over *entries* two-camera entries."""
+    ds, named = _clocked_dataset(root, entries, "", ("a", "b"))
+    variants = {camera: f"trex.0.1-{camera * 10}" for camera in ("a", "b")}
+    views: dict[str, str | dict[str, str]] = {}
+    for camera, variant in variants.items():
+        add_tracks_variant_in_bulk(
+            ds, variant, [sequence for _, sequence in named], camera=camera
+        )
+        if over == "variants":
+            views[camera] = variant
+            continue
+        aggregate = FrameAggregate(params={"columns": ["X"], "aggs": ["mean"]})
+        run = run_feature(ds, aggregate, tracks_run_id=variant)
+        assert run.run_id is not None
+        views[camera] = {"feature": run.feature, "run_id": run.run_id}
+    feature = AlignViews(
+        params={
+            "views": views,
+            "reference_camera": "a",
+            "ids": "shared" if over == "variants" else "per_view",
+        }
+    )
+    with monkeypatch.context() as patched:
+        reads = _count_index_reads(patched)
+        _count_view_reads(patched, reads)
+        result = run_feature(ds, feature, parallel_workers=2, parallel_mode="thread")
+    assert not result.failed_entries
+    assert result.run_id is not None
+    assert (
+        len(list(feature_run_root(ds, result.feature, result.run_id).glob("*.parquet")))
+        == entries
+    )
+    return reads
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("over", ["variants", "runs"])
+def test_align_views_parses_each_index_as_often_over_more_entries(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, over: str
+) -> None:
+    small = _aligned_reads(tmp_path, monkeypatch, SMALL, over)
+    large = _aligned_reads(tmp_path, monkeypatch, ENTRIES, over)
+
+    assert small["clocks"] >= 1
+    assert large == small
 
 
 NAN = float("nan")

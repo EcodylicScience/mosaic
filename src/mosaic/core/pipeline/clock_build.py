@@ -108,7 +108,12 @@ __all__ = [
 ]
 
 CLOCK_BUILDER_VERSION: Final = "1"
-"""The version of the rules below. A row of another version is stale."""
+"""The version of the rules below. A row of another version is stale.
+
+A row's digest does not hold ``period_s``, and half of it is the default pair
+tolerance of ``align-views``. A change of the period rule must move the digest or
+that feature's version.
+"""
 
 _FRAMETIMES_NAME: Final = "frametimes.npy"
 

@@ -3,7 +3,7 @@
 
 # Features
 
-75 features are registered. Each one runs as
+76 features are registered. Each one runs as
 `mosaic run --feature <name>` and constructs directly in a notebook, and the
 parameter tables below are the same JSON-Schema that
 `mosaic features describe <name> --json` prints.
@@ -17,6 +17,30 @@ be supplied. **_constructed_** means it is optional but its default is built by 
 factory rather than being a literal, so there is no value to print.
 
 ## Per-frame and per-sequence
+
+### `align-views`
+
+Version `0.1` &middot; `mosaic.behavior.feature_library.align_views.AlignViews` &middot; Track spaces `body_lengths`, `image_px`, `plane_cm`, `world_m`
+
+One table per entry from the tables of several cameras, lined up in time.
+
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `views` | Camera views | `object` | _required_ |  | What each camera reads: a mapping from camera to a tracks variant, or from camera to a feature run. |
+| `reference_camera` | Reference camera | `string` | _required_ |  | The camera of views on whose frames the rows are written. |
+| `ids` | Identity across views | `"per_view"` \| `"shared"` | `"per_view"` |  | Whether an id names the same animal in every view. 'per_view' takes views of one row per frame, and 'shared' joins the rows of a frame on their ids. |
+| `pair_tolerance_s` | Pairing tolerance | `number` \| `None` | `null` |  | The largest time between two frames that pair, in seconds. Unset is half the smaller frame period of the two cameras. |
+
+??? note "`Result_str`"
+
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `feature` | Source feature | `string` | _required_ |  | Feature name whose output to consume. |
+    | `run_id` | Source run | `string` \| `None` | `null` |  | Specific run ID, or None for latest finished run. |
+    | `execution_id` | Execution attempt ID | `string` \| `None` | `null` |  | ULID of the attempt that produced this result. It identifies the attempt, and run_id identifies the content. |
+    | `cache_hit` | Served from cache | `boolean` | `false` |  | Whether the producing run was fully served from cache. |
+    | `failed_entries` | Entries that failed | list of `string` | `[]` |  | Entry keys whose apply raised while the run continued. Empty for a clean run. A non-empty list marks a partial run, and its outputs are missing these entities. |
+    | `entries_written` | Number of entries written | `integer` | `0` |  | How many entries have a valid output row from the producing run, cache hits included. A resumed run and a fresh one therefore report the same number over the same scope. |
 
 ### `approach-avoidance`
 

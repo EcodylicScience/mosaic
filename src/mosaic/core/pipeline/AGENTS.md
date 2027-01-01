@@ -1365,9 +1365,9 @@ are in `graph/AGENTS.md`.
   (`missing_view_causes`): no tracks row, tracks rows of no rows, a tracks row whose
   table file is gone (over variants), no output of the camera's run, an output of no
   rows, or an output whose row is left and whose file is gone, read over the variants
-  behind the view (`variants_behind`), and ends with the step scope that leaves the
-  entry out. An unlabeled tracks row, which no run records, rules out "no tracks row"
-  over runs. `run_feature`
+  behind the view (`variants_behind`), and ends with the advice to leave the entry out of
+  the scope of the step. An unlabeled tracks row, which no run records, rules out "no
+  tracks row" over runs. `run_feature`
   builds it in its own process, for the entries that lack a camera alone, and the load
   carries it to the worker (`test_views_missing_message.py`).
   Over variants a table of no rows is otherwise read as an empty frame
@@ -1404,15 +1404,28 @@ are in `graph/AGENTS.md`.
   its entry reads as of unknown camera (`test_pipeline_camera_cleanup.py`). A run over
   variants of several cameras holds a row of an entry that had a table of each, and one
   over runs a row of each camera's run, so `run_cameras` answers the cameras that either
-  records (`RunParams.view_cameras`), whatever its inputs hold now. It also names in
-  `over_views` the entries that a run over views supplied, over runs or over variants. An
-  entry of a run that lost its row is named there where a views run is on the recorded
-  data inputs behind that run (`_behind_views`), and an entry that no input of a stacked
-  run holds now where one is behind every input that was asked for it
-  (`_stacked_behind_views`). The records answer this, so one limit holds: where the folder
-  or the readable `params.json` of the views run, or of a run between it and the bound
-  run, is gone, no record leads to the views and the entry is of unknown camera, which a
-  plan does not judge. `graph/joined_cameras.py` says what a plan makes of them.
+  records (`RunParams.view_cameras`), whatever its inputs hold now.
+- **A run over views records the camera of its rows' frames.** A feature states it
+  with the class attribute `_frame_camera_param`, which names the param that holds
+  the camera (`frame_camera`, `_views.py`). `build_run_params_payload` writes it as
+  `_output_frame_camera`, so `reconcile` keeps it, and it enters no run id. A run of
+  any other class has no such key. `run_cameras` gives it in `frame_cameras`, the
+  cameras on whose frames an entry's rows are: a path ends at a run that records one,
+  and any other path brings the cameras of its tracks. `over_views` names the entries
+  that a views run without the record supplied, over runs or over variants. For an
+  entry of a run that lost its row it names those where such a run is on the recorded
+  data inputs behind that run (`_behind_views`), which also gives the cameras recorded
+  there to `frame_cameras`. That walk is per entry: a stacked run on the way leads to
+  the inputs that hold the entry. For an entry that no input of a stacked run holds
+  now, both follow where views are behind every input that was asked for it
+  (`_stacked_behind_views`), and where those inputs differ in camera or record, the
+  entry is in `over_views` and they give no camera. The records answer this, so no
+  feature library is loaded,
+  and one limit holds: where the folder or the readable `params.json` of the views
+  run, or of a run between it and the bound run, is gone, no record leads to the views
+  and the entry is of unknown camera, which a plan does not judge.
+  `graph/joined_cameras.py` says what a plan makes of them
+  (`test_views_frame_camera.py`).
 - **A run without `_inputs` answers for its views** (`RunParams.input_sources`): the run of
   each `views[<camera>]` entry, or `"tracks"` where a top-level param maps two or more names
   to variants of the tracks edge. `reads_views()` says which runs these are. The drift scan

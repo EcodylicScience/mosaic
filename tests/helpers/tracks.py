@@ -2160,6 +2160,7 @@ def add_tracks_variant_in_bulk(
     *,
     n_rows: int = 4,
     std_format: str = "mosaic_v1",
+    camera: str = "",
 ) -> None:
     """Write a track table per sequence into variant *run_id*, and index them at once.
 
@@ -2167,7 +2168,8 @@ def add_tracks_variant_in_bulk(
     each row under the index lock and rereads the index each time, which is
     quadratic in the sequences. This one appends the rows in one call of the
     production appender, so a test of a large dataset is not spent building it.
-    The tables hold two individuals and no keypoints.
+    The tables hold two individuals and no keypoints. *camera* is the camera
+    that each row records.
     """
     from mosaic.core.pipeline.entry_keys import append_refusing_key_collision
     from mosaic.core.pipeline.tracks_identity import tracks_variant_root
@@ -2198,6 +2200,7 @@ def add_tracks_variant_in_bulk(
                 frame_min="" if extent is None else str(extent[0]),
                 frame_max="" if extent is None else str(extent[1]),
                 carries_tracklets="true",
+                camera=camera,
             )
         )
     _ = append_refusing_key_collision(

@@ -49,6 +49,7 @@ from mosaic.core.wording import and_listed
 from ._views import (
     ViewMissing,
     empty_view_tables,
+    frame_camera,
     missing_view_causes,
     reads_no_entries,
     views_of,
@@ -2502,6 +2503,10 @@ def build_run_params_payload(
     *states_output_space* ``False`` leaves the key out: ``reconcile`` restamps a
     document it did not write and must not claim the record for one that predates it.
 
+    ``_output_frame_camera`` is written for a run over views whose feature states
+    on which camera's frames its rows are (:func:`~._views.frame_camera`). It is
+    read from *feature*, so ``reconcile`` keeps it, and it enters no hash.
+
     ``_execution_id`` and ``_mosaic_version`` are what make an artifact on disk
     joinable back to the attempt that produced it. Without them this document is
     strictly present-tense -- it says what a run *is*, never when, by whom, or
@@ -2593,6 +2598,9 @@ def build_run_params_payload(
     }
     if states_output_space:
         payload["_output_track_space"] = output_track_space
+    camera = frame_camera(feature)
+    if camera is not None:
+        payload["_output_frame_camera"] = camera
     definition = definition_ref_of(type(feature))
     if definition is not None:
         payload["_definition"] = {

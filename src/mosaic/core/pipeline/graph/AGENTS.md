@@ -594,14 +594,22 @@ that it has not finished.
   recorded, or unknown. A recipe that names both cameras itself is refused too. A params
   reference, an `after` and tracks of no known camera bring none. A step that reads such a
   step has the problem too.
-- A views step pairs its cameras on purpose, so its rows, and those of every step below
-  it, bring no camera to that check. They are on a frame axis of their own, which
+- A views step whose feature states on which camera's frames its rows are
+  (`frame_camera`, `_views.py`) counts as of that camera in that check, and a stored run
+  as of its `SuppliedCameras.frame_cameras`. The plan reads a planned step's camera from
+  its params (`written_frame_camera`), so a step that cannot be built yet states it
+  too. Two such inputs are judged: on one camera they join, on two they are refused
+  (`test_views_frame_camera.py`).
+- Any other views step pairs its cameras on purpose, so its rows, and those of every step
+  below it, bring no camera to that check. They are on a frame axis of their own, which
   `apply_views` chose, so a step that joins them with rows or tracks of a known camera has
   a `Problem` at the later of the two inputs: "this step joins rows on different frame
-  axes". Two inputs of views steps are not judged, nor is a join with tracks of unknown
+  axes". Two inputs of such views steps are not judged, nor is a join with tracks of unknown
   camera. A planned views step is one that `_planned_views` (`plan.py`) finds by the type
   of its field. A bound or pinned step is on such an axis where a views run is behind its
-  data inputs (`SuppliedCameras.over_views`). The records of the runs say so whatever rows
+  data inputs (`SuppliedCameras.over_views`, which counts views runs without a recorded
+  frame camera), and where a stacked run lost the row and the inputs that could have
+  supplied it differ on its frame axis. The records of the runs say so whatever rows
   they hold now, except where the folder or the readable `params.json` of the views run,
   or of a run between it and the bound run, is gone: then no record leads to the views,
   and the entry is of unknown camera, which a plan does not judge.

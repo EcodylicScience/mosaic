@@ -76,7 +76,7 @@ def _said(entry: Entry, cause: str, camera: str = "b") -> str:
     """The message of *entry*, whose *camera* is missing for *cause*."""
     return (
         f"entry {make_entry_key(*entry)!r}: camera {camera!r} {cause}. "
-        "If this stays so, leave the entry out with a step scope."
+        "If this stays so, leave the entry out of the scope of the step."
     )
 
 
@@ -300,7 +300,7 @@ def test_each_missing_camera_is_named_with_its_reason(tmp_path: Path) -> None:
     assert errors == {
         make_entry_key(*X): (
             f"entry {make_entry_key(*X)!r}: {both}. "
-            "If this stays so, leave the entry out with a step scope."
+            "If this stays so, leave the entry out of the scope of the step."
         )
     }
 
@@ -323,7 +323,7 @@ def test_a_camera_whose_table_file_is_gone_is_named_beside_another_cause(
     assert errors == {
         make_entry_key(*X): (
             f"entry {make_entry_key(*X)!r}: {both}. "
-            "If this stays so, leave the entry out with a step scope."
+            "If this stays so, leave the entry out of the scope of the step."
         )
     }
 

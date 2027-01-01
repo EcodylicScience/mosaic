@@ -14,7 +14,9 @@ runs in memory, one small tracks table through the real merge, and a global
 feature fits on its merged input before it applies. The tracks are the planar
 :func:`_tracks`, or their 3D lift :func:`_world_tracks` for a feature whose
 ``track_spaces`` holds no planar space. A feature that declares both also runs
-over the lift, in :data:`WORLD_CASES`. Validation's
+over the lift, in :data:`WORLD_CASES`. A feature of :data:`VIEWS` reads no input
+but one table per camera, which its step there writes once for each, and is
+bound to a dataset with their clocks. Validation's
 ``resolved_columns`` over the same recipe gives the columns each output must and
 may contain.
 
@@ -34,7 +36,7 @@ mosaic may declare neither, and validation then reports its steps as unchecked.
 from __future__ import annotations
 
 import math
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol, runtime_checkable
@@ -90,7 +92,9 @@ from mosaic.core.pipeline.loading import (
     input_projection,
     load_entry_data,
 )
+from mosaic.core.pipeline._loaders import LoadSpec
 from mosaic.core.pipeline.parallelism import process_capable
+from mosaic.core.pipeline.table_reference import TableReference
 from mosaic.core.pipeline.track_space import (
     DEFAULT_TRACK_SPACES,
     feature_track_spaces,
@@ -100,22 +104,32 @@ from mosaic.core.pipeline.types.data_config import BOOKKEEPING_COLS, META_COLS
 from mosaic.core.pipeline.types.feature import ReadsTags
 from mosaic.core.typed_attribute import TypedAttributeType
 from mosaic.core.pipeline.types import (
+    AppliesViews,
     ArtifactSpec,
     DependencyLookup,
     Feature,
     InputStream,
 )
 from tests.helpers import (
+    add_videos,
     assert_writes_declared_columns,
+    declare_source,
     make_dataset,
     require_ffmpeg,
     tag_table,
     write_h264_mp4,
     write_predictions,
     stored_specs,
+    view_clip,
+    views_dir,
 )
 
 PARAMS: dict[str, dict[str, JsonValue]] = {
+    "align-views": {
+        "views": {"step": "speed-angvel", "cameras": ["a", "b"]},
+        "reference_camera": "a",
+        "ids": "shared",
+    },
     "approach-avoidance": {"orientation_gate_cos": None},
     "arhmm": {"n_states": 2, "n_iter": 5},
     "derive-columns": {"columns": [{"name": "x_double", "expr": "X * 2"}]},
@@ -271,6 +285,16 @@ MEASUREMENTS = "speed-angvel"
 Its output contains the identity columns and three numeric measurements, the
 payload that a global feature samples or fits on.
 """
+
+VIEWS: dict[str, str] = {"align-views": MEASUREMENTS}
+"""Features that read one table per camera, each with the step that writes them.
+
+The params of :data:`PARAMS` name the same step under ``views``.
+"""
+
+VIEW_CAMERAS = ("a", "b")
+
+_NO_ONE_TABLE = "it has no inputs, and reads one table per camera in place of one"
 
 _CROPS = "it reads the crop images that egocentric-crop writes and fits a network"
 
@@ -662,6 +686,8 @@ def _sources(name: str) -> list[str]:
     They are its :data:`SOURCES`, else the tracks, else :data:`MEASUREMENTS` for
     a feature that reads only other features.
     """
+    if name in VIEWS:
+        return []
     if name in SOURCES:
         return list(SOURCES[name])
     return [
@@ -720,9 +746,8 @@ def _merged(frames: list[pd.DataFrame], directory: Path, feature: str) -> pd.Dat
         path = directory / f"{position}.parquet"
         frame.to_parquet(path)
         paths.append(path)
-    merged = load_entry_data(
-        stored_specs(*paths), cross_join=feature in CROSS_JOIN_FEATURES
-    )
+    specs: list[tuple[TableReference, LoadSpec]] = [*stored_specs(*paths)]
+    merged = load_entry_data(specs, cross_join=feature in CROSS_JOIN_FEATURES)
     assert merged is not None
     return merged
 
@@ -825,6 +850,8 @@ def _artifacts(
     """Each artifact that *step*'s params refer to, in its writer's state."""
     found: dict[str, Path] = {}
     for name, ref in params_step_refs(step.params).items():
+        if name == "views" and step.feature in VIEWS:
+            continue
         spec: object = getattr(feature.params, name)
         assert isinstance(spec, ArtifactSpec), name
         found[name] = _state(directory, ref.step) / spec.pattern
@@ -838,18 +865,78 @@ def _stream(sequence: str, merged: pd.DataFrame) -> InputStream:
     )
 
 
+def _views_dataset(directory: Path, entries: Entries) -> Dataset:
+    """Return a dataset of :data:`VIEW_CAMERAS` with the clocks of each of *entries*.
+
+    Camera ``b`` of a later entry runs at half the rate, so an instance that
+    keeps the first entry's clocks gives the later entry a wrong output.
+    """
+    dataset = make_dataset(directory)
+    add_videos(
+        dataset,
+        *(
+            view_clip(
+                camera,
+                group=GROUP,
+                sequence=sequence,
+                frames=FRAMES,
+                fps=15.0 if camera == "b" and not _first(sequence) else 30.0,
+            )
+            for sequence, _ in entries
+            for camera in VIEW_CAMERAS
+        ),
+    )
+    declare_source(
+        dataset,
+        views_dir(dataset),
+        clock={"kind": "rate_offset", "offset_s": dict.fromkeys(VIEW_CAMERAS, 0.0)},
+    )
+    report = dataset.build_clocks([(GROUP, sequence) for sequence, _ in entries])
+    assert not report.failed
+    return dataset
+
+
 @dataclass(frozen=True)
 class _Ran:
     """One step's instance, and each entry's merged input and output by sequence.
 
     *dataset* is the dataset the instance is bound to, ``None`` for a feature
-    that does not read one.
+    that does not read one. A step of :data:`VIEWS` has an empty merged input,
+    and *views* holds each entry's table of each camera.
     """
 
     feature: Feature
     merged: dict[str, pd.DataFrame]
     outputs: dict[str, pd.DataFrame]
     dataset: Dataset | None
+    views: dict[str, dict[str, pd.DataFrame]]
+
+
+def _applied(
+    feature: Feature, tables: pd.DataFrame | Mapping[str, pd.DataFrame]
+) -> pd.DataFrame:
+    """What *feature* writes from a merged input, or from one table per camera."""
+    if isinstance(tables, pd.DataFrame):
+        return feature.apply(tables)
+    assert isinstance(feature, AppliesViews)
+    return feature.apply_views(tables)
+
+
+def _entry_input(ran: _Ran, sequence: str) -> pd.DataFrame | dict[str, pd.DataFrame]:
+    """What the step of *ran* applied to the entry *sequence*."""
+    return ran.views[sequence] if ran.views else ran.merged[sequence]
+
+
+def _camera_tables(ran: _Ran, sequence: str) -> dict[str, pd.DataFrame]:
+    """One table per camera of an entry, from the step of *ran* applied once each.
+
+    Each camera after the first sees the individuals farther along ``X``.
+    """
+    merged = ran.merged[sequence]
+    return {
+        camera: ran.feature.apply(merged.assign(X=merged["X"] * (1.0 + position)))
+        for position, camera in enumerate(VIEW_CAMERAS)
+    }
 
 
 def _prepared(
@@ -920,14 +1007,21 @@ def _run(
 
     def dataset() -> Dataset:
         if not built:
-            built.append(_entry_dataset(directory / "dataset", entries))
+            build = _views_dataset if target in VIEWS else _entry_dataset
+            built.append(build(directory / "dataset", entries))
         return built[0]
 
     ran: dict[str, _Ran] = {}
     for step in topological_order(recipe):
         assert isinstance(step, FeatureStepSpec)
+        views = {
+            sequence: _camera_tables(ran[VIEWS[step.feature]], sequence)
+            for sequence in (sequences if step.feature in VIEWS else ())
+        }
         merged = {
-            sequence: _merged(
+            sequence: pd.DataFrame()
+            if views
+            else _merged(
                 [
                     tracks
                     if isinstance(item, str)
@@ -940,19 +1034,22 @@ def _run(
             for sequence, tracks in entries
         }
         feature, loaded = _prepared(recipe, step, directory, sequences, dataset)
+        entry_inputs = views if views else merged
         if not loaded:
+            assert not views, f"{step.id} reads views and saved no state to load"
             feature.fit(_stream(sequences[0], merged[sequences[0]]))
             feature.save_state(_state(directory, step.id))
         outputs: dict[str, pd.DataFrame] = {}
         for sequence in sequences:
-            check_input_columns(
-                feature,
-                merged[sequence].columns,
-                numeric=merged[sequence].select_dtypes("number").columns,
-            )
-            outputs[sequence] = feature.apply(merged[sequence])
+            if not views:
+                check_input_columns(
+                    feature,
+                    merged[sequence].columns,
+                    numeric=merged[sequence].select_dtypes("number").columns,
+                )
+            outputs[sequence] = _applied(feature, entry_inputs[sequence])
         bound = built[0] if isinstance(feature, _ReadsTheDataset) else None
-        ran[step.id] = _Ran(feature, merged, outputs, bound)
+        ran[step.id] = _Ran(feature, merged, outputs, bound, views)
     return ran
 
 
@@ -1027,6 +1124,8 @@ def test_a_feature_writes_the_same_output_from_the_columns_it_is_read_for(
 ) -> None:
     """A run reads only the columns that ``input_projection`` selects."""
     _skip_unless_runnable(slug)
+    if slug in VIEWS:
+        pytest.skip(f"{slug}: {_NO_ONE_TABLE}")
     ran = _run(_chain(slug), tmp_path, slug)[slug]
     feature, merged, output = ran.feature, ran.merged[SEQUENCE], ran.outputs[SEQUENCE]
     projection = input_projection(feature)
@@ -1044,6 +1143,8 @@ def test_removing_a_required_column_raises_the_uniform_error(
     slug: str, tmp_path: Path
 ) -> None:
     _skip_unless_runnable(slug)
+    if slug in VIEWS:
+        pytest.skip(f"{slug}: {_NO_ONE_TABLE}")
     ran = _run(_chain(slug), tmp_path, slug)[slug]
     feature, merged = ran.feature, ran.merged[SEQUENCE]
     requires = declared_requires(type(feature))
@@ -1089,12 +1190,13 @@ def test_one_instance_applies_two_entries_as_fresh_instances_do(
     assert loaded or not _state(tmp_path, slug).exists(), (
         f"{slug} saved a state that load_state does not load"
     )
-    _ = worker.apply(ran.merged[SEQUENCE])
+    _ = _applied(worker, _entry_input(ran, SEQUENCE))
     fresh, _ = _prepared(recipe, step, tmp_path, sequences, dataset)
-    expected = fresh.apply(ran.merged[SECOND_SEQUENCE])
+    second = _entry_input(ran, SECOND_SEQUENCE)
+    expected = _applied(fresh, second)
 
     pd.testing.assert_frame_equal(ran.outputs[SECOND_SEQUENCE], expected)
-    pd.testing.assert_frame_equal(worker.apply(ran.merged[SECOND_SEQUENCE]), expected)
+    pd.testing.assert_frame_equal(_applied(worker, second), expected)
 
 
 PAIRS_ONLY_BY_INPUT = frozenset({"temporal-stack"})
@@ -1142,10 +1244,14 @@ def test_the_other_individuals_of_an_entry_do_not_change_an_individuals_rows(
     """The feature keeps its fit, and applies to the entry and to each individual."""
     _skip_unless_runnable(slug)
     ran = _run(_chain(slug), tmp_path, slug)[slug]
-    together = ran.merged[SEQUENCE].sort_values(order, ignore_index=True)
+    tables = ran.views[SEQUENCE] if ran.views else {"": ran.merged[SEQUENCE]}
+    together: dict[str, pd.DataFrame] = {
+        camera: table.sort_values(order, ignore_index=True)
+        for camera, table in tables.items()
+    }
 
-    def rows_of(individual: object, table: pd.DataFrame) -> pd.DataFrame:
-        rows = ran.feature.apply(table)
+    def rows_of(individual: object, given: dict[str, pd.DataFrame]) -> pd.DataFrame:
+        rows = _applied(ran.feature, given if ran.views else given[""])
         own = rows[rows["id"] == individual]
         assert not own.empty, f"{slug} writes no row of individual {individual}"
         # A summary has a row per state or event in place of a frame.
@@ -1153,10 +1259,14 @@ def test_the_other_individuals_of_an_entry_do_not_change_an_individuals_rows(
             own = own.sort_values("frame")
         return own.reset_index(drop=True)
 
-    for individual, alone in together.groupby("id"):
+    individuals: list[object] = next(iter(together.values()))["id"].unique().tolist()
+    for individual in individuals:
+        alone = {
+            camera: table[table["id"] == individual].reset_index(drop=True)
+            for camera, table in together.items()
+        }
         pd.testing.assert_frame_equal(
-            rows_of(individual, together),
-            rows_of(individual, alone.reset_index(drop=True)),
+            rows_of(individual, together), rows_of(individual, alone)
         )
 
 

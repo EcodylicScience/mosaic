@@ -158,6 +158,7 @@ from .resolve import (
     declaration_catalog,
     definition_model_field,
     params_reference_site,
+    views_reference_field,
     pinned_feature_slug,
     resolve_step_spec,
     run_reference_fields,
@@ -2863,6 +2864,10 @@ def _attachment(
     base: dict[str, JsonValue] = (
         {"type": "op", "kind": name} if is_op else {"type": "feature", "feature": name}
     )
+    if not is_op and declared.consumes.takes_no_inputs:
+        reference = _views_refusal_reason(name, above, catalog)
+        if reference is not None:
+            return _refused(reference)
     if above is None:
         if is_op:
             return _allowed(base)
@@ -2895,6 +2900,31 @@ def _attachment(
     if not verdict:
         return _refused(verdict.reason)
     return _allowed({**base, "inputs": [TRACKS_INPUT], "tracks": {"step": above.id}})
+
+
+def _views_refusal_reason(
+    name: str, above: Step | None, catalog: DeclarationCatalog
+) -> str | None:
+    """Why the feature *name* takes no wire, if it reads views in place of inputs.
+
+    The reason names the reference to write: to *above* when its cameras have
+    views, and otherwise to ``<id>``. ``None`` for a feature without a views field.
+    """
+    field_name = views_reference_field(name)
+    if field_name is None:
+        return None
+    step_id = "<id>"
+    if above is not None:
+        upstream = catalog.get(_runs(above)[0])
+        if isinstance(above, FeatureStepSpec) or (
+            upstream is not None and upstream.produces.writes_tracks
+        ):
+            step_id = above.id
+    return (
+        f"{name} takes no pipeline inputs; it reads each camera through "
+        f"params.{field_name}. Write params.{field_name} as "
+        f'{{"step": "{step_id}", "cameras": "all"}}'
+    )
 
 
 def insert_candidates(

@@ -45,6 +45,7 @@ from mosaic.core.scope import Scope
 from mosaic.runlog import read_run, run_log_dir
 from mosaic.tracking import register_ops
 from tests.helpers import (
+    FramedViewsFeature,
     MediaClip,
     PreCameraEntry,
     ViewsBelow,
@@ -84,6 +85,12 @@ class _FirstViews(ViewsFeature):
     name = "a-views-probe"
 
 
+class _FramedViews(FramedViewsFeature):
+    """A :class:`_FirstViews` that records the camera of its rows."""
+
+    name = "a-views-framed"
+
+
 class _TemplatedParams(params_module.Params):
     templates: ParquetArtifact = Field(
         default_factory=lambda: ParquetArtifact(feature="", load=ParquetLoadSpec())
@@ -107,7 +114,7 @@ class _Templated(ViewsBelow):
 
 @pytest.fixture(autouse=True)
 def views_features() -> Generator[None]:
-    with registered_features(_FirstViews, _Templated):
+    with registered_features(_FirstViews, _FramedViews, _Templated):
         yield
 
 
@@ -238,6 +245,28 @@ def test_a_views_run_follows_the_run_of_one_camera(tmp_path: Path) -> None:
     assert snapshot["run_id"] == new
     assert store.entry_record((storage, new, *_FIRST)).attempts == 1
     _assert_cache_hit(ds, refs, new)
+
+
+def test_a_views_run_keeps_its_frame_camera_when_a_views_run_moves(
+    tmp_path: Path,
+) -> None:
+    ds = make_dataset(tmp_path / "ds")
+    refs = _over_runs(ds)
+    moved = shift_feature_run(ds, refs["b"]["feature"], refs["b"]["run_id"])
+    views = {**refs, "b": _naming(refs["b"], moved.old_id)}
+    result = run_feature(
+        ds,
+        _FramedViews(ViewsInputs(()), {"views": views, "reference_camera": "a"}),
+    )
+    storage, old = result.feature, _run_id(result)
+
+    report = ds.reconcile(apply=True)
+
+    assert report.errors == ()
+    new = _assert_moved(ds, report, storage, old)
+    params = _params(ds, storage, new)
+    assert params.params["views"] == refs
+    assert params.output_frame_camera == "a"
 
 
 def test_a_recomputed_entry_of_a_moved_upstream_is_drift(tmp_path: Path) -> None:
