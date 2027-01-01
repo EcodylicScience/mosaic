@@ -8,7 +8,7 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
-## Unreleased: an Ultralytics run fails on a video that it cannot read to its end
+## 0.35.1: an Ultralytics run fails on a video that it cannot read to its end
 
 No run id, version or file format changes.
 
