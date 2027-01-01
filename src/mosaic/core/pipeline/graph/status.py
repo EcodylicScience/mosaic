@@ -39,6 +39,7 @@ from mosaic.runlog import (
     LabelsLeftOutRecord,
     ProgressEventRecord,
     TimeIrregularRecord,
+    ViewsUnpairedRecord,
     attempt_outcome,
     error_summary,
     parse_instant,
@@ -50,6 +51,7 @@ from mosaic.runlog import (
     read_run,
     read_run_progress,
     read_time_irregular,
+    read_views_unpaired,
     run_log_dir,
 )
 
@@ -90,6 +92,7 @@ __all__ = [
     "RunStatusWire",
     "StepStatusWire",
     "TimeIrregularWire",
+    "ViewsUnpairedWire",
     "cleanup_status_wire",
     "excluded_entry_wire",
     "poll_after_seconds",
@@ -187,6 +190,41 @@ class TimeIrregularWire(GraphModel):
     median_step: float
     rate: float
     message: str
+    recorded_at: str
+
+
+class _ViewsPairWire(GraphModel):
+    """The counts of one camera pair of an entry.
+
+    Attributes:
+        camera_a: The first camera.
+        camera_b: The second camera.
+        tolerance_s: The largest offset at which two frames pair.
+        paired: The number of pairs.
+        unpaired_a: The frames of the first camera without a partner.
+        unpaired_b: The frames of the second camera without a partner.
+    """
+
+    camera_a: str
+    camera_b: str
+    tolerance_s: float
+    paired: int
+    unpaired_a: int
+    unpaired_b: int
+
+
+class ViewsUnpairedWire(GraphModel):
+    """One entry whose camera pairs left frames without a partner.
+
+    Attributes:
+        key: The entry, as the attempt named it.
+        pairs: The counts of each of its camera pairs, a fully paired one
+            included.
+        recorded_at: When the attempt recorded the event.
+    """
+
+    key: str
+    pairs: tuple[_ViewsPairWire, ...]
     recorded_at: str
 
 
@@ -289,6 +327,11 @@ class RunStatusWire(GraphModel):
             published, and ``outcome`` does not move.
         time_irregular_has_more: Whether it recorded more than ``time_irregular``
             lists. ``entries_time_irregular`` counts them all.
+        views_unpaired: The first of its entries with a frame that has no partner
+            in another camera, at most :data:`FAILED_ENTRY_SAMPLE`. The entries
+            published, and ``outcome`` does not move.
+        views_unpaired_has_more: Whether it has more such entries than
+            ``views_unpaired`` lists. ``entries_views_unpaired`` counts them all.
         labels_left_out: The first of its labels-left-out events, at most
             :data:`FAILED_ENTRY_SAMPLE`: entries that read a behavior revision
             without some of its events or frames. The entries ran, and ``outcome``
@@ -323,6 +366,7 @@ class RunStatusWire(GraphModel):
     entries_frame_tail_short: int
     entries_columns_dropped: int
     entries_time_irregular: int
+    entries_views_unpaired: int = 0
     entries_labels_left_out: int
     entries_rows_unmatched: int = 0
     entries_unmatched: int = 0
@@ -351,6 +395,8 @@ class RunStatusWire(GraphModel):
     excluded_entries_has_more: bool = False
     time_irregular: tuple[TimeIrregularWire, ...] = ()
     time_irregular_has_more: bool = False
+    views_unpaired: tuple[ViewsUnpairedWire, ...] = ()
+    views_unpaired_has_more: bool = False
     labels_left_out: tuple[LabelsLeftOutWire, ...] = ()
     labels_left_out_has_more: bool = False
     progress: tuple[ProgressEventRecord, ...] | None = None
@@ -392,6 +438,11 @@ class StepStatusWire(GraphModel):
         time_irregular: The first of them, at most :data:`FAILED_ENTRY_SAMPLE`.
         time_irregular_has_more: Whether it recorded more than ``time_irregular``
             lists.
+        entries_views_unpaired: How many entries have a frame without a partner in
+            another camera.
+        views_unpaired: The first of them, at most :data:`FAILED_ENTRY_SAMPLE`.
+        views_unpaired_has_more: Whether it has more such entries than
+            ``views_unpaired`` lists.
         entries_labels_left_out: How many entries read a behavior revision without
             some of its labels.
         labels_left_out: The first of them, at most :data:`FAILED_ENTRY_SAMPLE`.
@@ -444,6 +495,9 @@ class StepStatusWire(GraphModel):
     entries_time_irregular: int = 0
     time_irregular: tuple[TimeIrregularWire, ...] = ()
     time_irregular_has_more: bool = False
+    entries_views_unpaired: int = 0
+    views_unpaired: tuple[ViewsUnpairedWire, ...] = ()
+    views_unpaired_has_more: bool = False
     entries_labels_left_out: int = 0
     labels_left_out: tuple[LabelsLeftOutWire, ...] = ()
     labels_left_out_has_more: bool = False
@@ -674,6 +728,9 @@ def run_status_wire(
     irregular, irregular_more = _time_irregular(
         logs, execution_id, snapshot["entries_time_irregular"]
     )
+    unpaired, unpaired_more = _views_unpaired(
+        logs, execution_id, snapshot["entries_views_unpaired"]
+    )
     left_out, left_out_more = _labels_left_out(
         logs, execution_id, snapshot["entries_labels_left_out"]
     )
@@ -696,6 +753,8 @@ def run_status_wire(
         excluded_entries_has_more=excluded_more,
         time_irregular=irregular,
         time_irregular_has_more=irregular_more,
+        views_unpaired=unpaired,
+        views_unpaired_has_more=unpaired_more,
         labels_left_out=left_out,
         labels_left_out_has_more=left_out_more,
         progress=events,
@@ -1165,6 +1224,9 @@ def _step_status(
     irregular, irregular_more = _time_irregular(
         logs, attempt.execution_id, attempt.entries_time_irregular
     )
+    unpaired, unpaired_more = _views_unpaired(
+        logs, attempt.execution_id, attempt.entries_views_unpaired
+    )
     left_out, left_out_more = _labels_left_out(
         logs, attempt.execution_id, attempt.entries_labels_left_out
     )
@@ -1194,6 +1256,9 @@ def _step_status(
         entries_time_irregular=attempt.entries_time_irregular,
         time_irregular=irregular,
         time_irregular_has_more=irregular_more,
+        entries_views_unpaired=attempt.entries_views_unpaired,
+        views_unpaired=unpaired,
+        views_unpaired_has_more=unpaired_more,
         entries_labels_left_out=attempt.entries_labels_left_out,
         labels_left_out=left_out,
         labels_left_out_has_more=left_out_more,
@@ -1295,6 +1360,23 @@ def _time_irregular(
 def _irregular_wire(record: TimeIrregularRecord) -> TimeIrregularWire:
     """Return one ``time_irregular`` record of a run-log as a wire model."""
     return TimeIrregularWire(**record)
+
+
+def _views_unpaired(
+    logs: Path, execution_id: str, count: int
+) -> tuple[tuple[ViewsUnpairedWire, ...], bool]:
+    """The first entries of one attempt with unpaired frames, and whether more exist."""
+
+    def read() -> tuple[list[ViewsUnpairedRecord], bool]:
+        page = read_views_unpaired(logs, execution_id, limit=FAILED_ENTRY_SAMPLE)
+        return page["items"], page["has_more"]
+
+    return _sampled(count, read, _unpaired_wire)
+
+
+def _unpaired_wire(record: ViewsUnpairedRecord) -> ViewsUnpairedWire:
+    """Return one record of an entry with unpaired frames as a wire model."""
+    return ViewsUnpairedWire.model_validate(record)
 
 
 def _labels_left_out(

@@ -143,6 +143,8 @@ __all__ = [
     "TimeIrregularPage",
     "TimeIrregularRecord",
     "TERMINAL_STATUSES",
+    "ViewsUnpairedPage",
+    "ViewsUnpairedRecord",
     "attempt_commit_state",
     "attempt_outcome",
     "batch_commit_state",
@@ -181,6 +183,7 @@ __all__ = [
     "read_run_records",
     "read_run_progress",
     "read_time_irregular",
+    "read_views_unpaired",
     "record_commit_given_up",
     "record_count",
     "labels_left_out_sentence",
@@ -278,6 +281,12 @@ class RunLogSnapshot(TypedDict):
     ``resample-tracks`` as the remedy. A reader that predates the event folds the
     log as before.
 
+    ``entries_views_unpaired`` counts the ``views_unpaired`` events that have a
+    frame without a partner: each entry whose camera pairs left one. An entry whose
+    frames all have a partner has an event and is not counted. It accumulates like
+    ``entries_time_irregular`` and, like it, does not bear on the attempt's success.
+    A reader that predates the event folds the log as before.
+
     ``entries_labels_left_out`` counts the ``labels_left_out`` events: one for each
     entry whose behavior revision lost events or frames that the run could not
     read, and so trained or scored on fewer labels than the revision holds. It
@@ -373,6 +382,7 @@ class RunLogSnapshot(TypedDict):
     entries_frame_tail_short: int
     entries_columns_dropped: int
     entries_time_irregular: int
+    entries_views_unpaired: int
     entries_labels_left_out: int
     entries_rows_unmatched: int
     entries_unmatched: int
@@ -863,6 +873,55 @@ class TimeIrregularPage(TypedDict):
     """
 
     items: list[TimeIrregularRecord]
+    total: int
+    has_more: bool
+
+
+class _ViewsPair(TypedDict):
+    """The counts of one camera pair, as a ``views_unpaired`` event holds them.
+
+    Attributes:
+        camera_a: The first camera.
+        camera_b: The second camera.
+        tolerance_s: The largest offset at which two frames pair.
+        paired: The number of pairs.
+        unpaired_a: The frames of the first camera without a partner.
+        unpaired_b: The frames of the second camera without a partner.
+    """
+
+    camera_a: str
+    camera_b: str
+    tolerance_s: float
+    paired: int
+    unpaired_a: int
+    unpaired_b: int
+
+
+class ViewsUnpairedRecord(TypedDict):
+    """One entry with frames without a partner, read by ``read_views_unpaired``.
+
+    Attributes:
+        key: The entry, as the attempt named it.
+        pairs: The counts of each of its camera pairs, in the order the attempt
+            wrote them, a fully paired one included.
+        recorded_at: When the attempt recorded the event.
+    """
+
+    key: str
+    pairs: list[_ViewsPair]
+    recorded_at: str
+
+
+class ViewsUnpairedPage(TypedDict):
+    """The first entries of one attempt with unpaired frames, read by ``read_views_unpaired``.
+
+    Attributes:
+        items: The records, in the order the attempt wrote them.
+        total: How many entries have a frame without a partner.
+        has_more: Whether *total* exceeds the records listed.
+    """
+
+    items: list[ViewsUnpairedRecord]
     total: int
     has_more: bool
 
@@ -2448,6 +2507,7 @@ def fold_run_records(
         "entries_frame_tail_short": 0,
         "entries_columns_dropped": 0,
         "entries_time_irregular": 0,
+        "entries_views_unpaired": 0,
         "entries_labels_left_out": 0,
         "entries_rows_unmatched": 0,
         "entries_unmatched": 0,
@@ -2524,6 +2584,9 @@ def fold_run_records(
             snap["entries_columns_dropped"] += 1
         elif ev == "time_irregular":
             snap["entries_time_irregular"] += 1
+        elif ev == "views_unpaired":
+            if _has_unpaired_frame(_views_pairs(rec)):
+                snap["entries_views_unpaired"] += 1
         elif ev == "labels_left_out":
             snap["entries_labels_left_out"] += 1
         elif ev == "rows_unmatched":
@@ -2584,6 +2647,7 @@ def _reset_for_start(snap: RunLogSnapshot) -> None:
     snap["entries_frame_tail_short"] = 0
     snap["entries_columns_dropped"] = 0
     snap["entries_time_irregular"] = 0
+    snap["entries_views_unpaired"] = 0
     snap["entries_labels_left_out"] = 0
     snap["entries_rows_unmatched"] = 0
     snap["entries_unmatched"] = 0
@@ -3310,6 +3374,65 @@ def read_time_irregular(
         for rec in listed
     ]
     return {"items": items, "total": len(events), "has_more": len(events) > len(items)}
+
+
+def read_views_unpaired(
+    run_dir: Path | str, execution_id: str, *, limit: int | None = None
+) -> ViewsUnpairedPage:
+    """Return the entries of one attempt that have frames without a partner.
+
+    Args:
+        run_dir: The run-log directory.
+        execution_id: The attempt.
+        limit: The most records to list, at least 1. ``None`` lists every one.
+
+    Returns:
+        One record per ``views_unpaired`` event after the last ``started`` event
+        that has a frame without a partner, in file order and up to *limit*, with
+        the count of all of them. An absent run-log lists none.
+
+    Raises:
+        ValueError: *limit* is below 1.
+    """
+    if limit is not None and limit < 1:
+        raise ValueError(f"limit must be at least 1, got {limit}")
+    found: list[ViewsUnpairedRecord] = []
+    for rec in _attempt_events(run_dir, execution_id, "views_unpaired"):
+        pairs = _views_pairs(rec)
+        if _has_unpaired_frame(pairs):
+            found.append(
+                {
+                    "key": record_text(rec, "key"),
+                    "pairs": pairs,
+                    "recorded_at": record_text(rec, "t"),
+                }
+            )
+    items = found if limit is None else found[:limit]
+    return {"items": items, "total": len(found), "has_more": len(found) > len(items)}
+
+
+def _views_pairs(rec: Mapping[str, object]) -> list[_ViewsPair]:
+    """The camera pairs of one ``views_unpaired`` record."""
+    listed = rec.get("pairs")
+    if not _is_list(listed):
+        return []
+    return [
+        {
+            "camera_a": record_text(pair, "camera_a"),
+            "camera_b": record_text(pair, "camera_b"),
+            "tolerance_s": record_seconds(pair, "tolerance_s"),
+            "paired": record_count(pair, "paired"),
+            "unpaired_a": record_count(pair, "unpaired_a"),
+            "unpaired_b": record_count(pair, "unpaired_b"),
+        }
+        for pair in listed
+        if is_record(pair)
+    ]
+
+
+def _has_unpaired_frame(pairs: Sequence[_ViewsPair]) -> bool:
+    """Whether any of *pairs* has a frame without a partner."""
+    return any(pair["unpaired_a"] or pair["unpaired_b"] for pair in pairs)
 
 
 def time_irregular_sentence(

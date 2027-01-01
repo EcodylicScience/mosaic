@@ -31,6 +31,7 @@ from typing import TYPE_CHECKING, Final
 
 import pandas as pd
 
+from mosaic.core._pair_counts import collect_pair_counts
 from mosaic.core.filter_bounds import TimeWindow
 from mosaic.core.helpers import make_entry_key
 from mosaic.core.timebase import IrregularNotice, collect_irregular_notices
@@ -99,6 +100,7 @@ from .writers import (
 
 if TYPE_CHECKING:
     from mosaic.core.dataset import Dataset
+    from mosaic.core.session_clock import PairCounts
 
     from .table_reference import TableReference
     from .types import Feature, NNResult
@@ -313,6 +315,9 @@ class EntryReport:
             no state for, which only the run walk counts.
         output_digest: The digest of the output's bytes, taken from the staged
             file before its rename, ``""`` for a task that wrote none.
+        pair_counts: The counts of each camera pair that ``apply_views`` noted
+            (:func:`~mosaic.core._pair_counts.note_pair_counts`), empty when it
+            noted none.
     """
 
     written: bool
@@ -327,6 +332,7 @@ class EntryReport:
     reach: SeriesReach | None = None
     without_state: int = 0
     output_digest: str = ""
+    pair_counts: tuple[PairCounts, ...] = ()
 
 
 def _nearest_neighbor_filters(
@@ -800,20 +806,35 @@ def _load_views(
     return tables
 
 
+@dataclass(frozen=True, eq=False)
+class _AppliedViews:
+    """What ``apply_views`` made of the tables of one entry's cameras.
+
+    Attributes:
+        output: What it returned.
+        notices: The uneven-time notices that it raised.
+        input_bytes: The memory of the tables, their indexes included.
+        pair_counts: The counts of each camera pair that it noted.
+    """
+
+    output: FeatureOutput
+    notices: tuple[IrregularNotice, ...]
+    input_bytes: int
+    pair_counts: tuple[PairCounts, ...]
+
+
 def _apply_views(
     feature: Feature,
     key: str,
     load: EntryLoad,
     cameras: tuple[str, ...],
     arena_count: int | None,
-) -> (
-    tuple[FeatureOutput, tuple[IrregularNotice, ...], int] | EntryReport | EntryFailure
-):
+) -> _AppliedViews | EntryReport | EntryFailure:
     """Load the table of each camera of an entry, check each and apply to them.
 
     Returns:
-        What ``apply_views`` returned, its notices and the memory of the tables.
-        The report of an entry of no rows, or the failure of the load.
+        What ``apply_views`` returned, with what it noted and the memory of the
+        tables. The report of an entry of no rows, or the failure of the load.
 
     Raises:
         ViewMissing: As :func:`_load_views`.
@@ -837,8 +858,9 @@ def _apply_views(
     input_bytes = sum(
         int(table.memory_usage(index=True).sum()) for table in tables.values()
     )
-    output, notices = apply_noting_irregular_time(feature.apply_views, tables)
-    return output, notices, input_bytes
+    with collect_pair_counts() as pair_counts:
+        output, notices = apply_noting_irregular_time(feature.apply_views, tables)
+    return _AppliedViews(output, notices, input_bytes, tuple(pair_counts))
 
 
 def run_entry(
@@ -902,13 +924,15 @@ def run_entry(
     unmatched: list[UnmatchedRows] = []
     series = task.source.series if isinstance(task.source, EntryLoad) else None
     table: pd.DataFrame | None = None
+    pair_counts: tuple[PairCounts, ...] = ()
     if isinstance(task.source, EntryLoad) and task.source.views is not None:
         views = _apply_views(
             feature, task.key, task.source, task.source.views, task.arena_count
         )
         if isinstance(views, EntryReport | EntryFailure):
             return views
-        output, notices, input_bytes = views
+        output, notices = views.output, views.notices
+        input_bytes, pair_counts = views.input_bytes, views.pair_counts
     else:
         if isinstance(task.source, EntryLoad):
             try:
@@ -959,6 +983,7 @@ def run_entry(
         unmatched=tuple(unmatched),
         reach=reach,
         output_digest=written_digest,
+        pair_counts=pair_counts,
     )
 
 

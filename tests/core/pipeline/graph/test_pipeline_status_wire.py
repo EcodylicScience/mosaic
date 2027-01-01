@@ -30,6 +30,7 @@ from mosaic.core.pipeline.graph import (
     submit_request,
 )
 from mosaic.core.pipeline.refusal import Refusal
+from mosaic.core.session_clock import PairCounts
 from mosaic.runlog import (
     DroppedEntry,
     JsonlRunLog,
@@ -887,3 +888,36 @@ def test_a_step_served_from_the_cache_reads_its_covered_entries_of_as_many(
     )
     (step,) = report.steps
     assert (step.progress_done, step.progress_total) == (cached.covered, cached.covered)
+
+
+def test_the_rollup_and_step_wire_carry_the_unpaired_views(tmp_path: Path) -> None:
+    lost = FAILED_ENTRY_SAMPLE + 1
+    pair = PairCounts(
+        camera_a="a",
+        camera_b="b",
+        tolerance_s=0.05,
+        paired=6,
+        unpaired_a=1,
+        unpaired_b=0,
+        median_offset_s=None,
+        p99_offset_s=None,
+    )
+    with _log(tmp_path, "E1") as log:
+        log.started(kind="feature", target="speed")
+        for index in range(lost):
+            log.views_unpaired(f"g__s{index}", [pair])
+        log.finished()
+
+    report = request_status_wire(tmp_path, _request(speed="E1", templates="E2"))
+
+    speed, templates = report.steps
+    assert speed.entries_views_unpaired == lost
+    assert len(speed.views_unpaired) == FAILED_ENTRY_SAMPLE
+    assert speed.views_unpaired_has_more
+    assert speed.views_unpaired[0].key == "g__s0"
+    assert speed.outcome == "finished"
+    assert templates.entries_views_unpaired == 0
+    assert templates.views_unpaired == ()
+    assert not templates.views_unpaired_has_more
+    attempt = StepAttempt(step_id="speed", execution_id="E1")
+    assert attempt.entries_views_unpaired == 0

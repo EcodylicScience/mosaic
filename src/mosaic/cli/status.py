@@ -32,6 +32,8 @@ _STRUCTURED_FIELDS: Final = frozenset(
         "excluded_entries_has_more",
         "time_irregular",
         "time_irregular_has_more",
+        "views_unpaired",
+        "views_unpaired_has_more",
         "labels_left_out",
         "labels_left_out_has_more",
         "progress",
@@ -100,6 +102,17 @@ def _render_run_status(report: RunStatusWire) -> None:
     if report.time_irregular_has_more:
         hidden = report.entries_time_irregular - len(report.time_irregular)
         typer.echo(f"uneven time entries not listed: {hidden}")
+    for entry in report.views_unpaired:
+        counts = "; ".join(
+            f"{pair.camera_a}/{pair.camera_b} {pair.paired} paired, "
+            f"{pair.unpaired_a} unpaired in {pair.camera_a}, "
+            f"{pair.unpaired_b} unpaired in {pair.camera_b}"
+            for pair in entry.pairs
+        )
+        typer.echo(f"unpaired frames {entry.key}: {counts}")
+    if report.views_unpaired_has_more:
+        hidden = report.entries_views_unpaired - len(report.views_unpaired)
+        typer.echo(f"unpaired frames entries not listed: {hidden}")
     for left_out in report.labels_left_out:
         typer.echo(f"labels left out {left_out.key}: {left_out.message}")
     if report.labels_left_out_has_more:

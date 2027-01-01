@@ -5729,6 +5729,8 @@ def _run_feature_impl(
                     _observe(watch.sample())
                 for notice in outcome.notices:
                     ctx.time_irregular(key, notice)
+                if outcome.pair_counts:
+                    ctx.views_unpaired(key, outcome.pair_counts)
                 _record_row(
                     FeatureIndexRow(
                         run_id=run_id,

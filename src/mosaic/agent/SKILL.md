@@ -723,6 +723,18 @@ The rules are in https://ecodylicscience.github.io/mosaic/concepts/tracks/.
 
 ### Time, labels and keypoints
 
+- A step that pairs the frames of an entry's cameras by their clocks records, for
+  each entry, how many frames of each camera pair have no partner, in a
+  `views_unpaired` event of the run-log. `mosaic status` and the status tools of a run
+  or request report `entries_views_unpaired`, the entries with at least one such frame,
+  and list the first 20 in `views_unpaired`: the entry and, for each pair, the two
+  cameras, `paired`, `unpaired_a`, `unpaired_b` and `tolerance_s`. `mosaic status`
+  prints a line for each. The run does not become `partial`, also when an entry's
+  cameras pair on no frame. The count covers the entries that the attempt computed
+  since it last started, so a step that reuses or resumes a result can read 0 although
+  frames have no partner: read the attempt that computed them. When a request ends,
+  call `get_request_status` once with `brief: false`, because its default leaves out a
+  step that finished cleanly, and tell the user about a nonzero count.
 - A table that dropped frames is read by its `time` column. A feature that differences
   positions divides by the seconds between rows and takes no `fps`: `speed-angvel`,
   `collective-motion-metrics`, `trajectory-smooth`, `social-motion-summary` and the pair

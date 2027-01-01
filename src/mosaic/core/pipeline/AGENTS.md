@@ -20,6 +20,13 @@ are in `graph/AGENTS.md`.
   lists them, and the request and run status wires carry both. The event is neither a
   status nor terminal, and a reader that predates it folds the log as before
   (`tests/core/test_irregular_time_notices.py`).
+- **Frames without a partner are a run-log event.** An entry whose feature notes its
+  camera pairs writes one `views_unpaired` event, also when every frame has a partner.
+  `entries_views_unpaired` counts the events that have an unpaired frame, and
+  `read_views_unpaired` lists those with their pairs. The request and run status wires
+  carry `entries_views_unpaired`, `views_unpaired` and `views_unpaired_has_more` beside
+  the `time_irregular` fields, and so do `StepAttempt` and `mosaic status`
+  (`tests/core/test_views_unpaired_status.py`).
 - **A behavior revision's losses are a run-log event.** `run_feature` counts the events
   and frames a run leaves out of each entry that reads a revision, from the resolutions
   its identity came from. It writes one `labels_left_out` event for each entry that
@@ -1365,6 +1372,10 @@ are in `graph/AGENTS.md`.
   request that asks to fit a views step again is refused at `refit` (`_fits_again`,
   `graph/plan.py`; `test_apply_views.py`, `test_views_manifest.py`,
   `test_pipeline_camera_views.py`).
+  A feature that pairs its cameras' frames calls `note_pair_counts`
+  (`core/_pair_counts.py`) once per camera pair in `apply_views`, and `run_feature`
+  records what an entry noted as that entry's one `views_unpaired` event. An entry that
+  notes nothing writes none (`test_view_pair_counts.py`).
 - **The runs of views over runs are pinned and checked.** `feature_references`
   (`_views.py`) lists the `Result`s of the inputs, the params and the views, and
   `resolve_references` refuses a view that names no run id and records each as
