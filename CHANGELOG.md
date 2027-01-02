@@ -8,7 +8,9 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
-## Unreleased: a whole dataset in one file, with `mosaic export` and `mosaic import`
+## 0.36.0: a whole dataset in one file, lined-up views of several cameras, and memory and time estimates in a plan
+
+### A whole dataset in one file, with `mosaic export` and `mosaic import`
 
 No run id, version or existing file changes. An export does not change the dataset. One
 digest differs in the project file alone. It is the `output_digest` of a frames row,
@@ -55,7 +57,7 @@ Changed:
 - `mosaic examples fetch` checks archive members with the same function as an import,
   and also refuses a member that reaches outside its folder through a link.
 
-## Unreleased: lined-up views of several cameras
+### Lined-up views of several cameras
 
 No run id, feature version, op version or golden line of an existing feature moves. The
 golden file gains the line of `align-views`.
@@ -107,9 +109,7 @@ Changed:
   scoring before the join or to use converted labels, and no longer only to name
   `tracks_run_id`.
 
-## Unreleased: memory and time estimates in a plan
-
-### A plan can say what each step is expected to cost
+### Memory and time estimates in a plan
 
 No digest, run id, feature version, op version, plan fingerprint or file format moves. A
 plan that is not asked for estimates has the same JSON as before and opens the same
