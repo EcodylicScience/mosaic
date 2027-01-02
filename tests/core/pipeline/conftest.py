@@ -2,11 +2,19 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
 
-from tests.helpers import CANARY_VARIABLE
+from tests.helpers import CANARY_VARIABLE, definitions_forgotten
+
+
+@pytest.fixture(autouse=True)
+def forget_loaded_definitions() -> Iterator[None]:
+    """Leave no definition that a test imported, so that no later test meets one."""
+    with definitions_forgotten():
+        yield
 
 
 @pytest.fixture

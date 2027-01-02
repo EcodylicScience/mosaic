@@ -13,7 +13,7 @@ without a reference and a built-in compute nothing.
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from pathlib import Path
 from typing import Final, NamedTuple
 
@@ -61,19 +61,11 @@ from tests.helpers import (
     Bout,
     add_tracks_variant,
     defined_dataset,
-    definitions_forgotten,
     fits_noted,
     make_dataset,
     noting_loaded_entries,
     write_events,
 )
-
-
-@pytest.fixture(autouse=True)
-def forget_loaded_definitions() -> Iterator[None]:
-    """Leave no definition imported, so that no later test meets one."""
-    with definitions_forgotten():
-        yield
 
 
 class _Built(NamedTuple):

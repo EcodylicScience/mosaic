@@ -7,7 +7,7 @@ conformance test of the registered features, so one function holds it.
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Sequence
+from collections.abc import Sequence
 from pathlib import Path
 from typing import ClassVar
 
@@ -61,7 +61,6 @@ from tests.helpers import (
     assert_tree_unchanged,
     copy_of,
     defined_dataset,
-    definitions_forgotten,
     fit_result,
     forget_imported_definitions,
     imported_definitions,
@@ -502,13 +501,6 @@ STORED = pd.DataFrame(
 )
 
 
-@pytest.fixture
-def forgotten_definitions() -> Iterator[None]:
-    """Remove the definition modules a test imported, and the caches it filled."""
-    with definitions_forgotten():
-        yield
-
-
 def _with_table(root: Path, name: str = CONFUSION) -> None:
     """Write :data:`STORED` as the run table *name* under *root*."""
     _ = write_parquet_atomic(STORED, root / name)
@@ -601,7 +593,7 @@ def test_a_definition_storage_whose_run_records_no_definition_is_invalid(
 
 
 def test_a_definition_run_whose_version_has_no_sidecar_is_invalid(
-    tmp_path: Path, forgotten_definitions: None
+    tmp_path: Path,
 ) -> None:
     ds = defined_dataset(tmp_path, {MINIMAL_NAME: MINIMAL_SOURCE})
     storage = f"def.{MINIMAL_NAME}__from__tracks"
@@ -807,7 +799,7 @@ def _defined_after_a_newer_version(tmp_path: Path) -> tuple[Dataset, Result[str]
 
 
 def test_a_definition_run_reads_through_its_pinned_version_after_a_newer_one(
-    tmp_path: Path, forgotten_definitions: None
+    tmp_path: Path,
 ) -> None:
     ds, result = _defined_after_a_newer_version(tmp_path)
     assert result.run_id is not None
@@ -823,9 +815,7 @@ def test_a_definition_run_reads_through_its_pinned_version_after_a_newer_one(
     assert_tree_unchanged(ds.base_dir, before)
 
 
-def test_a_definition_run_of_a_linked_dataset_is_refused(
-    tmp_path: Path, forgotten_definitions: None
-) -> None:
+def test_a_definition_run_of_a_linked_dataset_is_refused(tmp_path: Path) -> None:
     source = defined_dataset(tmp_path / "defined", {MINIMAL_NAME: DEFINING_SOURCE})
     result = _definition_run(source)
     assert result.run_id is not None
@@ -847,7 +837,7 @@ def test_a_definition_run_of_a_linked_dataset_is_refused(
 
 
 def test_the_newer_version_declares_none_of_the_tables_of_the_run(
-    tmp_path: Path, forgotten_definitions: None
+    tmp_path: Path,
 ) -> None:
     from mosaic.core.pipeline.definitions.scope import definition_scope
     from mosaic.core.pipeline.graph.resolve import feature_class_for_slug
